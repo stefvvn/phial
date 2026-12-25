@@ -19,6 +19,8 @@ pub struct Item {
     pub name: str = ""
     /// Whether it is a recording from start to stop, and not a clip.
     pub taped: bool = false
+    /// Whether Phial made this recording of a whole game on its own (`moov/udta/sess`).
+    pub session: bool = false
     /// How the match went that it is from, if the game said so.
     pub summary: Option<clip.Summary> = .None
     /// How a World of Warcraft encounter, Mythic+ run, or Arena match went.
@@ -93,6 +95,7 @@ priv fn measure(mut item: Item) needs { std.sys.Fs } {
     let (marks, place) = clip.read_notes(head[at..head.len()])
     item.marks = marks
     item.taped = taped
+    item.session = clip.read_session(head[at..head.len()])
     item.place = place
     item.auto = clip.read_auto(head[at..head.len()])
     item.summary = clip.read_match(head[at..head.len()])

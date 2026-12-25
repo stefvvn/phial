@@ -11,7 +11,7 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let auto_game: u32 = 0
     let auto_paths: Vec<(u64, str)> = []
     while !quitting(s) {
-        let _ = win.Api.wait(s.wake, 1000)
+        let _ = win.Api.wait(s.wake, FOREVER)
         for r in s.control.with({ mut c => std.mem.take(mut c.requests) }) {
             let answer: Option<u64> = match r { .Clip { id, .. } => .Some(id), .Screenshot(id) => .Some(id), .AutoClip { .. } => .None }
             let auto_meta: Option<(u64, Option<u64>, u32)> = match r {

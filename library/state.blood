@@ -859,7 +859,7 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 pub fn State.patience(s: State) -> u64 {
     if s.open is .Some(o) { if o.playing { return 0 } }
     if s.pictures { return 15 }
-    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else if s.signing || s.sending() { 250 } else { 400 }
+    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else if s.signing || s.sending() { 250 } else { 2000 }
 }
 
 /// Everything that happens without being asked: once per turn of the window's loop.

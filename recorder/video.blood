@@ -70,6 +70,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     let tick: i64 = 0
     let frames: u64 = 0
     let done: Vec<win.Packet> = []
+    let scratch: Vec<u8> = []
 
     let result = try {
         loop {
@@ -128,7 +129,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                 // A game at the recording's own rate is never quite in step with it. Waiting a
                 // moment for a late picture keeps it from being skipped or doubled.
                 let patience: u32 = 0
-                while picture.is_none() && at - sent < 3 * step && patience < 4 && win.now() < at + step / 2 {
+                while chooser.game.is_some() && picture.is_none() && at - sent < 3 * step && patience < 4 && win.now() < at + step / 2 {
                     win.Api.sleep(2)
                     patience += 1
                     picture = i.source.latest()
@@ -156,7 +157,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
 
             // Before sending: this is also where the encoder says it can take another picture.
             for p in move encoder.poll()? { done.push(move p) }
-            if done.len() > 0 { keep(s, settings.hevc, mut done) }
+            if done.len() > 0 { keep(s, settings.hevc, mut done, mut scratch) }
             if encoder.ready() {
                 let pick: Option<u64> = if drawn { .Some(encoder.next()) } else if at - sent >= REPEAT { last } else { .None }
                 if pick is .Some(ix) {
@@ -176,12 +177,12 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
 
 /// Puts encoded frames in the ring. While a clip is being copied out of it they wait in `done`:
 /// a moment's wait here would cost the recording a picture.
-priv fn keep(s: Shared, hevc: bool, mut done: Vec<win.Packet>) needs { win.Os, std.Unsafe } {
+priv fn keep(s: Shared, hevc: bool, mut done: Vec<win.Packet>, mut scratch: Vec<u8>) needs { win.Os, std.Unsafe } {
     let _ = s.ring.try_with { mut r =>
         for p in done {
-            let bytes: Vec<u8> = Vec.with_capacity(p.bytes.len())
-            clip.append_frame(p.bytes, hevc, mut bytes, mut r.format.params)
-            if bytes.len() > 0 { r.push_video(p.at, p.key, bytes) }
+            scratch.clear()
+            clip.append_frame(p.bytes, hevc, mut scratch, mut r.format.params)
+            if scratch.len() > 0 { r.push_video(p.at, p.key, scratch) }
         }
         done.clear()
     }

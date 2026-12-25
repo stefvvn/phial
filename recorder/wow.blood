@@ -8,6 +8,9 @@ priv const WOW_READ_LIMIT: u64 = 2_000_000
 /// How long WoW must run without a combat log write before hinting `/combatlog`.
 priv const WOW_LOG_GRACE: i64 = 120 * clip.SECOND
 
+/// How often to check for a newly rotated WoW combat log while actively tailing one.
+priv const WOW_LOG_SCAN: i64 = 15 * clip.SECOND
+
 /// Pure state transition for the quiet `/combatlog` hint flag.
 pub fn wow_log_hint_missing(wow_running: bool, marks_on: bool, saw_write: bool, started_at: i64, now: i64) -> bool {
     wow_running && marks_on && !saw_write && started_at > 0 && now - started_at >= WOW_LOG_GRACE
@@ -21,6 +24,7 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let log_path = ""
     let offset: u64 = 0
     let wow_started: i64 = 0
+    let last_scan: i64 = 0
     let saw_log_write = false
 
     while !quitting(s) {
@@ -34,6 +38,7 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             log_path = ""
             offset = 0
             wow_started = 0
+            last_scan = 0
             saw_log_write = false
             s.page.set(.WowLog, 0)
             let _ = win.Api.wait(s.wow_wake, FOREVER)
@@ -51,6 +56,7 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             active_pid = pid
             active_dir = dir.clone()
             wow_started = win.now()
+            last_scan = wow_started
             saw_log_write = false
             // On first attach to this WoW session, seek to EOF so old history is never scanned.
             if newest_wow_log(dir) is .Some(found) {
@@ -60,12 +66,15 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                 log_path = ""
                 offset = 0
             }
-        } else if newest_wow_log(dir) is .Some(found) {
-            // A brand-new timestamped log file appeared (user just enabled /combatlog): read from 0.
-            if found != log_path {
-                game.reset()
-                log_path = found
-                offset = 0
+        } else if log_path.len() == 0 || win.now() - last_scan >= WOW_LOG_SCAN {
+            last_scan = win.now()
+            if newest_wow_log(dir) is .Some(found) {
+                // A brand-new timestamped log file appeared (user just enabled /combatlog): read from 0.
+                if found != log_path {
+                    game.reset()
+                    log_path = found
+                    offset = 0
+                }
             }
         }
 
