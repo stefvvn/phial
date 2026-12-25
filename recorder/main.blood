@@ -34,7 +34,7 @@ pub fn main() -> u8 {
             _ => {}
         }
         // One recorder per user. The handle stays open until the process ends.
-        let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialRecorder").view_of())
+        let _ = win.Api.create_mutex(0, 1, win.wide("Local\\PhialRecorder").view_of())
         if win.Api.last_error() == 183 {
             if first != "--background" { open_library("") }
             return 0
@@ -58,10 +58,10 @@ priv fn command(message: u32, arg: u64) -> u8 needs { win.Os, std.Unsafe } {
 
 priv const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 
-/// Starts Vial with Windows, or not.
+/// Starts Phial with Windows, or not.
 pub fn set_autostart(on: bool) needs { win.Os } {
     let key = win.wide(RUN_KEY)
-    let name = win.wide("Vial")
+    let name = win.wide("Phial")
     if on {
         let command = win.wide("\"${win.program_path()}\" --background")
         let _ = win.Api.reg_set(win.HKCU, key.view_of(), name.view_of(), 1, command.view_of(), (command.len() * 2).to_u32())
@@ -74,7 +74,7 @@ priv fn open_library(args: str) needs { win.Os } {
     let _ = win.Api.allow_foreground(0xffff_ffff)
     let me = win.program_path()
     let dir = me[0..me.len() - clip.program(me).len() - 4].clone()
-    win.open_path("${dir}VialLibrary.exe", args)
+    win.open_path("${dir}PhialLibrary.exe", args)
 }
 
 /// Vial needs little of the processor, but at the right moment: a game that uses all of it must not
@@ -170,11 +170,12 @@ priv fn hotkeys(s: Shared, hwnd: u64, all: Vec<clip.Hotkey>) needs { win.Os, std
 /// Handles requests and the tray until it is time to quit.
 priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
     let tray = Tray.new(hwnd)
-    tray.show("Vial is starting", .Ready, true)
+    let classic = s.control.with({ mut c => c.settings.vial_style })
+    tray.show("Phial is starting", .Ready, classic, true)
     let taskbar = win.Api.register_message(win.wide("TaskbarCreated").view_of()).to_u64()
     let _ = win.Api.set_window_timer(hwnd, 1, 2000, 0)
     let msg = win.zalloc(win.SIZEOF_MSG)
-    let shown = ("", Face.Ready)
+    let shown = ("", Face.Ready, classic)
     let chimes = Chimes.new()
     let played = Played {}
     let follow = clip.Follow {}
@@ -209,6 +210,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 }
                 if marks { wake_marks(s); let _ = win.Api.set_event(s.lol_wake) }
                 let _ = win.Api.set_event(s.auto_wake)
+                shown = tray.follow(s, shown)
             }
             win.ASK_KEYS => {
                 hotkeys(s, hwnd, if l > 0 { [] } else { s.control.with({ mut c => c.settings.hotkeys.clone() }) })
@@ -238,8 +240,8 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                         .Record => { ask_record(s, chimes, if recording { 2 } else { 1 }); shown = tray.follow(s, shown) }
                         .Folder => { let dir = folder(s); let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(dir, "") }
                         .Quit => {
-                            // WM_CLOSE: quitting means all of Vial, so its window goes too.
-                            let window = win.window_titled("BloodUiWindowClass", "Vial")
+                            // WM_CLOSE: quitting means all of Phial, so its window goes too.
+                            let window = win.window_titled("BloodUiWindowClass", "Phial")
                             if window != 0 { let _ = win.Api.post_message(window, 0x10, 0, 0) }
                             break
                         }
@@ -247,7 +249,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                     }
                 }
             }
-            win.FROM_SHELL => if w == taskbar { tray.show(shown.0, shown.1, true) }
+            win.FROM_SHELL => if w == taskbar { tray.show(shown.0, shown.1, shown.2, true) }
             _ => {
                 if kind == 0x113 && w == KEYS_TIMER { hotkeys(s, hwnd, s.control.with({ mut c => c.settings.hotkeys.clone() })) }
                 else if kind == 0x113 {
@@ -264,12 +266,13 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
 }
 
 /// Shows how things are, if that is not what `shown` says.
-priv fn Tray.follow(t: Tray, s: Shared, shown: (str, Face)) -> (str, Face) needs { win.Os, std.Unsafe } {
+priv fn Tray.follow(t: Tray, s: Shared, shown: (str, Face, bool)) -> (str, Face, bool) needs { win.Os, std.Unsafe } {
     let source = s.page.text(.Source)
-    let now = if s.page.get(.State) == win.STATE_FAILED { ("Vial: ${s.page.text(.Error)}", Face.Failed) }
-        else if s.page.get(.Recording) != 0 { ("Vial is recording ${source}", Face.Recording) }
-        else { ("Vial is ready to clip ${source}", Face.Ready) }
-    if now != shown { t.show(now.0, now.1, false) }
+    let classic = s.control.with({ mut c => c.settings.vial_style })
+    let now = if s.page.get(.State) == win.STATE_FAILED { ("Phial: ${s.page.text(.Error)}", Face.Failed, classic) }
+        else if s.page.get(.Recording) != 0 { ("Phial is recording ${source}", Face.Recording, classic) }
+        else { ("Phial is ready to clip ${source}", Face.Ready, classic) }
+    if now != shown { t.show(now.0, now.1, now.2, false) }
     now
 }
 

@@ -28,7 +28,7 @@ def check(ok):
 h = check(k.BeginUpdateResourceW(path, False))
 def put(kind, name, blob): check(k.UpdateResourceW(h, kind, name, 0x409, blob, len(blob)))
 
-ico = open("assets/vial.ico", "rb").read()
+ico = open("assets/phial.ico", "rb").read()
 n = struct.unpack_from("<H", ico, 4)[0]
 group = struct.pack("<HHH", 0, 1, n)
 for i in range(n):
@@ -50,7 +50,7 @@ parts = ([int(p) for p in version.split(".")] + [0, 0, 0, 0])[:4]
 hi, lo = parts[0] << 16 | parts[1], parts[2] << 16 | parts[3]
 fixed = struct.pack("<13I", 0xFEEF04BD, 0x10000, hi, lo, hi, lo, 0x3F, 0, 0x40004, 1, 0, 0, 0)
 strings = b"".join(node(a, b.encode("utf-16-le") + b"\0\0", text=True) for a, b in {
-    "FileDescription": title, "FileVersion": version, "ProductName": "Vial", "ProductVersion": version,
+    "FileDescription": title, "FileVersion": version, "ProductName": "Phial", "ProductVersion": version,
     "OriginalFilename": path.replace("\\", "/").split("/")[-1]}.items())
 put(16, 1, node("VS_VERSION_INFO", fixed,
     node("StringFileInfo", children=node("040904b0", children=strings), text=True)

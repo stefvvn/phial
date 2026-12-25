@@ -74,7 +74,7 @@ pub fn ask_stop(mut v: ui.View<Msg>) needs { Skin } {
 
 pub fn ask_sign_out(mut v: ui.View<Msg>) needs { Skin } {
     question(mut v, "Sign out of YouTube?", .StaySignedIn) { mut v =>
-        v.text("what", "Vial gives up its access. The key stays.", v.style(text_style(13.0, ui.FACE_REGULAR, look().muted)))
+        v.text("what", "Phial gives up its access. The key stays.", v.style(text_style(13.0, ui.FACE_REGULAR, look().muted)))
         v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.space()
             button(mut v, "keep", "Cancel", .Glass, .StaySignedIn)
@@ -185,7 +185,7 @@ pub fn wrapped(mut v: ui.View<Msg>, text: str, size: f32, w: f32) -> Vec<str> {
 
 /// The settings' part about YouTube.
 pub fn youtube_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
-    section(mut v, "youtube", "YouTube", "Vial can only upload. It cannot see or change your other videos.") { mut v => youtube_rows(s, mut v) }
+    section(mut v, "youtube", "YouTube", "Phial can only upload. It cannot see or change your other videos.") { mut v => youtube_rows(s, mut v) }
 }
 
 priv fn youtube_rows(s: State, mut v: ui.View<Msg>) needs { Skin } {
@@ -198,7 +198,7 @@ priv fn youtube_rows(s: State, mut v: ui.View<Msg>) needs { Skin } {
         }
     } else if link is .NoKey {
         v.col("how", ui.Box { gap: 4.0, pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 4.0 } }) { mut v =>
-            let lines = ["To upload, Vial needs a key of your own from Google.", "It is free: a client of the kind Desktop app, downloaded as a JSON file.", "Vial's README says where to get it."]
+            let lines = ["To upload, Phial needs a key of your own from Google.", "It is free: a client of the kind Desktop app, downloaded as a JSON file.", "Phial's README says where to get it."]
             for i in 0..lines.len() {
                 v.row_ix(i, ui.Box {}) { mut v => v.text("line", lines[i], v.style(text_style(13.0, ui.FACE_REGULAR, look().muted))) }
             }

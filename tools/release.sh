@@ -26,5 +26,5 @@ bash tools/pack.sh "$version" "dist/$version"
 git tag "v$version"
 git push --quiet origin main "v$version"
 # The installed copies read "latest", so the release appears only once every file is there.
-gh release create "v$version" "dist/$version/release"/* --draft --verify-tag --title "Vial $version" --generate-notes --notes-start-tag "$last"
+gh release create "v$version" "dist/$version/release"/* --draft --verify-tag --title "Phial $version" --generate-notes --notes-start-tag "$last"
 gh release edit "v$version" --draft=false --latest

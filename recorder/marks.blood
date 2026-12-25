@@ -5,7 +5,7 @@ namespace recorder
 /// Where Steam's libraries have the `cfg` folders of games that report.
 priv const REPORTING: [str; 2] = ["Counter-Strike Global Offensive\\game\\csgo\\cfg", "csgo legacy\\csgo\\cfg"]
 /// The game looks for files that start like this.
-priv const REQUEST: str = "gamestate_integration_vial.cfg"
+priv const REQUEST: str = "gamestate_integration_phial.cfg"
 
 pub fn marks_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
     let _ = win.Api.thread_priority(win.Api.current_thread(), -1)
