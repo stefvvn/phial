@@ -41,6 +41,8 @@ pub struct Settings {
     pub auto_events: bool = true
     /// Maximum auto clips per gaming session; 0 is unlimited.
     pub auto_limit: u32 = 3
+    /// Voice reaction sensitivity: 0 = Low, 1 = Medium, 2 = High.
+    pub auto_sensitivity: u32 = 1
     /// Show the clips when a game is closed that some were saved from.
     pub open_after: bool = false
     /// How loud the library plays clips, in percent.
@@ -103,6 +105,7 @@ pub fn Settings.read(text: str) -> Settings {
     s.screenshot_volume = std.num.min(s.screenshot_volume, 100)
     s.player_volume = std.num.min(s.player_volume, 100)
     if s.auto_limit > 20 { s.auto_limit = 20 }
+    if s.auto_sensitivity > 2 { s.auto_sensitivity = 1 }
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
     move s
 }

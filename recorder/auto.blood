@@ -52,8 +52,8 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
     let checked_audio: i64 = 0
 
     while !quitting(s) {
-        let (on, voice_on, events_on, limit, max_secs, rec_mic, mic_id, game, mcheck) = s.control.with { mut c =>
-            (c.settings.auto_clip, c.settings.auto_voice, c.settings.auto_events, c.settings.auto_limit, c.settings.seconds, c.settings.microphone, c.settings.microphone_id.clone(), c.game, c.model_check)
+        let (on, voice_on, events_on, limit, sens, max_secs, rec_mic, mic_id, game, mcheck) = s.control.with { mut c =>
+            (c.settings.auto_clip, c.settings.auto_voice, c.settings.auto_events, c.settings.auto_limit, c.settings.auto_sensitivity, c.settings.seconds, c.settings.microphone, c.settings.microphone_id.clone(), c.game, c.model_check)
         }
         if mcheck != seen_check { seen_check = mcheck; tried_load = false }
         engine.session(game)
@@ -65,7 +65,7 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
             chat_pid = 0
             vmix.clear()
             pcm.clear()
-            let _ = s.auto.try_with { mut f => f.mic_samples.clear(); f.cs_marks.clear(); f.lol_highs.clear(); f.manual_clips.clear() }
+            let _ = s.auto.try_with { mut f => f.mic_samples.clear(); f.cs_marks.clear(); f.lol_marks.clear(); f.lol_highs.clear(); f.manual_clips.clear() }
             let _ = win.Api.wait(s.auto_wake, if on { 1000 } else { 2000 })
             continue
         }
@@ -95,14 +95,18 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
         }
 
         // Drain feeds from other tasks without holding the lock during inference.
-        let (tap_mic, cs_marks, lol_highs, manuals) = s.auto.with { mut f =>
-            (std.mem.take(mut f.mic_samples), std.mem.take(mut f.cs_marks), std.mem.take(mut f.lol_highs), std.mem.take(mut f.manual_clips))
+        let (tap_mic, cs_marks, lol_marks, lol_highs, manuals) = s.auto.with { mut f =>
+            (std.mem.take(mut f.mic_samples), std.mem.take(mut f.cs_marks), std.mem.take(mut f.lol_marks), std.mem.take(mut f.lol_highs), std.mem.take(mut f.manual_clips))
         }
 
         for m in manuals { engine.manual_clip(m.0, m.1) }
+        for m in lol_marks { engine.on_lol_mark(m) }
         if events_on {
             for m in cs_marks { engine.on_cs_mark(m, limit, max_secs) }
             for h in lol_highs { engine.on_lol_highlight(h, limit, max_secs) }
+        } else if voice_on {
+            // Still feed CS2 marks for voice+event fusion even if standalone game-event auto-clips are off.
+            for m in cs_marks { engine.on_lol_mark(m) }
         }
 
         if voice_on {
@@ -123,12 +127,18 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
             if model is .Some(net) {
                 let pcm_end = win.now()
                 while pcm.len() >= clip.YAMNET_PATCH_SAMPLES && !quitting(s) {
-                    let patch = sp.patch(pcm[0..clip.YAMNET_PATCH_SAMPLES])
-                    let scores = net.predict(patch)
-                    let remaining = (pcm.len() - clip.YAMNET_PATCH_SAMPLES).to_i64()
-                    let at = pcm_end - remaining * clip.SECOND / clip.YAMNET_RATE.to_i64()
-                    if engine.on_voice(at, scores, limit, max_secs) is .Some(mark) {
-                        s.control.with { mut c => clip.add_mark(mut c.marks, mark) }
+                    let window = pcm[0..clip.YAMNET_PATCH_SAMPLES]
+                    // Energy gate: skip MobileNetV1 inference during silence / quiet room tone.
+                    if clip.voice_rms(window) >= clip.VOICE_SILENCE_RMS {
+                        let patch = sp.patch(window)
+                        let scores = net.predict(patch)
+                        let remaining = (pcm.len() - clip.YAMNET_PATCH_SAMPLES).to_i64()
+                        let at = pcm_end - remaining * clip.SECOND / clip.YAMNET_RATE.to_i64()
+                        if engine.on_voice(at, scores, limit, max_secs, sens) is .Some(mark) {
+                            s.control.with { mut c => clip.add_mark(mut c.marks, mark) }
+                        }
+                    } else {
+                        engine.on_voice_quiet()
                     }
                     pcm.drop_front(PATCH_HOP)
                 }
