@@ -1,16 +1,18 @@
 <p align="center">
-  <img src="assets/phial.png" alt="Phial" width="144">
+  <img src="assets/hero.png" alt="Phial — Lightweight Windows clip recorder" width="760">
 </p>
-
-<h1 align="center">Phial</h1>
 
 <p align="center">
   <a href="https://github.com/stefvvn/phial/releases/latest/download/Phial-Setup.exe">
-    <img src="assets/download.svg" alt="Download for Windows" height="54">
+    <img src="assets/download.svg" alt="Download for Windows" height="52">
   </a>
 </p>
 
-Fork of [Vial](https://github.com/bentsignal/vial). Adjusted for my personal use case.
+<p align="center">
+  <sub>Windows 10 &amp; 11 · <a href="https://github.com/stefvvn/phial/releases">Releases</a> · Fork of <a href="https://github.com/bentsignal/vial">Vial</a>, adjusted for my personal use case</sub>
+</p>
+
+---
 
 ## Added since forking
 
