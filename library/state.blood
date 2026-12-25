@@ -38,7 +38,7 @@ pub enum Msg {
     /// How loud clips play here, in percent.
     Volume { v: u32 }
     Mute
-    /// Toggles game audio or voice/microphone track on a multi-track clip.
+    /// Hears the game or the microphone, or no longer, in a clip that has them apart.
     ToggleGame
     ToggleVoice
     /// Opens the choice of marks to show, or closes it.
@@ -84,9 +84,8 @@ pub enum Msg {
     StreamDeck
     Check
     Update
-    /// Download or delete the on-demand voice reaction model.
+    /// Downloads the voice model again, after that went wrong.
     FetchModel
-    DeleteModel
     /// Looks for words, for a kind of clip, for a game, or for everything again.
     Search { change: ui.FieldChange }
     Kind { sort: Sort }
@@ -154,7 +153,7 @@ pub struct Opened {
     /// Whether the part that is kept was picked by pressing a mark.
     pub framed: bool = false
     pub trimming: bool = false
-    /// Whether this clip has separate Game and Voice audio tracks, and which ones are enabled.
+    /// Whether it has the game and the microphone apart, and which are heard.
     pub multi_audio: bool = false
     pub keep_game: bool = true
     pub keep_voice: bool = true
@@ -179,9 +178,9 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
 pub struct State {
     pub host: u64
     pub page: Page = .Clips
-    /// Every scanned clip on disk, newest first.
+    /// Every clip there is, newest first.
     pub all_items: Vec<Item> = []
-    /// The clips currently shown in the grid.
+    /// Those that are shown.
     pub items: Vec<Item> = []
     pub narrow: Narrow = Narrow {}
     /// Whether the list of games is open.
@@ -253,10 +252,9 @@ pub struct State {
     pub updating: bool = false
     /// Whether an update should be installed as soon as it is found.
     pub eager: bool = false
-    /// Whether the on-demand voice model is on disk, currently downloading, and how many bytes arrived.
+    /// Whether the voice model is there, or on its way.
     pub model_ready: bool = false
     pub model_loading: bool = false
-    pub model_fetched: u64 = 0
     pub window: u64 = 0
     pub fetched: u64 = 0
     pub looked: i64 = 0
@@ -357,7 +355,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.page = page
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen(); s.model_ready = model_exists(); s.looked = 0 }
+            if page == .Settings { s.listen(); s.model_ready = has_model(); s.looked = 0 }
             if page == .Builds { s.look_for_builds(d) }
         }
         .Toggle(index) => s.toggle(index)
@@ -413,69 +411,8 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.pause()
         }
         .Keep => s.doomed = []
-        .DeleteNow => {
-            let doomed = std.mem.take(mut s.doomed)
-            if doomed.len() == 0 { return }
-            // The player holds the file open.
-            s.close_clip()
-            for p in doomed { note_cut(mut s.cuts, p, 0.0, 0.0, 0.0) }
-            save_cuts(s.cuts)
-            let keys: Vec<str> = [clip.star_key(p) for p in doomed]
-            if s.stars.any({ k => keys.any({ g => g == k }) }) { s.stars = [k.clone() for k in s.stars if !keys.any({ g => g == k })]; let _ = win.save_stars(s.stars) }
-            s.page = .Clips
-            s.selected = []
-            let gone = if doomed.len() == 1 { "Moved to the recycle bin" } else { "Moved ${doomed.len()} files to the recycle bin" }
-            s.say(if win.recycle(doomed) { gone } else if doomed.len() == 1 { "Could not delete it" } else { "Could not delete all of them" })
-            s.rescan(d)
-        }
-        .Set(change) => {
-            match change {
-                .Quality(v) => {
-                    s.custom = v > 2
-                    s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom })
-                }
-                .Marks => s.settings.marks = !s.settings.marks
-                .OpenAfter => s.settings.open_after = !s.settings.open_after
-                .AutoRecord => s.settings.auto_record = !s.settings.auto_record
-                .RecordSpace(v) => s.settings.record_space = v
-                .AutoClip => {
-                    s.settings.auto_clip = !s.settings.auto_clip
-                    if s.settings.auto_clip && s.settings.auto_voice { s.ensure_model(d) }
-                }
-                .AutoVoice => {
-                    s.settings.auto_voice = !s.settings.auto_voice
-                    if s.settings.auto_clip && s.settings.auto_voice { s.ensure_model(d) }
-                }
-                .AutoEvents => s.settings.auto_events = !s.settings.auto_events
-                .AutoLimit(v) => s.settings.auto_limit = v
-                .AutoSensitivity(v) => s.settings.auto_sensitivity = v
-                .Seconds(v) => s.settings.seconds = v
-                .Height(v) => s.settings.height = v
-                .Fps(v) => s.settings.fps = v
-                .Mbps(v) => s.settings.mbps = v
-                .Hevc(v) => s.settings.hevc = v
-                .Sound => s.settings.sound = !s.settings.sound
-                .Microphone => s.settings.microphone = !s.settings.microphone
-                .MicrophoneVolume(v) => { s.settings.microphone_volume = v; s.settle_soon(.None); return }
-                .SeparateAudio => s.settings.separate_audio = !s.settings.separate_audio
-                .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(.Some(0)); return }
-                .ScreenshotSound => { s.settings.screenshot_sound = !s.settings.screenshot_sound; s.settle_soon(.Some(1)); return }
-                .ClipVolume(v) => { s.settings.clip_volume = v; s.settle_soon(.Some(0)); return }
-                .ScreenshotVolume(v) => { s.settings.screenshot_volume = v; s.settle_soon(.Some(1)); return }
-                .Autostart => s.settings.autostart = !s.settings.autostart
-                .Builds => { s.settings.builds = !s.settings.builds; if s.settings.builds { s.look_for_builds(d) } }
-                .Display(v) => s.settings.display = v
-                .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
-                    let h = s.settings.hotkeys[index]
-                    h.record = seconds == RECORD
-                    h.mark = seconds == MARK
-                    if h.saves() { h.seconds = seconds }
-                    s.settings.hotkeys[index] = h
-                }
-                .KeyGone(index) => s.drop_hotkey(index)
-            }
-            s.save_settings()
-        }
+        .DeleteNow => s.delete(d)
+        .Set(change) => s.change(d, change)
         .ChooseKey(index) => {
             let same = s.choosing == .Some(index)
             s.stop_choosing()
@@ -504,14 +441,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .Check => { d.add(.Check { asked: true }); s.waiting += 1; s.say("Checking for updates") }
         .Update => if !s.updating { if s.release is .Some(r) { d.add(.Fetch { release: r.clone() }); s.updating = true; s.waiting += 1 } }
-        .FetchModel => s.ensure_model(d)
-        .DeleteModel => if !s.model_loading {
-            if delete_model() {
-                s.model_ready = false
-                let _ = win.ask(win.ASK_RELOAD, 0, 0)
-                s.say("Deleted the voice model")
-            } else { s.say("Could not delete the voice model") }
-        }
+        .FetchModel => s.want_model(d)
         .Search(change) => {
             let before = s.narrow.words.value.clone()
             let _ = s.narrow.words.apply_change(change)
@@ -549,6 +479,67 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
 /// Holds the open clip still, while something is asked.
 fn State.pause(mut s: State) needs { win.Os, std.Unsafe } {
     s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
+}
+
+/// Changes a setting and saves it.
+priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    match change {
+        .Quality(v) => {
+            s.custom = v > 2
+            s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom })
+        }
+        .Marks => s.settings.marks = !s.settings.marks
+        .OpenAfter => s.settings.open_after = !s.settings.open_after
+        .AutoRecord => s.settings.auto_record = !s.settings.auto_record
+        .RecordSpace(v) => s.settings.record_space = v
+        .AutoClip => { s.settings.auto_clip = !s.settings.auto_clip; s.want_model(d) }
+        .AutoVoice => { s.settings.auto_voice = !s.settings.auto_voice; s.want_model(d) }
+        .AutoEvents => s.settings.auto_events = !s.settings.auto_events
+        .AutoLimit(v) => s.settings.auto_limit = v
+        .AutoSensitivity(v) => s.settings.auto_sensitivity = v
+        .Seconds(v) => s.settings.seconds = v
+        .Height(v) => s.settings.height = v
+        .Fps(v) => s.settings.fps = v
+        .Mbps(v) => s.settings.mbps = v
+        .Hevc(v) => s.settings.hevc = v
+        .Sound => s.settings.sound = !s.settings.sound
+        .Microphone => s.settings.microphone = !s.settings.microphone
+        .MicrophoneVolume(v) => { s.settings.microphone_volume = v; s.settle_soon(.None); return }
+        .SeparateAudio => s.settings.separate_audio = !s.settings.separate_audio
+        .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(.Some(0)); return }
+        .ScreenshotSound => { s.settings.screenshot_sound = !s.settings.screenshot_sound; s.settle_soon(.Some(1)); return }
+        .ClipVolume(v) => { s.settings.clip_volume = v; s.settle_soon(.Some(0)); return }
+        .ScreenshotVolume(v) => { s.settings.screenshot_volume = v; s.settle_soon(.Some(1)); return }
+        .Autostart => s.settings.autostart = !s.settings.autostart
+        .Builds => { s.settings.builds = !s.settings.builds; if s.settings.builds { s.look_for_builds(d) } }
+        .Display(v) => s.settings.display = v
+        .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
+            let h = s.settings.hotkeys[index]
+            h.record = seconds == RECORD
+            h.mark = seconds == MARK
+            if h.saves() { h.seconds = seconds }
+            s.settings.hotkeys[index] = h
+        }
+        .KeyGone(index) => s.drop_hotkey(index)
+    }
+    s.save_settings()
+}
+
+/// Deletes what the user agreed to.
+priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    let doomed = std.mem.take(mut s.doomed)
+    if doomed.len() == 0 { return }
+    // The player holds the file open.
+    s.close_clip()
+    for p in doomed { note_cut(mut s.cuts, p, 0.0, 0.0, 0.0) }
+    save_cuts(s.cuts)
+    let keys: Vec<str> = [clip.star_key(p) for p in doomed]
+    if s.stars.any({ k => keys.any({ g => g == k }) }) { s.stars = [k.clone() for k in s.stars if !keys.any({ g => g == k })]; let _ = win.save_stars(s.stars) }
+    s.page = .Clips
+    s.selected = []
+    let gone = if doomed.len() == 1 { "Moved to the recycle bin" } else { "Moved ${doomed.len()} files to the recycle bin" }
+    s.say(if win.recycle(doomed) { gone } else if doomed.len() == 1 { "Could not delete it" } else { "Could not delete all of them" })
+    s.rescan(d)
 }
 
 priv fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
@@ -620,7 +611,7 @@ priv fn State.set_volume(mut s: State, v: u32) needs { win.Os, std.Unsafe } {
     s.settle_soon(.None)
 }
 
-/// Switches which audio stream plays in a multi-track clip (`Game` or `Voice`).
+/// Hears the game or the microphone, or no longer.
 priv fn State.toggle_track(mut s: State, is_game: bool) needs { win.Os, std.Unsafe } {
     let vol = loudness(s.settings.player_volume)
     s.with_open { mut o =>
@@ -742,12 +733,12 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
     }
 }
 
-/// Downloads the voice reaction model if it is not already on disk.
-priv fn State.ensure_model(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    s.model_ready = model_exists()
-    if s.model_ready || s.model_loading { return }
+/// Downloads the voice model if auto clips need it and it is not there.
+priv fn State.want_model(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if !s.settings.auto_clip || !s.settings.auto_voice || s.model_loading { return }
+    s.model_ready = has_model()
+    if s.model_ready { return }
     s.model_loading = true
-    s.model_fetched = 0
     s.waiting += 1
     d.add(.FetchModel)
 }
@@ -807,11 +798,10 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, w
             s.listen()
         }
     }
-    let (done, fetched, model_fetched, pictures) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.model_fetched, i.wanted.len() + i.busy.len() > 0) }
+    let (done, fetched, pictures) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0) }
     s.pictures = pictures
-    if fetched != s.fetched || model_fetched != s.model_fetched || done.len() > 0 { s.dirty = true }
+    if fetched != s.fetched || done.len() > 0 { s.dirty = true }
     s.fetched = fetched
-    s.model_fetched = model_fetched
     for r in move done { s.take(d, move r) }
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
     // Showing a picture takes some milliseconds. The needle comes after it, so that it is where it is by then.
@@ -918,11 +908,10 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .ModelReady => {
             s.model_loading = false
             s.model_ready = true
-            s.model_fetched = 0
+            s.dirty = true
             let _ = win.ask(win.ASK_RELOAD, 0, 0)
-            s.say("Voice model ready")
         }
-        .ModelFailed(why) => { s.model_loading = false; s.model_fetched = 0; s.say(why) }
+        .ModelFailed(why) => { s.model_loading = false; s.say(why) }
         .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false }); s.say(why) }
     }
 }
