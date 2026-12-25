@@ -7,25 +7,48 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
     // Behind the recording, and level with other programs.
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
+    // Tracks auto clips saved in the current game session so Best-N replacement can recycle weaker ones.
+    let auto_game: u32 = 0
+    let auto_paths: Vec<(u64, str)> = []
     while !quitting(s) {
         let _ = win.Api.wait(s.wake, 1000)
         for r in s.control.with({ mut c => std.mem.take(mut c.requests) }) {
-            let id = match r { .Clip { id, .. } => id, .Screenshot(id) => id }
+            let answer: Option<u64> = match r { .Clip { id, .. } => .Some(id), .Screenshot(id) => .Some(id), .AutoClip { .. } => .None }
+            let auto_meta: Option<(u64, Option<u64>, u32)> = match r {
+                .AutoClip { id, replace, session_game, .. } => .Some((id, replace, session_game))
+                _ => .None
+            }
             let saved = try {
-                match r {
-                    .Clip { seconds, at, .. } => save_clip(s, seconds, at)?
+                match move r {
+                    .Clip { seconds, at, .. } => save_range(s, at - seconds.to_i64() * clip.SECOND, at, 0, 0, "")?
+                    .AutoClip { from, to, focus_from, focus_to, reason, .. } => save_range(s, from, to, focus_from, focus_to, reason)?
                     .Screenshot(_) => save_screenshot(s)?
                 }
             } catch {
-                SaveError { why } => { s.page.set_text(.Error, why); "" }
-                win.Error { what, hr } => { s.page.set_text(.Error, "Could not ${win.Error { what, hr }.text()}"); "" }
-                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { s.page.set_text(.Error, "Could not make a PNG"); "" }
-                std.sys.IoError { .. } => { s.page.set_text(.Error, "Could not write to ${folder(s)}"); "" }
+                SaveError { why } => { if answer.is_some() { s.page.set_text(.Error, why) }; "" }
+                win.Error { what, hr } => { if answer.is_some() { s.page.set_text(.Error, "Could not ${win.Error { what, hr }.text()}") }; "" }
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { if answer.is_some() { s.page.set_text(.Error, "Could not make a PNG") }; "" }
+                std.sys.IoError { .. } => { if answer.is_some() { s.page.set_text(.Error, "Could not write to ${folder(s)}") }; "" }
             }
-            if saved.len() > 0 { announce(s, saved) }
-            // The result goes first: whoever waits looks at the request number.
-            s.page.set(.Result, if saved.len() > 0 { win.RESULT_SAVED } else { win.RESULT_FAILED })
-            s.page.set(.Request, id)
+            if saved.len() > 0 {
+                if auto_meta is .Some((id, replace, sg)) {
+                    if sg != auto_game { auto_game = sg; auto_paths.clear() }
+                    if replace is .Some(old_id) {
+                        let victim = ""
+                        let keep: Vec<(u64, str)> = []
+                        for p in auto_paths { if p.0 == old_id { victim = p.1.clone() } else { keep.push((p.0, p.1.clone())) } }
+                        auto_paths = keep
+                        if victim.len() > 0 { let _ = win.recycle([victim]) }
+                    }
+                    auto_paths.push((id, saved.clone()))
+                }
+                announce(s, saved)
+            }
+            if answer is .Some(id) {
+                // The result goes first: whoever waits looks at the request number.
+                s.page.set(.Result, if saved.len() > 0 { win.RESULT_SAVED } else { win.RESULT_FAILED })
+                s.page.set(.Request, id)
+            }
         }
     }
 }
@@ -62,10 +85,10 @@ priv fn chunks(t: clip.Track, first: u64) -> Vec<clip.Chunk> {
     out
 }
 
-/// Writes the last `seconds` before `at`, which `Ring.keep` was told to keep. The recording goes on
-/// meanwhile: blocks are copied out of the ring one at a time.
-priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
-    // The moment the button was pressed is still being encoded.
+/// Writes the clip from `wanted_from` to `at`, which `Ring.keep` was told to keep. The recording
+/// goes on meanwhile: blocks are copied out of the ring one at a time.
+priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_to: i64, auto: str) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+    // The moment the clip ends may still be encoding.
     let tries: u32 = 0
     while tries < 40 && !s.ring.with({ mut r => r.reached(at) }) { win.Api.sleep(25); tries += 1 }
 
@@ -74,17 +97,27 @@ priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.U
         (c.marks.clone(), if c.source != "Desktop" && at - c.heard < 60 * clip.SECOND { c.place.clone() } else { "" })
     }
     let movie = s.ring.with { mut r =>
-        let from = at - seconds.to_i64() * clip.SECOND
-        let (video, audio) = r.covering(from)
-        let m = clip.Movie { from, to: at }
-        if r.video.blocks.front() is .Some(b) { m.from = std.num.max(from, b.start) }
+        let (video, audio, game_a, mic_a) = r.covering_all(wanted_from)
+        let m = clip.Movie { from: wanted_from, to: at }
+        if r.video.blocks.front() is .Some(b) { m.from = std.num.max(wanted_from, b.start) }
         let config = if r.format.hevc { clip.hevc_config(r.format.params) } else { clip.avc_config(r.format.params) }
         m.streams.push(clip.Stream { media: .Video, width: r.format.width, height: r.format.height, hevc: r.format.hevc, config, chunks: chunks(r.video, video) })
-        if !r.audio.blocks.is_empty() { m.streams.push(clip.Stream { media: .Audio, config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.audio, audio) }) }
+        if !r.audio.blocks.is_empty() {
+            m.streams.push(clip.Stream { media: .Audio, name: "Vial", config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.audio, audio) })
+            if !r.game_audio.blocks.is_empty() && !r.mic_audio.blocks.is_empty() {
+                m.streams.push(clip.Stream { media: .Audio, name: "Game", config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.game_audio, game_a) })
+                m.streams.push(clip.Stream { media: .Audio, name: "Voice", config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.mic_audio, mic_a) })
+            }
+        }
         move m
     }
     movie.marks = move marks
     movie.place = move place
+    movie.auto = auto.clone()
+    if focus_to > focus_from {
+        movie.focus_from = std.num.max(focus_from, movie.from)
+        movie.focus_to = std.num.min(focus_to, at)
+    }
     let from = movie.from
     let done = try { Result<str, str>.Ok(write_clip(s, (move movie).cut(from, at))?) } catch {
         SaveError { why } => .Err(why)
@@ -96,9 +129,12 @@ priv fn save_clip(s: Shared, seconds: u32, at: i64) -> str needs { win.Os, std.U
 
 priv fn write_clip(s: Shared, movie: clip.Movie) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
     if movie.to <= movie.from || movie.streams[0].chunks.len() == 0 || movie.streams[0].config.len() == 0 { fail SaveError { why: "Nothing has been recorded yet" } }
-    // A stream with nothing in this clip's time would be an empty track.
+    // Drop empty audio tracks; only keep separate Game/Voice tracks if both have samples.
     let m = movie.clone()
-    if m.streams.len() > 1 { if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) } }
+    if m.streams.len() > 1 {
+        if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) }
+        else if m.streams.len() >= 4 && (m.streams[2].chunks.len() == 0 || m.streams[3].chunks.len() == 0) { m.streams.truncate(2) }
+    }
     let order = m.order()
     let path = new_path(s, ".mp4")?
     // Under another name until it is whole, so the library never shows half a clip.
@@ -123,7 +159,16 @@ priv fn write_file(s: Shared, m: clip.Movie, order: Vec<clip.Place>, part: str) 
     for p in order {
         let c = m.streams[p.stream].chunks[p.chunk]
         bytes.clear()
-        let there = if c.silent { bytes = clip.silence(c.samples.len()); true } else { s.ring.with { mut r => copy_block(if p.stream == 0 { r.video } else { r.audio }, c, mut bytes) } }
+        let there = if c.silent { bytes = clip.silence(c.samples.len()); true } else {
+            s.ring.with { mut r =>
+                match p.stream {
+                    0 => copy_block(r.video, c, mut bytes)
+                    1 => copy_block(r.audio, c, mut bytes)
+                    2 => copy_block(r.game_audio, c, mut bytes)
+                    _ => copy_block(r.mic_audio, c, mut bytes)
+                }
+            }
+        }
         if !there { fail SaveError { why: "The recording restarted while the clip was being saved" } }
         std.sys.Fs.write_all(file, bytes)?
         // The game may need the disk too, and nobody waits for this.

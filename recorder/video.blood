@@ -103,11 +103,19 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     s.page.set(.Game, if chooser.game.is_some() { 1 } else { 0 })
                     let pid: u32 = 0
                     if chooser.game is .Some(g) { let _ = win.Api.window_process(g.hwnd, mut pid) }
-                    s.control.with { mut c => c.target = want; c.source = name.clone(); c.game = pid }
+                    s.control.with { mut c =>
+                        if c.source != name { c.place = "" }
+                        c.target = want
+                        c.source = name.clone()
+                        c.game = pid
+                        clip.add_turn(mut c.turns, at, chooser.game.is_some())
+                    }
+                    let _ = win.Api.set_event(s.lol_wake)
+                    let _ = win.Api.set_event(s.auto_wake)
                     // A window can vanish between being seen and being captured: try again soon.
                     input = try { .Some(Input { source: win.Source.open(gpu, want, settings.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
                 }
-                let _ = s.ring.try_with { mut r => s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes()) }
+                let _ = s.ring.try_with { mut r => s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes() + r.game_audio.bytes() + r.mic_audio.bytes()) }
                 s.page.set(.Frames, frames)
             }
 

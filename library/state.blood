@@ -8,12 +8,12 @@ namespace library
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
-    Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
+    AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
+    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
 
-@derive(Copy, Eq)
 pub enum Msg {
     Go { page: Page }
     Open { index: u64 }
@@ -33,9 +33,14 @@ pub enum Msg {
     Seek { at: f32 }
     /// Plays from this second.
     Jump { at: f32 }
+    /// Keeps the part of a recording around the moment between these seconds, and plays it.
+    Around { from: f32, to: f32 }
     /// How loud clips play here, in percent.
     Volume { v: u32 }
     Mute
+    /// Toggles game audio or voice/microphone track on a multi-track clip.
+    ToggleGame
+    ToggleVoice
     /// Opens the choice of marks to show, or closes it.
     Filter
     /// Shows this kind of marks, or not.
@@ -50,6 +55,18 @@ pub enum Msg {
     Trim
     Copy
     Reveal
+    /// Gives a star, or takes it away when all have one.
+    Star
+    /// The same for one clip in the list.
+    StarOne { index: u64 }
+    /// Asks for a new name, takes what is typed, and then uses it or not.
+    Rename
+    TypeName { change: ui.FieldChange }
+    /// Puts the caret in the new name, or in what is looked for.
+    ToName
+    ToSearch
+    Name
+    Unname
     /// Asks first.
     Delete
     DeleteNow
@@ -67,11 +84,45 @@ pub enum Msg {
     StreamDeck
     Check
     Update
+    /// Download or delete the on-demand voice reaction model.
+    FetchModel
+    DeleteModel
+    /// Looks for words, for a kind of clip, for a game, or for everything again.
+    Search { change: ui.FieldChange }
+    Kind { sort: Sort }
+    /// Opens the list of games, or closes it.
+    Games
+    PickGame { index: Option<u64> }
+    Everything
     /// Changes to the dev build of this pull request, or to the released Vial.
     Try { pr: Option<u64> }
     Start
     /// Starts a recording, or stops it.
     Record
+    /// Asks how the clip is to be uploaded, takes what is typed and picked, and then uploads or not.
+    Upload
+    TypeTitle { change: ui.FieldChange }
+    ToTitle
+    Who { to: Visibility }
+    StartUpload
+    CloseUpload
+    /// Stops the upload, asking first when much of it is done.
+    StopUpload
+    StopNow
+    KeepUploading
+    Retry
+    CopyLink
+    OpenLink
+    CloseStrip
+    /// Takes the key from a file, signs in, stops waiting for that, signs out after asking, and
+    /// forgets the key.
+    PickKey
+    SignIn
+    StopSignIn
+    SignOut
+    SignOutNow
+    StaySignedIn
+    ForgetKey
 }
 
 /// Stands for a recording where others have a clip's length.
@@ -100,11 +151,19 @@ pub struct Opened {
     pub from: f64 = 0.0
     pub to: f64
     pub broken: bool = false
+    /// Whether the part that is kept was picked by pressing a mark.
+    pub framed: bool = false
     pub trimming: bool = false
+    /// Whether this clip has separate Game and Voice audio tracks, and which ones are enabled.
+    pub multi_audio: bool = false
+    pub keep_game: bool = true
+    pub keep_voice: bool = true
 }
 
 /// The menu of a clip that was right-clicked.
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
+
+pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
 
 /// The recorder, as its status page shows it.
 @derive(Eq) pub struct Recorder {
@@ -120,7 +179,17 @@ pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 pub struct State {
     pub host: u64
     pub page: Page = .Clips
+    /// Every scanned clip on disk, newest first.
+    pub all_items: Vec<Item> = []
+    /// The clips currently shown in the grid.
     pub items: Vec<Item> = []
+    pub narrow: Narrow = Narrow {}
+    /// Whether the list of games is open.
+    pub choosing_game: bool = false
+    /// The keys of what has a star.
+    pub stars: Vec<str> = []
+    /// The clip that is getting a name, and the name so far.
+    pub naming: Option<Naming> = .None
     pub scanned: bool = false
     /// How far down the list of clips is.
     pub scroll: f32 = 0.0
@@ -184,6 +253,10 @@ pub struct State {
     pub updating: bool = false
     /// Whether an update should be installed as soon as it is found.
     pub eager: bool = false
+    /// Whether the on-demand voice model is on disk, currently downloading, and how many bytes arrived.
+    pub model_ready: bool = false
+    pub model_loading: bool = false
+    pub model_fetched: u64 = 0
     pub window: u64 = 0
     pub fetched: u64 = 0
     pub looked: i64 = 0
@@ -196,6 +269,19 @@ pub struct State {
     pub messages: Vec<Msg> = []
     /// Whether the window must be drawn again.
     pub dirty: bool = false
+    /// Whether Vial can upload, and whether it waits for the user in the browser.
+    pub link: Link = .NoKey
+    pub signing: bool = false
+    /// The question before an upload.
+    pub asking: Option<Asking> = .None
+    /// The upload the strip is about, and when its numbers were last looked at.
+    pub uploading: Option<Upload> = .None
+    pub paced: i64 = 0
+    /// Whether stopping the upload, or signing out, waits for a yes.
+    pub stop_asked: bool = false
+    pub leave_asked: bool = false
+    /// The settings were opened to connect to YouTube, so that comes first in them.
+    pub connect: bool = false
     pub quitting: bool = false
 }
 
@@ -210,7 +296,7 @@ pub fn State.folder(s: State) -> str needs { win.Os, std.Unsafe } {
     if s.settings.folder.len() > 0 { s.settings.folder.clone() } else { win.clips_folder() }
 }
 
-priv fn State.say(mut s: State, text: str) { s.notice = text.clone(); s.notice_until = s.now + 5 * clip.SECOND }
+fn State.say(mut s: State, text: str) { s.notice = text.clone(); s.notice_until = s.now + 5 * clip.SECOND }
 
 /// What copying and deleting are about: the open clip, the one with the menu, or the selected ones.
 /// A menu on a selected clip is about all of them.
@@ -229,7 +315,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.page != .Clips || s.doomed.len() > 0 { return }
+    if was_open || s.page != .Clips || s.doomed.len() > 0 || s.naming.is_some() || s.choosing_game || s.upload_asks() { return }
     if pointed is .Some(index) { if index < s.items.len() { s.menu = .Some(Menu { index, x, y }) } }
 }
 
@@ -256,7 +342,7 @@ priv fn State.select_to(mut s: State, index: u64) {
 }
 
 /// Handles one message.
-pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
     s.menu = .None
     if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
@@ -267,8 +353,9 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.close_clip()
             s.selected = []
             s.page = page
+            s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen(); s.looked = 0 }
+            if page == .Settings { s.listen(); s.model_ready = model_exists(); s.looked = 0 }
             if page == .Builds { s.look_for_builds(d) }
         }
         .Toggle(index) => s.toggle(index)
@@ -287,9 +374,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Drag(y) => s.scroll = s.seen.scroll_at(y - s.held)
         .Volume(v) => s.set_volume(v)
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
-        .Play | .Seek { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .ToggleGame => s.toggle_track(true)
+        .ToggleVoice => s.toggle_track(false)
+        .Play | .Seek { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .Trim => {
-            let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
+            let job = if s.open is .Some(o) {
+                if o.trimming { Option<Job>.None }
+                else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to, keep_game: o.keep_game, keep_voice: o.keep_voice }) }
+            } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
         }
         .Copy => if targets.len() > 0 {
@@ -299,9 +391,24 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.say(if win.copy_files(targets, png) { copied } else { "Windows would not let the clipboard go. Try again." })
         }
         .Reveal => if targets.len() > 0 { win.reveal(targets[0]) }
+        .Star => s.star(targets)
+        .StarOne(index) => if index < s.items.len() { let path = s.items[index].path.clone(); s.star([path]) }
+        .Rename => if targets.len() == 1 {
+            let n = Naming { path: targets[0].clone() }
+            for i in s.all_items { if i.path == n.path { n.name.set(i.name) } }
+            s.naming = .Some(move n)
+        }
+        .TypeName(change) => if std.mem.take(mut s.naming) is .Some(open) {
+            let n = move open
+            let _ = n.name.apply_change(change)
+            s.naming = .Some(move n)
+        }
+        .Unname => s.naming = .None
+        .ToName | .ToSearch => {}
+        .Name => if std.mem.take(mut s.naming) is .Some(n) { s.rename(d, n.path, n.name.value) }
         .Delete => {
             s.doomed = targets
-            s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
+            s.pause()
         }
         .Keep => s.doomed = []
         .DeleteNow => {
@@ -311,6 +418,8 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.close_clip()
             for p in doomed { note_cut(mut s.cuts, p, 0.0, 0.0, 0.0) }
             save_cuts(s.cuts)
+            let keys: Vec<str> = [clip.star_key(p) for p in doomed]
+            if s.stars.any({ k => keys.any({ g => g == k }) }) { s.stars = [k.clone() for k in s.stars if !keys.any({ g => g == k })]; let _ = win.save_stars(s.stars) }
             s.page = .Clips
             s.selected = []
             let gone = if doomed.len() == 1 { "Moved to the recycle bin" } else { "Moved ${doomed.len()} files to the recycle bin" }
@@ -325,6 +434,19 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 }
                 .Marks => s.settings.marks = !s.settings.marks
                 .OpenAfter => s.settings.open_after = !s.settings.open_after
+                .AutoRecord => s.settings.auto_record = !s.settings.auto_record
+                .RecordSpace(v) => s.settings.record_space = v
+                .AutoClip => {
+                    s.settings.auto_clip = !s.settings.auto_clip
+                    if s.settings.auto_clip && s.settings.auto_voice { s.ensure_model(d) }
+                }
+                .AutoVoice => {
+                    s.settings.auto_voice = !s.settings.auto_voice
+                    if s.settings.auto_clip && s.settings.auto_voice { s.ensure_model(d) }
+                }
+                .AutoEvents => s.settings.auto_events = !s.settings.auto_events
+                .AutoLimit(v) => s.settings.auto_limit = v
+                .AutoSensitivity(v) => s.settings.auto_sensitivity = v
                 .Seconds(v) => s.settings.seconds = v
                 .Height(v) => s.settings.height = v
                 .Fps(v) => s.settings.fps = v
@@ -332,6 +454,8 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Hevc(v) => s.settings.hevc = v
                 .Sound => s.settings.sound = !s.settings.sound
                 .Microphone => s.settings.microphone = !s.settings.microphone
+                .MicrophoneVolume(v) => { s.settings.microphone_volume = v; s.settle_soon(.None); return }
+                .SeparateAudio => s.settings.separate_audio = !s.settings.separate_audio
                 .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(.Some(0)); return }
                 .ScreenshotSound => { s.settings.screenshot_sound = !s.settings.screenshot_sound; s.settle_soon(.Some(1)); return }
                 .ClipVolume(v) => { s.settings.clip_volume = v; s.settle_soon(.Some(0)); return }
@@ -378,6 +502,29 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         }
         .Check => { d.add(.Check { asked: true }); s.waiting += 1; s.say("Checking for updates") }
         .Update => if !s.updating { if s.release is .Some(r) { d.add(.Fetch { release: r.clone() }); s.updating = true; s.waiting += 1 } }
+        .FetchModel => s.ensure_model(d)
+        .DeleteModel => if !s.model_loading {
+            if delete_model() {
+                s.model_ready = false
+                let _ = win.ask(win.ASK_RELOAD, 0, 0)
+                s.say("Deleted the voice model")
+            } else { s.say("Could not delete the voice model") }
+        }
+        .Search(change) => {
+            let before = s.narrow.words.value.clone()
+            let _ = s.narrow.words.apply_change(change)
+            // Moving the caret looks for nothing new.
+            if s.narrow.words.value != before { s.look_again() }
+        }
+        .Kind(sort) => { s.narrow.sort = sort; s.look_again() }
+        .Games => s.choosing_game = !s.choosing_game
+        .PickGame(index) => {
+            let games = games_of(s.all_items)
+            s.choosing_game = false
+            s.narrow.game = if index is .Some(i) { if i < games.len() { games[i].0.clone() } else { "" } } else { "" }
+            s.look_again()
+        }
+        .Everything => { s.narrow.words.set(""); s.narrow.game = ""; s.narrow.sort = .All; s.look_again() }
         .Try(pr) => if !s.updating {
             if s.version.len() == 0 { s.say("This copy was not installed, so it cannot change to another build"); return }
             let new = if pr is .Some(n) {
@@ -392,7 +539,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         }
         .Start => win.open_path("${win.folder_of(win.program_path())}\\Vial.exe", "--background")
         .Record => { let _ = win.ask(win.ASK_RECORD, 0, if s.recorder.taping.is_some() { 2 } else { 1 }); s.looked = s.now - clip.SECOND * 2 / 5 }
+        .Upload | .TypeTitle { .. } | .ToTitle | .Who { .. } | .StartUpload | .CloseUpload | .StopUpload | .StopNow | .KeepUploading | .Retry | .CopyLink | .OpenLink | .CloseStrip => s.youtube(d, t, msg, targets)
+        .PickKey | .SignIn | .StopSignIn | .SignOut | .SignOutNow | .StaySignedIn | .ForgetKey => s.youtube(d, t, msg, targets)
     }
+}
+
+/// Holds the open clip still, while something is asked.
+fn State.pause(mut s: State) needs { win.Os, std.Unsafe } {
+    s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
 }
 
 priv fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
@@ -457,8 +611,25 @@ priv fn State.settle_soon(mut s: State, sound: Option<u64>) needs { win.Os } {
 
 priv fn State.set_volume(mut s: State, v: u32) needs { win.Os, std.Unsafe } {
     s.settings.player_volume = v
-    s.with_open { mut o => if o.player is .Some(p) { p.volume(loudness(v)) } }
+    s.with_open { mut o =>
+        let muted_tracks = o.multi_audio && !o.keep_game && !o.keep_voice
+        if o.player is .Some(p) { p.volume(if muted_tracks { 0.0 } else { loudness(v) }) }
+    }
     s.settle_soon(.None)
+}
+
+/// Switches which audio stream plays in a multi-track clip (`Game` or `Voice`).
+priv fn State.toggle_track(mut s: State, is_game: bool) needs { win.Os, std.Unsafe } {
+    let vol = loudness(s.settings.player_volume)
+    s.with_open { mut o =>
+        if !o.multi_audio { return }
+        if is_game { o.keep_game = !o.keep_game } else { o.keep_voice = !o.keep_voice }
+        let stream: Option<u32> = if o.keep_game && o.keep_voice { .Some(1) }
+            else if o.keep_game { .Some(2) }
+            else if o.keep_voice { .Some(3) }
+            else { .None }
+        if o.player is .Some(p) { p.select_audio(stream, vol) }
+    }
 }
 
 /// From percent to what the player takes. Ears hear steps of the square as even.
@@ -486,6 +657,98 @@ priv fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs
 }
 
 priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
+
+pub fn State.starred(s: State, path: str) -> bool {
+    let key = clip.star_key(path)
+    s.stars.any({ k => k == key })
+}
+
+priv fn State.apply_filter(mut s: State) {
+    // The last clip of the game may be gone.
+    if s.narrow.game.len() > 0 && !s.all_items.any({ i => i.source == s.narrow.game }) { s.narrow.game = "" }
+    let kept: Vec<Item> = []
+    for i in s.all_items { if s.narrow.keeps(i, s.starred(i.path)) { kept.push(i.clone()) } }
+    s.items = kept
+}
+
+/// Shows what the list is narrowed down to now, from the top.
+priv fn State.look_again(mut s: State) {
+    s.apply_filter()
+    s.scroll = 0.0
+    s.selected = []
+    s.asked = .None
+}
+
+/// Gives these a star, or takes it from them when all have one.
+priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if paths.len() == 0 { return }
+    let all = true
+    for p in paths { if !s.starred(p) { all = false } }
+    let before = s.stars.clone()
+    let keys: Vec<str> = [clip.star_key(p) for p in paths]
+    let left: Vec<str> = [k.clone() for k in s.stars if !keys.any({ g => g == k })]
+    if !all { for k in keys { left.push(k.clone()) } }
+    s.stars = left
+    // The recorder deletes what has no star.
+    if !win.save_stars(s.stars) { s.stars = before; s.say("Could not save the star"); return }
+    if s.narrow.sort == .Starred { s.apply_filter(); s.asked = .None; s.selected = [p.clone() for p in s.selected if s.items.any({ i => i.path == p })] }
+}
+
+/// Gives a file another name in its folder.
+priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    if wanted.trim().len() == 0 { return }
+    let name = clip.file_name(wanted)
+    let ending = path[path.len() - 4..path.len()].clone()
+    let new = "${win.folder_of(path)}\\${name}${ending}"
+    if new == path { return }
+    let taken = try { std.sys.Fs.exists(new)? } catch { std.sys.IoError { .. } => true }
+    if taken && std.text.ascii_lower_str(new) != std.text.ascii_lower_str(path) { s.say("There is already a file called ${name}"); return }
+    // The player holds the file open.
+    let was_open = if s.open is .Some(o) { o.item.path == path } else { false }
+    if was_open { s.close_clip() }
+    let starred = s.starred(path)
+    // The star is there before the file is, so the recorder never finds one without the other.
+    if starred { s.stars.push(clip.star_key(new)); let _ = win.save_stars(s.stars) }
+    let done = try { std.sys.Fs.rename(path, new)?; true } catch { std.sys.IoError { .. } => false }
+    let now = if done { new.clone() } else { path.clone() }
+    if starred {
+        let gone = clip.star_key(if done { path } else { new })
+        // Only its case may have changed.
+        if gone != clip.star_key(now) { s.stars = [k.clone() for k in s.stars if k != gone]; let _ = win.save_stars(s.stars) }
+    }
+    if done {
+        for i in 0..s.all_items.len() {
+            if s.all_items[i].path == path { s.all_items[i].path = new.clone(); s.all_items[i].name = clip.own_name(s.all_items[i].source, clip.stem_of(new)) }
+        }
+        for i in 0..s.thumbs.len() { if s.thumbs[i].path == path { s.thumbs[i].path = new.clone() } }
+        for i in 0..s.cuts.len() { if s.cuts[i].path == path { s.cuts[i].path = new.clone(); s.cut_changed = true } }
+        for i in 0..s.selected.len() { if s.selected[i] == path { s.selected[i] = new.clone() } }
+        s.apply_filter()
+        // Trying again is about the file under its new name.
+        if std.mem.take(mut s.uploading) is .Some(open) {
+            let u = move open
+            if u.path == path { u.path = new.clone() }
+            s.uploading = .Some(move u)
+        }
+        s.rescan(d)
+    } else { s.say("Could not rename it. Another program may have it open.") }
+    if was_open {
+        // It may no longer be among those that are shown.
+        let item = Option<Item>.None
+        for i in s.all_items { if i.path == now { item = .Some(i.clone()) } }
+        if item is .Some(i) { s.open_item(d, i) } else { s.page = .Clips }
+    }
+}
+
+/// Downloads the voice reaction model if it is not already on disk.
+priv fn State.ensure_model(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    s.model_ready = model_exists()
+    if s.model_ready || s.model_loading { return }
+    s.model_loading = true
+    s.model_fetched = 0
+    s.waiting += 1
+    d.add(.FetchModel)
+}
 
 /// Whether the user wants to see builds that are not released, or is in one.
 pub fn State.tries_builds(s: State) -> bool { s.settings.builds || s.mine.is_some() }
@@ -518,16 +781,17 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 pub fn State.patience(s: State) -> u64 {
     if s.open is .Some(o) { if o.playing { return 0 } }
     if s.pictures { return 15 }
-    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else { 400 }
+    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else if s.signing || s.sending() { 250 } else { 400 }
 }
 
 /// Everything that happens without being asked: once per turn of the window's loop.
-pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+pub fn State.tick(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     // While a clip plays, once for every picture the screen shows, so that the needle runs evenly.
     if s.open is .Some(o) { if o.playing { win.next_refresh() } }
     s.now = win.now()
     if s.now > s.settle { s.settle_now() }
     s.choose()
+    s.hear(t)
     if s.notice.len() > 0 && s.now > s.notice_until { s.notice = ""; s.dirty = true }
     if s.now - s.looked > clip.SECOND / 2 {
         s.looked = s.now
@@ -541,10 +805,11 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
             s.listen()
         }
     }
-    let (done, fetched, pictures) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0) }
+    let (done, fetched, model_fetched, pictures) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.model_fetched, i.wanted.len() + i.busy.len() > 0) }
     s.pictures = pictures
-    if fetched != s.fetched || done.len() > 0 { s.dirty = true }
+    if fetched != s.fetched || model_fetched != s.model_fetched || done.len() > 0 { s.dirty = true }
     s.fetched = fetched
+    s.model_fetched = model_fetched
     for r in move done { s.take(d, move r) }
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
     // Showing a picture takes some milliseconds. The needle comes after it, so that it is where it is by then.
@@ -591,21 +856,22 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .Items(items) => {
             // A menu is about a place in the list, which may have moved.
             s.menu = .None
-            s.items = items
+            s.all_items = items
+            s.apply_filter()
             s.scanned = true
             let still: Vec<str> = []
             for p in s.selected { if s.items.any({ i => i.path == p }) { still.push(p.clone()) } }
             s.selected = still
             // An empty list may be a drive that is not there.
-            if s.items.len() > 0 {
+            if s.all_items.len() > 0 {
                 let left: Vec<Cut> = []
-                for c in s.cuts { if s.items.any({ i => i.path == c.path }) { left.push(c.clone()) } }
+                for c in s.cuts { if s.all_items.any({ i => i.path == c.path }) { left.push(c.clone()) } }
                 if left.len() != s.cuts.len() { s.cuts = left; s.cut_changed = true }
             }
             // Forget the thumbnails of files that are gone, and of those that had none: they may now.
             let keep: Vec<Thumb> = []
             for t in s.thumbs {
-                if !t.image.is_none() && s.items.any({ i => i.path == t.path }) { keep.push(t.clone()) } else { s.forget(t) }
+                if !t.image.is_none() && s.all_items.any({ i => i.path == t.path }) { keep.push(t.clone()) } else { s.forget(t) }
             }
             s.thumbs = keep
             s.asked = .None
@@ -645,6 +911,14 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .Fetched(package) => {
             if s.mine.is_none() { if s.release is .Some(r) { if r.tag == "dev" { win.forget_dev_settings() } } }
             install(package); s.quitting = true }
+        .ModelReady => {
+            s.model_loading = false
+            s.model_ready = true
+            s.model_fetched = 0
+            let _ = win.ask(win.ASK_RELOAD, 0, 0)
+            s.say("Voice model ready")
+        }
+        .ModelFailed(why) => { s.model_loading = false; s.model_fetched = 0; s.say(why) }
         .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false }); s.say(why) }
     }
 }
@@ -676,13 +950,25 @@ priv fn State.want_thumbs(mut s: State, d: Desk) needs { win.Os, ui.WindowHost }
 }
 
 priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    s.close_clip()
     let item = s.items[index].clone()
+    s.open_item(d, item)
+}
+
+priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    s.close_clip()
     let o = Opened { to: item.seconds, item: item.clone() }
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
+    else if item.focus is .Some((a, b)) {
+        if a >= 0.0 && b > a + 0.5 && b <= item.seconds + 0.05 {
+            o.from = a
+            o.to = std.num.min(b, item.seconds)
+            o.at = a
+        }
+    }
     if item.video {
         let m = about(item.path)
         o.lead = m.lead
+        o.multi_audio = m.multi_audio
         // The thumbnail of a file that Vial did not save has its shape too.
         for t in s.thumbs { if t.path == item.path && t.w > 0 && t.h > 0 { o.w = t.w; o.h = t.h } }
         if m.w > 0 && m.h > 0 { o.w = m.w; o.h = m.h }
@@ -711,6 +997,7 @@ pub fn State.keep_cuts(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.filtering = false
+    s.choosing_game = false
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         if o.player is .Some(p) { p.close() }
@@ -765,6 +1052,7 @@ priv fn State.new_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHos
 priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
     let cut = Option<Cut>.None
     let whole: f64 = 0.0
+    let vol = loudness(s.settings.player_volume)
     s.with_open { mut o =>
         let length = o.item.seconds
         // The shortest clip worth keeping.
@@ -774,13 +1062,30 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
             .Play => o.playing = !o.playing
             .Seek(at) => goto = .Some(at.to_f64() * length)
             .Jump(at) => { goto = .Some(std.num.clamp(at.to_f64(), o.from, o.to)); o.playing = true }
+            .Around { from, to } => {
+                let (a, b) = clip.around((from.to_f64(), to.to_f64()), length)
+                o.from = a
+                o.to = std.num.max(b, std.num.min(a + least, length))
+                o.framed = true
+                goto = .Some(a)
+                o.playing = true
+            }
             .Nudge(by) => goto = .Some(o.at + by.to_f64())
             .Hold(by) => o.held = by
             .From(at) => { o.from = std.num.clamp(at.to_f64() * length, 0.0, o.to - least); goto = .Some(o.from) }
             .To(at) => { o.to = std.num.clamp(at.to_f64() * length, o.from + least, length); goto = .Some(o.to); o.playing = false }
             .MarkFrom => o.from = std.num.clamp(o.at, 0.0, o.to - least)
             .MarkTo => o.to = std.num.clamp(o.at, o.from + least, length)
-            .Whole => { o.from = 0.0; o.to = length }
+            .Whole => {
+                o.framed = false
+                o.from = 0.0
+                o.to = length
+                if o.multi_audio && (!o.keep_game || !o.keep_voice) {
+                    o.keep_game = true
+                    o.keep_voice = true
+                    if o.player is .Some(p) { p.select_audio(.Some(1), vol) }
+                }
+            }
             _ => {}
         }
         if goto is .Some(t) { o.at = std.num.clamp(t, 0.0, length) }
@@ -792,6 +1097,6 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         cut = .Some(Cut { path: o.item.path.clone(), from: o.from, to: o.to })
     }
     if cut is .Some(c) {
-        if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true }
+        if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true; s.with_open({ mut o => o.framed = false }) }
     }
 }

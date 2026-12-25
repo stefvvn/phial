@@ -1,10 +1,25 @@
 /// What the recorder's tasks share.
 namespace recorder
 
-/// A recording the user asked for: since when, and until when once they asked for its end.
-@derive(Copy) pub struct Reel { pub from: i64, pub to: Option<i64> = .None }
+/// A recording: since when, and until when once its end was asked for. `session` is one that Vial makes of
+/// a whole game on its own, rather than the user.
+@derive(Copy) pub struct Reel { pub from: i64, pub to: Option<i64> = .None, pub session: bool = false }
 
-@derive(Copy) pub enum Request { Clip { id: u64, seconds: u32, at: i64 }, Screenshot { id: u64 } }
+pub enum Request {
+    Clip { id: u64, seconds: u32, at: i64 }
+    AutoClip { id: u64, from: i64, to: i64, focus_from: i64, focus_to: i64, reason: str, replace: Option<u64>, session_game: u32 }
+    Screenshot { id: u64 }
+}
+
+/// Inputs fed to `auto_task` under a dedicated lock so `sound_task` and `video_task` never contend with it.
+pub struct AutoFeed {
+    /// 16 kHz mono microphone samples tapped from `sound_task` when microphone recording is on.
+    pub mic_samples: Vec<f32> = []
+    pub cs_marks: Vec<clip.Mark> = []
+    pub lol_marks: Vec<clip.Mark> = []
+    pub lol_highs: Vec<clip.LolHighlight> = []
+    pub manual_clips: Vec<(i64, i64)> = []
+}
 
 pub struct Control {
     pub settings: clip.Settings
@@ -21,26 +36,35 @@ pub struct Control {
     pub gpu: Option<win.Gpu> = .None
     /// The process of the game that is recorded, or 0.
     pub game: u32 = 0
+    /// When the picture changed between a game and the desktop.
+    pub turns: Vec<clip.Turn> = []
     /// What the user marked and what happened in the game lately, the map it is on, and when it last said so.
     pub marks: Vec<clip.Mark> = []
     pub place: str = ""
     pub heard: i64 = 0
     /// Whether the marks task waits for a game to report.
     pub hearing: bool = false
+    /// Incremented on settings reload so `auto_task` rechecks whether the voice model is now on disk.
+    pub model_check: u64 = 0
 }
 
 pub struct Shared {
     pub control: std.sync.Mutex<Control>
     pub ring: std.sync.Mutex<clip.Ring>
+    pub auto: std.sync.Mutex<AutoFeed>
     pub page: win.Page
     /// Set when there is a request to save something, or it is time to quit.
     pub wake: u64
     /// Set when the marks task has to look at the settings again.
     pub marks_wake: u64
+    /// Set when the League of Legends task has to look at the game or settings again.
+    pub lol_wake: u64
     /// Set when a recording was started or stopped.
     pub tape_wake: u64
     /// Set just before Vial makes a sound.
     pub sound_wake: u64
+    /// Set when the auto-clip task has new audio, game events, or setting changes.
+    pub auto_wake: u64
 }
 
 /// Tells everyone who looks that a new file is there.

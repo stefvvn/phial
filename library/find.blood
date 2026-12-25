@@ -1,0 +1,74 @@
+/// Finding a clip among many: by words, by game, and by kind. And what the user calls and stars.
+namespace library
+
+@derive(Copy, Eq) pub enum Sort { All, Starred, Recordings, Auto }
+
+pub const SORTS: [(Sort, str); 4] = [(.All, "All"), (.Starred, "Starred"), (.Recordings, "Recordings"), (.Auto, "Auto clips")]
+
+/// What the list is narrowed down to.
+pub struct Narrow {
+    pub words: ui.TextField = ui.TextField {}
+    /// A game's name, or empty for all of them.
+    pub game: str = ""
+    pub sort: Sort = .All
+}
+
+pub fn Narrow.any(n: Narrow) -> bool { n.words.value.trim().len() > 0 || n.game.len() > 0 || n.sort != .All }
+
+/// What a clip is called: what the user named it, or else the game.
+pub fn Item.title(i: Item) -> str { if i.name.len() > 0 { i.name.clone() } else { i.source.clone() } }
+
+/// What one can look for in a clip: its name, the game, the map, and what happened.
+priv fn Item.text(i: Item) -> str {
+    let out = "${i.name} ${i.source} ${i.place} ${i.auto}"
+    let had: Vec<clip.What> = []
+    for m in i.marks { if !had.any({ w => w == m.what }) { had.push(m.what); out = "${out} ${mark_name(m.what, 1)}" } }
+    std.text.ascii_lower_str(out)
+}
+
+/// Whether every word is somewhere in the clip.
+pub fn Item.has_words(i: Item, words: str) -> bool {
+    let look = std.text.ascii_lower_str(words)
+    if look.trim().len() == 0 { return true }
+    let text = i.text()
+    for w in look.split(" ") { if w.len() > 0 && !text.contains(w) { return false } }
+    true
+}
+
+pub fn Narrow.keeps(n: Narrow, i: Item, starred: bool) -> bool {
+    let kind = match n.sort { .All => true, .Starred => starred, .Recordings => i.taped, .Auto => i.auto.len() > 0 }
+    kind && (n.game.len() == 0 || i.source == n.game) && i.has_words(n.words.value)
+}
+
+/// The games there are clips of, the one played last first, and how many clips each has.
+pub fn games_of(items: [Item]) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let at = Map.new<str, u64>()
+    for i in items {
+        if at.get_cloned(i.source) is .Some(k) { out[k].1 += 1 } else { at.insert(i.source.clone(), out.len()); out.push((i.source.clone(), 1)) }
+    }
+    out
+}
+
+priv fn sample(move source: str, move name: str, move auto: str, taped: bool, marks: Vec<clip.What>) -> Item {
+    Item { path: "${source}\\${name}.mp4", source, name, video: true, bytes: 1, saved: 0, seconds: 1.0, marks: [clip.Mark { at: 0, what: w } for w in marks], place: "Summoner's Rift", auto, focus: .None, taped }
+}
+
+test "clips are found by any of their words" {
+    let i = sample("League of Legends", "", "Laughter", false, [.Dragon, .Dragon, .Kill])
+    for words in ["", "  ", "league", "LEGENDS drag", "rift", "laugh kill"] { assert i.has_words(words) }
+    assert !i.has_words("league baron") && !i.has_words("doom")
+    assert i.title() == "League of Legends" && sample("DOOM", "First try", "", false, []).title() == "First try"
+}
+
+test "the list is narrowed by game, star and kind together" {
+    let i = sample("DOOM", "", "", true, [])
+    assert !Narrow {}.any() && Narrow {}.keeps(i, false)
+    assert Narrow { sort: .Recordings, game: "DOOM" }.keeps(i, false) && !Narrow { sort: .Recordings, game: "Apex" }.keeps(i, false)
+    assert !Narrow { sort: .Starred }.keeps(i, false) && Narrow { sort: .Starred }.keeps(i, true) && !Narrow { sort: .Auto }.keeps(i, true)
+}
+
+test "games are listed once, the last played first" {
+    let all = [sample("Apex", "", "", false, []), sample("DOOM", "", "", false, []), sample("Apex", "", "", false, [])]
+    assert games_of(all) == [("Apex", 2u64), ("DOOM", 1u64)]
+}

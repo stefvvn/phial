@@ -1,12 +1,12 @@
 /// How the window looks.
 namespace library
 
-priv const EDGE: f32 = 24.0
+pub const EDGE: f32 = 24.0
 priv const GAP: f32 = 16.0
 /// The face of Windows' own icons, which `main` sets.
 pub const ICONS: u8 = 16
 
-priv fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(color) } }
+pub fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(color) } }
 
 /// Draws the window, and says what it shows.
 pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
@@ -16,19 +16,41 @@ pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
         v.col("root", ui.Box { h: .Fill }) { mut v =>
             header(s, mut v)
             match s.page {
-                .Clips => seen = grid(s, mut v)
+                .Clips => {
+                    let search = ui.Id.none()
+                    if s.has_find() { search = find(s, mut v) }
+                    seen = grid(s, mut v)
+                    seen.search = search
+                }
                 .Clip => if s.open is .Some(o) { opened(s, o, mut v) }
                 .Settings => settings(s, mut v)
                 .Builds => builds(s, mut v)
             }
         }
+        if s.uploading is .Some(u) { strip(u, lift(s), mut v) }
         if s.menu is .Some(m) { menu(s, m, mut v) }
         if s.filtering { filter(s, mut v) }
+        if s.choosing_game { games(s, mut v) }
+        if s.naming is .Some(n) { seen.name = naming(n, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
-        if s.notice.len() > 0 { notice(s.notice, mut v) }
+        if s.asking is .Some(a) { seen.title = ask_upload(a, mut v) }
+        if s.stop_asked { ask_stop(mut v) }
+        if s.leave_asked { ask_sign_out(mut v) }
+        // Above the strip, which is in the way of it.
+        if s.notice.len() > 0 { notice(s.notice, if s.uploading.is_some() { lift(s) + STRIP_ROOM } else { 0.0 }, mut v) }
     }
     seen
 }
+
+/// How far above the bottom of the window the upload's strip is: over an open clip, above the bar
+/// that trims it and the buttons that play it.
+priv fn lift(s: State) -> f32 {
+    if s.page == .Clip { if s.open is .Some(o) { return under_stage(o.item) + 8.0 } }
+    14.0
+}
+
+/// How much of an open clip's page is not its picture.
+priv fn under_stage(item: Item) -> f32 { if !item.video { 78.0 } else if item.marks.len() > 0 { 162.0 } else { 132.0 } }
 
 priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, msg: Msg) {
     face_button(mut v, key, label, msg) { mut v => v.system_symbol("icon", symbol, 16.0, 14.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: look().text }) }
@@ -37,6 +59,112 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, msg:
 /// A button with one of Windows' icons.
 priv fn glyph_button(mut v: ui.View<Msg>, key: str, label: str, glyph: str, msg: Msg) {
     face_button(mut v, key, label, msg) { mut v => v.text("glyph", glyph, v.style(text_style(16.0, ICONS, look().text))) }
+}
+
+/// Whether there is something to look for. Until the clips are listed there may be.
+pub fn State.has_find(s: State) -> bool { !s.scanned || s.all_items.len() > 0 }
+
+/// How tall the line with the search is.
+pub const FIND_H: f32 = 46.0
+priv const GAME_W: f32 = 168.0
+
+/// Under the header: which clips to show. Says where the words are typed.
+priv fn find(s: State, mut v: ui.View<Msg>) -> ui.Id {
+    let at = ui.Id.none()
+    v.row("find", ui.Box { h: .Fixed(FIND_H), gap: 10.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 14.0 }, align: .Center }) { mut v =>
+        typing(mut v, "search", "Search names, games, maps and events", s.narrow.words, .Fill, BUTTON_H, { move c => .Search(move c) })
+        at = v.scope_id().child("search").child("text")
+        let game = if s.narrow.game.len() > 0 { s.narrow.game.clone() } else { "All games" }
+        v.stack("game", ui.Box { w: .Fixed(GAME_W), h: .Fixed(BUTTON_H) }) { mut v =>
+            let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
+            v.button_box("hit", "Choose a game", .Fill, .Fill, hit, .Games)
+            v.row("face", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.decorative()
+                v.text("name", fitted(mut v, game, 13.0, ui.FACE_MEDIUM, GAME_W - 48.0), v.style(text_style(13.0, ui.FACE_MEDIUM, look().text)))
+                v.space()
+                v.text("more", "\u{e70d}", v.style(text_style(10.0, ICONS, look().muted)))
+            }
+        }
+        let now: u64 = 0
+        for i in 0..SORTS.len() { if SORTS[i].0 == s.narrow.sort { now = i } }
+        let labels: Vec<str> = [k.1.clone() for k in SORTS]
+        chips(mut v, labels, now, { i => .Kind(SORTS[i].0) })
+    }
+    at
+}
+
+/// `text`, or as much of its start as is `w` wide.
+pub fn fitted(mut v: ui.View<Msg>, text: str, size: f32, face: u8, w: f32) -> str {
+    let font = ui.Font.sized(size, face)
+    if v.measure_text(text, font) <= w { return text.clone() }
+    let out = ""
+    for c in text.chars() {
+        let more = out.clone()
+        std.text.push_scalar(mut more, c)
+        if v.measure_text("${more}…", font) > w { break }
+        out = more
+    }
+    "${out.trim()}…"
+}
+
+priv const GAMES_W: f32 = 280.0
+
+/// The games to choose from, under their button.
+priv fn games(s: State, mut v: ui.View<Msg>) {
+    let t = look()
+    let all = games_of(s.all_items)
+    // The button ends where the kinds begin.
+    let kinds = 6.0 + 2.0 * (SORTS.len() - 1).to_f32()
+    for k in SORTS { kinds += v.measure_text(k.1, ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)) + 20.0 }
+    let left = std.num.max(v.width() - EDGE - kinds - 10.0 - GAMES_W, 8.0)
+    let tall = std.num.min((all.len() + 1).to_f32() * MENU_ROW, std.num.max(v.height() - 60.0 - FIND_H - 40.0, MENU_ROW * 3.0))
+    v.stack("games", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Games)
+        v.decorative()
+        v.key(.Escape, ui.Mods {}, .Games)
+        v.col("place", ui.Box { pad: ui.Insets { left, top: 60.0 + FIND_H - 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let panel = v.style(ui.Style { pad: ui.Insets.all(5.0), ..sheet(10.0) })
+            v.col("panel", ui.Box { w: .Fixed(GAMES_W), h: .Hug, style: panel }) { mut v =>
+                edge(mut v, GAMES_W)
+                v.scroll("list", ui.Box { h: .Fixed(tall) }) { mut v =>
+                    game_row(mut v, 0, "All games", s.all_items.len(), s.narrow.game.len() == 0, .PickGame(.None))
+                    for i in 0..all.len() { game_row(mut v, i + 1, all[i].0, all[i].1, s.narrow.game == all[i].0, .PickGame(.Some(i))) }
+                }
+            }
+        }
+    }
+}
+
+priv fn game_row(mut v: ui.View<Msg>, k: u64, name: str, n: u64, on: bool, msg: Msg) {
+    let t = look()
+    v.stack_ix(k, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
+        v.button_box("hit", name, .Fill, .Fill, hit, msg.clone())
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.stack("tick", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v => if on { v.system_symbol("icon", "checkmark", 16.0, 13.0, ui.FACE_REGULAR, ui.IconTint.Color { color: t.text }) } }
+            v.text("name", fitted(mut v, name, 13.0, ui.FACE_MEDIUM, GAMES_W - 100.0), v.style(text_style(13.0, ui.FACE_REGULAR, t.text)))
+            v.space()
+            v.text("n", "${n}", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
+    }
+}
+
+/// Asks what a clip should be called. Says where that is typed.
+priv fn naming(n: Naming, mut v: ui.View<Msg>) -> ui.Id {
+    let at = ui.Id.none()
+    question(mut v, "Rename", .Unname) { mut v =>
+        typing(mut v, "name", "A name, such as Baron steal", n.name, .Fill, 36.0, { move c => .TypeName(move c) })
+        at = v.scope_id().child("name").child("text")
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "keep", "Cancel", .Glass, .Unname)
+            button(mut v, "save", "Save", .Blood, .Name)
+        }
+        v.key(.Enter, ui.Mods {}, .Name)
+    }
+    at
 }
 
 /// Asks before anything is deleted.
@@ -66,7 +194,9 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
     let n = s.targets().len()
     let path = s.items[m.index].path
     let chosen = s.selected.any({ p => p == path })
-    let rows: f32 = if n > 1 { 3.0 } else { 5.0 }
+    let video = s.items[m.index].video
+    let rows: f32 = if n > 1 { 4.0 } else if video { 8.0 } else { 7.0 }
+    let starred = !s.targets().any({ p => !s.starred(p) })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
     v.stack("menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
@@ -80,23 +210,35 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
                 edge(mut v, MENU_W)
                 if n == 1 { menu_row(mut v, "open", "Open", "play.fill", false, .Open(m.index)) }
                 menu_row(mut v, "select", if chosen { "Deselect" } else { "Select" }, "checkmark", false, .Toggle(m.index))
+                menu_row(mut v, "star", if starred { "Remove star" } else if n > 1 { "Star ${n} files" } else { "Star" }, if starred { STARRED } else { UNSTARRED }, false, .Star)
+                if n == 1 { menu_row(mut v, "rename", "Rename", RENAME, false, .Rename) }
                 menu_row(mut v, "copy", if n > 1 { "Copy ${n} files" } else { "Copy" }, "doc.on.doc", false, .Copy)
                 if n == 1 { menu_row(mut v, "show", "Show in folder", "folder", false, .Reveal) }
+                if n == 1 && video { menu_row(mut v, "upload", "Upload to YouTube", UPLOAD, false, .Upload) }
                 menu_row(mut v, "delete", if n > 1 { "Delete ${n} files" } else { "Delete" }, "trash", true, .Delete)
             }
         }
     }
 }
 
+/// From Windows' icons.
+pub const STARRED: str = "\u{e735}"
+pub const UNSTARRED: str = "\u{e734}"
+priv const RENAME: str = "\u{e8ac}"
+priv const UPLOAD: str = "\u{e898}"
+pub fn gold() -> ui.Color { ui.Color.from_rgb(0xffc24d, 1.0) }
+
 priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger: bool, msg: Msg) {
     let t = look()
     let ink = if danger { warning() } else { t.text }
     v.stack(key, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
         let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
-        v.button_box("hit", label, .Fill, .Fill, hit, msg)
+        v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             v.decorative()
-            v.system_symbol("icon", symbol, 16.0, 14.0, ui.FACE_REGULAR, ui.IconTint.Color { color: ink })
+            // One of Windows' icons is a single letter.
+            if symbol.len() == 3 { v.row("icon", ui.Box { w: .Fixed(16.0) }) { mut v => v.text("glyph", symbol, v.style(text_style(14.0, ICONS, ink))) } }
+            else { v.system_symbol("icon", symbol, 16.0, 14.0, ui.FACE_REGULAR, ui.IconTint.Color { color: ink }) }
             v.text("label", label, v.style(text_style(13.0, ui.FACE_REGULAR, ink)))
         }
     }
@@ -116,7 +258,7 @@ priv fn filter(s: State, mut v: ui.View<Msg>) {
             let panel = v.style(ui.Style { pad: ui.Insets.all(5.0), ..sheet(10.0) })
             v.col("panel", ui.Box { w: .Fixed(MENU_W), h: .Hug, style: panel }) { mut v =>
                 edge(mut v, MENU_W)
-                for (what, label) in [(clip.What.Own, "My markers"), (clip.What.Kill, "Kills"), (clip.What.Assist, "Assists"), (clip.What.Death, "Deaths")] {
+                for (what, label) in [(clip.What.Own, "My markers"), (clip.What.Kill, "Kills"), (clip.What.Assist, "Assists"), (clip.What.Death, "Deaths"), (clip.What.Dragon, "Objectives"), (clip.What.Laugh, "Reactions")] {
                     filter_row(mut v, what, label, s.settings.shows(what))
                 }
             }
@@ -142,14 +284,16 @@ priv fn filter_row(mut v: ui.View<Msg>, what: clip.What, label: str, on: bool) {
     }
 }
 
-priv fn notice(text: str, mut v: ui.View<Msg>) {
+priv fn notice(text: str, lift: f32, mut v: ui.View<Msg>) {
     let t = look()
-    let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.all(20.0) })
+    let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: std.num.max(lift, 20.0) } })
     let pill = v.style(ui.Style {
         pad: ui.Insets.xy(18.0, 11.0), corners: .Capsule, fade_enter: true, ..sheet(0.0)
     })
     v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .End, style: area }) { mut v =>
-        v.row("pill", ui.Box { w: .Hug, style: pill }) { mut v => v.text("text", text, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text))) }
+        // A long sentence takes more than one line.
+        let lines = wrapped(mut v, text, 13.0, std.num.min(v.width() - 80.0, 620.0))
+        v.col("pill", ui.Box { w: .Hug, gap: 3.0, align: .Center, style: pill }) { mut v => for i in 0..lines.len() { v.row_ix(i, ui.Box { w: .Hug }) { mut v => v.text("text", lines[i], v.style(text_style(13.0, ui.FACE_MEDIUM, t.text))) } } }
     }
 }
 
@@ -162,9 +306,21 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
         let good = r.running && !r.failed
         if s.page != .Clips {
             icon_button(mut v, "back", "Back to all clips", "arrow.left", .Go(.Clips))
-            v.text("title", if s.open is .Some(o) { o.item.source.clone() } else if s.page == .Builds { "Builds" } else { "Settings" }, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
-            if s.open is .Some(o) { v.text("when", facts(o.item, s), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) }
+            // Beside the words are the star, the new name, the upload, and sometimes the recorder.
+            let video = if s.open is .Some(o) { o.item.video } else { false }
+            let upload: f32 = if video { v.measure_text("Upload", ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)) + 38.0 } else { 0.0 }
+            let room = v.width() - EDGE * 2.0 - 42.0 - 96.0 - upload - if good && r.taping.is_none() && s.release.is_none() { 0.0 } else { 240.0 }
+            let title = if s.open is .Some(o) { fitted(mut v, o.item.title(), 15.0, ui.FACE_SEMIBOLD, room * 0.6) } else if s.page == .Builds { "Builds" } else { "Settings" }
+            let used = v.measure_text(title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)) + 12.0
+            v.text("title", title, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+            if s.open is .Some(o) { v.text("when", fitted(mut v, facts(o.item, s), 13.0, ui.FACE_REGULAR, room - used), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) }
             v.space()
+            if s.open is .Some(o) {
+                let on = s.starred(o.item.path)
+                face_button(mut v, "star", if on { "Remove star" } else { "Star" }, .Star) { mut v => v.text("glyph", if on { STARRED } else { UNSTARRED }, v.style(text_style(16.0, ICONS, if on { gold() } else { t.text }))) }
+                glyph_button(mut v, "rename", "Rename", RENAME, .Rename)
+                if o.item.video { button(mut v, "upload", "Upload", .Glass, .Upload) }
+            }
         }
         // Next to a clip there is little room, and the good news can wait.
         if s.open.is_some() && good { if r.taping.is_some() { record_button(s, mut v) }; update_button(s, mut v); return }
@@ -197,7 +353,8 @@ priv fn update_button(s: State, mut v: ui.View<Msg>) {
 
 /// `Today, 10:42 PM, 57 MB, Mirage, 3 kills and 1 death`
 priv fn facts(item: Item, s: State) -> str {
-    let out = "${when(item.saved, s)}, ${size_name(item.bytes)}"
+    let out = "${if item.name.len() > 0 { "${item.source}, " } else { "" }}${when(item.saved, s)}, ${size_name(item.bytes)}"
+    if item.auto.len() > 0 { out = "${out}, Auto · ${item.auto}" }
     if item.place.len() > 0 { out = "${out}, ${item.place}" }
     let kills = clip.kills(item.marks)
     let deaths = clip.deaths(item.marks)
@@ -213,6 +370,7 @@ priv fn selection(s: State, mut v: ui.View<Msg>) {
     v.text("count", "${s.selected.len()} selected", v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
     v.space()
     if s.selected.len() < s.items.len() { button(mut v, "all", "Select all", .Glass, .SelectAll) }
+    button(mut v, "star", if s.selected.any({ p => !s.starred(p) }) { "Star" } else { "Remove star" }, .Glass, .Star)
     button(mut v, "copy", "Copy", .Glass, .Copy)
     button(mut v, "delete", "Delete", .Danger, .Delete)
 }
@@ -235,7 +393,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
     let t = look()
     let room_w = v.width() - EDGE * 2.0
     let marked = o.item.marks.len() > 0
-    let room_h = std.num.max(v.height() - 60.0 - if !o.item.video { 78.0 } else if marked { 162.0 } else { 132.0 }, 120.0)
+    let room_h = std.num.max(v.height() - 60.0 - under_stage(o.item), 120.0)
     let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } })
     let stage = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x030102, 1.0)), clip_children: true, radius: 12.0, border_w: 1.0, border: .Some(t.border) })
     v.col("clip", ui.Box { h: .Fill, gap: 14.0, style: pad }) { mut v =>
@@ -264,12 +422,21 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
                     if room_w < 900.0 { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
                     else { button(mut v, "marks", "Markers", .Glass, .Filter) }
                 }
+                if o.multi_audio {
+                    button(mut v, "game_audio", "Game", if o.keep_game { .Blood } else { .Glass }, .ToggleGame)
+                    button(mut v, "voice_audio", "Voice", if o.keep_voice { .Blood } else { .Glass }, .ToggleVoice)
+                }
                 v.text("time", "${clock(o.at)} of ${clock(o.item.seconds)}", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
             }
             v.space()
-            if o.from > 0.0 || o.to < o.item.seconds {
-                button(mut v, "whole", "Undo trim", .Glass, .Whole)
-                button(mut v, "trim", if o.trimming { "Saving" } else { "Save ${if o.to - o.from < 60.0 { "${tenths(o.to - o.from)} s" } else { clock(o.to - o.from) }} as a new clip" }, .Blood, .Trim)
+            let trimmed = o.from > 0.0 || o.to < o.item.seconds
+            let remixed = o.multi_audio && (!o.keep_game || !o.keep_voice)
+            if trimmed || remixed {
+                button(mut v, "whole", if trimmed { "Undo trim" } else { "Reset audio" }, .Glass, .Whole)
+                let label = if o.trimming { "Saving" }
+                    else if trimmed { "Save ${if o.to - o.from < 60.0 { "${tenths(o.to - o.from)} s" } else { clock(o.to - o.from) }} as a new clip" }
+                    else { "Save audio mix as a new clip" }
+                button(mut v, "trim", label, .Blood, .Trim)
             }
             if room_w < 900.0 {
                 // The words of a trim need the room.
@@ -284,6 +451,8 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
         }
     }
     let none = ui.Mods {}
+    // They belong to the name or title while one is typed, and to what is asked.
+    if s.naming.is_some() || s.upload_asks() { return }
     v.key(.Escape, none, .Go(.Clips))
     v.key(.Delete, none, .Delete)
     v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
@@ -301,7 +470,14 @@ priv const EVENT: f32 = 22.0
 
 priv fn mark_ink(what: clip.What) -> ui.Color {
     let t = look()
-    match what { .Kill | .Headshot => t.accent, .Assist => t.muted, .Death => t.text, .Own => ui.Color.from_rgb(0xffc24d, 1.0) }
+    match what {
+        .Kill | .Headshot => t.accent
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory => ui.Color.from_rgb(0xe8a838, 1.0)
+        .Laugh | .Shout => ui.Color.from_rgb(0xff7a90, 1.0)
+        .Assist | .Defeat => t.muted
+        .Death => t.text
+        .Own => ui.Color.from_rgb(0xffc24d, 1.0)
+    }
 }
 
 priv fn mark_icon(mut v: ui.View<Msg>, what: clip.What, ink: ui.Color) {
@@ -309,39 +485,173 @@ priv fn mark_icon(mut v: ui.View<Msg>, what: clip.What, ink: ui.Color) {
     else { v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c => event_icon(what, ink, mut c) } }
 }
 
-/// What happened, above the moment it did. Pressing one plays from just before it. The user's own marks
-/// come last, on top of the game's.
-priv fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) {
-    let t = look()
-    let bar = Bar { w, length: o.item.seconds }
-    v.stack("events", ui.Box { h: .Fixed(EVENT) }) { mut v =>
-        let order: Vec<u64> = []
-        for own in [false, true] { for i in 0..o.item.marks.len() { let what = o.item.marks[i].what; if (what == .Own) == own && settings.shows(what) { order.push(i) } } }
-        for i in order {
-            let m = o.item.marks[i]
-            let at = m.at.to_f64() / 10_000_000.0
-            let x = std.num.clamp(bar.x(at) + NEEDLE_W / 2.0 - EVENT / 2.0, 0.0, w - EVENT)
-            let label = match m.what { .Kill => "Kill", .Headshot => "Headshot", .Assist => "Assist", .Death => "Death", .Own => "Marker" }
-            v.row_ix(i, ui.Box { h: .Fill }) { mut v =>
-                v.spacer("before", .Fixed(x), .Fill)
-                v.stack("mark", ui.Box { w: .Fixed(EVENT), h: .Fill }) { mut v =>
-                    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
-                    v.button_box("hit", "${label} at ${clock(at)}", .Fill, .Fill, hit, .Jump((at - 2.0).to_f32()))
-                    v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.decorative()
-                        mark_icon(mut v, m.what, mark_ink(m.what))
-                    }
-                }
-            }
-        }
+/// What a mark is called, for `n` of them.
+priv fn mark_name(what: clip.What, n: u64) -> str {
+    let one = match what {
+        .Kill => "Kill"
+        .Headshot => "Headshot"
+        .Assist => "Assist"
+        .Death => "Death"
+        .Own => "Marker"
+        .Objective => "Objective"
+        .Laugh => "Laughter"
+        .Shout => "Excitement"
+        .Dragon => "Dragon"
+        .Baron => "Baron"
+        .Tower => "Tower"
+        .Inhibitor => "Inhibitor"
+        .Victory => "Victory"
+        .Defeat => "Defeat"
+    }
+    if n == 1 { one } else if what == .Laugh || what == .Shout { "${one} ×${n}" } else { "${n} ${std.text.ascii_lower_str(one)}s" }
+}
+
+/// Which of the marks in one place gives it its sign: the lowest.
+priv fn mark_rank(what: clip.What) -> u32 {
+    match what {
+        .Victory | .Defeat => 0
+        .Baron => 1
+        .Kill | .Headshot => 2
+        .Death => 3
+        .Dragon => 4
+        .Laugh | .Shout => 5
+        .Inhibitor => 6
+        .Objective => 7
+        .Tower => 8
+        .Assist => 9
+        .Own => 10
     }
 }
 
-/// A crosshair for a kill, with a dot for a headshot, a plus for an assist, and a
-/// bookmark for the user's own.
+/// `2 kills, Laughter`
+priv fn group_name(marks: [clip.Mark]) -> str {
+    let kinds: Vec<(clip.What, u64)> = []
+    for m in marks {
+        let known = false
+        for i in 0..kinds.len() { if kinds[i].0 == m.what { kinds[i].1 += 1; known = true } }
+        if !known { kinds.push((m.what, 1)) }
+    }
+    let out = ""
+    for k in kinds { out = "${out}${if out.len() > 0 { ", " } else { "" }}${mark_name(k.0, k.1)}" }
+    out
+}
+
+/// One sign above the timeline: the marks it stands for, where it is, and what pressing it does.
+priv struct Sign { what: clip.What, count: u64, x: f32, label: str, press: Msg }
+
+/// A video longer than this, in seconds, has moments worth cutting out of it.
+priv const LONG: f64 = 120.0
+
+/// In a clip, pressing a mark plays from just before it. In a recording it keeps the part around it, ready to
+/// save, and pressing again goes to the next moment behind the same sign.
+priv fn press(o: Opened, times: Vec<f64>) -> Msg {
+    let jump = Msg.Jump((times[0] - 2.0).to_f32())
+    if o.item.seconds <= LONG { return jump }
+    // The user cut it here by hand.
+    let cut = o.from > 0.0 || o.to < o.item.seconds
+    if cut && !o.framed && times[0] >= o.from && times[0] <= o.to { return jump }
+    let all = clip.moments(times)
+    let next: u64 = 0
+    if o.framed { for i in 0..all.len() { if std.f64.abs(clip.around(all[i], o.item.seconds).0 - o.from) < 0.01 { next = (i + 1) % all.len() } } }
+    .Around { from: all[next].0.to_f32(), to: all[next].1.to_f32() }
+}
+
+/// The signs for the marks that are shown. Those with no room beside each other share one. The user's own
+/// come last, on top of the game's.
+priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
+    let bar = Bar { w, length: o.item.seconds }
+    let out: Vec<Sign> = []
+    for own in [false, true] {
+        let marks: Vec<clip.Mark> = []
+        let xs: Vec<f32> = []
+        for m in o.item.marks {
+            if (m.what == .Own) != own || !settings.shows(m.what) { continue }
+            marks.push(m)
+            xs.push(std.num.clamp(bar.x(m.at.to_f64() / 10_000_000.0) + NEEDLE_W / 2.0 - EVENT / 2.0, 0.0, w - EVENT))
+        }
+        for (from, to) in gather(xs, EVENT) {
+            let what = marks[from].what
+            for i in from..to { if mark_rank(marks[i].what) < mark_rank(what) { what = marks[i].what } }
+            let at = marks[from].at.to_f64() / 10_000_000.0
+            let times: Vec<f64> = [m.at.to_f64() / 10_000_000.0 for m in marks[from..to]]
+            out.push(Sign { what, count: to - from, x: xs[from], label: "${group_name(marks[from..to])} at ${clock(at)}", press: press(o, times) })
+        }
+    }
+    out
+}
+
+/// What happened, above the moment it did. Pointing at a sign says what it is.
+priv fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) {
+    let all = signs(o, settings, w)
+    v.stack("events", ui.Box { h: .Fixed(EVENT) }) { mut v =>
+        let told = all.len()
+        for i in 0..all.len() {
+            v.row_ix(i, ui.Box { h: .Fill }) { mut v =>
+                v.spacer("before", .Fixed(all[i].x), .Fill)
+                v.stack("mark", ui.Box { w: .Fixed(EVENT), h: .Fill }) { mut v =>
+                    if v.hover_within(v.scope_id()) { told = i }
+                    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
+                    v.button_box("hit", all[i].label, .Fill, .Fill, hit, all[i].press.clone())
+                    v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        mark_icon(mut v, all[i].what, mark_ink(all[i].what))
+                    }
+                    if all[i].count > 1 { count_badge(mut v, all[i].count) }
+                }
+            }
+        }
+        if told < all.len() { told_label(mut v, w, all[told].x, all[told].label) }
+    }
+}
+
+/// How many marks share a sign, in its corner.
+priv fn count_badge(mut v: ui.View<Msg>, n: u64) {
+    v.col("many", ui.Box { h: .Fill, align: .End }) { mut v =>
+        v.decorative()
+        let style = v.style(ui.Style { pad: ui.Insets.xy(3.0, 0.0), radius: 5.0, bg: .Some(rgb(0x22161a, 1.0)) })
+        v.row("badge", ui.Box { w: .Hug, style }) { mut v => v.text("n", "${n}", v.style(text_style(9.0, ui.FACE_SEMIBOLD, look().text))) }
+    }
+}
+
+/// Says what the sign at `x` is, on the side of it that has room.
+priv fn told_label(mut v: ui.View<Msg>, w: f32, x: f32, text: str) {
+    let left = x > w / 2.0
+    v.row("told", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.decorative()
+        if left { v.space() } else { v.spacer("before", .Fixed(x + EVENT + 4.0), .Fill) }
+        let style = v.style(ui.Style { pad: ui.Insets.xy(8.0, 2.5), radius: 6.0, border_w: 1.0, border: .Some(rgb(0x523439, 1.0)), bg: .Some(rgb(0x22161a, 1.0)) })
+        v.row("label", ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(text_style(11.5, ui.FACE_SEMIBOLD, look().text))) }
+        if left { v.spacer("after", .Fixed(w - x + 4.0), .Fill) }
+    }
+}
+
+/// A crosshair for a kill, with a dot for a headshot, a plus for an assist, sound bars for a voice
+/// reaction, and a bookmark for the user's own. A horned head is a dragon, a crown Baron, a rook a tower,
+/// a crystal an inhibitor, a diamond any other objective, and a flag the end of the match.
 priv fn event_icon(what: clip.What, ink: ui.Color, mut c: ui.canvas.Ctx) {
     let pen = ui.canvas.StrokeStyle { ink, width: 2.0 }
     if what == .Assist { c.line(pt(4.0, 9.0), pt(14.0, 9.0), pen); c.line(pt(9.0, 4.0), pt(9.0, 14.0), pen); return }
+    let shape: Vec<ui.canvas.Pt> = match what {
+        .Objective => [pt(9.0, 3.0), pt(15.0, 9.0), pt(9.0, 15.0), pt(3.0, 9.0), pt(9.0, 3.0)]
+        .Dragon => [pt(2.5, 2.5), pt(6.0, 7.0), pt(12.0, 7.0), pt(15.5, 2.5), pt(14.0, 10.5), pt(9.0, 16.0), pt(4.0, 10.5), pt(2.5, 2.5)]
+        .Baron => [pt(3.0, 14.5), pt(2.5, 5.0), pt(6.0, 9.0), pt(9.0, 3.5), pt(12.0, 9.0), pt(15.5, 5.0), pt(15.0, 14.5), pt(3.0, 14.5)]
+        .Tower => [pt(3.5, 15.5), pt(5.5, 8.0), pt(3.5, 6.0), pt(3.5, 2.5), pt(7.0, 4.5), pt(9.0, 2.5), pt(11.0, 4.5), pt(14.5, 2.5), pt(14.5, 6.0), pt(12.5, 8.0), pt(14.5, 15.5), pt(3.5, 15.5)]
+        .Inhibitor => [pt(9.0, 2.0), pt(13.5, 7.0), pt(9.0, 16.0), pt(4.5, 7.0), pt(9.0, 2.0)]
+        .Victory | .Defeat => [pt(4.5, 16.0), pt(4.5, 2.5), pt(14.5, 6.0), pt(4.5, 9.5)]
+        _ => []
+    }
+    if shape.len() > 0 {
+        for i in 1..shape.len() { c.line(shape[i - 1], shape[i], pen) }
+        if what == .Inhibitor { c.line(pt(4.5, 7.0), pt(13.5, 7.0), pen) }
+        return
+    }
+    if what == .Laugh || what == .Shout {
+        c.line(pt(4.0, 7.0), pt(4.0, 11.0), pen)
+        c.line(pt(7.5, 4.0), pt(7.5, 14.0), pen)
+        c.line(pt(11.0, 5.5), pt(11.0, 12.5), pen)
+        c.line(pt(14.5, 7.5), pt(14.5, 10.5), pen)
+        return
+    }
     if what == .Own {
         let corners = [pt(4.5, 2.0), pt(13.5, 2.0), pt(13.5, 15.5), pt(9.0, 11.5), pt(4.5, 15.5), pt(4.5, 2.0)]
         for i in 1..corners.len() { c.line(corners[i - 1], corners[i], pen) }
@@ -369,7 +679,7 @@ priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) {
         v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.Seek(ui.clamp01(bar.part(e.x - EDGE)))) } })
         v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: v.style(stained(TUBE_R)) }) }
         // It runs as the clip plays.
-        v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); tube(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), (o.at * 14.0).to_f32()) }
+        v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); filled(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), (o.at * 14.0).to_f32()) }
         v.row("head", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(at), .Fill); needle(mut v) }
         v.row("left", ui.Box { h: .Fill }) { mut v =>
             v.spacer("before", .Fixed(from), .Fill)
@@ -387,7 +697,7 @@ priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) {
 // ---- Settings ---------------------------------------------------------------------------------
 
 /// Lines rows up with the switches, which bring their own margin.
-priv const ROW: ui.Insets = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }
+pub const ROW: ui.Insets = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }
 
 /// A labelled row of choices. `values` are what each label stands for.
 priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values: [u32], now: u32, change: |u32| -> Change) {
@@ -491,7 +801,7 @@ priv fn microphones(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut ui.View<Msg>| -> ()) {
+pub fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut ui.View<Msg>| -> ()) {
     let t = look()
     let box_ = v.style(ui.Style { pad: ui.Insets.xy(2.0, 8.0), ..glass(14.0) })
     v.col(key, ui.Box { gap: 8.0 }) { mut v =>
@@ -512,6 +822,18 @@ priv fn sound_row(mut v: ui.View<Msg>, key: str, title: str, on: bool, volume: u
             volume_bar(mut v, "slider", volume, 150.0, on, { n => .Set(change(n)) })
             v.row("percent", ui.Box { w: .Fixed(38.0) }) { mut v => v.text("n", "${volume}%", v.style(text_style(12.5, ui.FACE_REGULAR, if on { t.text } else { t.subtle }))) }
         }
+    }
+}
+
+/// How loud the microphone is recorded. The middle is as it comes in.
+priv fn microphone_volume(mut v: ui.View<Msg>, volume: u32) {
+    let t = look()
+    // The bar ends above those of the sounds below, which leave room for a switch.
+    v.row("mic_volume", ui.Box { align: .Center, h: .Fixed(42.0), gap: 10.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 76.0, bottom: 0.0 } }) { mut v =>
+        v.text("title", "Microphone volume in recordings", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        volume_bar(mut v, "slider", volume / 2, 150.0, true, { n => .Set(.MicrophoneVolume(n * 2)) })
+        v.row("percent", ui.Box { w: .Fixed(38.0) }) { mut v => v.text("n", "${volume}%", v.style(text_style(12.5, ui.FACE_REGULAR, t.text))) }
     }
 }
 
@@ -545,13 +867,42 @@ priv fn about_row(s: State, about: str, mut v: ui.View<Msg>) {
     }
 }
 
+/// Shows the status of the on-demand 750 KB voice model, or offers to delete it when disabled.
+priv fn model_row(s: State, active: bool, mut v: ui.View<Msg>) {
+    let t = look()
+    v.row("model", ui.Box { align: .Center, h: .Fixed(42.0), gap: 10.0, pad: ROW }) { mut v =>
+        if s.model_loading {
+            let pct = std.num.min(s.model_fetched * 100 / clip.VOICE_MODEL_BYTES, 100)
+            v.text("status", "Downloading voice model, ${pct}%", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+            v.space()
+        } else if active {
+            if s.model_ready {
+                v.text("status", "Voice model downloaded (750 KB), runs locally", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+                v.space()
+            } else {
+                v.text("status", "Downloads a 750 KB voice model on first use", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+                v.space()
+                button(mut v, "download", "Download", .Glass, .FetchModel)
+            }
+        } else {
+            v.text("status", "Voice model on disk (750 KB)", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+            v.space()
+            button(mut v, "remove", "Delete", .Glass, .DeleteModel)
+        }
+    }
+}
+
 priv fn settings(s: State, mut v: ui.View<Msg>) {
     let t = look()
     let c = s.settings
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
-    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
-    v.scroll("settings", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
+    let under: f32 = if s.uploading.is_some() { 40.0 + STRIP_ROOM } else { 40.0 }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: under } })
+    // Opened to connect to YouTube, it is a list of its own that starts with that: there is no
+    // scrolling to a place in the toolkit.
+    v.scroll(if s.connect { "connect" } else { "settings" }, ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
         let about = if s.mine is .Some(m) { "Vial, ${build_name(m.pr)}" } else if s.version.len() > 0 { "Vial ${s.version}" } else { "Vial, a development copy" }
+        if s.connect { youtube_section(s, mut v) }
         section(mut v, "keys", "Hotkeys", "They work whatever window is in front, also with Ctrl or Shift held down in a game. Click the keys to change them.") { mut v =>
             for k in 0..c.hotkeys.len() { hotkey_row(s, k, mut v) }
             // The recorder asks Windows for at most 16.
@@ -566,20 +917,45 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             }
             size_row(s, mut v)
         }
-        section(mut v, "games", "Games", "Counter-Strike tells Vial through a small file in its cfg folder, from the next time the game starts.") { mut v =>
-            switch(mut v, "marks", "Show kills and deaths on Counter-Strike clips", c.marks, .Set(.Marks))
+        let hours = c.record_space.to_u64() * 1000 / std.num.max(c.megabytes(3600, s.screen_w, s.screen_h), 1)
+        let room = if c.record_space == 0 { "They are never deleted on their own, so keep an eye on the disk." } else { "Above ${c.record_space} GB, about ${counted(std.num.max(hours, 1), "hour")} at this quality, the oldest are deleted for good, not to the recycle bin. Those you star or rename stay, and so does everything you clip or record yourself." }
+        section(mut v, "every", "Automatic recording", if c.auto_record { "Records each game from its start until you close it, with its kills, objectives and voice moments marked. When you are on the desktop for a while, that part is left out. ${room}" } else { "Records each game from its start until you close it, so you can cut clips from it afterwards." }) { mut v =>
+            switch(mut v, "auto_record", "Record every game", c.auto_record, .Set(.AutoRecord))
+            if c.auto_record { choices(mut v, "space", "Space for these recordings", ["50 GB", "100 GB", "250 GB", "500 GB", "No limit"], [50, 100, 250, 500, 0], c.record_space, { n => .RecordSpace(n) }) }
+        }
+        section(mut v, "games", "Games", "Counter-Strike reports through a small file in its cfg folder from the next start. League of Legends reports automatically while a match is running.") { mut v =>
+            switch(mut v, "marks", "Mark kills, deaths and objectives in Counter-Strike and League of Legends", c.marks, .Set(.Marks))
             switch(mut v, "after", "Open Vial after a game you clipped", c.open_after, .Set(.OpenAfter))
+        }
+        section(mut v, "auto", "Auto clips", "Saves highlights on its own during a game when people laugh, yell or get loud, or when something big happens in a match. Voice detection downloads a 750 KB model on first use and runs locally on your computer; nothing is recorded unless microphone recording is on.") { mut v =>
+            switch(mut v, "auto_clip", "Save highlights automatically", c.auto_clip, .Set(.AutoClip))
+            if c.auto_clip {
+                switch(mut v, "auto_voice", "Clip laughter and excitement in voice", c.auto_voice, .Set(.AutoVoice))
+                if c.auto_voice {
+                    choices(mut v, "auto_sens", "Voice sensitivity", ["Low", "Medium", "High"], [0, 1, 2], c.auto_sensitivity, { n => .AutoSensitivity(n) })
+                }
+                if c.auto_voice || s.model_loading || s.model_ready { model_row(s, c.auto_voice, mut v) }
+                switch(mut v, "auto_events", "Clip big plays in Counter-Strike and League of Legends", c.auto_events, .Set(.AutoEvents))
+                choices(mut v, "auto_limit", "Auto clips per session", ["3", "5", "10", "Unlimited"], [3, 5, 10, 0], c.auto_limit, { n => .AutoLimit(n) })
+            } else if s.model_loading || s.model_ready {
+                model_row(s, false, mut v)
+            }
         }
         section(mut v, "sound", "Sound", "") { mut v =>
             switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
             switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone))
-            if c.microphone { microphones(s, mut v) }
+            if c.microphone {
+                microphone_volume(mut v, c.microphone_volume)
+                switch(mut v, "sep_audio", "Keep game and microphone on separate tracks", c.separate_audio, .Set(.SeparateAudio))
+                microphones(s, mut v)
+            }
             sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
             sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
         }
         section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, to mark a moment, and to record, which is red while Vial records. They work whatever window is in front.") { mut v =>
             deck_row(mut v)
         }
+        if !s.connect { youtube_section(s, mut v) }
         section(mut v, "files", "Files", "") { mut v =>
             files_row(s, mut v)
             switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
@@ -589,14 +965,15 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             if s.mine.is_none() { switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds)) }
         }
     }
-    v.key(.Escape, ui.Mods {}, .Go(.Clips))
+    if !s.upload_asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
 }
 
 /// The released Vial and the builds to try.
 priv fn builds(s: State, mut v: ui.View<Msg>) {
     let t = look()
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
-    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
+    let under: f32 = if s.uploading.is_some() { 40.0 + STRIP_ROOM } else { 40.0 }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: under } })
     v.scroll("builds", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
         section(mut v, "stable", "Stable", "Your own settings and clips are here. Builds to try never touch them.") { mut v =>
             if s.stable is .Some(r) {
@@ -654,15 +1031,16 @@ pub fn size_name(bytes: u64) -> str {
     if bytes < 1_000_000 { "${std.num.max(bytes / 1000, 1)} KB" } else if bytes < 10_000_000 { "${std.text.fmt_f64_fixed(bytes.to_f64() / 1_000_000.0, 1)} MB" } else if bytes < 1_000_000_000 { "${bytes / 1_000_000} MB" } else { "${std.text.fmt_f64_fixed(bytes.to_f64() / 1_000_000_000.0, 1)} GB" }
 }
 
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
 /// Days since 1970, local time.
-priv fn day_of(ns: i64, zone: i64) -> i64 { (ns / 1_000_000_000 + zone) / 86_400 }
+fn day_of(ns: i64, zone: i64) -> i64 { (ns / 1_000_000_000 + zone) / 86_400 }
 
 priv fn day_name(day: i64, today: i64) -> str {
     if day == today { return "Today" }
     if day == today - 1 { return "Yesterday" }
     let d = std.time.at_offset(std.time.Timestamp { ns: day * 86_400_000_000_000 }, 0).date
-    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-    "${months[d.month.to_u64() - 1]} ${d.day.to_u64()}"
+    "${MONTHS[d.month.to_u64() - 1]} ${d.day.to_u64()}"
 }
 
 /// `Today, 10:42 PM`
@@ -673,6 +1051,12 @@ priv fn time_name(ns: i64, zone: i64) -> str {
     let h = s / 3600
     let m = s % 3600 / 60
     "${if h % 12 == 0 { 12 } else { h % 12 }}:${if m < 10 { "0" } else { "" }}${m} ${if h < 12 { "AM" } else { "PM" }}"
+}
+
+test "marks in one place are named together" {
+    let kill = clip.Mark { at: 0, what: .Kill }
+    assert group_name([clip.Mark { at: 0, what: .Dragon }]) == "Dragon"
+    assert group_name([kill, clip.Mark { at: 1, what: .Laugh }, kill]) == "2 kills, Laughter"
 }
 
 test "times and sizes read naturally" {

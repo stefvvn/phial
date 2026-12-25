@@ -87,12 +87,68 @@ pub fn copy_files(paths: [str], png: [u8]) -> bool needs { Os } {
 /// Shows a file in its folder.
 pub fn reveal(path: str) needs { Os } { open_path("explorer.exe", "/select,\"${path}\"") }
 
+/// What `Api` does not declare.
+@target(os: "windows")
+pub shareable extern service Freeing {
+    fn global_free(memory: u64) -> u64 = "GlobalFree";
+}
+
+/// Puts words on the clipboard. False when Windows would not have them.
+pub fn copy_text(text: str) -> bool needs { Os, Freeing } {
+    let bytes: Vec<u8> = []
+    for unit in wide(text) { bytes.push((unit & 0xff).to_u8()); bytes.push((unit >> 8).to_u8()) }
+    if Api.clipboard_open(0) == 0 { return false }
+    let _ = Api.clipboard_empty()
+    let memory = shared_memory(bytes)
+    // CF_UNICODETEXT. The clipboard owns the memory once it has taken it; until then it is ours.
+    let done = memory != 0 && Api.clipboard_set(13, memory) != 0
+    if !done && memory != 0 { let _ = Freeing.global_free(memory) }
+    let _ = Api.clipboard_close()
+    done
+}
+
 /// Asks for a folder. Empty when the user changes their mind.
 pub fn pick_folder(owner: u64) -> str needs { Os, std.Unsafe } {
     let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the folder picker")? } catch { Error { .. } => return "" }
     defer release(d)
     // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
     let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, 0x60)
+    chosen(d, owner)
+}
+
+/// `IFileDialog::SetFileTypes`, which `sdk.blood` has no number for.
+priv const SET_FILE_TYPES: u64 = 4
+
+/// Asks for a file that exists, of one kind: "JSON files" and "*.json". Empty when the user changes
+/// their mind.
+pub fn pick_file(owner: u64, kind: str, pattern: str) -> str needs { Os, std.Unsafe } {
+    let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the file picker")? } catch { Error { .. } => return "" }
+    defer release(d)
+    // COMDLG_FILTERSPEC: the kind's name and its pattern.
+    let name = text_memory(kind)
+    defer Api.mem_free(name)
+    let spec = text_memory(pattern)
+    defer Api.mem_free(spec)
+    let filters = zalloc(16)
+    defer Api.mem_free(filters)
+    wr64(filters, 0, name)
+    wr64(filters, 8, spec)
+    let _ = Call.i2(method(d, SET_FILE_TYPES), d, 1, filters)
+    // FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST
+    let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, 0x1040)
+    chosen(d, owner)
+}
+
+/// `text` as UTF-16 in memory of its own, to be freed with `mem_free`.
+priv fn text_memory(text: str) -> u64 needs { Os, std.Unsafe } {
+    let units = wide(text)
+    let p = zalloc(units.len() * 2)
+    for i in 0..units.len() { wr16(p, i * 2, units[i]) }
+    p
+}
+
+/// Shows a picker that is set up, and gives the path picked in it.
+priv fn chosen(d: u64, owner: u64) -> str needs { Os, std.Unsafe } {
     if Call.i1(method(d, IFileOpenDialog_Show), d, owner) != 0 { return "" }
     let item: u64 = 0
     if Call.out1(method(d, IFileOpenDialog_GetResult), d, mut item) < 0 { return "" }

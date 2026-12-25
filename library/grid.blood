@@ -15,9 +15,14 @@ namespace library
     /// How far down the list goes, and how tall the window's part of it is.
     pub most: f32 = 0.0
     pub tall: f32 = 1.0
+    /// Where the list starts, and where words to look for and a new name are typed.
+    pub top: f32 = 0.0
+    pub search: ui.Id = ui.Id.none()
+    pub name: ui.Id = ui.Id.none()
+    pub title: ui.Id = ui.Id.none()
 }
 
-/// The header above the list.
+/// The header above the list. The search is under it.
 priv const TOP: f32 = 60.0
 priv const NAME_H: f32 = 40.0
 /// What is under a picture: a gap, a line of words, and the gap to the next row.
@@ -65,9 +70,12 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen {
     let t = look()
     if s.scanned && s.items.len() == 0 {
         v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
-            v.text("title", "No clips yet", v.style(text_style(18.0, ui.FACE_SEMIBOLD, t.text)))
-            v.text("how", how_to(s.settings), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+            let some = s.all_items.len() > 0
+            v.text("title", if some { "Nothing found" } else { "No clips yet" }, v.style(text_style(18.0, ui.FACE_SEMIBOLD, t.text)))
+            if some { v.spacer("gap", .Fill, .Fixed(4.0)); button(mut v, "everything", "Show everything", .Glass, .Everything) }
+            else { v.text("how", how_to(s.settings), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) }
         }
+        find_keys(s, mut v)
         return Seen {}
     }
     let room = v.width() - EDGE * 2.0
@@ -75,8 +83,11 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen {
     let w = (room - GAP * (across - 1).to_f32()) / across.to_f32()
     let days: Vec<i64> = [day_of(i.saved, s.zone) for i in s.items]
     let all = lines(days, across, w * 9.0 / 16.0 + WORDS_H)
-    let seen = Seen { tall: std.num.max(v.height() - TOP, 1.0) }
-    let height = if all.len() == 0 { 0.0 } else { all[all.len() - 1].top + all[all.len() - 1].h + 8.0 }
+    let top = TOP + if s.has_find() { FIND_H } else { 0.0 }
+    let seen = Seen { tall: std.num.max(v.height() - top, 1.0), top }
+    // The last row can be brought above the upload's strip.
+    let under: f32 = if s.uploading.is_some() { STRIP_ROOM } else { 8.0 }
+    let height = if all.len() == 0 { 0.0 } else { all[all.len() - 1].top + all[all.len() - 1].h + under }
     seen.most = std.num.max(height - seen.tall, 0.0)
     let scroll = std.num.min(s.scroll, seen.most)
     let from: u64 = 0
@@ -103,6 +114,8 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen {
         if seen.most > 0.0 { bar(seen, scroll, mut v) }
     }
     v.on_input({ move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(dy)), _ => .Pass } })
+    if s.naming.is_some() || s.upload_asks() { return seen }
+    find_keys(s, mut v)
     let none = ui.Mods {}
     v.key(.Home, none, .Scroll(-1.0e9))
     v.key(.End, none, .Scroll(1.0e9))
@@ -119,6 +132,12 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen {
     seen
 }
 
+/// Ctrl+F goes to the search, and Escape back to everything.
+priv fn find_keys(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .ToSearch)
+    if s.narrow.any() && s.selected.len() == 0 { v.key(.Escape, ui.Mods {}, .Everything) }
+}
+
 /// The bar at the right: drag it, or press anywhere on it to go there.
 priv fn bar(seen: Seen, scroll: f32, mut v: ui.View<Msg>) {
     let (from, to) = seen.grip(scroll)
@@ -128,7 +147,7 @@ priv fn bar(seen: Seen, scroll: f32, mut v: ui.View<Msg>) {
         v.space()
         v.stack("track", ui.Box { w: .Fixed(BAR_W), h: .Fill }) { mut v =>
             v.rect("press", ui.Box { h: .Fill, style: clear })
-            v.on_drag({ e => match e.kind { .Start => .Some(.Grab(e.y - TOP)), .Move => .Some(.Drag(e.y - TOP)), _ => .None } })
+            v.on_drag({ e => match e.kind { .Start => .Some(.Grab(e.y - seen.top)), .Move => .Some(.Drag(e.y - seen.top)), _ => .None } })
             v.col("face", ui.Box { h: .Fill, align: .Center }) { mut v =>
                 v.decorative()
                 v.spacer("before", .Fixed(4.0), .Fixed(from + 2.0))
@@ -145,6 +164,7 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
     let h = w * 9.0 / 16.0
     let chosen = s.selected.any({ p => p == item.path })
     let selecting = s.selected.len() > 0
+    let starred = s.starred(item.path)
     let frame = v.style(ui.Style { radius: CARD_R, bg: .Some(rgb(0x100a0b, 1.0)), clip_children: true })
     let under = false
     v.col_ix(k, ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
@@ -164,6 +184,8 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
             if item.video {
                 let kills = clip.kills(item.marks)
                 v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
+                    if item.taped { tag(mut v, "taped", "Recording") }
+                    if item.auto.len() > 0 { tag(mut v, "auto", "Auto") }
                     let own = clip.own_marks(item.marks)
                     if own > 0 { tag(mut v, "own", counted(own, "marker")) }
                     if kills > 0 { tag(mut v, "kills", counted(kills, "kill")) }
@@ -171,12 +193,15 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
                     tag(mut v, "length", clock(item.seconds))
                 }
             }
+            if under || starred { v.row("stars", ui.Box { h: .Fill, align: .Start, pad: ui.Insets.all(8.0) }) { mut v => v.space(); star_box(k, starred, mut v) } }
             if under || selecting { v.col("mark", ui.Box { h: .Fill, pad: ui.Insets.all(8.0) }) { mut v => tick_box(k, chosen, mut v) } }
         }
         v.row("words", ui.Box { h: .Fixed(18.0), gap: 8.0 }) { mut v =>
-            v.text("source", item.source, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+            let when = "${time_name(item.saved, s.zone)}, ${size_name(item.bytes)}"
+            let left = w - v.measure_text(when, ui.Font.sized(12.0, ui.FACE_REGULAR)) - 12.0
+            v.text("source", fitted(mut v, item.title(), 13.0, ui.FACE_MEDIUM, left), v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
             v.space()
-            v.text("when", "${time_name(item.saved, s.zone)}, ${size_name(item.bytes)}", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+            v.text("when", when, v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
         }
     }
     v.on_input({ move e => match e.kind {
@@ -197,6 +222,18 @@ priv fn tag(mut v: ui.View<Msg>, key: str, text: str) {
         gradient: .Some(if bloody { ui.Gradient { from: rgb(0xc81c2a, 0.95), to: rgb(0x6c0814, 0.95), vertical: true } } else { ui.Gradient { from: rgb(0x2c1d20, 0.84), to: rgb(0x0a0506, 0.84), vertical: true } })
     })
     v.row(key, ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(text_style(11.5, ui.FACE_SEMIBOLD, look().text))) }
+}
+
+/// The star in a clip's other corner, which keeps it.
+priv fn star_box(k: u64, on: bool, mut v: ui.View<Msg>) {
+    v.stack("star", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+        let back = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), corners: .Circle, bg: .Some(ui.Color.from_rgb(0x000000, 0.55)), hover_bg: .Some(ui.Color.from_rgb(0x000000, 0.8)) })
+        v.button_box("hit", if on { "Remove star" } else { "Star" }, .Fill, .Fill, back, .StarOne(k))
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.text("glyph", if on { STARRED } else { UNSTARRED }, v.style(text_style(13.0, ICONS, if on { gold() } else { ui.Color.from_rgb(0xffffff, 1.0) })))
+        }
+    }
 }
 
 /// The round box in a clip's corner that selects it.

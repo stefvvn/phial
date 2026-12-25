@@ -7,7 +7,7 @@ priv const WINDOW: ui.app.WindowSpec = ui.app.WindowSpec {
 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { win.Api, win.Call, win.Notify, Wheel, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.Freeing, win.Notify, Wheel, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         // One window. The mutex lasts until the process ends.
         let _ = win.Api.create_mutex(0, 1, win.wide("Local\\VialLibrary").view_of())
         let args = std.os.args()
@@ -26,32 +26,37 @@ pub fn main() -> u8 {
     } }
 }
 
-priv fn run(update: bool, raise: bool) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
+priv fn run(update: bool, raise: bool) -> u8 needs { win.Os, Wheel, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
     let d = Desk { inbox: std.sync.Mutex.new(Inbox {}), wake: win.Api.create_event(0, 0, 0, 0), look: win.Api.create_event(0, 0, 0, 0) }
+    let t = Tube.open()
     let code: u8 = 0
-    // PAINTERS and two.
-    scope(max_concurrency = 6) {
+    // PAINTERS and three.
+    scope(max_concurrency = 7) {
         let worker = fork { work(d) }
+        let uploads = fork { tube(t) }
         let painters = [fork { paint(d) } for _ in 0..PAINTERS]
-        code = window(d, update, raise)
+        code = window(d, t, update, raise)
         d.quit()
+        t.quit()
         worker.join_ok()
+        uploads.join_ok()
         for p in move painters { p.join_ok() }
     }
+    t.close()
     let Desk { inbox, .. } = move d
     let _ = inbox.into_inner()
     code
 }
 
 /// Shows the window until it is closed.
-priv fn window(d: Desk, update: bool, raise: bool) -> u8 needs { win.Os, Wheel, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+priv fn window(d: Desk, t: Tube, update: bool, raise: bool) -> u8 needs { win.Os, Wheel, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     // The folder picker and the shell want a single-threaded apartment.
     let _ = win.Api.co_initialize(0, 2)
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let now = std.sys.Clock.wall()
     let s = State {
-        host: 0, settings: win.load_settings(), cuts: load_cuts(), version: installed(), mine: my_build(), today: now.ns
+        host: 0, settings: win.load_settings(), cuts: load_cuts(), stars: win.load_stars() ?? [], version: installed(), mine: my_build(), today: now.ns
         displays: win.Api.system_metric(80).to_u32()
         screen_w: win.Api.system_metric(0).to_u32(), screen_h: win.Api.system_metric(1).to_u32()
         zone: try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => 0 }
@@ -66,7 +71,16 @@ priv fn window(d: Desk, update: bool, raise: bool) -> u8 needs { win.Os, Wheel, 
     let seen = Seen {}
     while !s.quitting {
         r.set_idle_wait_ms(s.patience())
-        let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, TITLE, WINDOW) }, { _, s, mut v => seen = draw(s, mut v) }, { mut s, move msg, mut _cmds => s.messages.push(msg) })
+        let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, TITLE, WINDOW) }, { _, s, mut v => seen = draw(s, mut v) }, { mut s, move msg, mut cmds =>
+            if msg is .ToSearch { cmds.focus(s.seen.search) }
+            if msg is .ToName { cmds.focus(s.seen.name) }
+            // Its line is there once the window was drawn again.
+            if msg is .Rename { cmds.after(std.time.Duration { ns: 40_000_000 }, .ToName) }
+            if msg is .ToTitle { cmds.focus(s.seen.title) }
+            // The title is there once the window was drawn again.
+            if msg is .Upload || msg is .Retry { cmds.after(std.time.Duration { ns: 40_000_000 }, .ToTitle) }
+            s.messages.push(msg)
+        })
         if !on { break }
         if s.host == 0 {
             s.host = r.window_handle(ui.app.MAIN)
@@ -80,9 +94,9 @@ priv fn window(d: Desk, update: bool, raise: bool) -> u8 needs { win.Os, Wheel, 
             if raise { win.raise(hwnd) }
         }
         s.seen = seen
-        for m in std.mem.take(mut s.messages) { s.on(d, m); s.dirty = true }
+        for m in std.mem.take(mut s.messages) { s.on(d, t, m); s.dirty = true }
         if right_click(s.window) is .Some(at) { s.open_menu(seen.pointed, at.0, at.1) }
-        s.tick(d)
+        s.tick(d, t)
         if s.dirty { r.invalidate(ui.app.MAIN); s.dirty = false }
     }
     s.settle_now()
