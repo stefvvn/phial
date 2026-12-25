@@ -43,10 +43,19 @@ pub fn game_name(path: str, title: str, listed: bool, fills: bool) -> Option<str
         let end = try { rest.find("\\")? } catch { std.NotFound {} => continue }
         return .Some(rest[0..end].clone())
     }
+    if is_wow_install(low, exe) { return .Some("World of Warcraft") }
     if !listed && !fills { return .None }
     // A window title is the best name left, unless it is long enough to be a document's.
     if title.len() > 0 && title.len() <= 48 { return .Some(title.clone()) }
     .Some(program(path))
+}
+
+/// Whether `low` (a lowercased full path) and its executable name `exe` are a World of Warcraft client.
+priv fn is_wow_install(low: str, exe: str) -> bool {
+    if !(exe == "wow" || exe == "wowclassic" || exe == "wowt" || exe == "wowb") { return false }
+    low.contains("\\world of warcraft\\") || low.contains("\\_retail_\\") || low.contains("\\_forever_\\")
+        || low.contains("\\_classic") || low.contains("\\_ptr_\\") || low.contains("\\_xptr_\\")
+        || low.contains("\\_beta_\\") || low.contains("\\_anniversary_\\")
 }
 
 /// `name` with what Windows refuses in file names taken out.
@@ -66,6 +75,9 @@ pub fn file_name(name: str) -> str {
 test "games are recognised by where they live" {
     assert game_name("S:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\bin\\win64\\cs2.exe", "Counter-Strike 2", false, false) == .Some("Counter-Strike Global Offensive")
     assert game_name("C:\\Program Files\\Epic Games\\Fortnite\\FortniteGame\\x.exe", "", false, false) == .Some("Fortnite")
+    assert game_name("C:\\Program Files (x86)\\World of Warcraft\\_forever_\\WoW.exe", "World of Warcraft", false, false) == .Some("World of Warcraft")
+    assert game_name("D:\\Games\\World of Warcraft\\_classic_era_\\WowClassic.exe", "", false, false) == .Some("World of Warcraft")
+    assert game_name("D:\\WoW\\_retail_\\WoW.exe", "", false, false) == .Some("World of Warcraft")
     assert game_name("C:\\Program Files (x86)\\Steam\\steam.exe", "Steam", false, true) == .None
     assert game_name("S:\\SteamLibrary\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe", "", false, true) == .None
 }
