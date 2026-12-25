@@ -8,7 +8,7 @@ namespace library
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
-    AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
+    AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
     Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
@@ -392,6 +392,8 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 }
                 .Marks => s.settings.marks = !s.settings.marks
                 .OpenAfter => s.settings.open_after = !s.settings.open_after
+                .AutoRecord => s.settings.auto_record = !s.settings.auto_record
+                .RecordSpace(v) => s.settings.record_space = v
                 .AutoClip => {
                     s.settings.auto_clip = !s.settings.auto_clip
                     if s.settings.auto_clip && s.settings.auto_voice { s.ensure_model(d) }
