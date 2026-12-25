@@ -37,7 +37,7 @@ pub struct Settings {
     pub marks: bool = true
     /// Automatically save clips on big plays and voice excitement (laughter / shouting).
     pub auto_clip: bool = false
-    /// Trigger auto clips from local YAMNet voice analysis (mic & voice chat).
+    /// Trigger auto clips from local voice reaction analysis (mic & voice chat).
     pub auto_voice: bool = true
     /// Trigger auto clips from in-game highlights (CS2 multikills, LoL multikills & objectives).
     pub auto_events: bool = true

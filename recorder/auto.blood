@@ -1,11 +1,11 @@
-/// The auto-clip task: runs the local YAMNet spectrogram CNN on voice audio (mic + voice chat)
+/// The auto-clip task: runs the local EfficientAT spectrogram CNN on voice audio (mic + voice chat)
 /// and combines voice excitement with CS2 and League of Legends game events to automatically save
 /// highlights in the background. Runs at low priority; opens voice-chat loopback and unrecorded
 /// microphone listeners here so `sound_task` never blocks on device activation or process lookups.
 namespace recorder
 
-/// 0.48 s hop between YAMNet patches (at 16 kHz).
-priv const PATCH_HOP: u64 = 7_680
+/// 0.5 s hop between 2.0 s voice patches (at 32 kHz).
+priv const PATCH_HOP: u64 = 16_000
 
 /// Voice-only input owned by `auto_task` (used for the microphone when it is not recorded into clips).
 priv struct VoiceMic { listener: Option<win.Listener> = .None }
@@ -39,7 +39,7 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
     let engine = clip.AutoClips {}
     let sp = clip.Spectrogram.new()
-    let model: Option<clip.Yamnet> = .None
+    let model: Option<clip.VoiceModel> = .None
     let tried_load = false
     let seen_check: u64 = 0
     let voice_mic = VoiceMic {}
@@ -48,6 +48,9 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
     let mic_decim = clip.Decimator {}
     let chat_decim = clip.Decimator {}
     let vmix = clip.VoiceMix {}
+    // One each, because the microphone and voice chat have their own normal loudness.
+    let mic_raised = clip.RaisedVoice.new()
+    let chat_raised = clip.RaisedVoice.new()
     let pcm: Vec<f32> = []
     let checked_audio: i64 = 0
 
@@ -64,6 +67,8 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
             if std.mem.take(mut voice_chat) is .Some(l) { l.close() }
             chat_pid = 0
             vmix.clear()
+            mic_raised.rest()
+            chat_raised.rest()
             pcm.clear()
             let _ = s.auto.try_with { mut f => f.mic_samples.clear(); f.cs_marks.clear(); f.lol_marks.clear(); f.lol_highs.clear(); f.manual_clips.clear() }
             let _ = win.Api.wait(s.auto_wake, if on { 1000 } else { 2000 })
@@ -72,7 +77,7 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
 
         let now = win.now()
         if voice_on {
-            if model.is_none() && !tried_load { tried_load = true; model = load_yamnet() }
+            if model.is_none() && !tried_load { tried_load = true; model = load_voice_model() }
             if now - checked_audio >= 2 * clip.SECOND {
                 checked_audio = now
                 // Open the mic locally only when `sound_task` does not already record it.
@@ -91,6 +96,8 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
             if std.mem.take(mut voice_chat) is .Some(l) { l.close() }
             chat_pid = 0
             vmix.clear()
+            mic_raised.rest()
+            chat_raised.rest()
             pcm.clear()
         }
 
@@ -110,6 +117,8 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
         }
 
         if voice_on {
+            let mic_had = vmix.mic.len()
+            let chat_had = vmix.chat.len()
             if rec_mic { for x in tap_mic { vmix.mic.push(x) } }
             else { voice_mic.drain(mut mic_decim, mut vmix.mic) }
             let chat_bad = if std.mem.take(mut voice_chat) is .Some(open) {
@@ -119,21 +128,29 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
                 bad
             } else { false }
             if chat_bad { if std.mem.take(mut voice_chat) is .Some(l) { l.close() }; chat_pid = 0 }
+            if model.is_some() {
+                let shares = [mic_raised.push(vmix.mic[mic_had..vmix.mic.len()]), chat_raised.push(vmix.chat[chat_had..vmix.chat.len()])]
+                for share in shares {
+                    if share is .Some(x) && engine.on_raised(now, x, limit, max_secs, sens) is .Some(mark) {
+                        s.control.with { mut c => clip.add_mark(mut c.marks, mark) }
+                    }
+                }
+            }
             let mic_on = rec_mic || voice_mic.listener.is_some()
             vmix.drain(mic_on, voice_chat.is_some(), mut pcm)
-            // Keep at most 4 seconds of unanalysed audio so inference never falls far behind.
-            if pcm.len() > 64_000 { pcm.drop_front(pcm.len() - 64_000) }
+            // Keep at most 4 seconds of unanalysed 32 kHz audio so inference never falls far behind.
+            if pcm.len() > 128_000 { pcm.drop_front(pcm.len() - 128_000) }
 
             if model is .Some(net) {
                 let pcm_end = win.now()
-                while pcm.len() >= clip.YAMNET_PATCH_SAMPLES && !quitting(s) {
-                    let window = pcm[0..clip.YAMNET_PATCH_SAMPLES]
-                    // Energy gate: skip MobileNetV1 inference during silence / quiet room tone.
+                while pcm.len() >= clip.VOICE_PATCH_SAMPLES && !quitting(s) {
+                    let window = pcm[0..clip.VOICE_PATCH_SAMPLES]
+                    // Energy gate: skip CNN inference during silence / quiet room tone.
                     if clip.voice_rms(window) >= clip.VOICE_SILENCE_RMS {
                         let patch = sp.patch(window)
                         let scores = net.predict(patch)
-                        let remaining = (pcm.len() - clip.YAMNET_PATCH_SAMPLES).to_i64()
-                        let at = pcm_end - remaining * clip.SECOND / clip.YAMNET_RATE.to_i64()
+                        let remaining = (pcm.len() - clip.VOICE_PATCH_SAMPLES).to_i64()
+                        let at = pcm_end - remaining * clip.SECOND / clip.VOICE_RATE.to_i64()
                         if engine.on_voice(at, scores, limit, max_secs, sens) is .Some(mark) {
                             s.control.with { mut c => clip.add_mark(mut c.marks, mark) }
                         }
@@ -166,46 +183,46 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
     if voice_chat is .Some(l) { l.close() }
 }
 
-/// Looks for `yamnet.bin` in `%LOCALAPPDATA%\Vial` (on-demand download) or beside `Vial.exe`.
-priv fn load_yamnet() -> Option<clip.Yamnet> needs { win.Os, std.Unsafe, std.sys.Fs } {
+/// Looks for `voice.bin` in `%LOCALAPPDATA%\Vial` (on-demand download) or beside `Vial.exe`.
+priv fn load_voice_model() -> Option<clip.VoiceModel> needs { win.Os, std.Unsafe, std.sys.Fs } {
     let dir = win.folder_of(win.program_path())
-    let candidates: [str; 2] = [win.model_path(), "${dir}\\yamnet.bin"]
+    let candidates: [str; 2] = [win.model_path(), "${dir}\\voice.bin"]
     for path in candidates {
         if try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } {
             let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
-            if clip.Yamnet.load(bytes) is .Some(m) { return .Some(m) }
+            if clip.VoiceModel.load(bytes) is .Some(m) { return .Some(m) }
         }
     }
     .None
 }
 
-test "loaded YAMNet weights match Python INT8 reference end-to-end" {
+test "loaded EfficientAT weights match Python INT8 reference end-to-end" {
     provide { std.sys.Host } {
-        // Runs full weight verification when `out/yamnet.bin` or `assets/yamnet.bin` is present locally.
+        // Runs full weight verification when `out/voice.bin` or `out/efficientat.bin` is present locally.
         let bytes: Vec<u8> = []
-        for path in ["out\\yamnet.bin", "assets\\yamnet.bin"] {
+        for path in ["out\\voice.bin", "out\\efficientat.bin", "assets\\voice.bin"] {
             if try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } {
                 bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => [] }
                 if bytes.len() > 0 { break }
             }
         }
         if bytes.len() == 0 { return }
-        let .Some(net) = clip.Yamnet.load(bytes) else { assert false; return }
+        let .Some(net) = clip.VoiceModel.load(bytes) else { assert false; return }
         let sp = clip.Spectrogram.new()
-        let sig: Vec<f32> = Vec.with_capacity(clip.YAMNET_PATCH_SAMPLES)
-        for i in 0..clip.YAMNET_PATCH_SAMPLES {
-            let t = i.to_f32() / 16_000.0
+        let sig: Vec<f32> = Vec.with_capacity(clip.VOICE_PATCH_SAMPLES)
+        for i in 0..clip.VOICE_PATCH_SAMPLES {
+            let t = i.to_f32() / 32_000.0
             let e = std.f32.max(0.0, std.f32.sin(std.f32.TAU * 5.0 * t))
             let env = e * e
             let tone = std.f32.sin(std.f32.TAU * 440.0 * t) + 0.5 * std.f32.sin(std.f32.TAU * 880.0 * t) + 0.25 * std.f32.sin(std.f32.TAU * 1320.0 * t)
             sig.push(0.35 * env * tone)
         }
         let s = net.predict(sp.patch(sig))
-        // Verified against tools/yamnet.py INT8 forward pass:
-        //   Laughter=0.000039, Speech=0.021896, Music=0.031235, Explosion=0.000671
-        assert std.f32.abs(s.probs[0] - 0.000039) < 0.0005
-        assert std.f32.abs(s.speech - 0.021896) < 0.001
-        assert std.f32.abs(s.music - 0.031235) < 0.001
-        assert std.f32.abs(s.probs[15] - 0.000671) < 0.0005
+        // Verified against tools/efficientat.py INT8 forward pass:
+        //   Laughter=0.000300, Speech=0.013828, Music=0.102722, Explosion=0.000569
+        assert std.f32.abs(s.probs[0] - 0.000300) < 0.0005
+        assert std.f32.abs(s.speech - 0.013828) < 0.001
+        assert std.f32.abs(s.music - 0.102722) < 0.002
+        assert std.f32.abs(s.probs[15] - 0.000569) < 0.0005
     }
 }
