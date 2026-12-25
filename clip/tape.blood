@@ -84,6 +84,13 @@ pub fn tape_summary(s: Summary) -> Vec<u8> {
     o
 }
 
+/// Waveform peak buckets accumulated since the last piece.
+pub fn tape_wave(w: Wave) -> Vec<u8> {
+    let o: Vec<u8> = []
+    wave_box(w, mut o)
+    o
+}
+
 /// Reads what a recording starts with. Nothing when it is something else.
 pub fn Tape.open(head: [u8]) -> Option<Tape> {
     let .Some(first) = box_at(head, 0) else { return .None }
@@ -112,7 +119,7 @@ pub fn tape_next(d: [u8]) -> Option<(u64, u64)> {
     let .Some(b) = box_at(d, 0) else { return .None }
     let (kind, head, whole) = b
     if head != 8 || d.len() < 12 { return .None }
-    if kind == "note" || kind == SUMMARY { return .Some((whole, whole)) }
+    if kind == "note" || kind == SUMMARY || kind == WAVE_BOX { return .Some((whole, whole)) }
     if stream_of(kind).is_none() { return .None }
     let index = 12 + be32(d, 8).to_u64() * 12
     if index > whole { .None } else { .Some((index, whole)) }
@@ -126,6 +133,18 @@ pub fn Tape.take(mut t: Tape, d: [u8]) {
     let n = be32(d, 8).to_u64()
     if kind == SUMMARY {
         if read_summary(d[8..next.0]) is .Some(s) { t.movie.summary = .Some(s) }
+    } else if kind == WAVE_BOX {
+        if read_wave(d[8..next.0]) is .Some(w) {
+            if std.mem.take(mut t.movie.wave) is .Some(prev) {
+                let merged = prev
+                merged.has_voice = merged.has_voice || w.has_voice
+                for g in w.game { merged.game.push(g) }
+                for v in w.voice { merged.voice.push(v) }
+                t.movie.wave = .Some(move merged)
+            } else {
+                t.movie.wave = .Some(move w)
+            }
+        }
     } else if kind == "note" {
         let at: u64 = 12
         for _ in 0..n {
