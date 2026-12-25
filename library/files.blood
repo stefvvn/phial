@@ -10,7 +10,7 @@ pub struct Item {
     /// When it was saved, in nanoseconds since 1970.
     pub saved: i64
     pub seconds: f64
-    /// What happened in the game, where it was, why it was auto-clipped, and pre-placed trim handles.
+    /// What happened in the game, where it was, why Vial saved it on its own, and the moment itself.
     pub marks: Vec<clip.Mark>
     pub place: str
     pub auto: str
@@ -125,7 +125,7 @@ priv fn read_moov(file: std.os.Fd) -> Vec<u8> needs { std.sys.Fs } fails { clip.
 pub struct TrimError { pub why: str }
 
 /// Saves the part of a clip from `from` to `to` seconds as a new clip beside it, keeping only the
-/// selected audio tracks (`keep_game` and `keep_voice` for multi-track clips).
+/// game, the microphone or both.
 pub fn trim(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool) -> str needs { std.sys.Fs } fails { TrimError } {
     try { trim_file(path, from, to, keep_game, keep_voice)? } catch {
         clip.BadMovie { why } => fail TrimError { why: "This file cannot be trimmed: ${why}" }

@@ -1,0 +1,108 @@
+/// What stands above the clips, to find some of them, and the question for a clip's new name.
+namespace library
+
+/// Whether there is something to look for. Until the clips are listed there may be.
+pub fn State.has_find(s: State) -> bool { !s.scanned || s.all_items.len() > 0 }
+
+/// How tall the line with the search is.
+pub const FIND_H: f32 = 46.0
+priv const GAME_W: f32 = 168.0
+
+/// Under the header: which clips to show. Says where the words are typed.
+pub fn find(s: State, mut v: ui.View<Msg>) -> ui.Id {
+    let at = ui.Id.none()
+    v.row("find", ui.Box { h: .Fixed(FIND_H), gap: 10.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 14.0 }, align: .Center }) { mut v =>
+        typing(mut v, "search", "Search clips", s.narrow.words, .Fill, BUTTON_H, { move c => .Search(move c) })
+        at = v.scope_id().child("search").child("text")
+        let game = if s.narrow.game.len() > 0 { s.narrow.game.clone() } else { "All games" }
+        v.stack("game", ui.Box { w: .Fixed(GAME_W), h: .Fixed(BUTTON_H) }) { mut v =>
+            let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
+            v.button_box("hit", "Choose a game", .Fill, .Fill, hit, .Games)
+            v.row("face", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.decorative()
+                v.text("name", fitted(mut v, game, 13.0, ui.FACE_MEDIUM, GAME_W - 48.0), v.style(text_style(13.0, ui.FACE_MEDIUM, look().text)))
+                v.space()
+                v.text("more", "\u{e70d}", v.style(text_style(10.0, ICONS, look().muted)))
+            }
+        }
+        let now: u64 = 0
+        for i in 0..SORTS.len() { if SORTS[i].0 == s.narrow.sort { now = i } }
+        let labels: Vec<str> = [k.1.clone() for k in SORTS]
+        chips(mut v, labels, now, { i => .Kind(SORTS[i].0) })
+    }
+    at
+}
+
+/// `text`, or as much of its start as is `w` wide.
+pub fn fitted(mut v: ui.View<Msg>, text: str, size: f32, face: u8, w: f32) -> str {
+    let font = ui.Font.sized(size, face)
+    if v.measure_text(text, font) <= w { return text.clone() }
+    let out = ""
+    for c in text.chars() {
+        let more = out.clone()
+        std.text.push_scalar(mut more, c)
+        if v.measure_text("${more}…", font) > w { break }
+        out = more
+    }
+    "${out.trim()}…"
+}
+
+priv const GAMES_W: f32 = 280.0
+
+/// The games to choose from, under their button.
+pub fn games(s: State, mut v: ui.View<Msg>) {
+    let t = look()
+    let all = games_of(s.all_items)
+    // The button ends where the kinds begin.
+    let kinds = 6.0 + 2.0 * (SORTS.len() - 1).to_f32()
+    for k in SORTS { kinds += v.measure_text(k.1, ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)) + 20.0 }
+    let left = std.num.max(v.width() - EDGE - kinds - 10.0 - GAMES_W, 8.0)
+    let tall = std.num.min((all.len() + 1).to_f32() * MENU_ROW, std.num.max(v.height() - 60.0 - FIND_H - 40.0, MENU_ROW * 3.0))
+    v.stack("games", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Games)
+        v.decorative()
+        v.key(.Escape, ui.Mods {}, .Games)
+        v.col("place", ui.Box { pad: ui.Insets { left, top: 60.0 + FIND_H - 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let panel = v.style(ui.Style { pad: ui.Insets.all(5.0), ..sheet(10.0) })
+            v.col("panel", ui.Box { w: .Fixed(GAMES_W), h: .Hug, style: panel }) { mut v =>
+                edge(mut v, GAMES_W)
+                v.scroll("list", ui.Box { h: .Fixed(tall) }) { mut v =>
+                    game_row(mut v, 0, "All games", s.all_items.len(), s.narrow.game.len() == 0, .PickGame(.None))
+                    for i in 0..all.len() { game_row(mut v, i + 1, all[i].0, all[i].1, s.narrow.game == all[i].0, .PickGame(.Some(i))) }
+                }
+            }
+        }
+    }
+}
+
+priv fn game_row(mut v: ui.View<Msg>, k: u64, name: str, n: u64, on: bool, msg: Msg) {
+    let t = look()
+    v.stack_ix(k, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
+        v.button_box("hit", name, .Fill, .Fill, hit, msg.clone())
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.stack("tick", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v => if on { v.system_symbol("icon", "checkmark", 16.0, 13.0, ui.FACE_REGULAR, ui.IconTint.Color { color: t.text }) } }
+            v.text("name", fitted(mut v, name, 13.0, ui.FACE_MEDIUM, GAMES_W - 100.0), v.style(text_style(13.0, ui.FACE_REGULAR, t.text)))
+            v.space()
+            v.text("n", "${n}", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
+    }
+}
+
+/// Asks what a clip should be called. Says where that is typed.
+pub fn naming(n: Naming, mut v: ui.View<Msg>) -> ui.Id {
+    let at = ui.Id.none()
+    question(mut v, "Rename", .Unname) { mut v =>
+        typing(mut v, "name", "A name, such as Baron steal", n.name, .Fill, 36.0, { move c => .TypeName(move c) })
+        at = v.scope_id().child("name").child("text")
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "keep", "Cancel", .Glass, .Unname)
+            button(mut v, "save", "Save", .Blood, .Name)
+        }
+        v.key(.Enter, ui.Mods {}, .Name)
+    }
+    at
+}

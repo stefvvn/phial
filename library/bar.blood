@@ -17,25 +17,6 @@ pub fn Bar.x(b: Bar, t: f64) -> f32 { GRIP_W + ui.clamp01((t / std.num.max(b.len
 /// Which part of the clip, from 0 to 1, has the needle's middle at `x`. Beyond the ends it goes on.
 pub fn Bar.part(b: Bar, x: f32) -> f32 { (x - GRIP_W - NEEDLE_W / 2.0) / b.run() }
 
-/// Puts marks that would be drawn on top of each other together: `xs` are the places of `size` wide
-/// signs, in order. Each group is a range of them.
-pub fn gather(xs: [f32], size: f32) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    let from: u64 = 0
-    for i in 1..xs.len() + 1 {
-        if i == xs.len() || xs[i] - xs[from] >= size { out.push((from, i)); from = i }
-    }
-    if xs.len() == 0 { out.clear() }
-    out
-}
-
-test "signs that would overlap are gathered" {
-    assert gather([], 22.0).len() == 0
-    assert gather([5.0f32], 22.0) == [(0u64, 1u64)]
-    // The third is far enough from the first, though not from the second.
-    assert gather([0.0f32, 10.0, 22.0, 30.0, 100.0], 22.0) == [(0u64, 2u64), (2, 4), (4, 5)]
-}
-
 test "the needle touches the caps at both ends" {
     let b = Bar { w: 1056.0, length: 30.0 }
     assert b.x(0.0) == GRIP_W
