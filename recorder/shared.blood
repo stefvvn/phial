@@ -11,14 +11,15 @@ pub enum Request {
     Screenshot { id: u64 }
 }
 
-/// Inputs fed to `auto_task` under a dedicated lock so `sound_task` and `video_task` never contend with it.
+/// What the other tasks tell the auto-clip task. It has a lock of its own, so they never wait for it.
 pub struct AutoFeed {
-    /// 16 kHz mono microphone samples tapped from `sound_task` when microphone recording is on.
-    pub mic_samples: Vec<f32> = []
+    /// What the microphone heard, when it is recorded, as `clip.Ear` gives it.
+    pub voice: Vec<f32> = []
     pub cs_marks: Vec<clip.Mark> = []
     pub lol_marks: Vec<clip.Mark> = []
     pub lol_highs: Vec<clip.LolHighlight> = []
-    pub manual_clips: Vec<(i64, i64)> = []
+    /// From when to when the user saved clips.
+    pub own: Vec<(i64, i64)> = []
 }
 
 pub struct Control {
@@ -50,7 +51,9 @@ pub struct Control {
     pub summed: i64 = 0
     /// Whether the marks task waits for a game to report.
     pub hearing: bool = false
-    /// Incremented on settings reload so `auto_task` rechecks whether the voice model is now on disk.
+    /// Whether the auto-clip task listens to voices.
+    pub hearing_voices: bool = false
+    /// Goes up when the settings are read again, as `voice.bin` may be there then.
     pub model_check: u64 = 0
 }
 
@@ -63,13 +66,13 @@ pub struct Shared {
     pub wake: u64
     /// Set when the marks task has to look at the settings again.
     pub marks_wake: u64
-    /// Set when the League of Legends task has to look at the game or settings again.
+    /// Set when the League of Legends task has to look at the game or the settings again.
     pub lol_wake: u64
     /// Set when a recording was started or stopped.
     pub tape_wake: u64
     /// Set just before Vial makes a sound.
     pub sound_wake: u64
-    /// Set when the auto-clip task has new audio, game events, or setting changes.
+    /// Set when something happened in the game, or the auto-clip task has to look at the settings again.
     pub auto_wake: u64
 }
 

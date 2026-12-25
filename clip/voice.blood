@@ -1,26 +1,25 @@
-/// Local voice excitement detector: 48 kHz -> 32 kHz polyphase resampling, EfficientAT 128-bin
-/// Kaldi Log-Mel spectrogram, and pure-Blood SIMD MobileNetV3 (`mn04_as`) INT8 forward pass.
+/// Hears laughter and shouting in voices, on this computer. The sound is made into a picture of its pitches
+/// over time, and a small neural network says what that looks like.
 ///
-/// Weights (`voice.bin`, format `VEAT1`, 751 KB) are exported from Florian Schmid's AudioSet
-/// EfficientAT `mn04_as` (MIT License) by `tools/efficientat.py`.
+/// The network is EfficientAT's `mn04_as` (Florian Schmid, MIT License), trained on Google's AudioSet.
+/// `tools/efficientat.py` makes `voice.bin` of it, and has the same steps in Python to compare with.
 namespace clip
 
 pub const VOICE_RATE: u64 = 32_000
 pub const VOICE_FRAME: u64 = 800
 pub const VOICE_HOP: u64 = 320
 pub const VOICE_FFT: u64 = 1_024
-pub const VOICE_BINS: u64 = 513
 pub const VOICE_MELS: u64 = 128
 pub const VOICE_PATCH_FRAMES: u64 = 200
 pub const VOICE_PATCH_SAMPLES: u64 = 64_000
 pub const VOICE_CLASSES: u64 = 16
 
-/// Expected byte size and SHA-256 of the exported `VEAT1` `mn04_as` model (`tools/efficientat.py`).
+/// The size and SHA-256 of `voice.bin`.
 pub const VOICE_MODEL_BYTES: u64 = 769_272
 pub const VOICE_MODEL_SHA256: str = "88f0a725e4a37e9fa5310c84255570801c06e1a0a795dd90207eb7734052c1f0"
 
-/// 24-tap Kaiser-windowed polyphase low-pass FIR (~14.2 kHz cutoff at 96 kHz) for exact 3:2
-/// resampling from 48 kHz to 32 kHz. Even and odd sub-filters are mirror images (exact +1.5 step).
+/// The filter that goes from 48 to 32 kHz without what is too high for that folding down. Two of every three
+/// samples fall between those there are, a half step to either side, so there are two sets.
 priv const RESAMP_EVEN: [f32; 12] = [
     -0.001_934_2, 0.005_811_1, 0.018_633_6, -0.062_110_3, -0.016_328_7, 0.401_627_6,
     0.567_431_9, 0.166_830_6, -0.085_530_7, -0.010_841_3, 0.018_116_9, -0.001_706_5,
@@ -30,11 +29,10 @@ priv const RESAMP_ODD: [f32; 12] = [
     0.401_627_6, -0.016_328_7, -0.062_110_3, 0.018_633_6, 0.005_811_1, -0.001_934_2,
 ]
 
-/// Minimum RMS energy on a 32 kHz voice patch required before running CNN inference.
-/// Skips inference during silence or quiet room tone, cutting idle CPU by ~70-90%.
+/// Quieter than this is a quiet room, which the network need not hear. Most of a game is that.
 pub const VOICE_SILENCE_RMS: f32 = 0.004
 
-/// Computes the root-mean-square amplitude of `samples`.
+/// How loud samples are.
 pub fn voice_rms(samples: [f32]) -> f32 {
     if samples.len() == 0 { return 0.0 }
     let acc = std.simd.f32x8.splat(0.0)
@@ -49,87 +47,68 @@ pub fn voice_rms(samples: [f32]) -> f32 {
     std.f32.sqrt(sum / samples.len().to_f32())
 }
 
-/// Streaming 48 kHz -> 32 kHz mono polyphase resampler (3 input samples -> 2 output samples).
-pub struct Decimator {
+/// Turns sound as Windows records it, 48 kHz stereo, into what the voice model takes: 32 kHz mono. Every three
+/// samples become two.
+pub struct Ear {
+    /// What was heard and not taken yet.
+    pub heard: Vec<f32> = []
     ring: [f32; 12] = [0.0; 12]
     pos: u64 = 0
     phase: u64 = 0
 }
 
-priv fn Decimator.step(mut d: Decimator, x: f32, mut out: Vec<f32>) {
+priv fn Ear.step(mut d: Ear, x: f32) {
     d.ring[d.pos] = x
     d.pos = (d.pos + 1) % 12
     d.phase += 1
     if d.phase == 1 {
         let sum: f32 = 0.0
         for k in 0..12u64 { sum += d.ring[(d.pos + k) % 12] * RESAMP_EVEN[k] }
-        out.push(sum)
+        d.heard.push(sum)
     } else if d.phase == 3 {
         d.phase = 0
         let sum: f32 = 0.0
         for k in 0..12u64 { sum += d.ring[(d.pos + k) % 12] * RESAMP_ODD[k] }
-        out.push(sum)
+        d.heard.push(sum)
     }
 }
 
-pub fn Decimator.push_mono(mut d: Decimator, pcm: [f32], mut out: Vec<f32>) {
-    for x in pcm { d.step(x, mut out) }
-}
+pub fn Ear.hear(mut d: Ear, pcm: [f32]) { for i in 0..pcm.len() / 2 { d.step((pcm[i * 2] + pcm[i * 2 + 1]) * 0.5) } }
 
-pub fn Decimator.push_stereo(mut d: Decimator, pcm: [f32], mut out: Vec<f32>) {
-    let n = pcm.len() / 2
-    for i in 0..n { d.step((pcm[i * 2] + pcm[i * 2 + 1]) * 0.5, mut out) }
-}
+pub fn Ear.silence(mut d: Ear, frames: u64) { for _ in 0..frames { d.step(0.0) } }
 
-/// Pushes `frames` silent 48 kHz samples through the resampler without allocating a buffer.
-pub fn Decimator.push_silence(mut d: Decimator, frames: u64, mut out: Vec<f32>) {
-    for _ in 0..frames { d.step(0.0, mut out) }
-}
-
-/// Aligns and mixes two asynchronous 32 kHz mono voice feeds (e.g. local mic + Discord loopback)
-/// without time-stretching when one stream delivers packets at a different cadence or is silent.
+/// Puts the microphone and voice chat together. They come at a pace of their own, and either can stop.
 pub struct VoiceMix {
     pub mic: Vec<f32> = []
     pub chat: Vec<f32> = []
 }
 
-/// Max lead (200 ms at 32 kHz) one active stream may build before flushing solo.
+/// How far one may be ahead of the other, 200 ms, before it goes on alone.
 priv const MAX_VOICE_LEAD: u64 = 6_400
 
 pub fn VoiceMix.drain(mut v: VoiceMix, mic_on: bool, chat_on: bool, mut out: Vec<f32>) {
-    if mic_on && chat_on {
-        let both = std.num.min(v.mic.len(), v.chat.len())
-        for i in 0..both { out.push(std.f32.clamp(v.mic[i] + v.chat[i], -1.0, 1.0)) }
-        if both > 0 { v.mic.drop_front(both); v.chat.drop_front(both) }
-        if v.mic.len() > MAX_VOICE_LEAD && v.chat.len() == 0 {
-            let flush = v.mic.len() - MAX_VOICE_LEAD
-            for i in 0..flush { out.push(std.f32.clamp(v.mic[i], -1.0, 1.0)) }
-            v.mic.drop_front(flush)
-        }
-        if v.chat.len() > MAX_VOICE_LEAD && v.mic.len() == 0 {
-            let flush = v.chat.len() - MAX_VOICE_LEAD
-            for i in 0..flush { out.push(std.f32.clamp(v.chat[i], -1.0, 1.0)) }
-            v.chat.drop_front(flush)
-        }
-    } else if mic_on {
-        for x in v.mic { out.push(std.f32.clamp(x, -1.0, 1.0)) }
-        v.mic.clear()
-        v.chat.clear()
-    } else if chat_on {
-        for x in v.chat { out.push(std.f32.clamp(x, -1.0, 1.0)) }
-        v.chat.clear()
-        v.mic.clear()
-    } else {
-        v.mic.clear()
-        v.chat.clear()
-    }
+    if !mic_on { v.mic.clear() }
+    if !chat_on { v.chat.clear() }
+    let both = std.num.min(v.mic.len(), v.chat.len())
+    for i in 0..both { out.push(std.f32.clamp(v.mic[i] + v.chat[i], -1.0, 1.0)) }
+    if both > 0 { v.mic.drop_front(both); v.chat.drop_front(both) }
+    go_on(mut v.mic, if chat_on { MAX_VOICE_LEAD } else { 0 }, mut out)
+    go_on(mut v.chat, if mic_on { MAX_VOICE_LEAD } else { 0 }, mut out)
+}
+
+/// Gives all but the last `held` samples.
+priv fn go_on(mut from: Vec<f32>, held: u64, mut out: Vec<f32>) {
+    if from.len() <= held { return }
+    let n = from.len() - held
+    for x in from[0..n] { out.push(std.f32.clamp(x, -1.0, 1.0)) }
+    from.drop_front(n)
 }
 
 pub fn VoiceMix.clear(mut v: VoiceMix) { v.mic.clear(); v.chat.clear() }
 
-// ---- Log-Mel Spectrogram (matches EfficientAT AugmentMelSTFT / Kaldi HTK Mel Banks) -----------
+// ---- The picture of the sound, as the network was trained on it --------------------------------
 
-/// 1024-point radix-2 FFT tables, shared by the spectrogram and the raised-voice detector.
+/// What a Fourier transform of 1024 samples needs, worked out once. `clip/raised.blood` uses it too.
 pub struct Fft {
     /// Where each input sample goes before `run`.
     pub rev: Vec<u64>
@@ -138,7 +117,6 @@ pub struct Fft {
 }
 
 pub fn Fft.new() -> Fft {
-    // 10-bit bit-reversal table for 1024-point radix-2 FFT.
     let rev: Vec<u64> = Vec.with_capacity(VOICE_FFT)
     for i in 0..VOICE_FFT {
         let r: u64 = 0
@@ -147,7 +125,6 @@ pub fn Fft.new() -> Fft {
         rev.push(r)
     }
 
-    // Twiddle factors for stages of size 2..1024 (512 entries, angle = -2*pi*k / 1024).
     let cos_t: Vec<f32> = Vec.with_capacity(VOICE_FFT / 2)
     let sin_t: Vec<f32> = Vec.with_capacity(VOICE_FFT / 2)
     for k in 0..VOICE_FFT / 2 {
@@ -160,7 +137,6 @@ pub fn Fft.new() -> Fft {
 
 /// Transforms `re`/`im` in place. The input must already be in `rev` order.
 pub fn Fft.run(f: Fft, mut re: Vec<f32>, mut im: Vec<f32>) {
-    // Iterative radix-2 Cooley-Tukey FFT (1024 points).
     let half: u64 = 1
     let step: u64 = VOICE_FFT / 2
     while half < VOICE_FFT {
@@ -198,14 +174,14 @@ pub struct Spectrogram {
 priv fn hz_to_mel(hz: f32) -> f32 { 1127.0 * std.f32.ln(1.0 + hz / 700.0) }
 
 pub fn Spectrogram.new() -> Spectrogram {
-    // Symmetric (periodic=False) 800-sample Hann window matching torch.hann_window(800, periodic=False).
+    // As `torch.hann_window(800, periodic=False)`.
     let hann: Vec<f32> = Vec.with_capacity(VOICE_FRAME)
     for n in 0..VOICE_FRAME {
         let (_, c) = std.f32.sin_cos(std.f32.TAU * n.to_f32() / (VOICE_FRAME - 1).to_f32())
         hann.push(0.5 - 0.5 * c)
     }
 
-    // Kaldi 128-bin triangular HTK Mel filterbank (0..15000 Hz over bins 0..511; Nyquist bin 512 = 0).
+    // 128 bands up to 15 kHz, narrow where the ear tells pitches apart and wide above, as Kaldi makes them.
     let mel_lo = hz_to_mel(0.0)
     let mel_hi = hz_to_mel(15_000.0)
     let mel_delta = (mel_hi - mel_lo) / (VOICE_MELS + 1).to_f32()
@@ -234,15 +210,14 @@ pub fn Spectrogram.new() -> Spectrogram {
     Spectrogram { hann, fft: Fft.new(), mels }
 }
 
-/// Computes one `(128, 200)` normalized log-mel patch (row-major `[mel * 200 + frame]`) from at
-/// least `VOICE_PATCH_SAMPLES` (64,000 = 2.0 s @ 32 kHz) samples.
+/// The picture of two seconds: 128 bands, each a row of 200 moments. Nothing when there are too few samples.
 pub fn Spectrogram.patch(sp: Spectrogram, samples: [f32]) -> Vec<f32> {
     if samples.len() < VOICE_PATCH_SAMPLES { return [] }
     let pre_len = VOICE_PATCH_SAMPLES - 1
     let pad = VOICE_FFT / 2
     let padded = Vec.filled(pre_len + pad * 2, 0.0f32)
     for i in 0..pre_len { padded[pad + i] = samples[i + 1] - 0.97 * samples[i] }
-    // Reflect padding on both ends (matches torch.stft center=True).
+    // Mirrored at both ends, as `torch.stft` does.
     for k in 0..pad {
         padded[pad - 1 - k] = padded[pad + 1 + k]
         padded[pad + pre_len + k] = padded[pad + pre_len - 2 - k]
@@ -252,7 +227,7 @@ pub fn Spectrogram.patch(sp: Spectrogram, samples: [f32]) -> Vec<f32> {
     let re = Vec.filled(VOICE_FFT, 0.0f32)
     let im = Vec.filled(VOICE_FFT, 0.0f32)
     let pow = Vec.filled(VOICE_FFT / 2, 0.0f32)
-    let win_off: u64 = (VOICE_FFT - VOICE_FRAME) / 2 // 112
+    let win_off: u64 = (VOICE_FFT - VOICE_FRAME) / 2
 
     for t in 0..VOICE_PATCH_FRAMES {
         for i in 0..VOICE_FFT { re[i] = 0.0; im[i] = 0.0 }
@@ -272,7 +247,7 @@ pub fn Spectrogram.patch(sp: Spectrogram, samples: [f32]) -> Vec<f32> {
     out
 }
 
-// ---- EfficientAT MobileNetV3 (`VEAT1`) INT8 Inference -----------------------------------------
+// ---- The network ------------------------------------------------------------------------------
 
 priv const ACT_RELU: u8 = 0
 priv const ACT_HS: u8 = 1
@@ -296,7 +271,7 @@ priv struct IrBlock {
     proj: Op
 }
 
-/// Loaded EfficientAT MobileNetV3 (`VEAT1`) model ready for inference.
+/// The network, ready to listen.
 pub struct VoiceModel {
     c0_ch: u64
     last_ch: u64
@@ -308,28 +283,26 @@ pub struct VoiceModel {
     fc2: Op
 }
 
-/// Per-patch classification scores from the 16 selected AudioSet classes.
+/// How sure the network is of each of 16 kinds of sound, from 0 to 1.
 pub struct Scores {
     pub probs: Vec<f32>
-    /// Highest laughter-family score (Laughter, Giggle, Snicker, Belly laugh, Chuckle).
+    /// The surest of laughter, giggle, snicker, belly laugh and chuckle.
     pub laugh: f32
-    /// Highest excitement/shouting score (Shout, Whoop, Yell, Screaming, Cheering).
+    /// The surest of shout, whoop, yell, screaming and cheering.
     /// Gasp is left out: on real recordings it was mostly breathing or talking close to the mic.
     pub shout: f32
-    /// Context / negative veto classes.
     pub speech: f32
     pub music: f32
+    /// The surest of cough, sneeze and explosion, which are taken for shouts.
     pub veto: f32
 }
 
 @derive(Copy, Eq) pub enum VoiceEvent { Laugh, Shout }
 
-/// Overall excitement score in `[0, 1]` after attenuating coughs, sneezes, explosions and pure music,
-/// together with whether it is primarily laughter or shouting.
+/// How much it sounds like a reaction, from 0 to 1, and which of the two.
 pub fn Scores.excitement(s: Scores) -> (f32, VoiceEvent) {
     let kind = if s.laugh >= s.shout { VoiceEvent.Laugh } else { VoiceEvent.Shout }
     let raw = std.f32.max(s.laugh, s.shout)
-    // Suppress coughs, sneezes and explosions; also suppress music-dominated shouts.
     let penalty = if s.veto > 0.20 { 0.25 } else if kind == .Shout && s.music > 0.40 && s.laugh < 0.08 { 0.4 } else { 1.0 }
     (raw * penalty, kind)
 }
@@ -358,7 +331,7 @@ priv fn op_bytes(out_ch: u64, weight_count: u64) -> u64 { out_ch * 8 + weight_co
 priv fn i8_f32(b: u8) -> f32 { (b.to_i32() << 24 >> 24).to_f32() }
 priv fn valid_ch(c: u64) -> bool { c >= 8 && c <= 2048 && c % 8 == 0 }
 
-/// Parses a `VEAT1` binary weight file (`tools/efficientat.py`). Returns `.None` if malformed.
+/// Reads `voice.bin`. Nothing when it is not whole.
 pub fn VoiceModel.load(bytes: [u8]) -> Option<VoiceModel> {
     if bytes.len() < 28 { return .None }
     if bytes[0] != 'V' || bytes[1] != 'E' || bytes[2] != 'A' || bytes[3] != 'T' { return .None }
@@ -371,7 +344,7 @@ pub fn VoiceModel.load(bytes: [u8]) -> Option<VoiceModel> {
     let table_end = 28 + num_blocks * 12
     if bytes.len() < table_end { return .None }
 
-    // Validate block descriptors and compute exact expected byte length before reading ops.
+    // Whether everything is there, before any of it is read.
     let expected = table_end + op_bytes(c0_ch, c0_ch * 9)
     let prev_ch = c0_ch
     for i in 0..num_blocks {
@@ -431,7 +404,7 @@ priv fn apply_act_f32(v: f32, act: u8) -> f32 {
     else { v }
 }
 
-/// SIMD 8-wide dot product of `a[a_off..a_off + n]` and `b[0..n]`. `n` must be a multiple of 8.
+/// The sum of the products of `a` from `a_off` on and `b`, `n` of them, which is a multiple of 8.
 priv fn dot8(a: [f32], a_off: u64, b: [f32], n: u64) -> f32 {
     let acc0 = std.simd.f32x8.splat(0.0)
     let acc1 = std.simd.f32x8.splat(0.0)
@@ -448,7 +421,7 @@ priv fn dot8(a: [f32], a_off: u64, b: [f32], n: u64) -> f32 {
     std.simd.f32x8.reduce_add(std.simd.f32x8.add(acc0, acc1))
 }
 
-/// First layer: 3x3 Conv2D, stride 2, pad 1, 1 -> out_ch, Hardswish.
+/// The first layer: a 3x3 convolution in steps of 2, then hardswish.
 priv fn conv0_layer(patch: [f32], h: u64, w: u64, op: Op, out_ch: u64) -> Vec<f32> {
     let oh = (h + 1) / 2
     let ow = (w + 1) / 2
@@ -489,7 +462,7 @@ priv fn conv0_layer(patch: [f32], h: u64, w: u64, op: Op, out_ch: u64) -> Vec<f3
     out
 }
 
-/// Depthwise k x k Conv2D (k in {3, 5}, pad = k / 2, stride in {1, 2}), ReLU or Hardswish.
+/// A convolution of 3x3 or 5x5 that keeps the channels apart.
 priv fn dw_layer(inp: [f32], h: u64, w: u64, ch: u64, kernel: u64, stride: u64, act: u8, op: Op, mut out: Vec<f32>, mut wf: Vec<f32>) {
     let pad = (kernel / 2).to_i64()
     let oh = (h + kernel - 1 - kernel) / stride + 1
@@ -552,7 +525,7 @@ priv fn dw_layer(inp: [f32], h: u64, w: u64, ch: u64, kernel: u64, stride: u64, 
     }
 }
 
-/// Pointwise 1x1 Conv2D with ReLU, Hardswish, or no activation.
+/// A 1x1 convolution, which mixes the channels of each pixel.
 priv fn pw_layer(inp: [f32], pixels: u64, in_ch: u64, out_ch: u64, act: u8, op: Op, mut out: Vec<f32>, mut wrow: Vec<f32>) {
     let need = pixels * out_ch
     if out.len() < need { out = Vec.filled(need, 0.0f32) }
@@ -569,7 +542,7 @@ priv fn pw_layer(inp: [f32], pixels: u64, in_ch: u64, out_ch: u64, act: u8, op: 
     }
 }
 
-/// Squeeze-and-Excitation in-place: GlobalAvgPool -> fc1 (ReLU) -> fc2 (Sigmoid) -> channel scale.
+/// Makes each channel stronger or weaker by what all of them are like on average.
 priv fn se_layer(mut buf: Vec<f32>, pixels: u64, ch: u64, sq_ch: u64, fc1: Op, fc2: Op, mut wrow: Vec<f32>) {
     let pool = Vec.filled(ch, 0.0f32)
     for p in 0..pixels {
@@ -617,7 +590,7 @@ priv fn se_layer(mut buf: Vec<f32>, pixels: u64, ch: u64, sq_ch: u64, fc1: Op, f
     }
 }
 
-/// SIMD 8-wide residual add `dst[0..n] += src[0..n]`.
+/// Adds `src` to `dst`, `n` of them, which is a multiple of 8.
 priv fn add_inplace(mut dst: Vec<f32>, src: [f32], n: u64) {
     let i: u64 = 0
     while i < n {
@@ -641,7 +614,7 @@ priv fn linear_layer(inp: [f32], in_ch: u64, out_ch: u64, act: u8, op: Op, mut w
     out
 }
 
-/// Runs the EfficientAT MobileNetV3 forward pass on one `(128, 200)` normalized log-mel patch.
+/// What the network hears in one picture of a `Spectrogram`.
 pub fn VoiceModel.predict(m: VoiceModel, patch: [f32]) -> Scores {
     let cur = conv0_layer(patch, VOICE_MELS, VOICE_PATCH_FRAMES, m.conv0, m.c0_ch)
     let h: u64 = (VOICE_MELS + 1) / 2
@@ -675,7 +648,6 @@ pub fn VoiceModel.predict(m: VoiceModel, patch: [f32]) -> Scores {
     let pixels = h * w
     pw_layer(cur, pixels, last_ch, m.last_ch, ACT_HS, m.conv_last, mut buf_a, mut scratch)
 
-    // GlobalAveragePooling2D over (h, w, last_ch) -> last_ch.
     let emb = Vec.filled(m.last_ch, 0.0f32)
     let inv = 1.0 / pixels.to_f32()
     for p in 0..pixels {
@@ -699,7 +671,7 @@ pub fn VoiceModel.predict(m: VoiceModel, patch: [f32]) -> Scores {
     Scores { probs, laugh, shout, speech, music, veto }
 }
 
-test "log-mel spectrogram matches EfficientAT AugmentMelSTFT reference" {
+test "the picture of a sound is the one the network was trained on" {
     let sp = Spectrogram.new()
     let sig: Vec<f32> = Vec.with_capacity(VOICE_PATCH_SAMPLES)
     for i in 0..VOICE_PATCH_SAMPLES {
@@ -720,8 +692,8 @@ test "log-mel spectrogram matches EfficientAT AugmentMelSTFT reference" {
     assert std.f32.abs(patch[64 * VOICE_PATCH_FRAMES + 100] - (-1.402583)) < 0.001
 }
 
-test "polyphase resampler converts 48 kHz to 32 kHz and rejects aliases" {
-    let d = Decimator {}
+test "from 48 to 32 kHz, what is too high is gone and the rest stays" {
+    let d = Ear {}
     let low: Vec<f32> = []
     let hi: Vec<f32> = []
     for i in 0..960u64 {
@@ -729,11 +701,11 @@ test "polyphase resampler converts 48 kHz to 32 kHz and rejects aliases" {
         low.push(std.f32.sin(std.f32.TAU * 1000.0 * t))
         hi.push(std.f32.sin(std.f32.TAU * 21_000.0 * t))
     }
-    let out_low: Vec<f32> = []
-    d.push_mono(low, mut out_low)
-    let d2 = Decimator {}
-    let out_hi: Vec<f32> = []
-    d2.push_mono(hi, mut out_hi)
+    for x in low { d.step(x) }
+    let out_low = d.heard
+    let d2 = Ear {}
+    for x in hi { d2.step(x) }
+    let out_hi = d2.heard
     assert out_low.len() == 640 && out_hi.len() == 640
     let p_low: f32 = 0.0
     let p_hi: f32 = 0.0
@@ -741,12 +713,12 @@ test "polyphase resampler converts 48 kHz to 32 kHz and rejects aliases" {
     assert p_low > 250.0 && p_hi < 0.05
 }
 
-test "malformed VEAT1 model bytes are rejected cleanly" {
+test "a broken model is refused" {
     assert VoiceModel.load(b"VEAT").is_none()
     assert VoiceModel.load(b"NOPE012345678901234567890123").is_none()
 }
 
-test "SIMD depthwise, pointwise, and SE kernels match reference math" {
+test "the layers calculate right" {
     // 2x2x8 input, stride=1 depthwise 3x3 with center tap=2 (scale=0.5 -> 1.0) and bias=1.0 -> x + 1.0
     let inp = Vec.filled(4 * 8, 0.0f32)
     for p in 0..4u64 { for c in 0..8u64 { inp[p * 8 + c] = (p + 1).to_f32() * 0.5 + c.to_f32() * 0.1 } }
