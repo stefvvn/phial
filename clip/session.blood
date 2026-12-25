@@ -137,6 +137,25 @@ pub fn too_much(all: [Stored], growing: u64, most: u64) -> Vec<u64> {
     out
 }
 
+// ---- Moments ------------------------------------------------------------------------------------
+
+/// Marks further apart than this, in seconds, are different moments.
+priv const APART: f64 = 20.0
+
+/// The moments in a row of marks, whose times are in order: from the first mark of each to its last.
+pub fn moments(times: [f64]) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for t in times {
+        let n = out.len()
+        if n > 0 { if t - out[n - 1].1 <= APART { out[n - 1] = (out[n - 1].0, t); continue } }
+        out.push((t, t))
+    }
+    out
+}
+
+/// The part of a recording that shows a moment: what led to it, and a little after.
+pub fn around(moment: (f64, f64), length: f64) -> (f64, f64) { (std.num.max(moment.0 - 15.0, 0.0), std.num.min(moment.1 + 8.0, length)) }
+
 test "a game is recorded from its start until it is closed" {
     let f = Follow {}
     let s = SECOND
@@ -205,4 +224,10 @@ test "the oldest recordings go first and the last one stays" {
     assert too_much(all, 0, 10) == [1u64, 2]
     assert too_much(all, 50, 60) == [1u64, 2, 0]
     assert too_much([], 500, 10).len() == 0
+}
+
+test "marks close together are one moment" {
+    assert moments([]).len() == 0
+    assert moments([100.0f64, 110.0, 128.0, 200.0]) == [(100.0f64, 128.0f64), (200.0, 200.0)]
+    assert around((5.0, 5.0), 300.0) == (0.0, 13.0) && around((295.0, 295.0), 300.0) == (280.0, 300.0)
 }
