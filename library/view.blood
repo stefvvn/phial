@@ -33,6 +33,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
             }
         }
         if s.uploading is .Some(u) { strip(u, lift(s), mut v) }
+        if s.discord is .Some(dw) { discord_strip(dw, lift(s) + if s.uploading.is_some() { STRIP_ROOM } else { 0.0 }, mut v) }
         if s.menu is .Some(m) { menu(s, m, mut v) }
         if s.filtering { filter(s, mut v) }
         if s.choosing_game { games(s, mut v) }
@@ -42,7 +43,10 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if s.stop_asked { ask_stop(mut v) }
         if s.leave_asked { ask_sign_out(mut v) }
         // Above the strip, which is in the way of it.
-        if s.notice.len() > 0 { notice(s.notice, if s.uploading.is_some() { lift(s) + STRIP_ROOM } else { 0.0 }, mut v) }
+        let strip_lift: f32 = if s.uploading.is_some() && s.discord.is_some() { lift(s) + STRIP_ROOM * 2.0 }
+            else if s.uploading.is_some() || s.discord.is_some() { lift(s) + STRIP_ROOM }
+            else { 0.0 }
+        if s.notice.len() > 0 { notice(s.notice, strip_lift, mut v) }
     }
     seen
 }
@@ -94,7 +98,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let path = s.items[m.index].path
     let chosen = s.selected.any({ p => p == path })
     let video = s.items[m.index].video
-    let rows: f32 = if n > 1 { 4.0 } else if video { 8.0 } else { 7.0 }
+    let rows: f32 = if n > 1 { 4.0 } else if video { 9.0 } else { 7.0 }
     let starred = !s.targets().any({ p => !s.starred(p) })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
@@ -112,6 +116,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 menu_row(mut v, "star", if starred { "Remove star" } else if n > 1 { "Star ${n} files" } else { "Star" }, if starred { STARRED } else { UNSTARRED }, false, .Star)
                 if n == 1 { menu_row(mut v, "rename", "Rename", RENAME, false, .Rename) }
                 menu_row(mut v, "copy", if n > 1 { "Copy ${n} files" } else { "Copy" }, "doc.on.doc", false, .Copy)
+                if n == 1 && video { menu_row(mut v, "discord", "Copy for Discord", "\u{e72d}", false, .CopyDiscord) }
                 if n == 1 { menu_row(mut v, "show", "Show in folder", "folder", false, .Reveal) }
                 if n == 1 && video { menu_row(mut v, "upload", "Upload to YouTube", UPLOAD, false, .Upload) }
                 menu_row(mut v, "delete", if n > 1 { "Delete ${n} files" } else { "Delete" }, "trash", true, .Delete)
@@ -179,6 +184,34 @@ priv fn filter_row(mut v: ui.View<Msg>, what: clip.What, label: str, on: bool) n
             v.text("label", label, v.style(text_style(13.0, ui.FACE_REGULAR, ink)))
             v.space()
             mark_icon(mut v, what, if on { mark_ink(what) } else { t.subtle })
+        }
+    }
+}
+
+/// Progress strip shown while compressing a clip for Discord.
+priv fn discord_strip(dw: DiscordWork, bottom: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let w = std.num.min(v.width() - EDGE * 2.0, 560.0)
+    let inner = w - 32.0
+    let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom } })
+    let panel = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0), fade_enter: true, ..sheet(12.0) })
+    v.col("discord_strip", ui.Box { h: .Fill, align: .Center, justify: .End, style: area }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(w), gap: 8.0, style: panel }) { mut v =>
+            edge(mut v, w)
+            v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+                    let title = fitted(mut v, dw.title, 13.5, ui.FACE_MEDIUM, inner - 96.0)
+                    v.text("title", title, v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
+                    let status = if dw.cancelling { "Cancelling Discord export…" } else { "Preparing for Discord · ${dw.percent}%" }
+                    v.text("status", status, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+                }
+                v.space()
+                button(mut v, "cancel", "Cancel", .Glass, .CancelDiscord)
+            }
+            v.stack("bar", ui.Box { h: .Fixed(6.0), style: v.style(groove(3.0)) }) { mut v =>
+                let part = std.num.min(dw.percent, 100).to_f32() / 100.0
+                blood(mut v, "blood", part * inner, 6.0, 3.0, 40.0)
+            }
         }
     }
 }
@@ -354,12 +387,14 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                     else { "Save audio mix as a new clip" }
                 button(mut v, "trim", label, .Blood, .Trim)
             }
-            if room_w < 900.0 {
+            if room_w < 960.0 {
                 // The words of a trim need the room.
+                if o.item.video { glyph_button(mut v, "discord", "Copy for Discord", "\u{e72d}", .CopyDiscord) }
                 icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy)
                 icon_button(mut v, "show", "Show in folder", "folder", .Reveal)
                 icon_button(mut v, "delete", "Delete", "trash", .Delete)
             } else {
+                if o.item.video { button(mut v, "discord", if s.discord.is_some() { "Exporting…" } else { "Discord" }, .Glass, .CopyDiscord) }
                 button(mut v, "copy", "Copy", .Glass, .Copy)
                 button(mut v, "show", "Show in folder", .Glass, .Reveal)
                 button(mut v, "delete", "Delete", .Danger, .Delete)
@@ -746,12 +781,13 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
             sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
         }
-        section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, to mark a moment, and to record, which is red while Phial records. They work whatever window is in front.") { mut v =>
+        section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, to mark a moment, and to record, which glows blue while Phial records. They work whatever window is in front.") { mut v =>
             deck_row(mut v)
         }
         if !s.connect { youtube_section(s, mut v) }
         section(mut v, "files", "Files", "") { mut v =>
             files_row(s, mut v)
+            choices(mut v, "discord_limit", "Discord clip size limit", ["10 MB", "50 MB", "100 MB"], [10, 50, 100], c.discord_mb, { n => .DiscordLimit(n) })
             switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
         }
         section(mut v, "look", "Appearance", "") { mut v =>

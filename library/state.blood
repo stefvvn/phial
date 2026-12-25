@@ -9,7 +9,7 @@ namespace library
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
-    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, VialStyle { v: bool },
+    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, VialStyle { v: bool }, DiscordLimit { v: u32 },
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -62,6 +62,9 @@ pub enum Msg {
     MarkTo
     Trim
     Copy
+    /// Compresses/prepares a video clip under Discord's file-size limit and copies it to the clipboard.
+    CopyDiscord
+    CancelDiscord
     Reveal
     /// Gives a star, or takes it away when all have one.
     Star
@@ -200,6 +203,13 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
     pub auto_bytes: u64 = 0
 }
 
+/// Active "Copy for Discord" export shown in the bottom progress strip.
+pub struct DiscordWork {
+    pub title: str
+    pub percent: u32 = 0
+    pub cancelling: bool = false
+}
+
 pub struct State {
     pub host: u64
     pub page: Page = .Clips
@@ -303,6 +313,7 @@ pub struct State {
     pub asking: Option<Asking> = .None
     /// The upload the strip is about, and when its numbers were last looked at.
     pub uploading: Option<Upload> = .None
+    pub discord: Option<DiscordWork> = .None
     pub paced: i64 = 0
     /// Whether stopping the upload, or signing out, waits for a yes.
     pub stop_asked: bool = false
@@ -426,6 +437,15 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             let png: Vec<u8> = if !picture { [] } else { try { std.sys.Fs.read(targets[0])? } catch { std.sys.IoError { .. } => [] } }
             let copied = if targets.len() == 1 { "Copied" } else { "Copied ${targets.len()} files" }
             s.say(if win.copy_files(targets, png) { copied } else { "Windows would not let the clipboard go. Try again." })
+        }
+        .CopyDiscord => s.start_discord(d, targets)
+        .CancelDiscord => {
+            if s.discord is .Some(w) {
+                let next = w.clone()
+                next.cancelling = true
+                s.discord = .Some(next)
+                d.cancel_discord()
+            }
         }
         .Reveal => if targets.len() > 0 { win.reveal(targets[0]) }
         .Star => s.star(targets)
@@ -576,6 +596,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
                 }
             }
         }
+        .DiscordLimit(v) => s.settings.discord_mb = v
         .Display(v) => s.settings.display = v
         .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
             let h = s.settings.hotkeys[index]
@@ -862,10 +883,18 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, w
             s.listen()
         }
     }
-    let (done, fetched, pictures) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0) }
+    let (done, fetched, pictures, discord_pct) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0, i.discord_pct) }
     s.pictures = pictures
     if fetched != s.fetched || done.len() > 0 { s.dirty = true }
     s.fetched = fetched
+    if s.discord is .Some(w) {
+        if w.percent != discord_pct {
+            let next = w.clone()
+            next.percent = discord_pct
+            s.discord = .Some(next)
+            s.dirty = true
+        }
+    }
     for r in move done { s.take(d, move r) }
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
     // Showing a picture takes some milliseconds. The needle comes after it, so that it is where it is by then.
@@ -967,6 +996,18 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             }
         }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
+        .Discord { path, bytes } => {
+            s.discord = .None
+            if win.copy_files([path], []) {
+                s.say("Copied for Discord (${size_name(bytes)}) — paste with Ctrl+V")
+            } else {
+                s.say("Exported for Discord, but Windows would not let the clipboard go.")
+            }
+        }
+        .DiscordCancelled => {
+            s.discord = .None
+            s.say("Discord export cancelled")
+        }
         .Checked { release, asked } => {
             if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Phial is up to date" }) }
             // Not in the place of one that is being fetched.
@@ -986,7 +1027,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             let _ = win.ask(win.ASK_RELOAD, 0, 0)
         }
         .ModelFailed(why) => { s.model_loading = false; s.say(why) }
-        .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false }); s.say(why) }
+        .Failed(why) => { s.updating = false; s.eager = false; s.discord = .None; s.with_open({ mut o => o.trimming = false }); s.say(why) }
     }
 }
 
@@ -1207,6 +1248,35 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
     }
     if cut is .Some(c) {
         if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true; s.with_open({ mut o => o.framed = false }) }
+    }
+}
+
+/// Starts a background "Copy for Discord" export for the open clip or selected grid video.
+priv fn State.start_discord(mut s: State, d: Desk, targets: Vec<str>) needs { win.Os } {
+    if s.discord.is_some() { s.say("Already preparing a clip for Discord"); return }
+    let limit_mb = if s.settings.discord_mb > 0 { s.settings.discord_mb } else { 10 }
+    if s.page == .Clip {
+        if s.open is .Some(o) {
+            if !o.item.video { s.say("Screenshots can be copied directly"); return }
+            d.add(.Discord {
+                path: o.item.path.clone(), from: o.from, to: o.to
+                keep_game: o.keep_game, keep_voice: o.keep_voice, limit_mb
+            })
+            s.waiting += 1
+            s.discord = .Some(DiscordWork { title: o.item.heading() })
+            return
+        }
+    }
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    for item in s.all_items {
+        if item.path == path && item.video {
+            let (from, to) = cut_of(s.cuts, item.path, item.seconds) ?? (0.0, item.seconds)
+            d.add(.Discord { path: item.path.clone(), from, to, keep_game: true, keep_voice: true, limit_mb })
+            s.waiting += 1
+            s.discord = .Some(DiscordWork { title: item.heading() })
+            return
+        }
     }
 }
 
