@@ -99,6 +99,30 @@ pub enum Msg {
     Start
     /// Starts a recording, or stops it.
     Record
+    /// Asks how the clip is to be uploaded, takes what is typed and picked, and then uploads or not.
+    Upload
+    TypeTitle { change: ui.FieldChange }
+    ToTitle
+    Who { to: Visibility }
+    StartUpload
+    CloseUpload
+    /// Stops the upload, asking first when much of it is done.
+    StopUpload
+    StopNow
+    KeepUploading
+    Retry
+    CopyLink
+    OpenLink
+    CloseStrip
+    /// Takes the key from a file, signs in, stops waiting for that, signs out after asking, and
+    /// forgets the key.
+    PickKey
+    SignIn
+    StopSignIn
+    SignOut
+    SignOutNow
+    StaySignedIn
+    ForgetKey
 }
 
 /// Stands for a recording where others have a clip's length.
@@ -245,6 +269,19 @@ pub struct State {
     pub messages: Vec<Msg> = []
     /// Whether the window must be drawn again.
     pub dirty: bool = false
+    /// Whether Vial can upload, and whether it waits for the user in the browser.
+    pub link: Link = .NoKey
+    pub signing: bool = false
+    /// The question before an upload.
+    pub asking: Option<Asking> = .None
+    /// The upload the strip is about, and when its numbers were last looked at.
+    pub uploading: Option<Upload> = .None
+    pub paced: i64 = 0
+    /// Whether stopping the upload, or signing out, waits for a yes.
+    pub stop_asked: bool = false
+    pub leave_asked: bool = false
+    /// The settings were opened to connect to YouTube, so that comes first in them.
+    pub connect: bool = false
     pub quitting: bool = false
 }
 
@@ -259,7 +296,7 @@ pub fn State.folder(s: State) -> str needs { win.Os, std.Unsafe } {
     if s.settings.folder.len() > 0 { s.settings.folder.clone() } else { win.clips_folder() }
 }
 
-priv fn State.say(mut s: State, text: str) { s.notice = text.clone(); s.notice_until = s.now + 5 * clip.SECOND }
+fn State.say(mut s: State, text: str) { s.notice = text.clone(); s.notice_until = s.now + 5 * clip.SECOND }
 
 /// What copying and deleting are about: the open clip, the one with the menu, or the selected ones.
 /// A menu on a selected clip is about all of them.
@@ -278,7 +315,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.page != .Clips || s.doomed.len() > 0 || s.naming.is_some() || s.choosing_game { return }
+    if was_open || s.page != .Clips || s.doomed.len() > 0 || s.naming.is_some() || s.choosing_game || s.upload_asks() { return }
     if pointed is .Some(index) { if index < s.items.len() { s.menu = .Some(Menu { index, x, y }) } }
 }
 
@@ -305,7 +342,7 @@ priv fn State.select_to(mut s: State, index: u64) {
 }
 
 /// Handles one message.
-pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
     s.menu = .None
     if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
@@ -316,6 +353,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.close_clip()
             s.selected = []
             s.page = page
+            s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
             if page == .Settings { s.listen(); s.model_ready = model_exists(); s.looked = 0 }
             if page == .Builds { s.look_for_builds(d) }
@@ -370,7 +408,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Name => if std.mem.take(mut s.naming) is .Some(n) { s.rename(d, n.path, n.name.value) }
         .Delete => {
             s.doomed = targets
-            s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
+            s.pause()
         }
         .Keep => s.doomed = []
         .DeleteNow => {
@@ -501,7 +539,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         }
         .Start => win.open_path("${win.folder_of(win.program_path())}\\Vial.exe", "--background")
         .Record => { let _ = win.ask(win.ASK_RECORD, 0, if s.recorder.taping.is_some() { 2 } else { 1 }); s.looked = s.now - clip.SECOND * 2 / 5 }
+        .Upload | .TypeTitle { .. } | .ToTitle | .Who { .. } | .StartUpload | .CloseUpload | .StopUpload | .StopNow | .KeepUploading | .Retry | .CopyLink | .OpenLink | .CloseStrip => s.youtube(d, t, msg, targets)
+        .PickKey | .SignIn | .StopSignIn | .SignOut | .SignOutNow | .StaySignedIn | .ForgetKey => s.youtube(d, t, msg, targets)
     }
+}
+
+/// Holds the open clip still, while something is asked.
+fn State.pause(mut s: State) needs { win.Os, std.Unsafe } {
+    s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
 }
 
 priv fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
@@ -679,6 +724,12 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
         for i in 0..s.cuts.len() { if s.cuts[i].path == path { s.cuts[i].path = new.clone(); s.cut_changed = true } }
         for i in 0..s.selected.len() { if s.selected[i] == path { s.selected[i] = new.clone() } }
         s.apply_filter()
+        // Trying again is about the file under its new name.
+        if std.mem.take(mut s.uploading) is .Some(open) {
+            let u = move open
+            if u.path == path { u.path = new.clone() }
+            s.uploading = .Some(move u)
+        }
         s.rescan(d)
     } else { s.say("Could not rename it. Another program may have it open.") }
     if was_open {
@@ -730,16 +781,17 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 pub fn State.patience(s: State) -> u64 {
     if s.open is .Some(o) { if o.playing { return 0 } }
     if s.pictures { return 15 }
-    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else { 400 }
+    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else if s.signing || s.sending() { 250 } else { 400 }
 }
 
 /// Everything that happens without being asked: once per turn of the window's loop.
-pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+pub fn State.tick(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     // While a clip plays, once for every picture the screen shows, so that the needle runs evenly.
     if s.open is .Some(o) { if o.playing { win.next_refresh() } }
     s.now = win.now()
     if s.now > s.settle { s.settle_now() }
     s.choose()
+    s.hear(t)
     if s.notice.len() > 0 && s.now > s.notice_until { s.notice = ""; s.dirty = true }
     if s.now - s.looked > clip.SECOND / 2 {
         s.looked = s.now

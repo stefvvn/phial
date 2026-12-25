@@ -329,7 +329,7 @@ pub fn stained(radius: f32) -> ui.Style {
 }
 
 /// The blood in it, `w` long.
-pub fn tube(mut v: ui.View<Msg>, w: f32, flow: f32) {
+pub fn filled(mut v: ui.View<Msg>, w: f32, flow: f32) {
     if w < 1.0 { return }
     v.stack("tube", ui.Box { w: .Fixed(w), h: .Fill }) { mut v => blood_in(mut v, "blood", w, TUBE_H, ui.CornerRadii { tl: TUBE_R, tr: 2.0, br: 2.0, bl: TUBE_R }, flow) }
 }

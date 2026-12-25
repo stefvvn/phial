@@ -87,3 +87,83 @@ pub fn LocalHttp.close(h: LocalHttp) needs { Os } {
     let _ = Api.http_close(h.connect)
     let _ = Api.http_close(h.session)
 }
+
+/// A client that can also send: a body in pieces and of any length, to requests that another task
+/// can break off. Used by one task.
+pub struct Web { priv session: u64, priv secure: bool }
+
+/// A request on its way. `handle` is what `stop_request` takes, and whoever takes it must call that
+/// exactly once; `done` closes the rest.
+pub struct Request { pub handle: u64, priv connect: u64 }
+
+/// An answer: its status, all of its headers, and the start of its body.
+pub struct Reply { pub status: u32, pub headers: str, pub body: str }
+
+/// Without `secure` it speaks plain HTTP and uses no proxy, which is for a server on this computer.
+pub fn Web.open(secure: bool) -> Web needs { Os } {
+    // WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY or NO_PROXY
+    let session = Api.http_open(wide("Vial").view_of(), if secure { 4 } else { 1 }, 0, 0, 0)
+    // So nothing hangs for ever when the network does.
+    if session != 0 { let _ = Api.http_timeouts(session, 15_000, 15_000, 60_000, 90_000) }
+    Web { session, secure }
+}
+
+/// Never follows a redirect, as YouTube's 308 means something else, and keeps no cookies.
+pub fn Web.request(w: Web, verb: str, host: str, port: u32, path: str) -> Option<Request> needs { Os, std.Unsafe } {
+    let connect = Api.http_connect(w.session, wide(host).view_of(), port, 0)
+    if connect == 0 { return .None }
+    // WINHTTP_FLAG_SECURE
+    let handle = Api.http_request(connect, wide(verb).view_of(), wide(path).view_of(), 0, 0, 0, if w.secure { 0x80_0000 } else { 0 })
+    if handle == 0 { let _ = Api.http_close(connect); return .None }
+    // WINHTTP_OPTION_DISABLE_FEATURE: cookies, redirects and authentication.
+    let off = zalloc(4)
+    wr32(off, 0, 7)
+    let set = Api.http_option(handle, 63, off, 4)
+    Api.mem_free(off)
+    // Better no request than one that follows.
+    if set == 0 { let _ = Api.http_close(handle); let _ = Api.http_close(connect); return .None }
+    .Some(Request { handle, connect })
+}
+
+/// Sends the headers, each ending in CR LF, for a body of `length` bytes that `write` then gives.
+/// The length is a header of its own, as Windows' own count stops at 4 GB.
+pub fn Request.send(r: Request, headers: str, length: u64) -> bool needs { Os } {
+    let all = wide("${headers}Content-Length: ${length}\r\n")
+    // ADD and REPLACE
+    Api.http_add_headers(r.handle, all.view_of(), 0xffff_ffff, 0xa000_0000) != 0 && Api.http_send(r.handle, 0, 0, 0, 0, 0, 0) != 0
+}
+
+pub fn Request.write(r: Request, bytes: [u8]) -> bool needs { Os } {
+    let written: u32 = 0
+    Api.http_write(r.handle, bytes, bytes.len().to_u32(), mut written) != 0 && written.to_u64() == bytes.len()
+}
+
+/// Waits for the answer. Also worth asking after a `write` that failed, as a server that refuses
+/// may answer before it has everything.
+pub fn Request.reply(r: Request) -> Option<Reply> needs { Os } {
+    if Api.http_receive(r.handle, 0) == 0 { return .None }
+    let status: u32 = 0
+    let bytes: u32 = 4
+    // WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER
+    if Api.http_header(r.handle, 0x2000_0013, 0, mut status, mut bytes, 0) == 0 { return .None }
+    let text = Vec.filled(16_384, 0u16)
+    let room: u32 = 32_766
+    // WINHTTP_QUERY_RAW_HEADERS_CRLF
+    let headers = if Api.http_header_text(r.handle, 22, 0, mut text.view_of_mut(), mut room, 0) == 0 { "" } else { narrow(text.view_of()) }
+    let body: Vec<u8> = []
+    let part = Vec.filled(4096, 0u8)
+    loop {
+        let got: u32 = 0
+        if Api.http_read(r.handle, mut part.view_of_mut(), 4096, mut got) == 0 { return .None }
+        if got == 0 || body.len() > 200_000 { break }
+        body.push_bytes(part[0..got.to_u64()])
+    }
+    .Some(Reply { status, headers, body: std.text.from_utf8_lossy(body.view_of()) })
+}
+
+/// Closes a request's handle, which also ends a call that another task is blocked in.
+pub fn stop_request(handle: u64) needs { Os } { let _ = Api.http_close(handle) }
+
+pub fn Request.done(r: Request) needs { Os } { let _ = Api.http_close(r.connect) }
+
+pub fn Web.close(w: Web) needs { Os } { if w.session != 0 { let _ = Api.http_close(w.session) } }

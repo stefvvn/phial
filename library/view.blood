@@ -1,12 +1,12 @@
 /// How the window looks.
 namespace library
 
-priv const EDGE: f32 = 24.0
+pub const EDGE: f32 = 24.0
 priv const GAP: f32 = 16.0
 /// The face of Windows' own icons, which `main` sets.
 pub const ICONS: u8 = 16
 
-priv fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(color) } }
+pub fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(color) } }
 
 /// Draws the window, and says what it shows.
 pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
@@ -27,15 +27,30 @@ pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
                 .Builds => builds(s, mut v)
             }
         }
+        if s.uploading is .Some(u) { strip(u, lift(s), mut v) }
         if s.menu is .Some(m) { menu(s, m, mut v) }
         if s.filtering { filter(s, mut v) }
         if s.choosing_game { games(s, mut v) }
         if s.naming is .Some(n) { seen.name = naming(n, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
-        if s.notice.len() > 0 { notice(s.notice, mut v) }
+        if s.asking is .Some(a) { seen.title = ask_upload(a, mut v) }
+        if s.stop_asked { ask_stop(mut v) }
+        if s.leave_asked { ask_sign_out(mut v) }
+        // Above the strip, which is in the way of it.
+        if s.notice.len() > 0 { notice(s.notice, if s.uploading.is_some() { lift(s) + STRIP_ROOM } else { 0.0 }, mut v) }
     }
     seen
 }
+
+/// How far above the bottom of the window the upload's strip is: over an open clip, above the bar
+/// that trims it and the buttons that play it.
+priv fn lift(s: State) -> f32 {
+    if s.page == .Clip { if s.open is .Some(o) { return under_stage(o.item) + 8.0 } }
+    14.0
+}
+
+/// How much of an open clip's page is not its picture.
+priv fn under_stage(item: Item) -> f32 { if !item.video { 78.0 } else if item.marks.len() > 0 { 162.0 } else { 132.0 } }
 
 priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, msg: Msg) {
     face_button(mut v, key, label, msg) { mut v => v.system_symbol("icon", symbol, 16.0, 14.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: look().text }) }
@@ -179,7 +194,8 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
     let n = s.targets().len()
     let path = s.items[m.index].path
     let chosen = s.selected.any({ p => p == path })
-    let rows: f32 = if n > 1 { 4.0 } else { 7.0 }
+    let video = s.items[m.index].video
+    let rows: f32 = if n > 1 { 4.0 } else if video { 8.0 } else { 7.0 }
     let starred = !s.targets().any({ p => !s.starred(p) })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
@@ -198,6 +214,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
                 if n == 1 { menu_row(mut v, "rename", "Rename", RENAME, false, .Rename) }
                 menu_row(mut v, "copy", if n > 1 { "Copy ${n} files" } else { "Copy" }, "doc.on.doc", false, .Copy)
                 if n == 1 { menu_row(mut v, "show", "Show in folder", "folder", false, .Reveal) }
+                if n == 1 && video { menu_row(mut v, "upload", "Upload to YouTube", UPLOAD, false, .Upload) }
                 menu_row(mut v, "delete", if n > 1 { "Delete ${n} files" } else { "Delete" }, "trash", true, .Delete)
             }
         }
@@ -208,6 +225,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
 pub const STARRED: str = "\u{e735}"
 pub const UNSTARRED: str = "\u{e734}"
 priv const RENAME: str = "\u{e8ac}"
+priv const UPLOAD: str = "\u{e898}"
 pub fn gold() -> ui.Color { ui.Color.from_rgb(0xffc24d, 1.0) }
 
 priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger: bool, msg: Msg) {
@@ -266,14 +284,16 @@ priv fn filter_row(mut v: ui.View<Msg>, what: clip.What, label: str, on: bool) {
     }
 }
 
-priv fn notice(text: str, mut v: ui.View<Msg>) {
+priv fn notice(text: str, lift: f32, mut v: ui.View<Msg>) {
     let t = look()
-    let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.all(20.0) })
+    let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: std.num.max(lift, 20.0) } })
     let pill = v.style(ui.Style {
         pad: ui.Insets.xy(18.0, 11.0), corners: .Capsule, fade_enter: true, ..sheet(0.0)
     })
     v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .End, style: area }) { mut v =>
-        v.row("pill", ui.Box { w: .Hug, style: pill }) { mut v => v.text("text", text, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text))) }
+        // A long sentence takes more than one line.
+        let lines = wrapped(mut v, text, 13.0, std.num.min(v.width() - 80.0, 620.0))
+        v.col("pill", ui.Box { w: .Hug, gap: 3.0, align: .Center, style: pill }) { mut v => for i in 0..lines.len() { v.row_ix(i, ui.Box { w: .Hug }) { mut v => v.text("text", lines[i], v.style(text_style(13.0, ui.FACE_MEDIUM, t.text))) } } }
     }
 }
 
@@ -286,8 +306,10 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
         let good = r.running && !r.failed
         if s.page != .Clips {
             icon_button(mut v, "back", "Back to all clips", "arrow.left", .Go(.Clips))
-            // Beside the words are the star, the new name, and sometimes the recorder.
-            let room = v.width() - EDGE * 2.0 - 42.0 - 96.0 - if good && r.taping.is_none() && s.release.is_none() { 0.0 } else { 240.0 }
+            // Beside the words are the star, the new name, the upload, and sometimes the recorder.
+            let video = if s.open is .Some(o) { o.item.video } else { false }
+            let upload: f32 = if video { v.measure_text("Upload", ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)) + 38.0 } else { 0.0 }
+            let room = v.width() - EDGE * 2.0 - 42.0 - 96.0 - upload - if good && r.taping.is_none() && s.release.is_none() { 0.0 } else { 240.0 }
             let title = if s.open is .Some(o) { fitted(mut v, o.item.title(), 15.0, ui.FACE_SEMIBOLD, room * 0.6) } else if s.page == .Builds { "Builds" } else { "Settings" }
             let used = v.measure_text(title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)) + 12.0
             v.text("title", title, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
@@ -297,6 +319,7 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
                 let on = s.starred(o.item.path)
                 face_button(mut v, "star", if on { "Remove star" } else { "Star" }, .Star) { mut v => v.text("glyph", if on { STARRED } else { UNSTARRED }, v.style(text_style(16.0, ICONS, if on { gold() } else { t.text }))) }
                 glyph_button(mut v, "rename", "Rename", RENAME, .Rename)
+                if o.item.video { button(mut v, "upload", "Upload", .Glass, .Upload) }
             }
         }
         // Next to a clip there is little room, and the good news can wait.
@@ -370,7 +393,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
     let t = look()
     let room_w = v.width() - EDGE * 2.0
     let marked = o.item.marks.len() > 0
-    let room_h = std.num.max(v.height() - 60.0 - if !o.item.video { 78.0 } else if marked { 162.0 } else { 132.0 }, 120.0)
+    let room_h = std.num.max(v.height() - 60.0 - under_stage(o.item), 120.0)
     let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } })
     let stage = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x030102, 1.0)), clip_children: true, radius: 12.0, border_w: 1.0, border: .Some(t.border) })
     v.col("clip", ui.Box { h: .Fill, gap: 14.0, style: pad }) { mut v =>
@@ -428,8 +451,8 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
         }
     }
     let none = ui.Mods {}
-    // They belong to the name while one is typed.
-    if s.naming.is_some() { return }
+    // They belong to the name or title while one is typed, and to what is asked.
+    if s.naming.is_some() || s.upload_asks() { return }
     v.key(.Escape, none, .Go(.Clips))
     v.key(.Delete, none, .Delete)
     v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
@@ -656,7 +679,7 @@ priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) {
         v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.Seek(ui.clamp01(bar.part(e.x - EDGE)))) } })
         v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: v.style(stained(TUBE_R)) }) }
         // It runs as the clip plays.
-        v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); tube(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), (o.at * 14.0).to_f32()) }
+        v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); filled(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), (o.at * 14.0).to_f32()) }
         v.row("head", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(at), .Fill); needle(mut v) }
         v.row("left", ui.Box { h: .Fill }) { mut v =>
             v.spacer("before", .Fixed(from), .Fill)
@@ -674,7 +697,7 @@ priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) {
 // ---- Settings ---------------------------------------------------------------------------------
 
 /// Lines rows up with the switches, which bring their own margin.
-priv const ROW: ui.Insets = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }
+pub const ROW: ui.Insets = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }
 
 /// A labelled row of choices. `values` are what each label stands for.
 priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values: [u32], now: u32, change: |u32| -> Change) {
@@ -778,7 +801,7 @@ priv fn microphones(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut ui.View<Msg>| -> ()) {
+pub fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut ui.View<Msg>| -> ()) {
     let t = look()
     let box_ = v.style(ui.Style { pad: ui.Insets.xy(2.0, 8.0), ..glass(14.0) })
     v.col(key, ui.Box { gap: 8.0 }) { mut v =>
@@ -873,9 +896,13 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
     let t = look()
     let c = s.settings
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
-    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
-    v.scroll("settings", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
+    let under: f32 = if s.uploading.is_some() { 40.0 + STRIP_ROOM } else { 40.0 }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: under } })
+    // Opened to connect to YouTube, it is a list of its own that starts with that: there is no
+    // scrolling to a place in the toolkit.
+    v.scroll(if s.connect { "connect" } else { "settings" }, ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
         let about = if s.mine is .Some(m) { "Vial, ${build_name(m.pr)}" } else if s.version.len() > 0 { "Vial ${s.version}" } else { "Vial, a development copy" }
+        if s.connect { youtube_section(s, mut v) }
         section(mut v, "keys", "Hotkeys", "They work whatever window is in front, also with Ctrl or Shift held down in a game. Click the keys to change them.") { mut v =>
             for k in 0..c.hotkeys.len() { hotkey_row(s, k, mut v) }
             // The recorder asks Windows for at most 16.
@@ -928,6 +955,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
         section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, to mark a moment, and to record, which is red while Vial records. They work whatever window is in front.") { mut v =>
             deck_row(mut v)
         }
+        if !s.connect { youtube_section(s, mut v) }
         section(mut v, "files", "Files", "") { mut v =>
             files_row(s, mut v)
             switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
@@ -937,14 +965,15 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             if s.mine.is_none() { switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds)) }
         }
     }
-    v.key(.Escape, ui.Mods {}, .Go(.Clips))
+    if !s.upload_asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
 }
 
 /// The released Vial and the builds to try.
 priv fn builds(s: State, mut v: ui.View<Msg>) {
     let t = look()
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
-    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 40.0 } })
+    let under: f32 = if s.uploading.is_some() { 40.0 + STRIP_ROOM } else { 40.0 }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: under } })
     v.scroll("builds", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
         section(mut v, "stable", "Stable", "Your own settings and clips are here. Builds to try never touch them.") { mut v =>
             if s.stable is .Some(r) {
@@ -1002,15 +1031,16 @@ pub fn size_name(bytes: u64) -> str {
     if bytes < 1_000_000 { "${std.num.max(bytes / 1000, 1)} KB" } else if bytes < 10_000_000 { "${std.text.fmt_f64_fixed(bytes.to_f64() / 1_000_000.0, 1)} MB" } else if bytes < 1_000_000_000 { "${bytes / 1_000_000} MB" } else { "${std.text.fmt_f64_fixed(bytes.to_f64() / 1_000_000_000.0, 1)} GB" }
 }
 
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
 /// Days since 1970, local time.
-priv fn day_of(ns: i64, zone: i64) -> i64 { (ns / 1_000_000_000 + zone) / 86_400 }
+fn day_of(ns: i64, zone: i64) -> i64 { (ns / 1_000_000_000 + zone) / 86_400 }
 
 priv fn day_name(day: i64, today: i64) -> str {
     if day == today { return "Today" }
     if day == today - 1 { return "Yesterday" }
     let d = std.time.at_offset(std.time.Timestamp { ns: day * 86_400_000_000_000 }, 0).date
-    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-    "${months[d.month.to_u64() - 1]} ${d.day.to_u64()}"
+    "${MONTHS[d.month.to_u64() - 1]} ${d.day.to_u64()}"
 }
 
 /// `Today, 10:42 PM`

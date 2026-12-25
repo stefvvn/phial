@@ -47,6 +47,13 @@ This repository is public. Keep names, machine paths and keys out of it.
 From a script: `Vial.exe clip 30`, `Vial.exe screenshot`, `Vial.exe record` to start and stop, `Vial.exe mark`,
 `Vial.exe quit`.
 
+The window can upload a clip to YouTube. The engine is `library/youtube.blood`, with its pure parts and their
+tests in `clip/youtube.blood`; what the window shows of it is in `library/upload.blood` and
+`library/upload_view.blood`. The user brings their own key from Google, and Vial only asks for the right to
+upload. The key and the sign-in are in `youtube.bin`, encrypted by Windows, never in `settings.json`. Nothing is
+uploaded unless the user presses Upload, and every upload says who may see it (`Visibility`), which is Unlisted
+each time the question opens.
+
 The programs talk through window messages and a page of shared memory (`win/ipc.blood`). An installed
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
 

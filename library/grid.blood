@@ -19,6 +19,7 @@ namespace library
     pub top: f32 = 0.0
     pub search: ui.Id = ui.Id.none()
     pub name: ui.Id = ui.Id.none()
+    pub title: ui.Id = ui.Id.none()
 }
 
 /// The header above the list. The search is under it.
@@ -84,7 +85,9 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen {
     let all = lines(days, across, w * 9.0 / 16.0 + WORDS_H)
     let top = TOP + if s.has_find() { FIND_H } else { 0.0 }
     let seen = Seen { tall: std.num.max(v.height() - top, 1.0), top }
-    let height = if all.len() == 0 { 0.0 } else { all[all.len() - 1].top + all[all.len() - 1].h + 8.0 }
+    // The last row can be brought above the upload's strip.
+    let under: f32 = if s.uploading.is_some() { STRIP_ROOM } else { 8.0 }
+    let height = if all.len() == 0 { 0.0 } else { all[all.len() - 1].top + all[all.len() - 1].h + under }
     seen.most = std.num.max(height - seen.tall, 0.0)
     let scroll = std.num.min(s.scroll, seen.most)
     let from: u64 = 0
@@ -111,7 +114,7 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen {
         if seen.most > 0.0 { bar(seen, scroll, mut v) }
     }
     v.on_input({ move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(dy)), _ => .Pass } })
-    if s.naming.is_some() { return seen }
+    if s.naming.is_some() || s.upload_asks() { return seen }
     find_keys(s, mut v)
     let none = ui.Mods {}
     v.key(.Home, none, .Scroll(-1.0e9))

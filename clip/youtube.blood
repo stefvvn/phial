@@ -1,0 +1,402 @@
+/// What uploading to YouTube takes that needs no Windows call: signing in with Google, what Google
+/// answers, and what is kept of it.
+namespace clip
+
+/// The one thing Vial asks Google for.
+pub const UPLOAD_SCOPE: str = "https://www.googleapis.com/auth/youtube.upload"
+/// YouTube's limit for a title.
+pub const TITLE_MOST: u64 = 100
+
+/// Base64 for addresses, without padding.
+pub fn base64url(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+
+/// What Google compares with the verifier when the code is exchanged (PKCE, RFC 7636, `S256`).
+pub fn pkce_challenge(verifier: str) -> str {
+    let bytes = std.bytes.of_str(verifier)
+    let digest = std.crypto.sha256(bytes.view_of())
+    base64url(digest)
+}
+
+/// `name=value`, percent-encoded, after an `&` unless it is the first.
+pub fn push_pair(mut s: str, name: str, value: str) {
+    if s.len() > 0 && !s.ends_with("?") { s.push("&") }
+    s.push(name)
+    s.push("=")
+    std.url.encode_component(mut s, value)
+}
+
+/// The page where the user lets Vial upload.
+pub fn sign_in_address(page: str, client_id: str, redirect: str, challenge: str, state: str) -> str {
+    let s = "${page}?"
+    push_pair(mut s, "client_id", client_id)
+    push_pair(mut s, "redirect_uri", redirect)
+    push_pair(mut s, "response_type", "code")
+    push_pair(mut s, "scope", UPLOAD_SCOPE)
+    push_pair(mut s, "code_challenge", challenge)
+    push_pair(mut s, "code_challenge_method", "S256")
+    push_pair(mut s, "state", state)
+    s
+}
+
+/// What the browser brought back.
+pub enum Returned {
+    Code { code: str }
+    Refused { error: str }
+    /// An answer to another sign-in than the one that is going on, so not to be believed.
+    Forged
+    /// Anything else a browser asks for, like an icon.
+    Other
+}
+
+/// Reads the first line of the browser's request, `GET /?state=...&code=... HTTP/1.1`.
+pub fn returned(line: str, state: str) -> Returned {
+    if !line.starts_with("GET /?") { return .Other }
+    let words = line.trim().split(" ")
+    if words.len() < 2 { return .Other }
+    let target = words[1].clone()
+    let query: str = target[2..target.len()].clone()
+    let code = query_value(query, "code")
+    let error = query_value(query, "error")
+    if code.is_none() && error.is_none() { return .Other }
+    if (query_value(query, "state") ?? "") != state { return .Forged }
+    if move error is .Some(e) { return .Refused(e) }
+    match move code { .Some(c) => .Code(c), .None => .Other }
+}
+
+priv fn query_value(query: str, name: str) -> Option<str> {
+    try { .Some(std.url.query_param(query, name)?) } catch { NotFound {} | std.Malformed { .. } => .None }
+}
+
+/// The key of a Google project, from the file Google offers for it.
+pub struct Key { pub id: str, pub secret: str }
+
+pub enum KeyError {
+    /// Made for a website, which cannot sign in from a program.
+    Web
+    NotAKey
+}
+
+pub fn read_key(text: str) -> Key fails { KeyError } {
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => fail .NotAKey }
+    let id = text_at(v, "installed", "client_id")
+    if id.len() == 0 {
+        if v.get_view("web").is_some() { fail .Web }
+        fail .NotAKey
+    }
+    Key { id, secret: text_at(v, "installed", "client_secret") }
+}
+
+priv fn string(v: std.json.Value, name: str) -> str {
+    let .Some(x) = v.get_view(name) else { return "" }
+    x.as_str() ?? ""
+}
+
+priv fn text_at(v: std.json.Value, outer: str, name: str) -> str {
+    let .Some(o) = v.get_view(outer) else { return "" }
+    string(o, name)
+}
+
+/// What Google's token address answers.
+pub struct Token {
+    pub access: str
+    /// How long the access token lasts.
+    pub seconds: u64
+    /// Only the first answer has one.
+    pub refresh: str
+    pub scope: str
+}
+
+pub fn read_token(body: str) -> Option<Token> {
+    let v = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => return .None }
+    let access = string(v, "access_token")
+    if access.len() == 0 || !header_safe(access) { return .None }
+    let seconds: u64 = 3600
+    if v.get_view("expires_in") is .Some(n) { seconds = n.as_u64() ?? 3600 }
+    .Some(Token { access, seconds, refresh: string(v, "refresh_token"), scope: string(v, "scope") })
+}
+
+/// Whether the user left the permission to upload ticked.
+pub fn may_upload(scope: str) -> bool {
+    for s in scope.split(" ") { if s == UPLOAD_SCOPE { return true } }
+    false
+}
+
+/// A line break in a header's value would start another header.
+pub fn header_safe(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 0x20 || s.byte(i) == 0x7f { return false } }
+    true
+}
+
+/// The word Google's sign-in errors start with, like `invalid_grant`.
+pub fn error_word(body: str) -> str {
+    let v = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => return "" }
+    string(v, "error")
+}
+
+/// Why the YouTube API refused, like `quotaExceeded`.
+pub fn error_reason(body: str) -> str {
+    let v = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => return "" }
+    let .Some(e) = v.get_view("error") else { return "" }
+    // Google says the same in two forms; the API that is turned off is named in the second.
+    if e.get_view("details") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(d) && string(d, "reason") == "SERVICE_DISABLED" { return "SERVICE_DISABLED" }
+        }
+    }
+    if e.get_view("errors") is .Some(list) && list.at_view(0) is .Some(first) { return string(first, "reason") }
+    string(e, "status")
+}
+
+/// A refused upload as a sentence for the user.
+pub fn refusal(status: u32, body: str) -> str {
+    let why = error_reason(body)
+    if why == "quotaExceeded" { "YouTube's daily limit for your Google project is used up. Try again tomorrow." }
+    else if why == "uploadLimitExceeded" { "YouTube says you have uploaded too many videos lately. Try again later." }
+    else if why == "youtubeSignupRequired" { "Your Google account has no YouTube channel yet. Make one on YouTube, then try again." }
+    else if why == "forbidden" || why == "insufficientPermissions" { "YouTube does not allow this account to upload. Sign out, sign in again and leave the permission ticked." }
+    else if why == "accessNotConfigured" || why == "SERVICE_DISABLED" { "Turn on the YouTube Data API v3 for your Google project, then try again." }
+    else if why == "rateLimitExceeded" { "YouTube is getting too many requests. Try again in a little while." }
+    else { "YouTube refused the upload (error ${status})." }
+}
+
+/// The value of a response header, in Windows' list of all of them.
+pub fn header_value(all: str, name: str) -> Option<str> {
+    let want = std.text.ascii_lower_str(name)
+    for line in all.lines() {
+        let colon = try { line.find(":")? } catch { NotFound {} => continue }
+        let head: str = line[0..colon].clone()
+        if std.text.ascii_lower_str(head.trim()) == want {
+            let rest: str = line[colon + 1..line.len()].clone()
+            return .Some(rest.trim().clone())
+        }
+    }
+    .None
+}
+
+/// How many bytes YouTube has, from `Range: bytes=0-<last>`.
+pub fn range_end(range: str) -> Option<u64> {
+    let r = range.trim()
+    if !r.starts_with("bytes=0-") { return .None }
+    let last: str = r[8..r.len()].clone()
+    try {
+        let n = std.num.parse_u64(last)?
+        if n == std.u64.MAX { Option<u64>.None } else { .Some(n + 1) }
+    } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// `Content-Range` for the rest of a file from `first`; `size` is more than `first`.
+pub fn content_range(first: u64, size: u64) -> str { "bytes ${first}-${size - 1}/${size}" }
+
+/// How many seconds `Retry-After` asks for, at most an hour. A date, which it may also be, is not read.
+pub fn retry_after(value: str) -> Option<u64> {
+    try { .Some(std.num.min(std.num.parse_u64(value.trim())?, 3600)) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// The seconds to wait before trying again after `tries` failures in a row: 1, 2, 4 and on to 64.
+pub fn backoff(tries: u64) -> u64 {
+    if tries <= 1 { 1 } else if tries > 7 { 64 } else {
+        let s: u64 = 1
+        for _ in 1..tries { s *= 2 }
+        s
+    }
+}
+
+/// A title YouTube takes: no `<` or `>`, at most 100 long, not empty. Signs outside the first
+/// 65536, like most emoji, count as two, so it fits however YouTube counts.
+pub fn clean_title(title: str) -> str {
+    let out = ""
+    let long: u64 = 0
+    for c in title.trim().chars() {
+        if c == '<' || c == '>' { continue }
+        let units: u64 = if c > 0xffff { 2 } else { 1 }
+        if long + units > TITLE_MOST { break }
+        long += units
+        let shown: u32 = if c < 32 || c == 127 { 32 } else { c }
+        std.text.push_char(mut out, std.text.Char(shown))
+    }
+    let t = out.trim()
+    if t.len() == 0 { "Vial clip" } else { t.clone() }
+}
+
+/// What YouTube is told of a new video. `privacy` is always said, as a video without it is public.
+pub fn video_json(title: str, privacy: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"snippet\":{\"title\":")
+    std.json.push_str(mut b, title)
+    b.push_str(",\"categoryId\":\"20\"},\"status\":{\"privacyStatus\":")
+    std.json.push_str(mut b, privacy)
+    b.push_str(",\"selfDeclaredMadeForKids\":false},\"paidProductPlacementDetails\":{\"hasPaidProductPlacement\":false}}")
+    b.to_str() ?? ""
+}
+
+/// The path and the host of an upload's address, when it is on Google's and encrypted. The access
+/// token goes there, so nothing else is taken.
+pub fn session_target(address: str) -> Option<(str, str)> {
+    if !address.starts_with("https://") || !header_safe(address) { return .None }
+    let rest: str = address[8..address.len()].clone()
+    let slash = try { rest.find("/")? } catch { NotFound {} => return .None }
+    let host: str = rest[0..slash].clone()
+    if host.ends_with(":443") {
+        let short: str = host[0..host.len() - 4].clone()
+        host = short
+    }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-') { return .None }
+    }
+    let low = std.text.ascii_lower_str(host)
+    if low != "googleapis.com" && !(low.ends_with(".googleapis.com") && low.len() > 15) { return .None }
+    let path: str = rest[slash..rest.len()].clone()
+    if path.contains(" ") || path.contains("#") { return .None }
+    .Some((host, path))
+}
+
+/// The new video's address, from YouTube's answer.
+pub fn video_address(body: str) -> Option<str> {
+    let v = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => return .None }
+    let id = string(v, "id")
+    if id.len() == 0 || id.len() > 64 { return .None }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') { return .None }
+    }
+    .Some("https://youtu.be/${id}")
+}
+
+/// What is kept between runs, encrypted: the key, the sign-in and an upload that is not finished.
+@derive(std.Json, Eq) pub struct Kept {
+    pub client_id: str = "", pub client_secret: str = "", pub refresh_token: str = ""
+    pub upload: Option<Unsent> = .None
+}
+
+/// An upload YouTube has begun to take. The file must be as it was for the rest to follow.
+@derive(std.Json, Eq) pub struct Unsent {
+    pub path: str = "", pub title: str = "", pub privacy: str = "private"
+    pub size: u64 = 0, pub modified: i64 = 0
+    /// Where the bytes go. As secret as a password.
+    pub session: str = ""
+}
+
+pub fn Kept.read(text: str) -> Option<Kept> {
+    try { .Some(std.json.decode<Kept>(text)?) } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn Kept.text(k: Kept) -> str { std.json.encode(k) }
+
+test "base64 for addresses" {
+    let b: Vec<u8> = [251, 255, 254, 1]
+    assert base64url(b.view_of()) == "-__-AQ"
+}
+
+test "PKCE, as in RFC 7636 appendix B" {
+    assert pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+test "the sign-in address is percent-encoded" {
+    let a = sign_in_address("https://accounts.google.com/o/oauth2/v2/auth", "1-a.apps.googleusercontent.com", "http://127.0.0.1:5000", "abc_-", "s&=?")
+    assert a.starts_with("https://accounts.google.com/o/oauth2/v2/auth?client_id=1-a.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000&response_type=code")
+    assert a.contains("&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fyoutube.upload&code_challenge=abc_-&code_challenge_method=S256&state=s%26%3D%3F")
+    let s = ""
+    push_pair(mut s, "a", "x y+%é")
+    push_pair(mut s, "b", "~")
+    assert s == "a=x%20y%2B%25%C3%A9&b=~"
+}
+
+test "what the browser brings back" {
+    assert returned("GET /?state=st&code=4%2F0Ab&scope=x HTTP/1.1\r\n", "st") is .Code(c) && c == "4/0Ab"
+    assert returned("GET /?error=access_denied&state=st HTTP/1.1", "st") is .Refused(e) && e == "access_denied"
+    assert returned("GET /?state=other&code=1 HTTP/1.1", "st") is .Forged
+    assert returned("GET /?code=1 HTTP/1.1", "st") is .Forged
+    assert returned("GET /favicon.ico HTTP/1.1", "st") is .Other
+    assert returned("GET /?x=1 HTTP/1.1", "st") is .Other
+    assert returned("POST /?state=st&code=1 HTTP/1.1", "st") is .Other
+}
+
+test "a key file" {
+    let k = read_key("{\"installed\":{\"client_id\":\"id\",\"client_secret\":\"se\",\"redirect_uris\":[\"x\"]}}")?
+    assert k.id == "id" && k.secret == "se"
+    assert read_key("{\"installed\":{\"client_id\":\"id\"}}")?.secret == ""
+    assert (try { let _ = read_key("{\"web\":{\"client_id\":\"id\"}}")?; false } catch { KeyError.Web => true, KeyError.NotAKey => false })
+    for bad in ["", "[]", "{}", "{\"installed\":{}}", "not json"] {
+        assert (try { let _ = read_key(bad)?; false } catch { KeyError.NotAKey => true, KeyError.Web => false })
+    }
+}
+
+test "token answers" {
+    let .Some(t) = read_token("{\"access_token\":\"a\",\"expires_in\":3599,\"refresh_token\":\"r\",\"scope\":\"${UPLOAD_SCOPE}\",\"token_type\":\"Bearer\"}") else { assert false; return }
+    assert t.access == "a" && t.seconds == 3599 && t.refresh == "r" && may_upload(t.scope)
+    let .Some(again) = read_token("{\"access_token\":\"b\",\"expires_in\":1}") else { assert false; return }
+    assert again.refresh == "" && !may_upload(again.scope)
+    assert !may_upload("openid ${UPLOAD_SCOPE}.readonly") && may_upload("openid ${UPLOAD_SCOPE}")
+    assert read_token("{\"error\":\"invalid_grant\"}").is_none() && error_word("{\"error\":\"invalid_grant\"}") == "invalid_grant"
+    assert read_token("{\"access_token\":\"a\\r\\nX: y\"}").is_none()
+    assert error_word("<html>") == ""
+}
+
+test "response headers, ranges and waits" {
+    let all = "HTTP/1.1 308 Resume Incomplete\r\nrange: bytes=0-99\r\nLocation:  https://x.googleapis.com/a?b=c \r\n\r\n"
+    assert (header_value(all, "Range") ?? "") == "bytes=0-99"
+    assert (header_value(all, "location") ?? "") == "https://x.googleapis.com/a?b=c"
+    assert header_value(all, "Retry-After").is_none()
+    assert (range_end("bytes=0-99") ?? 0) == 100
+    assert (range_end("bytes=0-4294967296") ?? 0) == 4_294_967_297
+    assert range_end("bytes=5-99").is_none() && range_end("bytes=0-").is_none() && range_end("").is_none()
+    assert content_range(100, 200) == "bytes 100-199/200"
+    assert (retry_after(" 5 ") ?? 0) == 5 && (retry_after("999999") ?? 0) == 3600 && retry_after("Wed, 21 Oct").is_none()
+    assert backoff(1) == 1 && backoff(2) == 2 && backoff(3) == 4 && backoff(7) == 64 && backoff(10) == 64
+}
+
+test "titles YouTube takes" {
+    assert clean_title("  a <b> \"c\"\n ") == "a b \"c\""
+    assert clean_title("<>") == "Vial clip" && clean_title("") == "Vial clip"
+    let long = ""
+    for _ in 0..120 { long.push("é") }
+    assert clean_title(long).len() == 200
+    let emoji = "x"
+    for _ in 0..60 { emoji.push("🎮") }
+    // 1 + 49 * 2 units; the fiftieth would make 101.
+    assert clean_title(emoji).len() == 1 + 49 * 4
+}
+
+test "what YouTube is told" {
+    let body = video_json("say \"hi\" \\ 🎮", "unlisted")
+    let v = std.json.Value.parse(body)?
+    assert text_at(v, "snippet", "title") == "say \"hi\" \\ 🎮" && text_at(v, "snippet", "categoryId") == "20"
+    assert text_at(v, "status", "privacyStatus") == "unlisted"
+    assert body.contains("\"selfDeclaredMadeForKids\":false") && body.contains("\"hasPaidProductPlacement\":false")
+}
+
+test "why YouTube refused" {
+    let quota = "{\"error\":{\"code\":403,\"message\":\"m\",\"errors\":[{\"reason\":\"quotaExceeded\"}]}}"
+    assert error_reason(quota) == "quotaExceeded" && refusal(403, quota).contains("daily limit")
+    let off = "{\"error\":{\"code\":403,\"errors\":[{\"reason\":\"forbidden\"}],\"details\":[{\"reason\":\"SERVICE_DISABLED\"}]}}"
+    assert refusal(403, off).starts_with("Turn on the YouTube Data API v3")
+    for why in ["uploadLimitExceeded", "youtubeSignupRequired", "forbidden", "insufficientPermissions", "accessNotConfigured", "rateLimitExceeded"] {
+        assert !refusal(403, "{\"error\":{\"errors\":[{\"reason\":\"${why}\"}]}}").contains("(error")
+    }
+    assert refusal(400, "<html>") == "YouTube refused the upload (error 400)."
+    assert refusal(400, "{\"error\":\"x\"}") == "YouTube refused the upload (error 400)."
+}
+
+test "only Google's own encrypted addresses take an upload" {
+    let .Some((host, path)) = session_target("https://www.googleapis.com/upload/youtube/v3/videos?upload_id=x") else { assert false; return }
+    assert host == "www.googleapis.com" && path == "/upload/youtube/v3/videos?upload_id=x"
+    assert session_target("https://googleapis.com:443/x").is_some()
+    for bad in ["http://www.googleapis.com/x", "https://evilgoogleapis.com/x", "https://googleapis.com.evil.com/x", "https://.googleapis.com/x", "https://a@www.googleapis.com/x", "https://www.googleapis.com:8443/x", "https://evil.com/.googleapis.com/x", "https://evil.com#.googleapis.com/x", "https://www.googleapis.com", "https://www.googleapis.com/x\r\ny"] {
+        assert session_target(bad).is_none()
+    }
+}
+
+test "the video's address" {
+    assert (video_address("{\"id\":\"dQw4_w-9\",\"kind\":\"youtube#video\"}") ?? "") == "https://youtu.be/dQw4_w-9"
+    assert video_address("{\"id\":\"../x\"}").is_none() && video_address("{}").is_none() && video_address("").is_none()
+}
+
+test "what is kept" {
+    let k = Kept { client_id: "i", client_secret: "s", refresh_token: "r", upload: .Some(Unsent { path: "C:\\a \"b\".mp4", title: "t", privacy: "unlisted", size: 5_000_000_000, modified: -3, session: "https://x" }) }
+    let .Some(back) = Kept.read(k.text()) else { assert false; return }
+    assert back == k
+    let .Some(none) = Kept.read("{}") else { assert false; return }
+    assert none == Kept {}
+    assert Kept.read("garbage").is_none()
+}
