@@ -5,7 +5,7 @@
 namespace clip
 
 pub const VIDEO_RATE: i64 = 90_000
-/// 100 ns units, as everywhere in Vial, per second.
+/// 100 ns units, as everywhere in Phial, per second.
 priv const TICKS: i64 = 10_000_000
 
 @derive(Copy, Eq) pub enum Media { Video, Audio }
@@ -27,7 +27,7 @@ pub fn silence(frames: u64) -> Vec<u8> {
 
 pub struct Stream {
     pub media: Media
-    /// Optional handler name (`"Game"`, `"Voice"`, or empty for default `"Vial"`).
+    /// Optional handler name (`"Game"`, `"Voice"`, or empty for default `"Phial"`).
     pub name: str = ""
     pub width: u32 = 0
     pub height: u32 = 0
@@ -46,7 +46,7 @@ pub struct Movie {
     pub from: i64 = 0, pub to: i64 = 0
     pub marks: Vec<Mark> = [], pub place: str = ""
     pub auto: str = "", pub focus_from: i64 = 0, pub focus_to: i64 = 0
-    /// Whether Vial made this recording of a whole game on its own. What is cut from it is not one.
+    /// Whether Phial made this recording of a whole game on its own. What is cut from it is not one.
     pub session: bool = false
     /// How the match went, if it was one that says so.
     pub summary: Option<Summary> = .None
@@ -145,7 +145,7 @@ pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>)
     close_box(mut o, moov)
 }
 
-/// What Vial knows about a clip, in boxes of its own that players skip. They come before the tracks,
+/// What Phial knows about a clip, in boxes of its own that players skip. They come before the tracks,
 /// so that listing clips reads only the start of each file.
 priv fn notes(mut o: Vec<u8>, m: Movie) {
     let marks: Vec<Mark> = []
@@ -202,7 +202,7 @@ pub fn read_notes(moov: [u8]) -> (Vec<Mark>, str) {
     (marks, std.text.from_utf8_lossy(d[8 + n * 8..d.len()]))
 }
 
-/// Whether this is a recording Vial made of a whole game on its own.
+/// Whether this is a recording Phial made of a whole game on its own.
 pub fn read_session(moov: [u8]) -> bool {
     let d = child(child(moov, "udta"), "sess")
     d.len() > 0 && d[0] == 1
@@ -220,7 +220,7 @@ pub fn read_wow(moov: [u8]) -> Option<WowSummary> { read_wow_summary(child(child
 /// Optional named labels attached to marks, timed in ms from the start of the clip.
 pub fn read_mark_notes(moov: [u8]) -> Vec<MarkNote> { read_notes_json(child(child(moov, "udta"), NOTE_BOX)) }
 
-/// Why Vial saved this clip on its own, or empty.
+/// Why Phial saved this clip on its own, or empty.
 pub fn read_auto(moov: [u8]) -> str {
     let d = child(child(moov, "udta"), "auto")
     if d.len() >= 10 && d[0] == 2 { return std.text.from_utf8_lossy(d[9..d.len()]) }
@@ -228,7 +228,7 @@ pub fn read_auto(moov: [u8]) -> str {
     ""
 }
 
-/// From when to when the moment itself is, in a clip that Vial saved on its own.
+/// From when to when the moment itself is, in a clip that Phial saved on its own.
 pub fn read_focus(moov: [u8]) -> Option<(i64, i64)> {
     let d = child(child(moov, "udta"), "auto")
     if d.len() < 10 || d[0] != 2 { return .None }
@@ -476,7 +476,7 @@ priv fn child(d: [u8], kind: str) -> [u8] {
     d[0..0]
 }
 
-/// Reads the `moov` body of a file Vial wrote. Times start at 0 where the clip starts.
+/// Reads the `moov` body of a file Phial wrote. Times start at 0 where the clip starts.
 pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     let m = Movie {}
     let mvhd = child(moov, "mvhd")
@@ -513,7 +513,7 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let stsc = child(stbl, "stsc")
     let stsz = child(stbl, "stsz")
     if mdhd.len() < 20 || hdlr.len() < 12 || stsd.len() < 60 || stts.len() < 8 || stsc.len() < 8 || stsz.len() < 12 || be32(mdhd, 12) == 0 { fail BadMovie { why: "a track is incomplete" } }
-    // Pictures stored in another order than they are shown; Vial never does that.
+    // Pictures stored in another order than they are shown; Phial never does that.
     if child(stbl, "ctts").len() > 0 { fail BadMovie { why: "it was not saved by Phial" } }
     let video = hdlr[8] == 'v'
     let rate = be32(mdhd, 12)
@@ -534,7 +534,7 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     } else {
         s.channels = be16(entry, 24)
         let esds = child(entry[36..entry.len()], "esds")
-        // Where Vial puts its length.
+        // Where Phial puts its length.
         let n = if esds.len() < 28 { 0 } else { esds[25].to_u64() }
         if n == 0 || 26 + n > esds.len() { fail BadMovie { why: "it was not saved by Phial" } }
         s.config = esds[26..26 + n].to_vec()

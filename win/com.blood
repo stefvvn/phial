@@ -23,7 +23,7 @@ pub fn wr64(p: u64, off: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from
 pub fn wr32(p: u64, off: u64, v: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(p + off).write(v) }
 pub fn wr16(p: u64, off: u64, v: u16) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u16>(p + off).write(v) }
 
-/// Zeroed memory. Vial allocates these once per object, so they are rarely freed.
+/// Zeroed memory. Phial allocates these once per object, so they are rarely freed.
 pub fn zalloc(bytes: u64) -> u64 needs { Os } { Api.calloc(1, bytes) }
 
 /// The address of `obj`'s method in vtable `slot`.

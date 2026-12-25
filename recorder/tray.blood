@@ -10,7 +10,7 @@ pub const RIGHT_CLICK: u64 = 0x205
 
 /// The hidden window's procedure. It holds no state: what the shell sends directly is posted
 /// back to the message loop, which has the state.
-@c_fn("vial_window_proc")
+@c_fn("phial_window_proc")
 pub fn window_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api } {
     // Messages registered by name, such as the taskbar announcing that it restarted.
     if msg >= 0xc000 { let _ = win.Api.post_message(hwnd, win.FROM_SHELL, msg.to_u64(), 0) }
@@ -28,7 +28,7 @@ pub fn window_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api }
 }
 
 pub shareable extern service Proc {
-    @c_symbol("vial_window_proc")
+    @c_symbol("phial_window_proc")
     fn address() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
 }
 

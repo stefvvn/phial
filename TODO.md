@@ -27,7 +27,7 @@ Built and tested with made-up data, but not yet used as they are meant to be.
 
 ## Before others use it
 
-- [ ] **Champion pictures.** Ask Riot whether Vial may show them, and register it if need be.
+- [ ] **Champion pictures.** Ask Riot whether Phial may show them, and register it if need be.
 - [ ] **YouTube without a key of one's own.** Google would have to check the app: that takes a home page, a privacy
   policy and a short video. Until then 100 people can sign in with one key, and it uploads 100 videos a day.
 - [ ] **The old release `yamnet-v1`** can go when nobody runs a build that needs it.
@@ -39,7 +39,7 @@ Built and tested with made-up data, but not yet used as they are meant to be.
 - [ ] **Upright video**, 9:16, for TikTok and Shorts.
 - [ ] **Dota 2**: it tells what happens in much the same way as Counter-Strike.
 
-Rather not, as they go against a light Vial: links and a feed of our own (servers, accounts), a webcam or an overlay
+Rather not, as they go against a light Phial: links and a feed of our own (servers, accounts), a webcam or an overlay
 in the game, and reading the screen for games that tell nothing.
 
 ## If any of it goes to the original Vial

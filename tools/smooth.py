@@ -1,6 +1,6 @@
 """Measures whether recording stays smooth while clips are saved: python tools/smooth.py [LOAD]
 
-Starts out/Vial.exe with settings of its own, shows a moving picture in a window and plays a steady
+Starts out/Phial.exe with settings of its own, shows a moving picture in a window and plays a steady
 tone. It makes a recording, presses for three clips that overlap meanwhile, then saves one that spans
 them all, and looks at that one and at the recording.
 LOAD is how many processes keep the processor busy; as many as there are cores is a hard test.

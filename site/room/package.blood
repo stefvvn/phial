@@ -1,4 +1,4 @@
-/// `room`: the picture on vial.bentsignal.com, drawn with WebGL2. Built as WebAssembly.
+/// `room`: the WebGL2 scene for the landing page. Built as WebAssembly.
 Package {
     name: "room"
     ffi: Ffi {

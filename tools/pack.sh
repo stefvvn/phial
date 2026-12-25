@@ -5,7 +5,7 @@
 # see win/identity.blood. With --unsigned, nothing is signed (so SmartScreen will warn).
 #
 # Needs blood, python (or py -3) and vpk, and unless --unsigned, the script that signs files:
-#   git config vial.sign C:/path/to/sign-files.ps1
+#   git config phial.sign C:/path/to/sign-files.ps1
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -19,7 +19,7 @@ version="${1:?which version?}"
 work="${2:?into which folder?}"
 
 if [[ "$unsigned" -eq 0 ]]; then
-  sign="$(git config --get vial.sign)" || { echo "Say what signs files: git config vial.sign PATH (or pass --unsigned)" >&2; exit 1; }
+  sign="$(git config --get phial.sign)" || { echo "Say what signs files: git config phial.sign PATH (or pass --unsigned)" >&2; exit 1; }
   sign_file() { powershell -NoProfile -ExecutionPolicy Bypass -File "$sign" -NoCache -Path "$@"; }
 fi
 

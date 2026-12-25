@@ -1,7 +1,7 @@
 /// What the recorder's tasks share.
 namespace recorder
 
-/// A recording: since when, and until when once its end was asked for. `session` is one that Vial makes of
+/// A recording: since when, and until when once its end was asked for. `session` is one that Phial makes of
 /// a whole game on its own, rather than the user.
 @derive(Copy) pub struct Reel { pub from: i64, pub to: Option<i64> = .None, pub session: bool = false }
 
@@ -86,7 +86,7 @@ pub struct Shared {
     pub wow_wake: u64
     /// Set when a recording was started or stopped.
     pub tape_wake: u64
-    /// Set just before Vial makes a sound.
+    /// Set just before Phial makes a sound.
     pub sound_wake: u64
     /// Set when something happened in the game, or the auto-clip task has to look at the settings again.
     pub auto_wake: u64

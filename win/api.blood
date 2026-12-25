@@ -1,4 +1,4 @@
-/// The Win32 functions Vial uses. Pointers and handles are plain `u64` addresses; `@ptr [u16]`
+/// The Win32 functions Phial uses. Pointers and handles are plain `u64` addresses; `@ptr [u16]`
 /// arguments are NUL-terminated UTF-16 (`win.wide`).
 namespace win
 

@@ -19,7 +19,7 @@ pub struct Tape {
     pub size: u64
     /// Where `mdat` starts.
     data: u64
-    /// Whether Vial makes it of a whole game on its own.
+    /// Whether Phial makes it of a whole game on its own.
     pub session: bool = false
 }
 

@@ -4,11 +4,11 @@ A clip recorder for Windows in [Blood](https://blood-lang.org) (forked from Vial
 no Electron, no bloat, no modes, next to no processor, memory or disk while it runs.
 
 The owner comes with ideas and tries what comes of them on another computer; this one is only for agents. So every
-idea becomes a branch, a pull request, and a build of it that the owner picks inside Vial. Do all of that without
+idea becomes a branch, a pull request, and a build of it that the owner picks inside Phial. Do all of that without
 being asked, and never tell them to run a file from here.
 
-- Making a change: [.agents/skills/vial-change](.agents/skills/vial-change/SKILL.md)
-- Releasing: [.agents/skills/vial-release](.agents/skills/vial-release/SKILL.md). Only when the owner asks.
+- Making a change: [.agents/skills/phial-change](.agents/skills/phial-change/SKILL.md)
+- Releasing: [.agents/skills/phial-release](.agents/skills/phial-release/SKILL.md). Only when the owner asks.
 
 This repository is public. Keep names, machine paths and keys out of it.
 
@@ -18,7 +18,7 @@ This repository is public. Keep names, machine paths and keys out of it.
   video task never waits for a lock (`try_with`, and what did not fit waits its turn). Check with
   `python tools/smooth.py` and again with as many busy processes as the processor has cores.
 - A press is answered with a sound at once, before anything is saved.
-- Vial's own sounds are not in clips (`Echo` in `win/audio.blood`).
+- Phial's own sounds are not in clips (`Echo` in `win/audio.blood`).
 - Clips are as loud as the game was, whatever Windows' volume is: most outputs are recorded after it, so
   `Listener` makes up for it. Try at 30 % volume too.
 - Sound and picture start together in the file, without its edit list: Windows' player ignores that
@@ -27,13 +27,14 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
 - Deleting asks first and goes to the recycle bin. The one exception is `recorder/tidy.blood`, which keeps the
-  recordings Vial makes on its own within the room the user set. It may only delete those (`sess` in the file), with
+  recordings Phial makes on its own within the room the user set. It may only delete those (`sess` in the file), with
   the name they were saved under and no star, and nothing when the stars cannot be read.
 - A recording the user did not start shows the game only: what is on the desktop meanwhile stays out of the file.
 - The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.
-- Look: dark, near-black red. In the window, dark glass, and blood in what is on or matters most. Glow stays small
-  and only on those: wide halos band and look cheap. Nothing moves by itself, so an idle window is not redrawn.
-  The icon is a slim vial with a black cap, no drips, no bright light.
+- Look: Astral by default (deep midnight `#060912`, sapphire `#4c7dff` accents), with a live toggle back to the
+  classic Vial theme (dark glass, near-black red) in Settings. Glow stays small and only on what is on or matters
+  most: wide halos band and look cheap. Nothing moves by itself, so an idle window is not redrawn. The default icon
+  is a faceted crystal phial; the classic icon is a slim vial with a black cap.
 
 | Folder | What it is |
 | --- | --- |
@@ -42,14 +43,14 @@ This repository is public. Keep names, machine paths and keys out of it.
 | `recorder` | `Phial.exe`: always running; captures, encodes, saves, and sits by the clock |
 | `library` | `PhialLibrary.exe`: the window. Its Astral and classic Vial glass themes live in `skin.blood`; its pages are in `view.blood`, searching and naming in `find_view.blood`, the signs on the timeline in `signs.blood` |
 | `streamdeck` | `PhialDeck.exe` and the manifest: the Stream Deck plugin |
-| `site` | [vial.bentsignal.com](https://vial.bentsignal.com): one page, one scene. The scene is Blood too (`site/room`, WebAssembly and WebGL2), a project of its own; `site/public` is what is served |
+| `site` | Landing page (`site/public` and the WebGL2 Blood scene in `site/room`; still the legacy Vial scene until redesigned) |
 
 From a script: `Phial.exe clip 30`, `Phial.exe screenshot`, `Phial.exe record` to start and stop, `Phial.exe mark`,
 `Phial.exe quit`.
 
 The window can upload a clip to YouTube. The engine is `library/youtube.blood`, with its pure parts and their
 tests in `clip/youtube.blood`; what the window shows of it is in `library/upload.blood` and
-`library/upload_view.blood`. The user brings their own key from Google, and Vial only asks for the right to
+`library/upload_view.blood`. The user brings their own key from Google, and Phial only asks for the right to
 upload. The key and the sign-in are in `youtube.bin`, encrypted by Windows, never in `settings.json`. Nothing is
 uploaded unless the user presses Upload, and every upload says who may see it (`Visibility`), which is Unlisted
 each time the question opens.
@@ -58,7 +59,7 @@ The programs talk through window messages and a page of shared memory (`win/ipc.
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
 
 Kills and deaths come from the games themselves (`clip/marks.blood`, `clip/lol.blood`, `clip/wow.blood`). For Counter-Strike the
-recorder puts `gamestate_integration_vial.cfg` in the game's `cfg` folder and listens on 127.0.0.1, port 47625
+recorder puts `gamestate_integration_phial.cfg` in the game's `cfg` folder and listens on 127.0.0.1, port 47625
 (`recorder/marks.blood`); to try it without the game, post reports like those in the tests of `clip/marks.blood`. League of Legends
 is asked at `https://127.0.0.1:2999/liveclientdata/allgamedata` while a match is on (`recorder/lol.blood`), and also
 tells of dragons, Baron, towers, inhibitors and the end. World of Warcraft is followed by tailing `Logs\WoWCombatLog*.txt`
@@ -68,15 +69,15 @@ marks the user makes and the reactions heard, also those no clip was saved of.
 How a match of League of Legends went (`clip/summary.blood`: champion, kills, deaths, assists, creeps, the result) is
 in `moov/udta/mtch` as JSON, in clips and recordings, and in a recording that grows as a piece of its own. The
 window shows it in `library/match.blood`. The pictures of champions are fetched from Riot's Data Dragon when they are
-first needed and kept in `%LOCALAPPDATA%\Vial\art`. They are Riot's: never put them in this repository. The
+first needed and kept in `%LOCALAPPDATA%\Phial\art`. They are Riot's: never put them in this repository. The
 result comes with the feed's last words and can be missed; then nothing is said of it.
 
 Auto clips (`clip/auto.blood`, `recorder/auto.blood`) save a moment of a game without being asked, and without a
 sound: several kills in a row, a dragon or Baron, or a reaction in the microphone or in voice chat. Why a clip was
 saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.
 
-- Laughter is found by a small neural network, `clip/voice.blood`: EfficientAT's `mn04_as` (MIT), 750 KB. Vial
-  fetches it to `%LOCALAPPDATA%\Vial\voice.bin` when the user turns this on, or takes one beside the program, and
+- Laughter is found by a small neural network, `clip/voice.blood`: EfficientAT's `mn04_as` (MIT), 750 KB. Phial
+  fetches it to `%LOCALAPPDATA%\Phial\voice.bin` when the user turns this on, or takes one beside the program, and
   checks it against `clip.VOICE_MODEL_SHA256`. `python tools/efficientat.py` makes the file.
 - Yelling and hyped talk sound like plain speech to it, so `clip/raised.blood` finds those: it learns how loud and
   how high the microphone and voice chat usually are, each for itself, and tells how much of the last 5 s was above
@@ -86,12 +87,12 @@ saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.
   auto-clip task only thinks about it.
 
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows
-as `Vial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the
-next start if Vial was killed. Unlike a clip's, its `moov` is last. As in a clip, the game and the microphone have
+as `Phial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the
+next start if Phial was killed. Unlike a clip's, its `moov` is last. As in a clip, the game and the microphone have
 tracks of their own behind the mixed one, `Game` and `Voice`. Whether they do is settled when it starts: a microphone
 that is turned on later is only in the mixed track, and one that is turned off leaves silence.
 
-With "Record every game" (`auto_record`, off at first) Vial makes such a recording of each game on its own, from
+With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (`clip/session.blood`, `follow_game` in `recorder/main.blood`). Stars are in
 `stars.json` beside the settings, by folder and file name, so they survive a move of all clips. The name the user
 gives a clip is its file's name.
@@ -107,7 +108,7 @@ gives a clip is its file's name.
 
 ## Builds to try
 
-In Vial, "Offer builds that are not released yet" (Settings, About) shows the page Builds: the released Vial, one
+In Phial, "Offer builds that are not released yet" (Settings, About) shows the page Builds: the released Phial, one
 build for each open pull request under its title, and `main`. Picking one swaps it in with Velopack, older or newer,
 so hotkeys and the Stream Deck go on working. `bash tools/dev.sh` publishes the branch that is checked out: the
 files are in one GitHub prerelease, `dev`, with the list `dev.json`, which keeps a copy that looks for updates from

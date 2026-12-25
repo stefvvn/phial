@@ -1,4 +1,4 @@
-/// Keeps the recordings Vial makes on its own within the room the user gave them. Only those: what the
+/// Keeps the recordings Phial makes on its own within the room the user gave them. Only those: what the
 /// user started, clipped, starred or renamed is never touched, nor is anything when it is not certain.
 namespace recorder
 
@@ -46,14 +46,14 @@ pub fn tidy(s: Shared, growing: u64) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 priv fn listed(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] } }
 
-/// Whether Vial made this file of a whole game on its own. Such a file has its `moov` last.
+/// Whether Phial made this file of a whole game on its own. Such a file has its `moov` last.
 priv fn of_session(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move file)
     let at: u64 = 0
     for _ in 0..8 {
         let .Some(b) = clip.box_at(read_part(file, at, 16)?, 0) else { return false }
-        // What Vial knows comes before the tracks.
+        // What Phial knows comes before the tracks.
         if b.0 == "moov" { let head = read_part(file, at, 1024)?; return head.len() > b.1 && clip.read_session(head[b.1..head.len()]) }
         at += b.2
     }

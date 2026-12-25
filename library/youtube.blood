@@ -3,7 +3,7 @@
 /// shown: codes, tokens, the key and the address an upload goes to are all as good as passwords.
 namespace library
 
-/// Whether Vial can upload: it has no key from Google yet, has one but is not signed in, or is.
+/// Whether Phial can upload: it has no key from Google yet, has one but is not signed in, or is.
 @derive(Copy, Eq) pub enum Link { NoKey, SignedOut, SignedIn }
 @derive(Copy, Eq) pub enum Visibility { Unlisted, Private, Public }
 
@@ -11,7 +11,7 @@ pub enum Ask {
     /// Takes the key from the JSON file that Google offers for a desktop app, then signs in.
     Key { path: str }
     SignIn
-    /// Takes Vial's access back at Google, and forgets the sign-in. Keeps the key.
+    /// Takes Phial's access back at Google, and forgets the sign-in. Keeps the key.
     SignOut
     /// Forgets the key too.
     Forget
@@ -21,7 +21,7 @@ pub enum Ask {
 pub enum Told {
     /// Where things stand; sent once at the start and after every change.
     Link { link: Link }
-    /// The browser is open and Vial waits for the user there; false when that is over.
+    /// The browser is open and Phial waits for the user there; false when that is over.
     SigningIn { on: bool }
     /// An upload began, or one that the last window left behind goes on.
     Began { path: str, title: str }

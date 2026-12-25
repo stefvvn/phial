@@ -7,17 +7,17 @@ namespace library
 priv const WHEEL: u32 = 0x20a
 priv const RIGHT_UP: u32 = 0x205
 priv const FASTER: i32 = 4
-/// "VialProc" and its NUL, for the window property that holds the toolkit's own procedure.
-priv const PROPERTY: [u16; 9] = [86, 105, 97, 108, 80, 114, 111, 99, 0]
-/// "VialMenu" and its NUL, for the window property that holds the last right click.
-priv const MENU: [u16; 9] = [86, 105, 97, 108, 77, 101, 110, 117, 0]
+/// "PhialProc" and its NUL, for the window property that holds the toolkit's own procedure.
+priv const PROPERTY: [u16; 10] = [80, 104, 105, 97, 108, 80, 114, 111, 99, 0]
+/// "PhialMenu" and its NUL, for the window property that holds the last right click.
+priv const MENU: [u16; 10] = [80, 104, 105, 97, 108, 77, 101, 110, 117, 0]
 
-/// "VialKeys": there while a hotkey is being chosen. "VialKey": what was pressed.
-priv const CHOOSING: [u16; 9] = [86, 105, 97, 108, 75, 101, 121, 115, 0]
-priv const CHOSEN: [u16; 8] = [86, 105, 97, 108, 75, 101, 121, 0]
+/// "PhialKeys": there while a hotkey is being chosen. "PhialKey": what was pressed.
+priv const CHOOSING: [u16; 10] = [80, 104, 105, 97, 108, 75, 101, 121, 115, 0]
+priv const CHOSEN: [u16; 9] = [80, 104, 105, 97, 108, 75, 101, 121, 0]
 priv const GAVE_UP: u64 = 1 << 33
 
-@c_fn("vial_library_proc")
+@c_fn("phial_library_proc")
 pub fn wheel_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api } {
     let old = win.Api.get_prop(hwnd, PROPERTY)
     // The bit above the position tells a click in the corner from none.
@@ -64,7 +64,7 @@ priv fn faster(w: u64) -> u64 {
 }
 
 pub shareable extern service Wheel {
-    @c_symbol("vial_library_proc")
+    @c_symbol("phial_library_proc")
     fn address() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
 }
 

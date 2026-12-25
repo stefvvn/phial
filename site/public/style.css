@@ -6,8 +6,8 @@
 
 :root {
   color-scheme: dark;
-  background: #050304;
-  color: #cfc3b8;
+  background: #060912;
+  color: #eef3fc;
   font: 400 1.4rem/1.35 'IM Fell Double Pica', Georgia, serif;
 }
 
@@ -51,7 +51,7 @@ h1 {
   font-size: clamp(6.5rem, 15vw, 14rem);
   font-weight: 400;
   line-height: 0.95;
-  color: #e4d8cc;
+  color: #eef3fc;
 }
 
 p {
@@ -64,7 +64,7 @@ a {
 }
 
 p a {
-  color: #d3242a;
+  color: #4c7dff;
 }
 
 p a:hover,
@@ -75,22 +75,22 @@ p a:hover,
 .get {
   display: inline-block;
   padding: 0.7rem 1.9rem 0.8rem;
-  background: #8e0d12;
-  color: #f6ebe2;
+  background: #2f5bdb;
+  color: #eef3fc;
   transition: background 0.2s;
 }
 
 .get:hover {
-  background: #b3141a;
+  background: #4c7dff;
 }
 
 .source {
   margin-left: 1.6rem;
-  color: #b3a79b;
+  color: #9eb0cf;
 }
 
 a:focus-visible {
-  outline: 2px solid #e4d8cc;
+  outline: 2px solid #eef3fc;
   outline-offset: 4px;
 }
 

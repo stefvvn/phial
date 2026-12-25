@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds, signs and publishes a release of Vial. There is one track: every installed copy offers
+# Builds, signs and publishes a release of Phial. There is one track: every installed copy offers
 # the newest release here as an update. Builds to try are published by tools/dev.sh.
 #
 #   bash tools/release.sh                    the next version, published on GitHub

@@ -2,7 +2,7 @@
 /// answers, and what is kept of it.
 namespace clip
 
-/// The one thing Vial asks Google for.
+/// The one thing Phial asks Google for.
 pub const UPLOAD_SCOPE: str = "https://www.googleapis.com/auth/youtube.upload"
 /// YouTube's limit for a title.
 pub const TITLE_MOST: u64 = 100
@@ -25,7 +25,7 @@ pub fn push_pair(mut s: str, name: str, value: str) {
     std.url.encode_component(mut s, value)
 }
 
-/// The page where the user lets Vial upload.
+/// The page where the user lets Phial upload.
 pub fn sign_in_address(page: str, client_id: str, redirect: str, challenge: str, state: str) -> str {
     let s = "${page}?"
     push_pair(mut s, "client_id", client_id)

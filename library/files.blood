@@ -10,7 +10,7 @@ pub struct Item {
     /// When it was saved, in nanoseconds since 1970.
     pub saved: i64
     pub seconds: f64
-    /// What happened in the game, where it was, why Vial saved it on its own, and the moment itself.
+    /// What happened in the game, where it was, why Phial saved it on its own, and the moment itself.
     pub marks: Vec<clip.Mark>
     pub place: str
     pub auto: str
@@ -27,7 +27,7 @@ pub struct Item {
     pub notes: Vec<clip.MarkNote> = []
 }
 
-/// Everything in Vial's folder, newest first. Folders are one level deep, as Vial makes them. Files
+/// Everything in Phial's folder, newest first. Folders are one level deep, as Phial makes them. Files
 /// that are in `known` and have not changed are not opened again.
 pub fn scan(folder: str, known: Vec<Item>) -> Vec<Item> needs { std.sys.Fs } {
     let before = Map.new<str, u64>()

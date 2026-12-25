@@ -1,17 +1,17 @@
 ---
-name: vial-change
-description: How any idea for Vial becomes something the owner can try and then ship - branch, pull request, a build they pick inside Vial, feedback, "ship it". Use at the start of every feature, fix or tweak, when there is feedback on one, and when the owner says ship it, merge it or looks good.
+name: phial-change
+description: How any idea for Phial becomes something the owner can try and then ship - branch, pull request, a build they pick inside Phial, feedback, "ship it". Use at the start of every feature, fix or tweak, when there is feedback on one, and when the owner says ship it, merge it or looks good.
 ---
 
-# Changing Vial
+# Changing Phial
 
 Read `AGENTS.md` first.
 
 The owner brings ideas and tries results. Everything between is yours, without being asked: a branch, a pull
-request, and a build of it that they pick by name in the Vial on **their own computer**. This computer is only
+request, and a build of it that they pick by name in the Phial on **their own computer**. This computer is only
 for agents. Never hand over a path, an `.exe`, an installer or a link to one, or a command to run: they have
-Vial, and everything reaches them inside it. Something to try is a name under **Builds**; something released is a
-version number, which their Vial offers as an update. If neither works for a change, fix that; do not make
+Phial, and everything reaches them inside it. Something to try is a name under **Builds**; something released is a
+version number, which their Phial offers as an update. If neither works for a change, fix that; do not make
 another way in.
 
 ## Starting
@@ -39,12 +39,12 @@ not shipped yet branches from that one, and its pull request says so with its ba
 3. Tell the owner, in a few lines: "Pick **<the title>** under Builds", what to try, and anything that is not
    finished. Not what you did.
 
-Feedback goes on the same branch and pull request: change it, push, `bash tools/dev.sh` again. Vial then shows
+Feedback goes on the same branch and pull request: change it, push, `bash tools/dev.sh` again. Phial then shows
 "New build" to them.
 
 Dev builds have settings and clips of their own (`win/identity.blood`), but they share those with each other.
 So a build must cope with what another one saved: new fields with defaults, no new meaning for old ones. If a
-build cannot start or cannot get to the list, the owner is stuck on it until they run `Vial-Setup.exe` from the
+build cannot start or cannot get to the list, the owner is stuck on it until they run `Phial-Setup.exe` from the
 site again: start it once here before publishing changes to starting up, updating or the page of builds.
 
 ## Shipping
