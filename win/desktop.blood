@@ -70,24 +70,51 @@ priv fn fills_display(hwnd: u64, monitor: u64) -> bool needs { Os, std.Unsafe } 
     r[0] <= m[0] && r[1] <= m[1] && r[2] >= m[2] && r[3] >= m[3]
 }
 
-/// Windows' own list of games it has seen, by program path.
-priv fn listed_as_game(path: str) -> bool needs { Os } {
+/// Cached lowercased executable paths from Windows' `GameConfigStore` so the video thread
+/// does not enumerate thousands of registry keys on every focus change.
+pub struct GameList {
+    paths: Vec<str> = []
+    loaded: bool = false
+    last_refresh: i64 = 0
+}
+
+priv const GAME_LIST_REFRESH: i64 = 60 * 10_000_000
+
+priv fn GameList.refresh(mut g: GameList, now: i64) needs { Os } {
+    g.paths.clear()
+    g.loaded = true
+    g.last_refresh = now
     let root = "System\\GameConfigStore\\Children"
     let key: u64 = 0
     // HKEY_CURRENT_USER, KEY_READ
-    if Api.reg_open(HKCU, wide(root).view_of(), 0, 0x20019, mut key) != 0 { return false }
-    let want = std.text.lower(path)
-    let found = false
+    if Api.reg_open(HKCU, wide(root).view_of(), 0, 0x20019, mut key) != 0 { return }
     let i: u32 = 0
-    while !found && i < 2000 {
+    while i < 2000 {
         let name = Vec.filled(256, 0u16)
         let n: u32 = 256
         if Api.reg_enum(key, i, mut name.view_of_mut(), mut n, 0, 0, 0, 0) != 0 { break }
-        found = std.text.lower(registry_text("${root}\\${narrow(name.view_of())}", "MatchedExeFullPath")) == want
+        let p = registry_text("${root}\\${narrow(name.view_of())}", "MatchedExeFullPath")
+        if p.len() > 0 { g.paths.push(std.text.lower(p)) }
         i += 1
     }
     let _ = Api.reg_close(key)
-    found
+}
+
+priv fn GameList.has(mut g: GameList, path: str, now: i64) -> bool needs { Os } {
+    if !g.loaded { g.refresh(now) }
+    let want = std.text.lower(path)
+    if g.paths.any({ p => p == want }) { return true }
+    if now - g.last_refresh >= GAME_LIST_REFRESH {
+        g.refresh(now)
+        return g.paths.any({ p => p == want })
+    }
+    false
+}
+
+/// Windows' own list of games it has seen, by program path.
+priv fn listed_as_game(path: str) -> bool needs { Os } {
+    let g = GameList {}
+    g.has(path, 0)
 }
 
 pub const HKCU: u64 = 0xffff_ffff_8000_0001u64
@@ -102,12 +129,53 @@ pub fn registry_text(key: str, name: str) -> str needs { Os } {
 
 /// Describes the window `hwnd`.
 pub fn look_at(hwnd: u64) -> Seen needs { Os, std.Unsafe } {
+    let cache = GameList {}
+    look_at_cached(hwnd, mut cache, 0)
+}
+
+/// Describes `hwnd` using a cached `GameList` to avoid repeated registry enumeration.
+pub fn look_at_cached(hwnd: u64, mut cache: GameList, now: i64) -> Seen needs { Os, std.Unsafe } {
     let monitor = Api.monitor_from_window(hwnd, 2)
     let path = window_program(hwnd)
     let seen = Seen { hwnd, monitor, path: path.clone() }
     if path.len() == 0 { return move seen }
-    seen.game = clip.game_name(path, window_title(hwnd), listed_as_game(path), fills_display(hwnd, monitor))
+    seen.game = clip.game_name(path, window_title(hwnd), cache.has(path, now), fills_display(hwnd, monitor))
     move seen
+}
+
+/// Scans visible, non-minimized top-level windows in Z-order to find a game window even when it is
+/// not foreground (e.g. launched while alt-tabbed, or recreated after a mode switch).
+/// When `prefer_pid != 0`, returns the largest visible window belonging to that process.
+pub fn find_game_window(mut cache: GameList, now: i64, prefer_pid: u32) -> Option<Seen> needs { Os, std.Unsafe } {
+    let hwnd: u64 = 0
+    let best = Option<Seen>.None
+    let best_area: i64 = 0
+    for _ in 0..256 {
+        hwnd = Api.next_window(0, hwnd, 0, 0)
+        if hwnd == 0 { break }
+        if Api.is_visible(hwnd) == 0 || Api.is_iconic(hwnd) != 0 { continue }
+        // Skip WS_EX_TOOLWINDOW helpers/overlays.
+        if Api.window_long(hwnd, -20) & 0x80 != 0 { continue }
+        let r: [i32; 4] = [0, 0, 0, 0]
+        if Api.window_rect(hwnd, mut r) == 0 { continue }
+        let w = (r[2] - r[0]).to_i64()
+        let h = (r[3] - r[1]).to_i64()
+        if w < 320 || h < 240 { continue }
+        if prefer_pid != 0 {
+            let pid: u32 = 0
+            let _ = Api.window_process(hwnd, mut pid)
+            if pid != prefer_pid { continue }
+            let area = w * h
+            if area > best_area {
+                let s = look_at_cached(hwnd, mut cache, now)
+                if s.game.is_some() { best_area = area; best = .Some(move s) }
+            }
+        } else {
+            let s = look_at_cached(hwnd, mut cache, now)
+            if s.game.is_some() { return .Some(move s) }
+        }
+    }
+    best
 }
 
 /// The display with the taskbar.

@@ -205,7 +205,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 set_autostart(new.autostart)
                 hotkeys(s, hwnd, new.hotkeys)
                 let marks = s.control.with { mut c =>
-                    let marks = new.marks != c.settings.marks
+                    let marks = new.marks != c.settings.marks || new.auto_record != c.settings.auto_record
                     // Only what changes the encoded video starts the recording again.
                     let same = new.height == c.settings.height && new.fps == c.settings.fps && new.mbps == c.settings.mbps
                         && new.hevc == c.settings.hevc && new.seconds == c.settings.seconds && new.display == c.settings.display
@@ -315,12 +315,12 @@ priv fn roll(s: Shared, what: u64) -> Option<bool> needs { win.Os, std.Unsafe } 
     done
 }
 
-/// Records the game that is played, if the user wants every game recorded. It makes no sound, and leaves a
-/// recording of the user's own alone.
+/// Records the game (or match/encounter when the game reports match state), if the user wants
+/// automatic recordings. Makes no sound, and leaves a manual recording alone.
 priv fn follow_game(s: Shared, mut f: clip.Follow) needs { win.Os, std.Unsafe } {
-    let (on, game) = s.control.with { mut c => (c.settings.auto_record, c.game) }
+    let (on, game, phase) = s.control.with { mut c => (c.settings.auto_record, c.game, c.match_phase) }
     // The video task may still name a game that is gone.
-    let order = f.look(win.now(), on, game, game != 0 && win.runs(game), f.whom() != 0 && win.runs(f.whom()))
+    let order = f.look_match(win.now(), on, game, game != 0 && win.runs(game), f.whom() != 0 && win.runs(f.whom()), phase)
     if order == .Nothing { return }
     s.control.with { mut c =>
         let n = c.reels.len()
@@ -328,6 +328,16 @@ priv fn follow_game(s: Shared, mut f: clip.Follow) needs { win.Os, std.Unsafe } 
         match order {
             .Start(from) => if !running { c.reels.push(Reel { from, session: true }); s.page.set(.Recording, from.to_u64()) }
             .Stop(at) => if running && c.reels[n - 1].session { c.reels[n - 1] = Reel { from: c.reels[n - 1].from, to: .Some(at), session: true }; s.page.set(.Recording, 0) }
+            .Restart { stop_at, start_from } => {
+                if running && c.reels[n - 1].session {
+                    c.reels[n - 1] = Reel { from: c.reels[n - 1].from, to: .Some(stop_at), session: true }
+                    c.reels.push(Reel { from: start_from, session: true })
+                    s.page.set(.Recording, start_from.to_u64())
+                } else if !running {
+                    c.reels.push(Reel { from: start_from, session: true })
+                    s.page.set(.Recording, start_from.to_u64())
+                }
+            }
             .Nothing => {}
         }
     }

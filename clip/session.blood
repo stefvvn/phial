@@ -8,30 +8,84 @@ namespace clip
 /// A game counts once it has run this long, so that a launcher's splash is no recording. The ring still
 /// has the time before.
 priv const SETTLED: i64 = 10 * SECOND
+/// How much pre-roll from the ring buffer to include before a match / encounter starts.
+pub const MATCH_PREROLL: i64 = 5 * SECOND
+/// How long to keep recording after a match / encounter ends (victory banner, scoreboard, reactions).
+pub const MATCH_TAIL: i64 = 8 * SECOND
 
-/// The game that is followed: since when, when it was last seen running, and whether its recording was
-/// started already. One that the user stops does not start again.
-pub struct Follow { game: u32 = 0, since: i64 = 0, seen: i64 = 0, begun: bool = false }
+/// Match lifecycle reported by a game integration, or `Unknown` for games without one.
+@derive(Copy, Eq) pub enum MatchPhase {
+    /// No match-aware feed active for this game (fall back to whole-game recording).
+    Unknown
+    /// Feed is active, currently between matches (lobby, menu, loading screen, town).
+    Idle
+    /// A match / boss pull / run is actively underway since `since`.
+    Active { since: i64 }
+    /// A match / boss pull / run just ended at `at`; record a short post-match tail, then stop.
+    Ending { at: i64 }
+}
+
+/// The game that is followed: since when, when it was last seen running, whether its recording was
+/// started already, and which match start timestamp it is recording (0 for whole-game mode).
+pub struct Follow { game: u32 = 0, since: i64 = 0, seen: i64 = 0, begun: bool = false, match_since: i64 = 0 }
 
 /// What to do about recordings now.
-@derive(Copy, Eq) pub enum Order { Nothing, Start { from: i64 }, Stop { at: i64 } }
+@derive(Copy, Eq) pub enum Order { Nothing, Start { from: i64 }, Stop { at: i64 }, Restart { stop_at: i64, start_from: i64 } }
 
-/// Looks at how things are. `game` is the process that is in the picture, or 0, `here` whether it runs, and
-/// `still` whether the one that is followed does.
+/// Looks at how things are (whole-game mode without match telemetry).
 pub fn Follow.look(mut f: Follow, now: i64, on: bool, game: u32, here: bool, still: bool) -> Order {
-    let out = Order.Nothing
+    f.look_match(now, on, game, here, still, .Unknown)
+}
+
+/// Looks at how things are, using `phase` when a game integration reports match start/end.
+/// `game` is the process in the picture or 0, `here` whether it runs, and `still` whether the
+/// followed process still runs.
+pub fn Follow.look_match(mut f: Follow, now: i64, on: bool, game: u32, here: bool, still: bool, phase: MatchPhase) -> Order {
     if f.game != 0 && (!still || !on) {
-        // Up to when it was last there, and not what came after it.
-        if f.begun { out = .Stop(if still { now } else { f.seen }) }
+        let out = if f.begun { Order.Stop(if still { now } else { f.seen }) } else { Order.Nothing }
         f = Follow {}
         return out
     }
-    if !on { return out }
+    if !on { return .Nothing }
     if f.game == 0 && game != 0 && here { f = Follow { game, since: now } }
-    if f.game == 0 { return out }
+    if f.game == 0 { return .Nothing }
     f.seen = now
-    if !f.begun && now - f.since >= SETTLED { f.begun = true; out = .Start(f.since) }
-    out
+    match phase {
+        .Unknown => {
+            if !f.begun && now - f.since >= SETTLED { f.begun = true; return .Start(f.since) }
+            .Nothing
+        }
+        .Idle => {
+            f.since = now
+            if f.begun {
+                f.begun = false
+                f.match_since = 0
+                return .Stop(now)
+            }
+            .Nothing
+        }
+        .Active { since } => {
+            let start_from = std.num.max(since - MATCH_PREROLL, 0)
+            if !f.begun {
+                f.begun = true
+                f.match_since = since
+                return .Start(start_from)
+            }
+            if f.match_since != 0 && since != f.match_since {
+                f.match_since = since
+                return .Restart { stop_at: now, start_from }
+            }
+            .Nothing
+        }
+        .Ending { at } => {
+            if f.begun && now >= at + MATCH_TAIL {
+                f.begun = false
+                f.match_since = 0
+                return .Stop(now)
+            }
+            .Nothing
+        }
+    }
 }
 
 /// The process that is followed, or 0.
@@ -221,6 +275,28 @@ test "a splash is not recorded, and turning it off ends the recording" {
     assert f.look(16 * s, true, 8, true, true) == .Start(6 * s)
     assert f.look(18 * s, false, 8, true, true) == .Stop(18 * s)
     assert f.look(20 * s, false, 8, true, true) == .Nothing && f.whom() == 0
+}
+
+test "match-aware auto-record skips lobbies, pre-rolls match starts, and tails match ends" {
+    let f = Follow {}
+    let s = SECOND
+    // Game opens in lobby: stays idle, no recording started even past SETTLED.
+    assert f.look_match(0, true, 7, true, false, .Idle) == .Nothing
+    assert f.look_match(30 * s, true, 7, true, true, .Idle) == .Nothing
+    // Match 1 starts at 40 s: starts recording with 5 s pre-roll.
+    assert f.look_match(40 * s, true, 7, true, true, .Active { since: 40 * s }) == .Start(35 * s)
+    assert f.look_match(60 * s, true, 7, true, true, .Active { since: 40 * s }) == .Nothing
+    // Match 1 ends at 100 s: holds for MATCH_TAIL (8 s), then stops cleanly.
+    assert f.look_match(104 * s, true, 7, true, true, .Ending { at: 100 * s }) == .Nothing
+    assert f.look_match(108 * s, true, 7, true, true, .Ending { at: 100 * s }) == .Stop(108 * s)
+    // Back in lobby between matches: stays idle.
+    assert f.look_match(120 * s, true, 7, true, true, .Idle) == .Nothing
+    // Match 2 starts at 150 s, then match 3 chain-starts during match 2's ending tail.
+    assert f.look_match(150 * s, true, 7, true, true, .Active { since: 150 * s }) == .Start(145 * s)
+    assert f.look_match(200 * s, true, 7, true, true, .Ending { at: 200 * s }) == .Nothing
+    assert f.look_match(203 * s, true, 7, true, true, .Active { since: 203 * s }) == .Restart { stop_at: 203 * s, start_from: 198 * s }
+    // Game exits mid-match 3: stops at last seen timestamp.
+    assert f.look_match(210 * s, true, 0, false, false, .Idle) == .Stop(203 * s)
 }
 
 test "the desktop is told from the game" {

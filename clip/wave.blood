@@ -265,13 +265,18 @@ pub fn WaveRing.slice(r: WaveRing, from: i64, to: i64) -> Wave {
     Wave { hz: WAVE_HZ.to_u8(), has_voice: r.has_voice, game, voice }
 }
 
-/// Collects completed buckets in `[since_bucket, before_bucket)` and returns `(wave, next_bucket)`.
+/// Collects completed buckets in `[since_bucket, before_bucket)` as a dense wave (zero-filling any
+/// gaps between buckets so long recordings stay aligned) and returns `(wave, next_bucket)`.
 pub fn WaveRing.take_since(r: WaveRing, since_bucket: i64, before_bucket: i64) -> (Wave, i64) {
     let w = Wave { hz: WAVE_HZ.to_u8(), has_voice: r.has_voice }
     let next = since_bucket
     for i in 0..r.buckets.len() {
         if r.buckets.get(i) is .Some(entry) {
             if entry.0 >= since_bucket && entry.0 < before_bucket {
+                if entry.0 > next {
+                    let pad = std.num.min((entry.0 - next).to_u64(), 100_000)
+                    for _ in 0..pad { w.push(0u8, 0u8) }
+                }
                 w.push(entry.1, entry.2)
                 next = entry.0 + 1
             }
@@ -294,5 +299,15 @@ test "WaveRing merges same bucket, bounds memory, and slices by time" {
     assert w.has_voice && w.game == [20u8, 40, 80] && w.voice == [30u8, 60, 90]
     let (tw, next) = r.take_since(2, 4)
     assert next == 4 && tw.game == [40u8, 80] && tw.voice == [60u8, 90]
+}
+
+test "WaveRing.take_since zero-pads missing gap buckets to keep timeline aligned" {
+    let r = WaveRing { cap: 16 }
+    r.push(10, 50, 20, true)
+    r.push(13, 90, 40, true)
+    let (tw, next) = r.take_since(10, 15)
+    assert next == 14
+    assert tw.game == [50u8, 0, 0, 90]
+    assert tw.voice == [20u8, 0, 0, 40]
 }
 

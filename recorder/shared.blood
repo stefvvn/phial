@@ -45,6 +45,8 @@ pub struct Control {
     pub game: u32 = 0
     /// Full path to the game's executable, or empty.
     pub game_path: str = ""
+    /// Match lifecycle from a game integration (`Unknown` for games without one).
+    pub match_phase: clip.MatchPhase = .Unknown
     /// Whether the recording that is being made has the game and the microphone apart, so that both go on
     /// until it ends.
     pub split: bool = false
