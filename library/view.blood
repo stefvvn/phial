@@ -266,12 +266,21 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
                     if room_w < 900.0 { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
                     else { button(mut v, "marks", "Markers", .Glass, .Filter) }
                 }
+                if o.multi_audio {
+                    button(mut v, "game_audio", "Game", if o.keep_game { .Blood } else { .Glass }, .ToggleGame)
+                    button(mut v, "voice_audio", "Voice", if o.keep_voice { .Blood } else { .Glass }, .ToggleVoice)
+                }
                 v.text("time", "${clock(o.at)} of ${clock(o.item.seconds)}", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
             }
             v.space()
-            if o.from > 0.0 || o.to < o.item.seconds {
-                button(mut v, "whole", "Undo trim", .Glass, .Whole)
-                button(mut v, "trim", if o.trimming { "Saving" } else { "Save ${if o.to - o.from < 60.0 { "${tenths(o.to - o.from)} s" } else { clock(o.to - o.from) }} as a new clip" }, .Blood, .Trim)
+            let trimmed = o.from > 0.0 || o.to < o.item.seconds
+            let remixed = o.multi_audio && (!o.keep_game || !o.keep_voice)
+            if trimmed || remixed {
+                button(mut v, "whole", if trimmed { "Undo trim" } else { "Reset audio" }, .Glass, .Whole)
+                let label = if o.trimming { "Saving" }
+                    else if trimmed { "Save ${if o.to - o.from < 60.0 { "${tenths(o.to - o.from)} s" } else { clock(o.to - o.from) }} as a new clip" }
+                    else { "Save audio mix as a new clip" }
+                button(mut v, "trim", label, .Blood, .Trim)
             }
             if room_w < 900.0 {
                 // The words of a trim need the room.
@@ -642,7 +651,10 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
         section(mut v, "sound", "Sound", "") { mut v =>
             switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
             switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone))
-            if c.microphone { microphones(s, mut v) }
+            if c.microphone {
+                switch(mut v, "sep_audio", "Keep game and microphone on separate tracks", c.separate_audio, .Set(.SeparateAudio))
+                microphones(s, mut v)
+            }
             sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
             sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
         }

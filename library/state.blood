@@ -9,7 +9,7 @@ namespace library
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
     AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
-    Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
+    Sound, Microphone, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -37,6 +37,9 @@ pub enum Msg {
     /// How loud clips play here, in percent.
     Volume { v: u32 }
     Mute
+    /// Toggles game audio or voice/microphone track on a multi-track clip.
+    ToggleGame
+    ToggleVoice
     /// Opens the choice of marks to show, or closes it.
     Filter
     /// Shows this kind of marks, or not.
@@ -107,6 +110,10 @@ pub struct Opened {
     pub to: f64
     pub broken: bool = false
     pub trimming: bool = false
+    /// Whether this clip has separate Game and Voice audio tracks, and which ones are enabled.
+    pub multi_audio: bool = false
+    pub keep_game: bool = true
+    pub keep_voice: bool = true
 }
 
 /// The menu of a clip that was right-clicked.
@@ -301,9 +308,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Drag(y) => s.scroll = s.seen.scroll_at(y - s.held)
         .Volume(v) => s.set_volume(v)
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
+        .ToggleGame => s.toggle_track(true)
+        .ToggleVoice => s.toggle_track(false)
         .Play | .Seek { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .Trim => {
-            let job = if s.open is .Some(o) { if o.trimming { Option<Job>.None } else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to }) } } else { Option<Job>.None }
+            let job = if s.open is .Some(o) {
+                if o.trimming { Option<Job>.None }
+                else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to, keep_game: o.keep_game, keep_voice: o.keep_voice }) }
+            } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
         }
         .Copy => if targets.len() > 0 {
@@ -357,6 +369,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 .Hevc(v) => s.settings.hevc = v
                 .Sound => s.settings.sound = !s.settings.sound
                 .Microphone => s.settings.microphone = !s.settings.microphone
+                .SeparateAudio => s.settings.separate_audio = !s.settings.separate_audio
                 .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(.Some(0)); return }
                 .ScreenshotSound => { s.settings.screenshot_sound = !s.settings.screenshot_sound; s.settle_soon(.Some(1)); return }
                 .ClipVolume(v) => { s.settings.clip_volume = v; s.settle_soon(.Some(0)); return }
@@ -497,8 +510,25 @@ priv fn State.settle_soon(mut s: State, sound: Option<u64>) needs { win.Os } {
 
 priv fn State.set_volume(mut s: State, v: u32) needs { win.Os, std.Unsafe } {
     s.settings.player_volume = v
-    s.with_open { mut o => if o.player is .Some(p) { p.volume(loudness(v)) } }
+    s.with_open { mut o =>
+        let muted_tracks = o.multi_audio && !o.keep_game && !o.keep_voice
+        if o.player is .Some(p) { p.volume(if muted_tracks { 0.0 } else { loudness(v) }) }
+    }
     s.settle_soon(.None)
+}
+
+/// Switches which audio stream plays in a multi-track clip (`Game` or `Voice`).
+priv fn State.toggle_track(mut s: State, is_game: bool) needs { win.Os, std.Unsafe } {
+    let vol = loudness(s.settings.player_volume)
+    s.with_open { mut o =>
+        if !o.multi_audio { return }
+        if is_game { o.keep_game = !o.keep_game } else { o.keep_voice = !o.keep_voice }
+        let stream: Option<u32> = if o.keep_game && o.keep_voice { .Some(1) }
+            else if o.keep_game { .Some(2) }
+            else if o.keep_voice { .Some(3) }
+            else { .None }
+        if o.player is .Some(p) { p.select_audio(stream, vol) }
+    }
 }
 
 /// From percent to what the player takes. Ears hear steps of the square as even.
@@ -758,6 +788,7 @@ priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.N
     if item.video {
         let m = about(item.path)
         o.lead = m.lead
+        o.multi_audio = m.multi_audio
         // The thumbnail of a file that Vial did not save has its shape too.
         for t in s.thumbs { if t.path == item.path && t.w > 0 && t.h > 0 { o.w = t.w; o.h = t.h } }
         if m.w > 0 && m.h > 0 { o.w = m.w; o.h = m.h }
@@ -840,6 +871,7 @@ priv fn State.new_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHos
 priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
     let cut = Option<Cut>.None
     let whole: f64 = 0.0
+    let vol = loudness(s.settings.player_volume)
     s.with_open { mut o =>
         let length = o.item.seconds
         // The shortest clip worth keeping.
@@ -855,7 +887,15 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
             .To(at) => { o.to = std.num.clamp(at.to_f64() * length, o.from + least, length); goto = .Some(o.to); o.playing = false }
             .MarkFrom => o.from = std.num.clamp(o.at, 0.0, o.to - least)
             .MarkTo => o.to = std.num.clamp(o.at, o.from + least, length)
-            .Whole => { o.from = 0.0; o.to = length }
+            .Whole => {
+                o.from = 0.0
+                o.to = length
+                if o.multi_audio && (!o.keep_game || !o.keep_voice) {
+                    o.keep_game = true
+                    o.keep_voice = true
+                    if o.player is .Some(p) { p.select_audio(.Some(1), vol) }
+                }
+            }
             _ => {}
         }
         if goto is .Some(t) { o.at = std.num.clamp(t, 0.0, length) }

@@ -27,6 +27,8 @@ pub fn silence(frames: u64) -> Vec<u8> {
 
 pub struct Stream {
     pub media: Media
+    /// Optional handler name (`"Game"`, `"Voice"`, or empty for default `"Vial"`).
+    pub name: str = ""
     pub width: u32 = 0
     pub height: u32 = 0
     pub hevc: bool = false
@@ -217,12 +219,16 @@ priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets
 
     let trak = open_box(mut o, "trak")
     let b = open_box(mut o, "tkhd")
-    o.push_u32_be(3)
+    // Alternate audio tracks share alternate_group=1; only track 1 (Mixed) is default-enabled so
+    // standard players never play Mixed + Game + Voice simultaneously.
+    let multi_alt = !video && m.streams.len() > 2 && id > 2
+    o.push_u32_be(if multi_alt { 2 } else { 3 })
     zeros(mut o, 8)
     o.push_u32_be(id)
     zeros(mut o, 4)
     o.push_u32_be(length)
-    zeros(mut o, 12)
+    zeros(mut o, 10)
+    o.push_u16_be(if !video && m.streams.len() > 2 { 1 } else { 0 })
     o.push_u16_be(if video { 0 } else { 0x100 })
     zeros(mut o, 2)
     matrix(mut o)
@@ -263,7 +269,7 @@ priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets
     zeros(mut o, 8)
     o.push_str(if video { "vide" } else { "soun" })
     zeros(mut o, 12)
-    o.push_str("Vial")
+    o.push_str(if s.name.len() > 0 { s.name.clone() } else { "Vial" })
     o.push(0)
     close_box(mut o, b)
 
@@ -465,7 +471,13 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     if child(stbl, "ctts").len() > 0 { fail BadMovie { why: "it was not saved by Vial" } }
     let video = hdlr[8] == 'v'
     let rate = be32(mdhd, 12)
-    let s = Stream { media: if video { .Video } else { .Audio }, rate }
+    let name = ""
+    if hdlr.len() > 24 {
+        let end = hdlr.len()
+        while end > 24 && hdlr[end - 1] == 0 { end -= 1 }
+        name = std.text.from_utf8_lossy(hdlr[24..end])
+    }
+    let s = Stream { media: if video { .Video } else { .Audio }, name, rate }
     let entry = stsd[8..stsd.len()]
     if video {
         if entry.len() < 86 { fail BadMovie { why: "a track is incomplete" } }
@@ -563,43 +575,75 @@ pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
     move out
 }
 
-/// Starts the sound where the picture's first keyframe is. Players that ignore edit lists, as
+/// Whether `m` carries separate Game and Voice audio tracks alongside the default Mixed track.
+pub fn Movie.has_separate_audio(m: Movie) -> bool {
+    m.streams.len() >= 4
+        && m.streams[1].media == .Audio
+        && m.streams[2].media == .Audio && m.streams[2].name == "Game"
+        && m.streams[3].media == .Audio && m.streams[3].name == "Voice"
+}
+
+/// Selects which audio tracks to keep when exporting/trimming a clip.
+/// For a 4-track movie `[Video, Mixed, Game, Voice]`: keeping both preserves all tracks; keeping
+/// only one exports a clean single-audio-track MP4 with that track; keeping neither strips audio.
+pub fn Movie.with_audio(move m: Movie, keep_game: bool, keep_voice: bool) -> Movie {
+    if m.streams.len() <= 1 { return move m }
+    if !m.has_separate_audio() {
+        if !keep_game && !keep_voice { m.streams.truncate(1) }
+        return move m
+    }
+    if keep_game && keep_voice { return move m }
+    let streams = std.mem.take(mut m.streams)
+    let kept: Vec<Stream> = []
+    for i in 0..streams.len() {
+        let take = i == 0 || (keep_game && !keep_voice && i == 2) || (!keep_game && keep_voice && i == 3)
+        if take { kept.push(streams[i].clone()) }
+    }
+    if kept.len() == 2 { kept[1].name = "Vial" }
+    m.streams = move kept
+    move m
+}
+
+/// Starts each sound track where the picture's first keyframe is. Players that ignore edit lists, as
 /// Windows' own do, then show a moment too much at the start but keep sound and picture together.
 /// Sound frames follow each other without times of their own, so where some are missing, at the start
 /// or after the computer slept, silent ones take their place.
 priv fn Movie.align(mut m: Movie) {
     if m.streams.len() < 2 || m.streams[0].chunks.len() == 0 { return }
     let start = m.streams[0].chunks[0].start
-    let chunks = std.mem.take(mut m.streams[1].chunks)
-    let rate = m.streams[1].rate.to_i64()
-    // Until when there is sound, in its own samples.
-    let clock = scale(start, rate)
-    let begun = false
-    for c in move chunks {
-        let c = move c
-        let skip: u64 = 0
-        while skip < c.samples.len() && c.samples[skip].at + 1024 * TICKS / 48_000 <= start {
-            let size = c.samples[skip].size.to_u64()
-            c.offset += size
-            c.bytes -= size
-            skip += 1
+    for si in 1..m.streams.len() {
+        if m.streams[si].media != .Audio { continue }
+        let chunks = std.mem.take(mut m.streams[si].chunks)
+        let rate = m.streams[si].rate.to_i64()
+        // Until when there is sound, in its own samples.
+        let clock = scale(start, rate)
+        let begun = false
+        for c in move chunks {
+            let c = move c
+            let skip: u64 = 0
+            while skip < c.samples.len() && c.samples[skip].at + 1024 * TICKS / 48_000 <= start {
+                let size = c.samples[skip].size.to_u64()
+                c.offset += size
+                c.bytes -= size
+                skip += 1
+            }
+            if skip == c.samples.len() { continue }
+            c.start = c.samples[skip].at
+            c.samples = c.samples[skip..c.samples.len()].to_vec()
+            let at = scale(c.start, rate)
+            // At the start the picture must not be first; later, whatever is nearest.
+            let missing = std.num.max((at - clock + if begun { 512 } else { 1023 }) / 1024, 0)
+            if !begun { clock = at - missing * 1024; begun = true }
+            while missing > 0 {
+                let n = std.num.min(missing, QUIET.to_i64())
+                let samples = [Sample { at: (clock + i * 1024) * TICKS / rate, size: 6 } for i in 0..n]
+                m.streams[si].chunks.push(Chunk { start: samples[0].at, samples, bytes: n.to_u64() * 6, silent: true })
+                clock += n * 1024
+                missing -= n
+            }
+            clock += c.samples.len().to_i64() * 1024
+            m.streams[si].chunks.push(move c)
         }
-        if skip == c.samples.len() { continue }
-        c.start = c.samples[skip].at
-        c.samples = c.samples[skip..c.samples.len()].to_vec()
-        let at = scale(c.start, rate)
-        // At the start the picture must not be first; later, whatever is nearest.
-        let missing = std.num.max((at - clock + if begun { 512 } else { 1023 }) / 1024, 0)
-        if !begun { clock = at - missing * 1024; begun = true }
-        while missing > 0 {
-            let n = std.num.min(missing, QUIET.to_i64())
-            let samples = [Sample { at: (clock + i * 1024) * TICKS / rate, size: 6 } for i in 0..n]
-            m.streams[1].chunks.push(Chunk { start: samples[0].at, samples, bytes: n.to_u64() * 6, silent: true })
-            clock += n * 1024
-            missing -= n
-        }
-        clock += c.samples.len().to_i64() * 1024
-        m.streams[1].chunks.push(move c)
     }
 }
 
@@ -685,6 +729,28 @@ test "auto clip label and pre-placed trim handles survive writing and clear on t
     let part = back.cut(TICKS, 4 * TICKS)
     let h2 = part.header(part.order())
     assert read_auto(h2[f.2 + v.1..400]) == "Laughter" && read_focus(h2[f.2 + v.1..400]).is_none()
+}
+
+test "multi-track MP4 preserves Game and Voice tracks and selects cleanly on export" {
+    let m = sample_movie()
+    let game = m.streams[1].clone()
+    game.name = "Game"
+    let voice = m.streams[1].clone()
+    voice.name = "Voice"
+    m.streams.push(move game)
+    m.streams.push(move voice)
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let back = parse(h[f.2 + v.1..f.2 + v.2])?
+    assert back.streams.len() == 4 && back.has_separate_audio()
+    assert back.clone().with_audio(true, true).streams.len() == 4
+    let g_only = back.clone().with_audio(true, false)
+    assert g_only.streams.len() == 2 && g_only.streams[1].media == .Audio
+    let v_only = back.clone().with_audio(false, true)
+    assert v_only.streams.len() == 2 && v_only.streams[1].media == .Audio
+    let muted = back.with_audio(false, false)
+    assert muted.streams.len() == 1
 }
 
 test "a cut keeps the keyframe block before it and drops frames after it" {
