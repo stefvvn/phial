@@ -57,6 +57,11 @@ pub struct Control {
     /// How the match goes that is being played, and when that was last heard.
     pub summary: Option<clip.Summary> = .None
     pub summed: i64 = 0
+    /// How the World of Warcraft encounter, Mythic+ run, or Arena match goes, and when last heard.
+    pub wow_summary: Option<clip.WowSummary> = .None
+    pub wow_summed: i64 = 0
+    /// Named mark notes emitted by games (e.g. boss pulls/kills, M+ key completions).
+    pub notes: Vec<clip.MarkNote> = []
     /// Whether the marks task waits for a game to report.
     pub hearing: bool = false
     /// Whether the auto-clip task listens to voices.
