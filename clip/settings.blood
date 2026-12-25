@@ -55,16 +55,18 @@ pub struct Settings {
     pub show_assists: bool = true
     pub show_deaths: bool = true
     pub show_reactions: bool = true
+    pub show_objectives: bool = true
 }
 
 /// Whether the library shows such marks.
 pub fn Settings.shows(s: Settings, what: What) -> bool {
     match what {
         .Own => s.show_own
-        .Kill | .Headshot | .Objective => s.show_kills
+        .Kill | .Headshot => s.show_kills
         .Assist => s.show_assists
         .Death => s.show_deaths
         .Laugh | .Shout => s.show_reactions
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Defeat => s.show_objectives
     }
 }
 
@@ -72,10 +74,11 @@ pub fn Settings.shows(s: Settings, what: What) -> bool {
 pub fn Settings.toggle_shown(mut s: Settings, what: What) {
     match what {
         .Own => s.show_own = !s.show_own
-        .Kill | .Headshot | .Objective => s.show_kills = !s.show_kills
+        .Kill | .Headshot => s.show_kills = !s.show_kills
         .Assist => s.show_assists = !s.show_assists
         .Death => s.show_deaths = !s.show_deaths
         .Laugh | .Shout => s.show_reactions = !s.show_reactions
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Defeat => s.show_objectives = !s.show_objectives
     }
 }
 
@@ -163,7 +166,7 @@ test "marks are shown until they are turned off" {
     assert s.shows(.Own) && s.shows(.Headshot)
     s.toggle_shown(.Kill)
     let again = Settings.read(std.json.encode(s))
-    assert !again.shows(.Kill) && !again.shows(.Headshot) && again.shows(.Own) && again.shows(.Death)
+    assert !again.shows(.Kill) && !again.shows(.Headshot) && again.shows(.Own) && again.shows(.Death) && again.shows(.Dragon)
 }
 
 test "sounds that were off stay off" {

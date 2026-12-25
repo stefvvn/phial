@@ -161,7 +161,12 @@ priv fn AutoClips.note_recent(mut a: AutoClips, m: Mark) {
     a.recent.push(m)
 }
 
-/// Feeds a League of Legends mark (kill/death/objective) so voice reactions right after it can fuse.
+/// Lets a voice reaction right after one of the player's own big objectives fuse with it.
+pub fn AutoClips.note_highlight(mut a: AutoClips, h: LolHighlight) {
+    if h is .Objective { at, .. } { a.note_recent(Mark { at, what: .Objective }) }
+}
+
+/// Feeds a League of Legends mark (kill/death) so voice reactions right after it can fuse.
 pub fn AutoClips.on_lol_mark(mut a: AutoClips, m: Mark) { a.note_recent(m) }
 
 /// Feeds one voice classification at `at`. Returns a timeline mark when a reaction begins that

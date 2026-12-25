@@ -39,6 +39,7 @@ pub const LOL_PATH: str = "/liveclientdata/allgamedata"
     Multikill: i64 = 0
     DragonType: str = ""
     Stolen: str = ""
+    Result: str = ""
 }
 
 /// What happened in a League of Legends match that may deserve an automatic clip.
@@ -164,13 +165,17 @@ pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<Lo
                     highs.push(LolHighlight.Multikill { at, streak: e.KillStreak })
                 }
             }
-            "BaronKill" | "DragonKill" | "HeraldKill" | "AtakhanKill" => {
+            "BaronKill" | "DragonKill" | "HeraldKill" | "AtakhanKill" | "HordeKill" => {
+                // Either team's are landmarks in a recording; only the player's own big ones are highlights.
+                marks.push(Mark { at, what: match e.EventName { "BaronKill" => .Baron, "DragonKill" => .Dragon, _ => .Objective } })
                 let stolen = std.text.ascii_lower_str(e.Stolen) == "true"
                 let big = stolen || e.EventName == "BaronKill" || e.DragonType == "Elder"
-                if is_player(e.KillerName, me) && big {
-                    marks.push(Mark { at, what: .Objective })
-                    highs.push(LolHighlight.Objective { at, stolen })
-                }
+                if is_player(e.KillerName, me) && big { highs.push(LolHighlight.Objective { at, stolen }) }
+            }
+            "TurretKilled" => marks.push(Mark { at, what: .Tower })
+            "InhibKilled" => marks.push(Mark { at, what: .Inhibitor })
+            "GameEnd" => {
+                if e.Result == "Win" { marks.push(Mark { at, what: .Victory }) } else if e.Result == "Lose" { marks.push(Mark { at, what: .Defeat }) }
             }
             _ => {}
         }
@@ -200,7 +205,7 @@ test "League of Legends kills, assists, deaths, multikills and objectives are tr
     let e1 = "${e0},{\"EventID\":2,\"EventName\":\"ChampionKill\",\"EventTime\":121.0,\"KillerName\":\"Faker\",\"VictimName\":\"A\",\"Assisters\":[]},{\"EventID\":3,\"EventName\":\"ChampionKill\",\"EventTime\":122.0,\"KillerName\":\"Ally\",\"VictimName\":\"B\",\"Assisters\":[\"Faker\"]},{\"EventID\":4,\"EventName\":\"ChampionKill\",\"EventTime\":123.0,\"KillerName\":\"Enemy\",\"VictimName\":\"Faker\",\"Assisters\":[]},{\"EventID\":5,\"EventName\":\"Multikill\",\"EventTime\":123.5,\"KillerName\":\"Faker\",\"KillStreak\":3},{\"EventID\":6,\"EventName\":\"BaronKill\",\"EventTime\":124.0,\"KillerName\":\"Faker\",\"Stolen\":\"True\"}"
     let (m1, h1) = m.hear(lol_payload(124.5, e1), 505 * SECOND)
     assert m1.len() == 4
-    assert m1[0].what == .Kill && m1[1].what == .Assist && m1[2].what == .Death && m1[3].what == .Objective
+    assert m1[0].what == .Kill && m1[1].what == .Assist && m1[2].what == .Death && m1[3].what == .Baron
     assert h1 == [LolHighlight.Multikill { at: 504 * SECOND, streak: 3 }, LolHighlight.Objective { at: 505 * SECOND - SECOND / 2, stolen: true }]
 
     // Polling the same state again emits nothing.
@@ -210,8 +215,17 @@ test "League of Legends kills, assists, deaths, multikills and objectives are tr
     // Boolean JSON `Stolen: true` (as newer Riot patches emit) also decodes cleanly.
     let e2 = "${e1},{\"EventID\":7,\"EventName\":\"DragonKill\",\"EventTime\":126.0,\"KillerName\":\"Faker\",\"DragonType\":\"Fire\",\"Stolen\":true}"
     let (m3, h3) = m.hear(lol_payload(126.5, e2), 507 * SECOND)
-    assert m3.len() == 1 && m3[0].what == .Objective
+    assert m3.len() == 1 && m3[0].what == .Dragon
     assert h3 == [LolHighlight.Objective { at: 507 * SECOND - SECOND / 2, stolen: true }]
+}
+
+test "a practice match without other players still gets its objectives marked" {
+    let m = LolMatch {}
+    let _ = m.hear(lol_payload(700.0, ""), 100 * SECOND)
+    let events = "{\"EventID\":1,\"EventName\":\"TurretKilled\",\"EventTime\":713.0,\"KillerName\":\"Minion_T100L1S12N0001\",\"TurretKilled\":\"Turret_T2_C_05_A\",\"Assisters\":[]},{\"EventID\":2,\"EventName\":\"DragonKill\",\"EventTime\":752.0,\"KillerName\":\"Faker\",\"DragonType\":\"Chemtech\",\"Stolen\":\"False\",\"Assisters\":[]},{\"EventID\":3,\"EventName\":\"InhibKilled\",\"EventTime\":755.0,\"KillerName\":\"Faker\",\"InhibKilled\":\"Barracks_T2_C1\",\"Assisters\":[]},{\"EventID\":4,\"EventName\":\"HeraldKill\",\"EventTime\":756.0,\"KillerName\":\"Caps\",\"Stolen\":\"False\"},{\"EventID\":5,\"EventName\":\"GameEnd\",\"EventTime\":757.0,\"Result\":\"Win\"}"
+    let (marks, highs) = m.hear(lol_payload(757.0, events), 200 * SECOND)
+    assert [k.what for k in marks] == [What.Tower, What.Dragon, What.Inhibitor, What.Objective, What.Victory]
+    assert marks[1].at == 195 * SECOND && highs.len() == 0
 }
 
 test "a new League of Legends match resets event tracking" {

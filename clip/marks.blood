@@ -8,10 +8,12 @@ namespace clip
     Kill, Headshot, Assist, Death
     /// The user pressed a key for it.
     Own
-    /// Major in-game objective (e.g. Baron, Elder Dragon, or stolen objective in League of Legends).
+    /// An objective without a kind of its own, such as Rift Herald in League of Legends.
     Objective
     /// Voice reaction detected locally by the voice model.
     Laugh, Shout
+    /// What either team took in League of Legends, and how the match ended.
+    Dragon, Baron, Tower, Inhibitor, Victory, Defeat
 }
 
 /// `at` is on the recording's clock, or from the start of a clip that was read from a file.
@@ -19,10 +21,10 @@ namespace clip
 
 /// How a file numbers them. New ones go at the end.
 pub fn What.number(w: What) -> u32 {
-    match w { .Kill => 0, .Headshot => 1, .Assist => 2, .Death => 3, .Own => 4, .Objective => 5, .Laugh => 6, .Shout => 7 }
+    match w { .Kill => 0, .Headshot => 1, .Assist => 2, .Death => 3, .Own => 4, .Objective => 5, .Laugh => 6, .Shout => 7, .Dragon => 8, .Baron => 9, .Tower => 10, .Inhibitor => 11, .Victory => 12, .Defeat => 13 }
 }
 pub fn what_of(n: u32) -> Option<What> {
-    match n { 0 => .Some(.Kill), 1 => .Some(.Headshot), 2 => .Some(.Assist), 3 => .Some(.Death), 4 => .Some(.Own), 5 => .Some(.Objective), 6 => .Some(.Laugh), 7 => .Some(.Shout), _ => .None }
+    match n { 0 => .Some(.Kill), 1 => .Some(.Headshot), 2 => .Some(.Assist), 3 => .Some(.Death), 4 => .Some(.Own), 5 => .Some(.Objective), 6 => .Some(.Laugh), 7 => .Some(.Shout), 8 => .Some(.Dragon), 9 => .Some(.Baron), 10 => .Some(.Tower), 11 => .Some(.Inhibitor), 12 => .Some(.Victory), 13 => .Some(.Defeat), _ => .None }
 }
 
 /// Adds a mark to those of the last quarter of an hour. Each is later than the one before, so whoever
@@ -190,6 +192,12 @@ test "marks keep their order and go after a quarter of an hour" {
     assert own_marks(marks) == 1 && kills(marks) == 1 && what_of(What.Own.number()) == .Some(.Own)
     add_mark(mut marks, Mark { at: 900 * SECOND + 100, what: .Own })
     assert marks.len() == 2
+}
+
+test "every kind of mark is read back from its number" {
+    let n: u32 = 0
+    while what_of(n) is .Some(w) { assert w.number() == n; n += 1 }
+    assert n == 14
 }
 
 test "a new match on the same map is not a pile of deaths" {
