@@ -189,15 +189,20 @@ priv const TILE_W: f32 = 256.0
 priv const TILE_H: f32 = 128.0
 
 /// Textured fill behind glass, `w` by `h`. `flow` is how far it has run, in points.
-pub fn blood(mut v: ui.View<Msg>, key: str, w: f32, h: f32, radius: f32, flow: f32) needs { Skin } { blood_in(mut v, key, w, h, ui.CornerRadii { tl: radius, tr: radius, br: radius, bl: radius }, flow) }
+pub fn blood(mut v: ui.View<Msg>, key: str, w: f32, h: f32, radius: f32, flow: f32) needs { Skin } { blood_in(mut v, key, w, h, ui.CornerRadii { tl: radius, tr: radius, br: radius, bl: radius }, flow, false) }
 
-priv fn blood_in(mut v: ui.View<Msg>, key: str, w: f32, h: f32, corners: ui.CornerRadii, flow: f32) needs { Skin } {
+/// Textured fill with a dark sapphire scrim behind text in Astral mode so white labels stay legible.
+priv fn blood_under_text(mut v: ui.View<Msg>, key: str, w: f32, h: f32, radius: f32, flow: f32) needs { Skin } { blood_in(mut v, key, w, h, ui.CornerRadii { tl: radius, tr: radius, br: radius, bl: radius }, flow, true) }
+
+priv fn blood_in(mut v: ui.View<Msg>, key: str, w: f32, h: f32, corners: ui.CornerRadii, flow: f32, scrimmed: bool) needs { Skin } {
     if w <= 0.0 { return }
     let classic = Skin.classic()
     let radii = Option<ui.CornerRadii>.Some(corners)
     let within = v.style(ui.Style { radii, clip_children: true, bg: .Some(if classic { rgb(0x8c0a18, 1.0) } else { rgb(0x163894, 1.0) }) })
     let deep = v.style(ui.Style { gradient: .Some(if classic {
         ui.Gradient { from: rgb(0x4a0410, 0.18), to: rgb(0x2a0006, 0.66), vertical: true }
+    } else if scrimmed {
+        ui.Gradient { from: rgb(0x050b24, 0.54), to: rgb(0x030718, 0.72), vertical: true }
     } else {
         ui.Gradient { from: rgb(0x0c1e58, 0.14), to: rgb(0x060f30, 0.50), vertical: true }
     }) })
@@ -215,6 +220,19 @@ priv fn blood_in(mut v: ui.View<Msg>, key: str, w: f32, h: f32, corners: ui.Corn
     }
 }
 
+/// Centered label with a 1px dark drop shadow, laid over bright Astral fills.
+priv fn shadowed_label(mut v: ui.View<Msg>, label: str, font: ui.Font) {
+    v.stack("label", ui.Box { h: .Fill }) { mut v =>
+        v.decorative()
+        v.col("shadow", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.text("t", label, v.style(ui.Style { font, color: .Some(rgb(0x02040d, 0.90)) }))
+        }
+        v.col("text", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.text("t", label, v.style(ui.Style { font, color: .Some(rgb(0xffffff, 1.0)) }))
+        }
+    }
+}
+
 // ---- What can be pressed ----------------------------------------------------------------------
 
 /// `Blood` is for what matters most or is on; `Danger` for what deletes.
@@ -225,13 +243,20 @@ priv fn button_font() -> ui.Font { ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center
 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) needs { Skin } {
     let w = v.measure_text(label, button_font()) + 28.0
+    let astral_fill = kind == .Blood && !Skin.classic()
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
-        if kind == .Blood { halo(mut v, w, BUTTON_H, 8.0); blood(mut v, "blood", w, BUTTON_H, 8.0, 0.0) }
-        let hit = v.style(ui.Style {
-            font: button_font(), color: .Some(if kind == .Danger { warning() } else { look().text }), hover_color: .Some(rgb(0xffffff, 1.0))
-            ..if kind == .Blood { over_blood(8.0) } else { key_glass(8.0) }
-        })
-        v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
+        if kind == .Blood { halo(mut v, w, BUTTON_H, 8.0); blood_under_text(mut v, "blood", w, BUTTON_H, 8.0, 0.0) }
+        if astral_fill {
+            let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..over_blood(8.0) })
+            v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
+            shadowed_label(mut v, label, button_font())
+        } else {
+            let hit = v.style(ui.Style {
+                font: button_font(), color: .Some(if kind == .Danger { warning() } else { look().text }), hover_color: .Some(rgb(0xffffff, 1.0))
+                ..if kind == .Blood { over_blood(8.0) } else { key_glass(8.0) }
+            })
+            v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
+        }
     }
 }
 
@@ -279,20 +304,80 @@ priv const CHIP_H: f32 = 26.0
 
 /// Choices side by side in a groove. The one at `pick` is filled.
 pub fn chips(mut v: ui.View<Msg>, labels: [str], pick: u64, choose: |u64| -> Msg) needs { Skin } {
+    let classic = Skin.classic()
     let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
     let track = v.style(ui.Style { pad: ui.Insets.all(3.0), ..groove(10.0) })
-    let idle_hover = if Skin.classic() { rgb(0x3a2529, 1.0) } else { rgb(0x1d2b4e, 1.0) }
+    let idle_hover = if classic { rgb(0x3a2529, 1.0) } else { rgb(0x1d2b4e, 1.0) }
     v.row("track", ui.Box { w: .Hug, h: .Hug, gap: 2.0, style: track }) { mut v =>
         for i in 0..labels.len() {
             let on = i == pick
             let w = v.measure_text(labels[i], font) + 20.0
             v.stack(labels[i], ui.Box { w: .Fixed(w), h: .Fixed(CHIP_H) }) { mut v =>
-                if on { halo(mut v, w, CHIP_H, 7.0); blood(mut v, "blood", w, CHIP_H, 7.0, i.to_f32() * 47.0) }
-                let hit = v.style(ui.Style {
-                    font, color: .Some(if on { rgb(0xffffff, 1.0) } else { look().muted }), hover_color: .Some(rgb(0xffffff, 1.0))
-                    ..if on { over_blood(7.0) } else { ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(idle_hover) } }
+                if on { halo(mut v, w, CHIP_H, 7.0); blood_under_text(mut v, "blood", w, CHIP_H, 7.0, i.to_f32() * 47.0) }
+                if on && !classic {
+                    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..over_blood(7.0) })
+                    v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
+                    shadowed_label(mut v, labels[i], font)
+                } else {
+                    let hit = v.style(ui.Style {
+                        font, color: .Some(if on { rgb(0xffffff, 1.0) } else { look().muted }), hover_color: .Some(rgb(0xffffff, 1.0))
+                        ..if on { over_blood(7.0) } else { ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(idle_hover) } }
+                    })
+                    v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
+                }
+            }
+        }
+    }
+}
+
+priv const RADIO_SIZE: f32 = 16.0
+priv const RADIO_DOT: f32 = 8.0
+priv const RADIO_ROW_H: f32 = 28.0
+priv const RADIO_GAP: f32 = 8.0
+
+/// A single choice in a list, themed to the active skin.
+pub fn radio_row(mut v: ui.View<Msg>, key: str, label: str, selected: bool, msg: Msg) needs { Skin } {
+    let classic = Skin.classic()
+    let t = look()
+    let ring = t.subtle.with_alpha(0.80)
+    let active = if classic {
+        ui.Gradient { from: rgb(0xe82432, 1.0), to: rgb(0xa80c1a, 1.0), vertical: true }
+    } else {
+        ui.Gradient { from: rgb(0x6b9aff, 1.0), to: rgb(0x2856d6, 1.0), vertical: true }
+    }
+    let inset = (RADIO_SIZE - RADIO_DOT) * 0.5
+    v.stack(key, ui.Box { h: .Fixed(RADIO_ROW_H) }) { mut v =>
+        let action_st = v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+            color: .Some(t.text), hover_color: .Some(rgb(0xffffff, 1.0))
+            pad: ui.Insets { left: RADIO_SIZE + RADIO_GAP, top: 6.0, right: 8.0, bottom: 6.0 }
+            bg: .Some(ui.Color.clear())
+        })
+        v.button_box("action", label, .Fill, .Fill, action_st, msg.clone())
+        let owner = v.last_id()
+        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.row("overlay", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let ring_st = v.style(if selected {
+                ui.Style {
+                    corners: .Circle, border_w: 0.0
+                    gradient: .Some(active)
+                    pad: ui.Insets.all(inset), focus_for: owner
+                }
+            } else {
+                ui.Style {
+                    corners: .Circle, border_w: 1.5
+                    bg: .Some(ui.Color.clear()), border: .Some(ring)
+                    pad: ui.Insets.all(inset), focus_for: owner
+                }
+            })
+            v.stack("ring", ui.Box { w: .Fixed(RADIO_SIZE), h: .Fixed(RADIO_SIZE), style: ring_st }) { mut v =>
+                let dot_st = v.style(ui.Style {
+                    corners: .Circle
+                    bg: .Some(rgb(0xffffff, 1.0))
+                    opacity: if selected { 1.0 } else { 0.0 }
                 })
-                v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
+                v.rect("dot", ui.Box { w: .Fixed(RADIO_DOT), h: .Fixed(RADIO_DOT), style: dot_st })
             }
         }
     }
@@ -437,7 +522,7 @@ pub fn stained(radius: f32) -> ui.Style needs { Skin } {
 /// The fill in it, `w` long.
 pub fn filled(mut v: ui.View<Msg>, w: f32, flow: f32) needs { Skin } {
     if w < 1.0 { return }
-    v.stack("tube", ui.Box { w: .Fixed(w), h: .Fill }) { mut v => blood_in(mut v, "blood", w, TUBE_H, ui.CornerRadii { tl: TUBE_R, tr: 2.0, br: 2.0, bl: TUBE_R }, flow) }
+    v.stack("tube", ui.Box { w: .Fixed(w), h: .Fill }) { mut v => blood_in(mut v, "blood", w, TUBE_H, ui.CornerRadii { tl: TUBE_R, tr: 2.0, br: 2.0, bl: TUBE_R }, flow, false) }
 }
 
 /// Where the clip is.
