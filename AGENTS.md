@@ -66,6 +66,12 @@ with the marks the user makes and the voice reactions heard (`clip/auto.blood`),
 clip is saved of them. League of Legends also reports dragons, Baron, towers, inhibitors and the match's end. To try CS2 without the game, post reports like those in the tests to
 port 47625.
 
+How a match of League of Legends went (`clip/summary.blood`: champion, kills, deaths, assists, creeps, the result) is
+in `moov/udta/mtch` as JSON, in clips and recordings, and in a recording that grows as a piece of its own. The
+window shows it in `library/match.blood`. The pictures of champions are fetched from Riot's Data Dragon when they are
+first needed and kept in `%LOCALAPPDATA%\Vial\art`. They are Riot's: never put them in this repository. The
+result comes with the feed's last words and can be missed; then nothing is said of it.
+
 Auto clips (`clip/auto.blood`, `clip/voice.blood`, `clip/raised.blood`, `recorder/auto.blood`) save highlights silently
 during a game from two local signals: in-game events (CS2 multikills, League of Legends multikills
 and major objectives) and a pure-Blood SIMD EfficientAT MobileNetV3 (`mn04_as`) spectrogram CNN

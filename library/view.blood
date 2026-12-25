@@ -310,10 +310,13 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
             let video = if s.open is .Some(o) { o.item.video } else { false }
             let upload: f32 = if video { v.measure_text("Upload", ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)) + 38.0 } else { 0.0 }
             let room = v.width() - EDGE * 2.0 - 42.0 - 96.0 - upload - if good && r.taping.is_none() && s.release.is_none() { 0.0 } else { 240.0 }
-            let title = if s.open is .Some(o) { fitted(mut v, o.item.title(), 15.0, ui.FACE_SEMIBOLD, room * 0.6) } else if s.page == .Builds { "Builds" } else { "Settings" }
-            let used = v.measure_text(title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)) + 12.0
-            v.text("title", title, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
-            if s.open is .Some(o) { v.text("when", fitted(mut v, facts(o.item, s), 13.0, ui.FACE_REGULAR, room - used), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) }
+            let played = if s.open is .Some(o) { o.item.played() } else { Option<clip.Summary>.None }
+            if played is .Some(m) { if s.open is .Some(o) { match_header(s, o.item, m, room, mut v) } } else {
+                let title = if s.open is .Some(o) { fitted(mut v, o.item.title(), 15.0, ui.FACE_SEMIBOLD, room * 0.6) } else if s.page == .Builds { "Builds" } else { "Settings" }
+                let used = v.measure_text(title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)) + 12.0
+                v.text("title", title, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+                if s.open is .Some(o) { v.text("when", fitted(mut v, facts(o.item, s), 13.0, ui.FACE_REGULAR, room - used), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) }
+            }
             v.space()
             if s.open is .Some(o) {
                 let on = s.starred(o.item.path)
@@ -393,10 +396,12 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
     let t = look()
     let room_w = v.width() - EDGE * 2.0
     let marked = o.item.marks.len() > 0
-    let room_h = std.num.max(v.height() - 60.0 - under_stage(o.item), 120.0)
+    let banded = has_band(o.item, v.width(), v.height())
+    let room_h = std.num.max(v.height() - 60.0 - under_stage(o.item) - if banded { BAND_H + 14.0 } else { 0.0 }, 120.0)
     let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } })
     let stage = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x030102, 1.0)), clip_children: true, radius: 12.0, border_w: 1.0, border: .Some(t.border) })
     v.col("clip", ui.Box { h: .Fill, gap: 14.0, style: pad }) { mut v =>
+        if banded { if o.item.summary is .Some(m) { band(m, room_w, mut v) } }
         v.col("stage", ui.Box { h: .Fixed(room_h), align: .Center, justify: .Center, style: stage }) { mut v =>
             if o.item.video && !o.broken { v.on_click(.Play) }
             if o.broken {

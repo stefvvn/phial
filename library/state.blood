@@ -291,6 +291,8 @@ pub const UPDATE: str = "VialUpdate"
 const PREVIEW_H: u32 = 720
 /// How many thumbnails are kept. Windows keeps at most 256 pictures for a window.
 priv const KEPT: u64 = 120
+/// How many can be near the ones on show, each clip with one or two.
+priv const MOST_NEAR: u64 = 200
 
 pub fn State.folder(s: State) -> str needs { win.Os, std.Unsafe } {
     if s.settings.folder.len() > 0 { s.settings.folder.clone() } else { win.clips_folder() }
@@ -871,7 +873,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             // Forget the thumbnails of files that are gone, and of those that had none: they may now.
             let keep: Vec<Thumb> = []
             for t in s.thumbs {
-                if !t.image.is_none() && s.all_items.any({ i => i.path == t.path }) { keep.push(t.clone()) } else { s.forget(t) }
+                if !t.image.is_none() && (is_art(t.path) || s.all_items.any({ i => i.path == t.path })) { keep.push(t.clone()) } else { s.forget(t) }
             }
             s.thumbs = keep
             s.asked = .None
@@ -885,6 +887,8 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 t.w = p.w
                 t.h = p.h
             }
+            // The recording's own picture takes its place.
+            if t.image.is_none() && is_art(t.path) { s.asked = .None }
             left.push(move t)
             s.thumbs = left
         }
@@ -936,8 +940,9 @@ priv fn State.want_thumbs(mut s: State, d: Desk) needs { win.Os, ui.WindowHost }
     let extra = std.num.min(end - first, if end - first < KEPT { (KEPT - (end - first)) / 2 } else { 0 })
     let from = first - std.num.min(first, extra)
     let near: Vec<str> = []
-    for i in first..std.num.min(end + extra, s.items.len()) { near.push(s.items[i].path.clone()) }
-    for i in from..first { near.push(s.items[first + from - 1 - i].path.clone()) }
+    let order: Vec<u64> = [i for i in first..std.num.min(end + extra, s.items.len())]
+    for i in from..first { order.push(first + from - 1 - i) }
+    for i in order { for p in s.items[i].pictures(s.thumbs) { if near.len() < MOST_NEAR && !near.any({ n => n == p }) { near.push(p.clone()) } } }
     let wanted: Vec<str> = []
     for p in near { if !s.thumbs.any({ t => t.path == p }) { wanted.push(p.clone()) } }
     if s.thumbs.len() + wanted.len() > KEPT {
