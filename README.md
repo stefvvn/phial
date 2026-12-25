@@ -16,7 +16,9 @@
 
 ## Added since forking
 
-- **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, and faceted crystal icons, with a live toggle back to the classic Vial style in Settings
+- **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, faceted crystal app & Stream Deck icons, and Astral Starlight Chime sounds, with a live toggle back to the classic Vial style in Settings
+- **Copy for Discord**: one-click size-targeted GPU H.264/AAC export (`10 MB` / `50 MB` / `100 MB` limit, lossless fast-path when small enough) straight to the clipboard for `Ctrl+V`
+- **Player review controls**: playback speed (`0.25×` / `0.5×` / `1×` / `2×`), frame-stepping (`,` / `.`), and trim-range loop toggle (`l`)
 - **Auto clips**: automatic clips for kills, objectives, laughter, and excitement, detected locally
 - **League of Legends**: timeline marks for kills and objectives, plus match summaries (champion, KDA, result)
 - **World of Warcraft**: timeline marks, named boss/event signs, encounter & Mythic+ summary cards, auto clips from `/combatlog` (all WoW flavors), and a quiet `/combatlog` reminder in Settings
