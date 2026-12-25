@@ -175,6 +175,8 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
     pub minute: Option<u64> = .None
     /// How long the recording is that is being made.
     pub taping: Option<u64> = .None
+    /// True when WoW has been running without writing a combat log.
+    pub wow_log_missing: bool = false
 }
 
 /// Drive space and eligible auto-recording usage, fetched on the worker thread.
@@ -881,6 +883,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         let trouble = p.get(.Trouble)
         if r.running && s.trouble.is_some() && s.trouble != .Some(trouble) { s.say(p.text(.Error)); s.dirty = true }
         s.trouble = .Some(trouble)
+        r.wow_log_missing = r.running && (p.get(.WowLog) & win.WOW_LOG_MISSING) != 0
         let saved = p.get(.Saved)
         p.close()
         if saved != s.saved { s.saved = saved; s.rescan(d) }

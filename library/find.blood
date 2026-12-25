@@ -20,7 +20,7 @@ pub fn Item.title(i: Item) -> str { if i.name.len() > 0 { i.name.clone() } else 
 
 /// What one can look for in a clip: its name, the game, the map, and what happened.
 priv fn Item.text(i: Item) -> str {
-    let out = "${i.name} ${i.source} ${i.place} ${i.auto} ${if i.summary is .Some(s) { match_words(s) } else { "" }}"
+    let out = "${i.name} ${i.source} ${i.place} ${i.auto} ${if i.summary is .Some(s) { match_words(s) } else { "" }} ${if i.wow_summary is .Some(w) { w.search_words() } else { "" }}"
     let had: Vec<clip.What> = []
     for m in i.marks { if !had.any({ w => w == m.what }) { had.push(m.what); out = "${out} ${mark_name(m.what, 1)}" } }
     std.text.ascii_lower_str(out)
@@ -68,6 +68,11 @@ test "clips are found by any of their words" {
     won.name = "First win"
     assert won.heading() == "First win"
     assert i.title() == "League of Legends" && sample("DOOM", "First try", "", false, []).title() == "First try"
+    let wow = sample("World of Warcraft", "", "", true, [.Victory])
+    wow.place = "Nerub-ar Palace"
+    wow.wow_summary = .Some(clip.WowSummary { kind: "Raid", zone: "Nerub-ar Palace", boss: "Queen Ansurek", difficulty: "Mythic", result: "Kill", pulls: 4, duration: 310 })
+    assert wow.has_words("mythic ansurek kill") && !wow.has_words("wipe")
+    assert wow.heading() == "Queen Ansurek"
 }
 
 test "the list is narrowed by game, star and kind together" {

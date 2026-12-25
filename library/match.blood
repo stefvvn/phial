@@ -105,9 +105,18 @@ pub fn State.art(s: State, key: str) -> ui.ImageId {
 /// The match a recording is of.
 pub fn Item.played(i: Item) -> Option<clip.Summary> { if i.taped { i.summary.clone() } else { .None } }
 
-/// What the card and the page of a clip are headed with: its name, or the champion, or the game.
+/// The World of Warcraft encounter, Mythic+ run, or Arena match a recording is of.
+pub fn Item.wow_played(i: Item) -> Option<clip.WowSummary> { if i.taped { i.wow_summary.clone() } else { .None } }
+
+/// What the card and the page of a clip are headed with: its name, or the champion, or the WoW boss/zone, or the game.
 pub fn Item.heading(i: Item) -> str {
-    if i.name.len() == 0 { if i.played() is .Some(s) { return s.champion.clone() } }
+    if i.name.len() == 0 {
+        if i.played() is .Some(s) { return s.champion.clone() }
+        if i.wow_played() is .Some(w) {
+            let h = w.headline()
+            if h.len() > 0 { return h }
+        }
+    }
     i.title()
 }
 
@@ -188,7 +197,7 @@ pub fn face(s: State, m: clip.Summary, size: f32, radius: f32, ring: ui.Color, m
 pub const BAND_H: f32 = 64.0
 
 /// Whether the window has room for the band above an opened match. If not, the header says it.
-pub fn has_band(item: Item, w: f32, h: f32) -> bool { item.played().is_some() && h >= 640.0 && w >= 820.0 }
+pub fn has_band(item: Item, w: f32, h: f32) -> bool { (item.played().is_some() || item.wow_played().is_some()) && h >= 640.0 && w >= 820.0 }
 
 /// The header of an opened match: who, and where and when. `room` is for the words.
 pub fn match_header(s: State, item: Item, m: clip.Summary, room: f32, mut v: ui.View<Msg>) needs { Skin } {
@@ -229,6 +238,73 @@ pub fn band(m: clip.Summary, w: f32, mut v: ui.View<Msg>) needs { Skin } {
             if m.share() is .Some(n) { number(mut v, "share", "${n}%", "of the team's kills") }
             number(mut v, "cs", "${m.cs}", if m.pace() is .Some(n) { "CS, ${tenth(n)} a minute" } else { "CS" })
             if m.level > 0 { number(mut v, "level", "${m.level}", "Level") }
+        }
+    }
+}
+
+priv fn wow_outcome_ink(s: clip.WowSummary) -> ui.Color { if s.won() { win_ink() } else { loss_ink() } }
+
+/// The dusk at the foot of a WoW recording's picture, with a warm-gold edge accent on wins/kills.
+pub fn wow_dusk(mut v: ui.View<Msg>, s: clip.WowSummary, w: f32, h: f32) needs { Skin } {
+    let night = dusk_night()
+    v.col("wow_dusk", ui.Box { h: .Fill }) { mut v =>
+        v.decorative()
+        v.spacer("light", .Fill, .Fixed(h * 0.30))
+        v.rect("falling", ui.Box { h: .Fixed(h * 0.50), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.0), to: rgb(night, 0.84), vertical: true }) }) })
+        v.rect("fallen", ui.Box { h: .Fixed(h * 0.20), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.84), to: rgb(night, 0.95), vertical: true }) }) })
+    }
+    if s.won() {
+        v.col("edge", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            v.decorative()
+            v.rect("line", ui.Box { w: .Fixed(w * 0.78), h: .Fixed(2.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: win_ink(), to: win_ink().with_alpha(0.0) }) }) })
+        }
+    }
+}
+
+/// How the WoW encounter, Mythic+ run, or Arena match ended, at the foot of its card.
+pub fn wow_verdict(mut v: ui.View<Msg>, s: clip.WowSummary) needs { Skin } {
+    v.col("verdict", ui.Box { w: .Hug, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let o = s.outcome()
+        if o.len() > 0 { v.text("outcome", o, v.style(text_style(12.0, ui.FACE_SEMIBOLD, wow_outcome_ink(s)))) }
+        let main = if s.kind == "Mythic+" && s.key_level > 0 { "+${s.key_level}" } else if s.difficulty.len() > 0 { s.difficulty.clone() } else { s.kind.clone() }
+        if main.len() > 0 { v.text("main", main, v.style(text_style(20.0, ui.FACE_SEMIBOLD, look().text))) }
+    }
+}
+
+/// The header of an opened WoW recording: boss/zone, subtitle, and when.
+pub fn wow_header(s: State, item: Item, m: clip.WowSummary, room: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let sub = m.subtitle()
+    let about = "${sub}${if sub.len() > 0 { " · " } else { "" }}${when(item.saved, s)}, ${size_name(item.bytes)}"
+    if !has_band(item, v.width(), v.height()) {
+        let o = m.outcome()
+        about = "${o}${if o.len() > 0 { " · " } else { "" }}${about}"
+    }
+    v.col("wow_match", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+        v.text("who", fitted(mut v, item.heading(), 15.0, ui.FACE_SEMIBOLD, room), v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+        v.text("about", fitted(mut v, about, 12.5, ui.FACE_REGULAR, room), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+    }
+}
+
+/// The WoW encounter, Mythic+ run, or Arena match summary band above the player.
+pub fn wow_band(m: clip.WowSummary, w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    v.stack("wow_band", ui.Box { h: .Fixed(BAND_H), style: v.style(ui.Style { clip_children: true, ..glass(12.0) }) }) { mut v =>
+        v.decorative()
+        if m.won() { v.rect("glow", ui.Box { w: .Fixed(w * 0.45), h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: win_ink().with_alpha(0.05), to: win_ink().with_alpha(0.0) }) }) }) }
+        v.row("numbers", ui.Box { h: .Fill, align: .Center, gap: 34.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            let o = m.outcome()
+            if o.len() > 0 { v.text("outcome", o, v.style(text_style(20.0, ui.FACE_SEMIBOLD, wow_outcome_ink(m)))) }
+            let head = m.headline()
+            if head.len() > 0 {
+                let sub = m.subtitle()
+                v.col("place", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("n", head, v.style(text_style(18.0, ui.FACE_SEMIBOLD, look().text)))
+                    if sub.len() > 0 { v.text("what", sub, v.style(text_style(12.0, ui.FACE_REGULAR, look().muted))) }
+                }
+            }
+            if m.duration > 0 { number(mut v, "dur", clock(m.duration.to_f64()), "Duration") }
+            if m.pulls > 1 { number(mut v, "pulls", "${m.pulls}", "Pulls") }
+            number(mut v, "deaths", "${m.deaths}", if m.deaths == 1 { "Death" } else { "Deaths" })
         }
     }
 }

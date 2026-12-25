@@ -21,6 +21,10 @@ pub struct Item {
     pub taped: bool = false
     /// How the match went that it is from, if the game said so.
     pub summary: Option<clip.Summary> = .None
+    /// How a World of Warcraft encounter, Mythic+ run, or Arena match went.
+    pub wow_summary: Option<clip.WowSummary> = .None
+    /// Optional named labels attached to marks, timed in ms from clip start.
+    pub notes: Vec<clip.MarkNote> = []
 }
 
 /// Everything in Vial's folder, newest first. Folders are one level deep, as Vial makes them. Files
@@ -50,7 +54,7 @@ pub fn scan(folder: str, known: Vec<Item>) -> Vec<Item> needs { std.sys.Fs } {
 pub fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] } }
 
 /// Enough for the marks of a long recording.
-priv const MOST_NOTES: u64 = 16_384
+priv const MOST_NOTES: u64 = 32_768
 
 /// Reads part of a file.
 priv fn read_part(fd: std.os.Fd, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -92,6 +96,8 @@ priv fn measure(mut item: Item) needs { std.sys.Fs } {
     item.place = place
     item.auto = clip.read_auto(head[at..head.len()])
     item.summary = clip.read_match(head[at..head.len()])
+    item.wow_summary = clip.read_wow(head[at..head.len()])
+    item.notes = clip.read_mark_notes(head[at..head.len()])
     if clip.read_focus(head[at..head.len()]) is .Some((a, b)) {
         item.focus = .Some((a.to_f64() / 10_000_000.0, b.to_f64() / 10_000_000.0))
     }

@@ -34,12 +34,129 @@ pub fn wow_logs_dir(exe_path: str) -> str {
     if end == 0 { "" } else { "${exe_path[0..end]}\\Logs" }
 }
 
+/// How a World of Warcraft encounter, Mythic+ run, or Arena match went. Kept in `moov/udta/wows`,
+/// separate from League of Legends' `moov/udta/mtch`.
+@derive(Eq, std.Json) pub struct WowSummary {
+    /// `"Raid"`, `"Mythic+"`, `"Arena"`, `"PvP"`, or empty.
+    pub kind: str = ""
+    pub zone: str = ""
+    pub boss: str = ""
+    pub difficulty: str = ""
+    pub key_level: u32 = 0
+    /// `"Kill"`, `"Wipe"`, `"Timed"`, `"Depleted"`, `"Win"`, `"Loss"`, or empty.
+    pub result: str = ""
+    pub pulls: u32 = 0
+    pub deaths: u32 = 0
+    /// Seconds of the boss pull, Mythic+ run, or Arena match.
+    pub duration: u32 = 0
+}
+
+pub const WOW_SUMMARY: str = "wows"
+
+pub fn WowSummary.won(s: WowSummary) -> bool { s.result == "Kill" || s.result == "Timed" || s.result == "Win" }
+pub fn WowSummary.lost(s: WowSummary) -> bool { s.result == "Wipe" || s.result == "Depleted" || s.result == "Loss" }
+
+pub fn WowSummary.outcome(s: WowSummary) -> str {
+    match s.result {
+        "Kill" => "Boss Kill"
+        "Wipe" => "Wipe"
+        "Timed" => "Timed"
+        "Depleted" => "Depleted"
+        "Win" => "Arena Win"
+        "Loss" => "Arena Loss"
+        _ => ""
+    }
+}
+
+pub fn WowSummary.headline(s: WowSummary) -> str {
+    if s.kind == "Arena" { return "Arena" }
+    if s.kind != "Mythic+" && s.boss.len() > 0 { return s.boss.clone() }
+    if s.zone.len() > 0 { return s.zone.clone() }
+    if s.boss.len() > 0 { return s.boss.clone() }
+    s.kind.clone()
+}
+
+pub fn WowSummary.subtitle(s: WowSummary) -> str {
+    if s.kind == "Mythic+" {
+        let base = if s.key_level > 0 { "Mythic+${s.key_level}" } else { "Mythic+" }
+        return if s.deaths > 0 { "${base} · ${s.deaths} ${if s.deaths == 1 { "death" } else { "deaths" }}" } else { base }
+    }
+    if s.kind == "Arena" {
+        return if s.zone.len() > 0 { s.zone.clone() } else { "" }
+    }
+    if s.zone.len() > 0 && s.difficulty.len() > 0 { "${s.zone} · ${s.difficulty}" }
+    else if s.zone.len() > 0 { s.zone.clone() }
+    else { s.difficulty.clone() }
+}
+
+pub fn WowSummary.news(s: WowSummary, before: WowSummary) -> bool {
+    s.kind != before.kind || s.zone != before.zone || s.boss != before.boss || s.difficulty != before.difficulty
+        || s.key_level != before.key_level || s.result != before.result || s.pulls != before.pulls || s.deaths != before.deaths
+}
+
+pub fn WowSummary.search_words(s: WowSummary) -> str {
+    let key = if s.key_level > 0 { " +${s.key_level}" } else { "" }
+    "${s.kind} ${s.zone} ${s.boss} ${s.difficulty} ${s.result} ${s.outcome()}${key}"
+}
+
+/// Maps WoW's numeric `difficultyID` to a readable name, or empty when unknown.
+pub fn wow_difficulty(id: u32) -> str {
+    match id {
+        1 => "Normal"
+        2 => "Heroic"
+        3 => "10-Player"
+        4 => "25-Player"
+        5 => "10-Player Heroic"
+        6 => "25-Player Heroic"
+        7 => "LFR"
+        8 => "Mythic+"
+        9 => "40-Player"
+        14 => "Normal"
+        15 => "Heroic"
+        16 => "Mythic"
+        17 => "LFR"
+        23 => "Mythic"
+        24 => "Timewalking"
+        148 => "20-Player"
+        175 => "10-Player"
+        176 => "25-Player"
+        _ => ""
+    }
+}
+
+priv fn is_raid_difficulty(id: u32) -> bool {
+    match id { 3 | 4 | 5 | 6 | 7 | 9 | 14 | 15 | 16 | 17 | 148 | 175 | 176 => true, _ => false }
+}
+
+/// Writes `s` into a `moov/udta/wows` box.
+pub fn wow_summary_box(s: WowSummary, mut o: Vec<u8>) {
+    let at = open_box(mut o, WOW_SUMMARY)
+    o.push_str(std.json.encode(s))
+    close_box(mut o, at)
+}
+
+/// Reads the body of a `moov/udta/wows` box. Nothing when missing, damaged, or empty.
+pub fn read_wow_summary(body: [u8]) -> Option<WowSummary> {
+    if body.len() == 0 || body.len() > 4096 { return .None }
+    let s = try { std.json.decode<WowSummary>(std.text.from_utf8_lossy(body))? } catch { std.json.Bad { .. } => return .None }
+    if s.kind.len() == 0 && s.zone.len() == 0 && s.boss.len() == 0 && s.result.len() == 0 { .None } else { .Some(s) }
+}
+
 /// One World of Warcraft session, from one appended chunk of the combat log to the next.
 pub struct WowMatch {
     /// Current zone or instance name, or empty.
     pub place: str = ""
     /// Current boss encounter name during a pull, or empty.
     pub boss: str = ""
+    /// Encounter / Mythic+ / Arena summary updated as events arrive.
+    pub summary: Option<WowSummary> = .None
+    /// Named notes emitted by the latest `hear` call.
+    notes: Vec<MarkNote> = []
+    pull_start: i64 = 0
+    run_start: i64 = 0
+    last_boss: str = ""
+    pulls: u32 = 0
+    deaths: u32 = 0
     my_guid: str = ""
     my_team: Option<str> = .None
     /// `(playerGUID, faction)` seen in `COMBATANT_INFO` for the current match/pull.
@@ -52,10 +169,22 @@ pub struct WowMatch {
 
 pub fn WowMatch.reset(mut m: WowMatch) { m = WowMatch {} }
 
+/// Takes the named `MarkNote`s emitted during the most recent `hear` call.
+pub fn WowMatch.take_notes(mut m: WowMatch) -> Vec<MarkNote> { std.mem.take(mut m.notes) }
+
+priv fn WowMatch.ensure_summary(mut m: WowMatch) -> WowSummary {
+    if m.summary is .Some(s) { s.clone() } else { WowSummary { zone: m.place.clone() } }
+}
+
+priv fn WowMatch.emit_note(mut m: WowMatch, now: i64, text: str) {
+    if text.len() > 0 { m.notes.push(MarkNote { at_ms: now / 10_000, text: text.clone() }) }
+}
+
 /// Parses newly appended text that arrived at `now`, returning new marks and highlights.
 pub fn WowMatch.hear(mut m: WowMatch, chunk: str, now: i64) -> (Vec<Mark>, Vec<WowHighlight>) {
     let marks: Vec<Mark> = []
     let highs: Vec<WowHighlight> = []
+    m.notes.clear()
     if chunk.len() == 0 { return (marks, highs) }
     if m.carry.len() + chunk.len() > MAX_CARRY && !chunk.contains("\n") {
         m.carry = ""
@@ -94,8 +223,20 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
         }
         "ZONE_CHANGE" => {
             // ZONE_CHANGE,instanceID,"Zone Name",difficultyID
-            let f = split_fields(body, 3)
+            let f = split_fields(body, 4)
             if f.len() >= 3 && f[2].len() > 0 { m.place = f[2].clone() }
+            if f.len() >= 4 {
+                let diff_id = std.num.parse_u32(f[3]) ?? 0
+                let diff = wow_difficulty(diff_id)
+                if m.place.len() > 0 || diff.len() > 0 {
+                    let s = m.ensure_summary()
+                    if m.place.len() > 0 { s.zone = m.place.clone() }
+                    if diff.len() > 0 { s.difficulty = diff }
+                    if diff_id == 8 { s.kind = "Mythic+" }
+                    else if is_raid_difficulty(diff_id) { s.kind = "Raid" }
+                    m.summary = .Some(s)
+                }
+            }
         }
         "COMBATANT_INFO" => {
             // COMBATANT_INFO,playerGUID,faction,... (huge line; only read the first 3 fields)
@@ -107,37 +248,100 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
         }
         "ENCOUNTER_START" => {
             // ENCOUNTER_START,encounterID,"Boss Name",difficultyID,groupSize
-            let f = split_fields(body, 3)
-            if f.len() >= 3 { m.boss = f[2].clone() }
+            let f = split_fields(body, 4)
+            let boss = if f.len() >= 3 { f[2].clone() } else { "" }
+            let diff_id = if f.len() >= 4 { std.num.parse_u32(f[3]) ?? 0 } else { 0 }
+            let diff = wow_difficulty(diff_id)
+            m.boss = boss.clone()
+            m.pull_start = now
+            if boss.len() > 0 {
+                if boss == m.last_boss { m.pulls += 1 } else { m.last_boss = boss.clone(); m.pulls = 1 }
+                let s = m.ensure_summary()
+                if s.kind != "Mythic+" { s.kind = "Raid" }
+                if m.place.len() > 0 { s.zone = m.place.clone() }
+                s.boss = boss.clone()
+                if diff.len() > 0 { s.difficulty = diff }
+                s.pulls = m.pulls
+                s.deaths = m.deaths
+                s.result = ""
+                s.duration = 0
+                m.summary = .Some(s)
+                m.emit_note(now, "Pull: ${boss}")
+            }
             m.combatants.clear()
         }
         "ENCOUNTER_END" => {
             // ENCOUNTER_END,encounterID,"Boss Name",difficultyID,groupSize,success
             let f = split_fields(body, 6)
+            let boss = if f.len() >= 3 && f[2].len() > 0 { f[2].clone() } else { m.boss.clone() }
+            let diff_id = if f.len() >= 4 { std.num.parse_u32(f[3]) ?? 0 } else { 0 }
+            let diff = wow_difficulty(diff_id)
+            let dur: u32 = if m.pull_start > 0 && now >= m.pull_start { ((now - m.pull_start) / SECOND).to_u32() } else { 0 }
             m.boss = ""
+            m.pull_start = 0
             if f.len() >= 6 {
+                let s = m.ensure_summary()
+                if s.kind != "Mythic+" { s.kind = "Raid" }
+                if m.place.len() > 0 { s.zone = m.place.clone() }
+                if boss.len() > 0 { s.boss = boss.clone() }
+                if diff.len() > 0 { s.difficulty = diff }
+                if m.pulls > 0 { s.pulls = m.pulls }
+                s.deaths = m.deaths
+                s.duration = dur
                 if f[5] == "1" {
+                    s.result = "Kill"
+                    m.summary = .Some(s)
                     marks.push(Mark { at: now, what: .Victory })
                     highs.push(WowHighlight.BossKill { at: now })
+                    if boss.len() > 0 { m.emit_note(now, "Boss kill: ${boss}") }
                 } else if f[5] == "0" {
+                    s.result = "Wipe"
+                    m.summary = .Some(s)
                     marks.push(Mark { at: now, what: .Defeat })
+                    if boss.len() > 0 { m.emit_note(now, "Wipe: ${boss}") }
                 }
             }
         }
         "CHALLENGE_MODE_START" => {
             // CHALLENGE_MODE_START,"Zone Name",instanceID,challengeModeID,keystoneLevel,...
-            let f = split_fields(body, 2)
+            let f = split_fields(body, 5)
             if f.len() >= 2 && f[1].len() > 0 { m.place = f[1].clone() }
+            let key = if f.len() >= 5 { std.num.parse_u32(f[4]) ?? 0 } else { 0 }
+            m.run_start = now
+            m.deaths = 0
+            m.summary = .Some(WowSummary { kind: "Mythic+", zone: m.place.clone(), difficulty: "Mythic+", key_level: key })
         }
         "CHALLENGE_MODE_END" => {
             // CHALLENGE_MODE_END,instanceID,success,keystoneLevel,totalTime
-            let f = split_fields(body, 3)
+            let f = split_fields(body, 5)
             if f.len() >= 3 {
+                let s = m.ensure_summary()
+                s.kind = "Mythic+"
+                s.difficulty = "Mythic+"
+                if m.place.len() > 0 { s.zone = m.place.clone() }
+                if f.len() >= 4 { let k = std.num.parse_u32(f[3]) ?? 0; if k > 0 { s.key_level = k } }
+                let dur: u32 = if f.len() >= 5 {
+                    let ms = std.num.parse_u64(f[4]) ?? 0
+                    if ms > 0 { (ms / 1000).to_u32() } else if m.run_start > 0 && now >= m.run_start { ((now - m.run_start) / SECOND).to_u32() } else { 0 }
+                } else if m.run_start > 0 && now >= m.run_start { ((now - m.run_start) / SECOND).to_u32() } else { 0 }
+                s.duration = dur
+                s.deaths = m.deaths
+                m.run_start = 0
+                let label_head = if s.key_level > 0 && s.zone.len() > 0 { "+${s.key_level} ${s.zone}" }
+                    else if s.zone.len() > 0 { s.zone.clone() }
+                    else if s.key_level > 0 { "+${s.key_level}" }
+                    else { "Mythic+" }
                 if f[2] == "1" {
+                    s.result = "Timed"
+                    m.summary = .Some(s)
                     marks.push(Mark { at: now, what: .Victory })
                     highs.push(WowHighlight.KeyTimed { at: now })
+                    m.emit_note(now, "${label_head} Timed")
                 } else if f[2] == "0" {
+                    s.result = "Depleted"
+                    m.summary = .Some(s)
                     marks.push(Mark { at: now, what: .Defeat })
+                    m.emit_note(now, "${label_head} Depleted")
                 }
             }
         }
@@ -146,15 +350,36 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
             m.my_team = .None
             m.pvp_kills.clear()
             m.pvp_best = 0
+            m.run_start = now
+            m.deaths = 0
+            m.summary = .Some(WowSummary { kind: "Arena", zone: m.place.clone() })
         }
         "ARENA_MATCH_END" => {
             // ARENA_MATCH_END,winningTeamID,duration,...
-            let f = split_fields(body, 2)
+            let f = split_fields(body, 3)
             m.resolve_team()
+            let dur: u32 = if f.len() >= 3 {
+                let d = std.num.parse_u64(f[2]) ?? 0
+                if d > 3600 { (d / 1000).to_u32() } else { d.to_u32() }
+            } else if m.run_start > 0 && now >= m.run_start { ((now - m.run_start) / SECOND).to_u32() } else { 0 }
+            m.run_start = 0
             if f.len() >= 2 && f[1].len() > 0 {
                 if m.my_team is .Some(team) {
-                    if f[1] == team { marks.push(Mark { at: now, what: .Victory }) }
-                    else { marks.push(Mark { at: now, what: .Defeat }) }
+                    let s = m.ensure_summary()
+                    s.kind = "Arena"
+                    s.duration = dur
+                    s.deaths = m.deaths
+                    if f[1] == team {
+                        s.result = "Win"
+                        m.summary = .Some(s)
+                        marks.push(Mark { at: now, what: .Victory })
+                        m.emit_note(now, "Arena Win")
+                    } else {
+                        s.result = "Loss"
+                        m.summary = .Some(s)
+                        marks.push(Mark { at: now, what: .Defeat })
+                        m.emit_note(now, "Arena Loss")
+                    }
                 }
             }
             m.combatants.clear()
@@ -169,6 +394,8 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
             if f.len() >= 10 && f[9] == "1" { return }
             if (m.my_guid.len() > 0 && f[5] == m.my_guid) || is_mine_player(f[5], f[7]) {
                 marks.push(Mark { at: now, what: .Death })
+                m.deaths += 1
+                if m.summary is .Some(cur) { let s = cur.clone(); s.deaths = m.deaths; m.summary = .Some(s) }
                 m.pvp_kills.clear()
                 m.pvp_best = 0
             }
@@ -349,4 +576,48 @@ test "partial lines carry cleanly across chunk boundaries" {
     assert m1.len() == 0 && h1.len() == 0
     let (m2, h2) = m.hear("aros\",14,40,1\n", 11 * SECOND)
     assert m2.len() == 1 && m2[0].what == .Victory && h2 == [WowHighlight.BossKill { at: 11 * SECOND }]
+}
+
+test "WowSummary maps difficulties, tracks pulls, and round-trips through wows box" {
+    assert wow_difficulty(14) == "Normal" && wow_difficulty(15) == "Heroic" && wow_difficulty(16) == "Mythic" && wow_difficulty(17) == "LFR"
+    assert wow_difficulty(8) == "Mythic+" && wow_difficulty(1) == "Normal" && wow_difficulty(2) == "Heroic" && wow_difficulty(23) == "Mythic"
+    assert wow_difficulty(3) == "10-Player" && wow_difficulty(4) == "25-Player" && wow_difficulty(9) == "40-Player"
+    assert wow_difficulty(148) == "20-Player" && wow_difficulty(175) == "10-Player" && wow_difficulty(176) == "25-Player"
+    assert wow_difficulty(999) == ""
+
+    let m = WowMatch {}
+    let _ = m.hear("12/25/2026 20:00:00.000  ZONE_CHANGE,2657,\"Nerub-ar Palace\",16\n12/25/2026 20:00:05.000  ENCOUNTER_START,2922,\"Queen Ansurek\",16,20\n", 10 * SECOND)
+    let n1 = m.take_notes()
+    assert n1 == [MarkNote { at_ms: 10_000, text: "Pull: Queen Ansurek" }]
+    let _ = m.hear("12/25/2026 20:01:00.000  ENCOUNTER_END,2922,\"Queen Ansurek\",16,20,0\n", 70 * SECOND)
+    let n2 = m.take_notes()
+    assert n2 == [MarkNote { at_ms: 70_000, text: "Wipe: Queen Ansurek" }]
+    let _ = m.hear("12/25/2026 20:02:00.000  ENCOUNTER_START,2922,\"Queen Ansurek\",16,20\n", 100 * SECOND)
+    let _ = m.take_notes()
+    let _ = m.hear("12/25/2026 20:05:00.000  ENCOUNTER_END,2922,\"Queen Ansurek\",16,20,1\n", 280 * SECOND)
+    let n3 = m.take_notes()
+    assert n3 == [MarkNote { at_ms: 280_000, text: "Boss kill: Queen Ansurek" }]
+
+    let .Some(s) = m.summary else { assert false; return }
+    assert s.kind == "Raid" && s.zone == "Nerub-ar Palace" && s.boss == "Queen Ansurek" && s.difficulty == "Mythic"
+    assert s.result == "Kill" && s.won() && !s.lost() && s.outcome() == "Boss Kill"
+    assert s.pulls == 2 && s.duration == 180
+    assert s.headline() == "Queen Ansurek" && s.subtitle() == "Nerub-ar Palace · Mythic"
+    assert s.search_words().contains("Mythic") && s.search_words().contains("Ansurek")
+
+    let o: Vec<u8> = []
+    wow_summary_box(s, mut o)
+    let .Some(b) = box_at(o, 0) else { assert false; return }
+    assert b.0 == "wows" && b.2 == o.len()
+    assert read_wow_summary(o[b.1..b.2]) == .Some(s)
+    assert read_wow_summary(b"bad").is_none()
+
+    // Mythic+ timed run emits named note and summary.
+    let mm = WowMatch {}
+    let _ = mm.hear("12/25/2026 21:00:00.000  CHALLENGE_MODE_START,\"Ara-Kara\",2660,503,12,[9,10]\n", 10 * SECOND)
+    let _ = mm.hear("12/25/2026 21:25:00.000  CHALLENGE_MODE_END,2660,1,12,1500000\n", 1510 * SECOND)
+    assert mm.take_notes() == [MarkNote { at_ms: 1_510_000, text: "+12 Ara-Kara Timed" }]
+    let .Some(ms) = mm.summary else { assert false; return }
+    assert ms.kind == "Mythic+" && ms.outcome() == "Timed" && ms.key_level == 12 && ms.duration == 1500
+    assert ms.headline() == "Ara-Kara" && ms.subtitle() == "Mythic+12"
 }

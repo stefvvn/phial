@@ -92,10 +92,11 @@ priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_
     let tries: u32 = 0
     while tries < 40 && !s.ring.with({ mut r => r.reached(at) }) { win.Api.sleep(25); tries += 1 }
 
-    let (marks, place, summary) = s.control.with { mut c =>
+    let (marks, notes, place, summary, wow_summary) = s.control.with { mut c =>
         // The game says something at least every half minute while it is played.
-        (c.marks.clone(), if c.source != "Desktop" && at - c.heard < 60 * clip.SECOND { c.place.clone() } else { "" },
-            if clip.is_lol(c.source) && at - c.summed < 60 * clip.SECOND { c.summary.clone() } else { Option<clip.Summary>.None })
+        (c.marks.clone(), c.notes.clone(), if c.source != "Desktop" && at - c.heard < 60 * clip.SECOND { c.place.clone() } else { "" },
+            if clip.is_lol(c.source) && at - c.summed < 60 * clip.SECOND { c.summary.clone() } else { Option<clip.Summary>.None },
+            if clip.is_wow(c.game_path) && at - c.wow_summed < 300 * clip.SECOND { c.wow_summary.clone() } else { Option<clip.WowSummary>.None })
     }
     let movie = s.ring.with { mut r =>
         let (video, audio, game_a, mic_a) = r.covering_all(wanted_from)
@@ -113,8 +114,10 @@ priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_
         move m
     }
     movie.marks = move marks
+    movie.notes = move notes
     movie.place = move place
     movie.summary = move summary
+    movie.wow_summary = move wow_summary
     movie.auto = auto.clone()
     let wave = s.wave.with { mut w => w.slice(movie.from, at) }
     if !wave.is_empty() { movie.wave = .Some(move wave) }

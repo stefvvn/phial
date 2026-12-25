@@ -91,6 +91,25 @@ pub fn tape_wave(w: Wave) -> Vec<u8> {
     o
 }
 
+/// How the World of Warcraft encounter, Mythic+ run, or Arena match goes. The last one counts.
+pub fn tape_wow_summary(s: WowSummary) -> Vec<u8> {
+    let o: Vec<u8> = []
+    wow_summary_box(s, mut o)
+    o
+}
+
+priv const TAPE_MARK_NOTES: str = "mnot"
+
+/// Named mark notes appended to a recording.
+pub fn tape_mark_notes(notes: [MarkNote]) -> Vec<u8> {
+    let o: Vec<u8> = []
+    if notes.len() == 0 { return o }
+    let at = open_box(mut o, TAPE_MARK_NOTES)
+    o.push_str(std.json.encode(notes.to_vec()))
+    close_box(mut o, at)
+    o
+}
+
 /// Reads what a recording starts with. Nothing when it is something else.
 pub fn Tape.open(head: [u8]) -> Option<Tape> {
     let .Some(first) = box_at(head, 0) else { return .None }
@@ -119,7 +138,7 @@ pub fn tape_next(d: [u8]) -> Option<(u64, u64)> {
     let .Some(b) = box_at(d, 0) else { return .None }
     let (kind, head, whole) = b
     if head != 8 || d.len() < 12 { return .None }
-    if kind == "note" || kind == SUMMARY || kind == WAVE_BOX { return .Some((whole, whole)) }
+    if kind == "note" || kind == SUMMARY || kind == WAVE_BOX || kind == WOW_SUMMARY || kind == TAPE_MARK_NOTES { return .Some((whole, whole)) }
     if stream_of(kind).is_none() { return .None }
     let index = 12 + be32(d, 8).to_u64() * 12
     if index > whole { .None } else { .Some((index, whole)) }
@@ -145,6 +164,10 @@ pub fn Tape.take(mut t: Tape, d: [u8]) {
                 t.movie.wave = .Some(move w)
             }
         }
+    } else if kind == WOW_SUMMARY {
+        if read_wow_summary(d[8..next.0]) is .Some(w) { t.movie.wow_summary = .Some(w) }
+    } else if kind == TAPE_MARK_NOTES {
+        for mn in read_notes_json(d[8..next.0]) { t.movie.notes.push(mn.clone()) }
     } else if kind == "note" {
         let at: u64 = 12
         for _ in 0..n {
