@@ -1,25 +1,50 @@
 /// The sounds that answer a press. They play when the press arrives, before anything is saved.
 namespace recorder
 
-/// Copies of the sounds, never freed: Windows plays from this memory.
-@derive(Copy) pub struct Chimes { shutter: u64, drop: u64, start: u64, stop: u64, mark: u64 }
+/// Copies of one theme's sounds, never freed: Windows plays from this memory.
+@derive(Copy) priv struct Bank { shutter: u64, drop: u64, start: u64, stop: u64, mark: u64 }
+
+/// Both the Astral and classic Vial sound banks, switched live with `vial_style`.
+@derive(Copy) pub struct Chimes { astral: Bank, classic: Bank }
 
 @derive(Copy, Eq) pub enum Sound { Clip, Screenshot, Start, Stop, Mark }
 
 /// The number a request has for a sound.
 pub fn sound_of(n: u64) -> Sound { match n { 1 => .Screenshot, 2 => .Start, 3 => .Stop, 4 => .Mark, _ => .Clip } }
 
-pub fn Chimes.new() -> Chimes needs { win.Os } { Chimes { shutter: in_memory(SHUTTER), drop: in_memory(DROP), start: in_memory(START), stop: in_memory(STOP), mark: in_memory(MARK) } }
+pub fn Chimes.new() -> Chimes needs { win.Os } {
+    Chimes {
+        astral: Bank {
+            shutter: in_memory(ASTRAL_SHUTTER), drop: in_memory(ASTRAL_DROP)
+            start: in_memory(ASTRAL_START), stop: in_memory(ASTRAL_STOP), mark: in_memory(ASTRAL_MARK)
+        }
+        classic: Bank {
+            shutter: in_memory(SHUTTER), drop: in_memory(DROP)
+            start: in_memory(START), stop: in_memory(STOP), mark: in_memory(MARK)
+        }
+    }
+}
 
 /// Plays a sound, if it is on. Recordings and marks are as loud as clips.
 pub fn Chimes.play(c: Chimes, s: clip.Settings, which: Sound) needs { win.Os, std.Unsafe } {
-    if which == .Screenshot { if s.screenshot_sound { play_wav(c.shutter, SHUTTER, s.screenshot_volume) }; return }
-    if !s.clip_sound { return }
-    match which {
-        .Start => play_wav(c.start, START, s.clip_volume)
-        .Stop => play_wav(c.stop, STOP, s.clip_volume)
-        .Mark => play_wav(c.mark, MARK, s.clip_volume)
-        _ => play_wav(c.drop, DROP, s.clip_volume)
+    if s.vial_style {
+        if which == .Screenshot { if s.screenshot_sound { play_wav(c.classic.shutter, SHUTTER, s.screenshot_volume) }; return }
+        if !s.clip_sound { return }
+        match which {
+            .Start => play_wav(c.classic.start, START, s.clip_volume)
+            .Stop => play_wav(c.classic.stop, STOP, s.clip_volume)
+            .Mark => play_wav(c.classic.mark, MARK, s.clip_volume)
+            _ => play_wav(c.classic.drop, DROP, s.clip_volume)
+        }
+    } else {
+        if which == .Screenshot { if s.screenshot_sound { play_wav(c.astral.shutter, ASTRAL_SHUTTER, s.screenshot_volume) }; return }
+        if !s.clip_sound { return }
+        match which {
+            .Start => play_wav(c.astral.start, ASTRAL_START, s.clip_volume)
+            .Stop => play_wav(c.astral.stop, ASTRAL_STOP, s.clip_volume)
+            .Mark => play_wav(c.astral.mark, ASTRAL_MARK, s.clip_volume)
+            _ => play_wav(c.astral.drop, ASTRAL_DROP, s.clip_volume)
+        }
     }
 }
 
