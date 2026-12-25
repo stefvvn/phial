@@ -18,7 +18,26 @@
 
 <br>
 
-- Upload a clip to YouTube from Vial, as unlisted, private or public.
+This is a fork of [Vial](https://github.com/bentsignal/vial). The button gives you the original; the fork has no
+installer yet and is [built from here](AGENTS.md). It adds:
+
+- **Auto clips** of kills, objectives, laughter and yelling, found on your own computer
+- **League of Legends**: kills and objectives on the timeline, and how the match went
+- **Every game recorded** on its own, within the room you give it
+- **Game and microphone apart** in clips and recordings, and a volume for the microphone
+- **Search, stars and names** for clips
+- **Upload to YouTube**
+
+## What that costs
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/fork-dark.svg">
+  <img src="assets/fork-light.svg" alt="This fork beside the original Vial: more code and somewhat larger programs, but the same memory and processor use while recording" width="100%">
+</picture>
+
+<sub>Memory and processor: recording the desktop at 1080p60 with a buffer of 15 seconds, no game running. Runs of the same
+program differed more than the two programs did. Listening for reactions only happens in a game, and takes about
+2% of one core more.</sub>
 
 ## Uploading to YouTube
 

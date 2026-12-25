@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 720" width="880" height="720" font-family="'Segoe UI',system-ui,-apple-system,Helvetica,Arial,sans-serif" role="img" aria-label="This fork beside the original Vial: +61% lines of code, +17% on disk, the same memory and processor use while recording">
+<rect x="1" y="1" width="212" height="88" rx="8" fill="none" stroke="#d1d9e0"/>
+<text x="17" y="26" font-size="13" fill="#59636e" font-weight="400" text-anchor="start">Lines of code</text>
+<text x="17" y="53" font-size="24" fill="#1f2328" font-weight="600" text-anchor="start">+61%</text>
+<text x="17" y="75" font-size="13" fill="#59636e" font-weight="400" text-anchor="start">11,359 → 18,261</text>
+<rect x="223" y="1" width="212" height="88" rx="8" fill="none" stroke="#d1d9e0"/>
+<text x="239" y="26" font-size="13" fill="#59636e" font-weight="400" text-anchor="start">Programs on disk</text>
+<text x="239" y="53" font-size="24" fill="#1f2328" font-weight="600" text-anchor="start">+17%</text>
+<text x="239" y="75" font-size="13" fill="#59636e" font-weight="400" text-anchor="start">5.4 → 6.3 MB</text>
+<rect x="445" y="1" width="212" height="88" rx="8" fill="none" stroke="#d1d9e0"/>
+<text x="461" y="26" font-size="13" fill="#59636e" font-weight="400" text-anchor="start">Memory, recording</text>
+<text x="461" y="53" font-size="24" fill="#1f2328" font-weight="600" text-anchor="start">Same</text>
+<text x="461" y="75" font-size="13" fill="#59636e" font-weight="400" text-anchor="start">about 160 MB, both</text>
+<rect x="667" y="1" width="212" height="88" rx="8" fill="none" stroke="#d1d9e0"/>
+<text x="683" y="26" font-size="13" fill="#59636e" font-weight="400" text-anchor="start">Processor, recording</text>
+<text x="683" y="53" font-size="24" fill="#1f2328" font-weight="600" text-anchor="start">Same</text>
+<text x="683" y="75" font-size="13" fill="#59636e" font-weight="400" text-anchor="start">2–7% of one core, both</text>
+<text x="0" y="128" font-size="16" fill="#1f2328" font-weight="600" text-anchor="start">What the new lines are for</text>
+<text x="0" y="157" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">Auto clips and hearing reactions</text>
+<path fill="#a3151b" d="M210.0 144h606.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-606.0z"/>
+<text x="828" y="157" font-size="13" fill="#1f2328" font-weight="400" text-anchor="start">2,508</text>
+<text x="0" y="183" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">YouTube upload</text>
+<path fill="#a3151b" d="M210.0 170h520.4a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-520.4z"/>
+<text x="742.386" y="183" font-size="13" fill="#1f2328" font-weight="400" text-anchor="start">2,156</text>
+<text x="0" y="209" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">League of Legends</text>
+<path fill="#a3151b" d="M210.0 196h207.1a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-207.1z"/>
+<text x="429.116" y="209" font-size="13" fill="#1f2328" font-weight="400" text-anchor="start">868</text>
+<text x="0" y="235" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">Separate tracks, mic volume</text>
+<path fill="#a3151b" d="M210.0 222h136.8a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-136.8z"/>
+<text x="358.825" y="235" font-size="13" fill="#1f2328" font-weight="400" text-anchor="start">579</text>
+<text x="0" y="261" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">Find, star and rename</text>
+<path fill="#a3151b" d="M210.0 248h98.9a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-98.9z"/>
+<text x="320.883" y="261" font-size="13" fill="#1f2328" font-weight="400" text-anchor="start">423</text>
+<text x="0" y="287" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">Marks on the timeline</text>
+<path fill="#a3151b" d="M210.0 274h70.9a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-70.9z"/>
+<text x="292.912" y="287" font-size="13" fill="#1f2328" font-weight="400" text-anchor="start">308</text>
+<text x="0" y="313" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">Record every game</text>
+<path fill="#a3151b" d="M210.0 300h68.7a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-68.7z"/>
+<text x="290.723" y="313" font-size="13" fill="#1f2328" font-weight="400" text-anchor="start">299</text>
+<rect x="0" y="348" width="11" height="11" rx="2" fill="#b3bac2"/>
+<text x="18" y="358" font-size="13" fill="#59636e" font-weight="400" text-anchor="start">Original Vial</text>
+<rect x="116" y="348" width="11" height="11" rx="2" fill="#a3151b"/>
+<text x="134" y="358" font-size="13" fill="#59636e" font-weight="400" text-anchor="start">Added by this fork</text>
+<text x="0" y="390" font-size="16" fill="#1f2328" font-weight="600" text-anchor="start">Where they are</text>
+<text x="880" y="390" font-size="13" fill="#59636e" font-weight="400" text-anchor="end">lines per folder, with tests</text>
+<text x="0" y="419" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">library</text>
+<path fill="#b3bac2" d="M110.0 406h343.9v16h-343.9z"/>
+<path fill="#a3151b" d="M455.9 406h302.1a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-302.1z"/>
+<text x="770.0" y="419" font-size="13" fill="#1f2328">5,354<tspan fill="#59636e" dx="6">+89%</tspan></text>
+<text x="0" y="445" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">clip</text>
+<path fill="#b3bac2" d="M110.0 432h214.8v16h-214.8z"/>
+<path fill="#a3151b" d="M326.8 432h346.1a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-346.1z"/>
+<text x="684.9" y="445" font-size="13" fill="#1f2328">4,653<tspan fill="#59636e" dx="6">+163%</tspan></text>
+<text x="0" y="471" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">win</text>
+<path fill="#b3bac2" d="M110.0 458h309.7v16h-309.7z"/>
+<path fill="#a3151b" d="M421.7 458h48.3a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-48.3z"/>
+<text x="482.0" y="471" font-size="13" fill="#1f2328">2,982<tspan fill="#59636e" dx="6">+17%</tspan></text>
+<text x="0" y="497" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">recorder</text>
+<path fill="#b3bac2" d="M110.0 484h175.8v16h-175.8z"/>
+<path fill="#a3151b" d="M287.8 484h67.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-67.0z"/>
+<text x="366.8" y="497" font-size="13" fill="#1f2328">2,033<tspan fill="#59636e" dx="6">+40%</tspan></text>
+<text x="0" y="523" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">tools</text>
+<path fill="#b3bac2" d="M110.0 510h140.2v16h-140.2z"/>
+<path fill="#a3151b" d="M252.2 510h54.4a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-54.4z"/>
+<text x="318.6" y="523" font-size="13" fill="#1f2328">1,636<tspan fill="#59636e" dx="6">+42%</tspan></text>
+<text x="0" y="549" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">site</text>
+<path fill="#b3bac2" d="M110.0 536h166.1a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-166.1z"/>
+<text x="288.1" y="549" font-size="13" fill="#1f2328">1,401<tspan fill="#59636e" dx="6">same</tspan></text>
+<text x="0" y="575" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">streamdeck</text>
+<path fill="#b3bac2" d="M110.0 562h20.5a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-20.5z"/>
+<text x="142.5" y="575" font-size="13" fill="#1f2328">202<tspan fill="#59636e" dx="6">same</tspan></text>
+<text x="0" y="620" font-size="16" fill="#1f2328" font-weight="600" text-anchor="start">Size of each program</text>
+<text x="880" y="620" font-size="13" fill="#59636e" font-weight="400" text-anchor="end">KB</text>
+<text x="0" y="649" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">VialLibrary.exe</text>
+<path fill="#b3bac2" d="M130.0 636h546.0v16h-546.0z"/>
+<path fill="#a3151b" d="M678.0 636h80.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-80.0z"/>
+<text x="770.0" y="649" font-size="13" fill="#1f2328">3,897<tspan fill="#59636e" dx="6">+15%</tspan></text>
+<text x="0" y="675" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">Vial.exe</text>
+<path fill="#b3bac2" d="M130.0 662h233.8v16h-233.8z"/>
+<path fill="#a3151b" d="M365.8 662h54.8a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-54.8z"/>
+<text x="432.6" y="675" font-size="13" fill="#1f2328">1,810<tspan fill="#59636e" dx="6">+25%</tspan></text>
+<text x="0" y="701" font-size="14" fill="#1f2328" font-weight="400" text-anchor="start">VialDeck.exe</text>
+<path fill="#b3bac2" d="M130.0 688h73.8a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-73.8z"/>
+<text x="215.8" y="701" font-size="13" fill="#1f2328">482<tspan fill="#59636e" dx="6">same</tspan></text>
+</svg>
