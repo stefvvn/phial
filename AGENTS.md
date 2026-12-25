@@ -52,7 +52,8 @@ Client Data API: for Counter-Strike, the recorder puts `gamestate_integration_vi
 game's `cfg` folder and listens on 127.0.0.1 port 47625 (`recorder/marks.blood`, `clip/marks.blood`);
 for League of Legends, it polls `https://127.0.0.1:2999/liveclientdata/allgamedata` while a match is
 active (`recorder/lol.blood`, `clip/lol.blood`). They are kept in the MP4 itself, in `moov/udta/vial`,
-with the marks the user makes. To try CS2 without the game, post reports like those in the tests to
+with the marks the user makes and the voice reactions heard (`clip/auto.blood`), which are marked also when no
+clip is saved of them. League of Legends also reports dragons, Baron, towers, inhibitors and the match's end. To try CS2 without the game, post reports like those in the tests to
 port 47625.
 
 Auto clips (`clip/auto.blood`, `clip/voice.blood`, `clip/raised.blood`, `recorder/auto.blood`) save highlights silently

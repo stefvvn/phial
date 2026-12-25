@@ -116,7 +116,7 @@ priv fn filter(s: State, mut v: ui.View<Msg>) {
             let panel = v.style(ui.Style { pad: ui.Insets.all(5.0), ..sheet(10.0) })
             v.col("panel", ui.Box { w: .Fixed(MENU_W), h: .Hug, style: panel }) { mut v =>
                 edge(mut v, MENU_W)
-                for (what, label) in [(clip.What.Own, "My markers"), (clip.What.Kill, "Kills"), (clip.What.Assist, "Assists"), (clip.What.Death, "Deaths"), (clip.What.Laugh, "Reactions")] {
+                for (what, label) in [(clip.What.Own, "My markers"), (clip.What.Kill, "Kills"), (clip.What.Assist, "Assists"), (clip.What.Death, "Deaths"), (clip.What.Dragon, "Objectives"), (clip.What.Laugh, "Reactions")] {
                     filter_row(mut v, what, label, s.settings.shows(what))
                 }
             }
@@ -314,9 +314,9 @@ priv fn mark_ink(what: clip.What) -> ui.Color {
     let t = look()
     match what {
         .Kill | .Headshot => t.accent
-        .Objective => ui.Color.from_rgb(0xe8a838, 1.0)
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory => ui.Color.from_rgb(0xe8a838, 1.0)
         .Laugh | .Shout => ui.Color.from_rgb(0xff7a90, 1.0)
-        .Assist => t.muted
+        .Assist | .Defeat => t.muted
         .Death => t.text
         .Own => ui.Color.from_rgb(0xffc24d, 1.0)
     }
@@ -327,51 +327,146 @@ priv fn mark_icon(mut v: ui.View<Msg>, what: clip.What, ink: ui.Color) {
     else { v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c => event_icon(what, ink, mut c) } }
 }
 
-/// What happened, above the moment it did. Pressing one plays from just before it. The user's own marks
-/// come last, on top of the game's.
-priv fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) {
-    let t = look()
-    let bar = Bar { w, length: o.item.seconds }
-    v.stack("events", ui.Box { h: .Fixed(EVENT) }) { mut v =>
-        let order: Vec<u64> = []
-        for own in [false, true] { for i in 0..o.item.marks.len() { let what = o.item.marks[i].what; if (what == .Own) == own && settings.shows(what) { order.push(i) } } }
-        for i in order {
-            let m = o.item.marks[i]
-            let at = m.at.to_f64() / 10_000_000.0
-            let x = std.num.clamp(bar.x(at) + NEEDLE_W / 2.0 - EVENT / 2.0, 0.0, w - EVENT)
-            let label = match m.what {
-                .Kill => "Kill"
-                .Headshot => "Headshot"
-                .Assist => "Assist"
-                .Death => "Death"
-                .Own => "Marker"
-                .Objective => "Objective"
-                .Laugh => "Laughter"
-                .Shout => "Excitement"
-            }
-            v.row_ix(i, ui.Box { h: .Fill }) { mut v =>
-                v.spacer("before", .Fixed(x), .Fill)
-                v.stack("mark", ui.Box { w: .Fixed(EVENT), h: .Fill }) { mut v =>
-                    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
-                    v.button_box("hit", "${label} at ${clock(at)}", .Fill, .Fill, hit, .Jump((at - 2.0).to_f32()))
-                    v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.decorative()
-                        mark_icon(mut v, m.what, mark_ink(m.what))
-                    }
-                }
-            }
-        }
+/// What a mark is called, for `n` of them.
+priv fn mark_name(what: clip.What, n: u64) -> str {
+    let one = match what {
+        .Kill => "Kill"
+        .Headshot => "Headshot"
+        .Assist => "Assist"
+        .Death => "Death"
+        .Own => "Marker"
+        .Objective => "Objective"
+        .Laugh => "Laughter"
+        .Shout => "Excitement"
+        .Dragon => "Dragon"
+        .Baron => "Baron"
+        .Tower => "Tower"
+        .Inhibitor => "Inhibitor"
+        .Victory => "Victory"
+        .Defeat => "Defeat"
+    }
+    if n == 1 { one } else if what == .Laugh || what == .Shout { "${one} ×${n}" } else { "${n} ${std.text.ascii_lower_str(one)}s" }
+}
+
+/// Which of the marks in one place gives it its sign: the lowest.
+priv fn mark_rank(what: clip.What) -> u32 {
+    match what {
+        .Victory | .Defeat => 0
+        .Baron => 1
+        .Kill | .Headshot => 2
+        .Death => 3
+        .Dragon => 4
+        .Laugh | .Shout => 5
+        .Inhibitor => 6
+        .Objective => 7
+        .Tower => 8
+        .Assist => 9
+        .Own => 10
     }
 }
 
-/// A crosshair for a kill, with a dot for a headshot, a plus for an assist, a diamond for an
-/// objective, sound bars for a voice reaction, and a bookmark for the user's own.
+/// `2 kills, Laughter`
+priv fn group_name(marks: [clip.Mark]) -> str {
+    let kinds: Vec<(clip.What, u64)> = []
+    for m in marks {
+        let known = false
+        for i in 0..kinds.len() { if kinds[i].0 == m.what { kinds[i].1 += 1; known = true } }
+        if !known { kinds.push((m.what, 1)) }
+    }
+    let out = ""
+    for k in kinds { out = "${out}${if out.len() > 0 { ", " } else { "" }}${mark_name(k.0, k.1)}" }
+    out
+}
+
+/// One sign above the timeline: the marks it stands for, where it is, and what pressing it does.
+priv struct Sign { what: clip.What, count: u64, x: f32, label: str, press: Msg }
+
+/// The signs for the marks that are shown. Those with no room beside each other share one. The user's own
+/// come last, on top of the game's.
+priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
+    let bar = Bar { w, length: o.item.seconds }
+    let out: Vec<Sign> = []
+    for own in [false, true] {
+        let marks: Vec<clip.Mark> = []
+        let xs: Vec<f32> = []
+        for m in o.item.marks {
+            if (m.what == .Own) != own || !settings.shows(m.what) { continue }
+            marks.push(m)
+            xs.push(std.num.clamp(bar.x(m.at.to_f64() / 10_000_000.0) + NEEDLE_W / 2.0 - EVENT / 2.0, 0.0, w - EVENT))
+        }
+        for (from, to) in gather(xs, EVENT) {
+            let what = marks[from].what
+            for i in from..to { if mark_rank(marks[i].what) < mark_rank(what) { what = marks[i].what } }
+            let at = marks[from].at.to_f64() / 10_000_000.0
+            out.push(Sign { what, count: to - from, x: xs[from], label: "${group_name(marks[from..to])} at ${clock(at)}", press: .Jump((at - 2.0).to_f32()) })
+        }
+    }
+    out
+}
+
+/// What happened, above the moment it did. Pointing at a sign says what it is.
+priv fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) {
+    let all = signs(o, settings, w)
+    v.stack("events", ui.Box { h: .Fixed(EVENT) }) { mut v =>
+        let told = all.len()
+        for i in 0..all.len() {
+            v.row_ix(i, ui.Box { h: .Fill }) { mut v =>
+                v.spacer("before", .Fixed(all[i].x), .Fill)
+                v.stack("mark", ui.Box { w: .Fixed(EVENT), h: .Fill }) { mut v =>
+                    if v.hover_within(v.scope_id()) { told = i }
+                    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
+                    v.button_box("hit", all[i].label, .Fill, .Fill, hit, all[i].press.clone())
+                    v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        mark_icon(mut v, all[i].what, mark_ink(all[i].what))
+                    }
+                    if all[i].count > 1 { count_badge(mut v, all[i].count) }
+                }
+            }
+        }
+        if told < all.len() { told_label(mut v, w, all[told].x, all[told].label) }
+    }
+}
+
+/// How many marks share a sign, in its corner.
+priv fn count_badge(mut v: ui.View<Msg>, n: u64) {
+    v.col("many", ui.Box { h: .Fill, align: .End }) { mut v =>
+        v.decorative()
+        let style = v.style(ui.Style { pad: ui.Insets.xy(3.0, 0.0), radius: 5.0, bg: .Some(rgb(0x22161a, 1.0)) })
+        v.row("badge", ui.Box { w: .Hug, style }) { mut v => v.text("n", "${n}", v.style(text_style(9.0, ui.FACE_SEMIBOLD, look().text))) }
+    }
+}
+
+/// Says what the sign at `x` is, on the side of it that has room.
+priv fn told_label(mut v: ui.View<Msg>, w: f32, x: f32, text: str) {
+    let left = x > w / 2.0
+    v.row("told", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.decorative()
+        if left { v.space() } else { v.spacer("before", .Fixed(x + EVENT + 4.0), .Fill) }
+        let style = v.style(ui.Style { pad: ui.Insets.xy(8.0, 2.5), radius: 6.0, border_w: 1.0, border: .Some(rgb(0x523439, 1.0)), bg: .Some(rgb(0x22161a, 1.0)) })
+        v.row("label", ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(text_style(11.5, ui.FACE_SEMIBOLD, look().text))) }
+        if left { v.spacer("after", .Fixed(w - x + 4.0), .Fill) }
+    }
+}
+
+/// A crosshair for a kill, with a dot for a headshot, a plus for an assist, sound bars for a voice
+/// reaction, and a bookmark for the user's own. A horned head is a dragon, a crown Baron, a rook a tower,
+/// a crystal an inhibitor, a diamond any other objective, and a flag the end of the match.
 priv fn event_icon(what: clip.What, ink: ui.Color, mut c: ui.canvas.Ctx) {
     let pen = ui.canvas.StrokeStyle { ink, width: 2.0 }
     if what == .Assist { c.line(pt(4.0, 9.0), pt(14.0, 9.0), pen); c.line(pt(9.0, 4.0), pt(9.0, 14.0), pen); return }
-    if what == .Objective {
-        let d = [pt(9.0, 3.0), pt(15.0, 9.0), pt(9.0, 15.0), pt(3.0, 9.0), pt(9.0, 3.0)]
-        for i in 1..d.len() { c.line(d[i - 1], d[i], pen) }
+    let shape: Vec<ui.canvas.Pt> = match what {
+        .Objective => [pt(9.0, 3.0), pt(15.0, 9.0), pt(9.0, 15.0), pt(3.0, 9.0), pt(9.0, 3.0)]
+        .Dragon => [pt(2.5, 2.5), pt(6.0, 7.0), pt(12.0, 7.0), pt(15.5, 2.5), pt(14.0, 10.5), pt(9.0, 16.0), pt(4.0, 10.5), pt(2.5, 2.5)]
+        .Baron => [pt(3.0, 14.5), pt(2.5, 5.0), pt(6.0, 9.0), pt(9.0, 3.5), pt(12.0, 9.0), pt(15.5, 5.0), pt(15.0, 14.5), pt(3.0, 14.5)]
+        .Tower => [pt(3.5, 15.5), pt(5.5, 8.0), pt(3.5, 6.0), pt(3.5, 2.5), pt(7.0, 4.5), pt(9.0, 2.5), pt(11.0, 4.5), pt(14.5, 2.5), pt(14.5, 6.0), pt(12.5, 8.0), pt(14.5, 15.5), pt(3.5, 15.5)]
+        .Inhibitor => [pt(9.0, 2.0), pt(13.5, 7.0), pt(9.0, 16.0), pt(4.5, 7.0), pt(9.0, 2.0)]
+        .Victory | .Defeat => [pt(4.5, 16.0), pt(4.5, 2.5), pt(14.5, 6.0), pt(4.5, 9.5)]
+        _ => []
+    }
+    if shape.len() > 0 {
+        for i in 1..shape.len() { c.line(shape[i - 1], shape[i], pen) }
+        if what == .Inhibitor { c.line(pt(4.5, 7.0), pt(13.5, 7.0), pen) }
         return
     }
     if what == .Laugh || what == .Shout {
@@ -631,7 +726,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             size_row(s, mut v)
         }
         section(mut v, "games", "Games", "Counter-Strike reports through a small file in its cfg folder from the next start. League of Legends reports automatically while a match is running.") { mut v =>
-            switch(mut v, "marks", "Show kills and deaths on Counter-Strike and League of Legends clips", c.marks, .Set(.Marks))
+            switch(mut v, "marks", "Mark kills, deaths and objectives in Counter-Strike and League of Legends", c.marks, .Set(.Marks))
             switch(mut v, "after", "Open Vial after a game you clipped", c.open_after, .Set(.OpenAfter))
         }
         section(mut v, "auto", "Auto clips", "Saves highlights on its own during a game when people laugh, yell or get loud, or when something big happens in a match. Voice detection downloads a 750 KB model on first use and runs locally on your computer; nothing is recorded unless microphone recording is on.") { mut v =>
@@ -754,6 +849,12 @@ priv fn time_name(ns: i64, zone: i64) -> str {
     let h = s / 3600
     let m = s % 3600 / 60
     "${if h % 12 == 0 { 12 } else { h % 12 }}:${if m < 10 { "0" } else { "" }}${m} ${if h < 12 { "AM" } else { "PM" }}"
+}
+
+test "marks in one place are named together" {
+    let kill = clip.Mark { at: 0, what: .Kill }
+    assert group_name([clip.Mark { at: 0, what: .Dragon }]) == "Dragon"
+    assert group_name([kill, clip.Mark { at: 1, what: .Laugh }, kill]) == "2 kills, Laughter"
 }
 
 test "times and sizes read naturally" {

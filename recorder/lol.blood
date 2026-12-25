@@ -27,10 +27,10 @@ pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe } {
                     c.heard = at
                     for m in news { clip.add_mark(mut c.marks, m) }
                 }
-                if (auto_on && highs.len() > 0) || (voice_on && news.len() > 0) {
+                if (auto_on || voice_on) && highs.len() > 0 || voice_on && news.len() > 0 {
                     let _ = s.auto.try_with { mut f =>
                         if voice_on { for m in news { f.lol_marks.push(m) } }
-                        if auto_on { for h in highs { f.lol_highs.push(h) } }
+                        for h in highs { f.lol_highs.push(h) }
                     }
                     let _ = win.Api.set_event(s.auto_wake)
                 }

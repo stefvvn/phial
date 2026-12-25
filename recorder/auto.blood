@@ -108,6 +108,7 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
 
         for m in manuals { engine.manual_clip(m.0, m.1) }
         for m in lol_marks { engine.on_lol_mark(m) }
+        for h in lol_highs { engine.note_highlight(h) }
         if events_on {
             for m in cs_marks { engine.on_cs_mark(m, limit, max_secs) }
             for h in lol_highs { engine.on_lol_highlight(h, limit, max_secs) }
