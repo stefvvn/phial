@@ -104,7 +104,7 @@ pub enum Msg {
     Games
     PickGame { index: Option<u64> }
     Everything
-    /// Changes to the dev build of this pull request, or to the released Vial.
+    /// Changes to the dev build of this pull request, or to the released Phial.
     Try { pr: Option<u64> }
     Start
     /// Starts a recording, or stops it.
@@ -306,7 +306,7 @@ pub struct State {
     pub messages: Vec<Msg> = []
     /// Whether the window must be drawn again.
     pub dirty: bool = false
-    /// Whether Vial can upload, and whether it waits for the user in the browser.
+    /// Whether Phial can upload, and whether it waits for the user in the browser.
     pub link: Link = .NoKey
     pub signing: bool = false
     /// The question before an upload.
@@ -1084,7 +1084,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.N
             d.add(.Wave { path: item.path.clone(), seconds: item.seconds, lead: o.lead })
             s.waiting += 1
         }
-        // The thumbnail of a file that Vial did not save has its shape too.
+        // The thumbnail of a file that Phial did not save has its shape too.
         for t in s.thumbs { if t.path == item.path && t.w > 0 && t.h > 0 { o.w = t.w; o.h = t.h } }
         if m.w > 0 && m.h > 0 { o.w = m.w; o.h = m.h }
         // Decoding to the preview's size saves copying 4K.

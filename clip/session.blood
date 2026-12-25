@@ -1,4 +1,4 @@
-/// Recordings that Vial makes of every game on its own: when one starts and ends, what must not be in
+/// Recordings that Phial makes of every game on its own: when one starts and ends, what must not be in
 /// it, and which of them go when they take too much room. Also the names and stars that say what the
 /// user wants to keep.
 namespace clip
@@ -64,7 +64,7 @@ pub fn all_game(turns: [Turn], from: i64, to: i64) -> bool {
 
 // ---- Names and stars ----------------------------------------------------------------------------
 
-/// What comes after `source` and the time in the name Vial gave a file, or nothing if it has another.
+/// What comes after `source` and the time in the name Phial gave a file, or nothing if it has another.
 priv fn after_stamp(source: str, stem: str) -> Option<str> {
     let at = source.len() + 1
     if !stem.starts_with("${source} ") || stem.len() < at + 19 { return .None }
@@ -87,7 +87,7 @@ priv fn is_count(s: str) -> bool {
 /// Whether a file still has exactly the name it was saved under. `stem` is without the ending.
 pub fn as_saved(source: str, stem: str) -> bool { if after_stamp(source, stem) is .Some(rest) { rest.len() == 0 || is_count(rest) } else { false } }
 
-/// The name the user gave a file, or empty while it has Vial's.
+/// The name the user gave a file, or empty while it has Phial's.
 pub fn own_name(source: str, stem: str) -> str {
     let .Some(rest) = after_stamp(source, stem) else { return stem.clone() }
     if rest.len() == 0 || is_count(rest) || rest.starts_with(" trim") { "" } else { stem.clone() }
@@ -239,7 +239,7 @@ test "the desktop is told from the game" {
     assert all_game(turns, 4000 * SECOND, 4001 * SECOND) && !all_game(turns, 5001 * SECOND, 5002 * SECOND)
 }
 
-test "a name the user gave is told from Vial's own" {
+test "a name the user gave is told from Phial's own" {
     let saved = "League of Legends 2026-12-25 13.39.11"
     assert as_saved("League of Legends", saved) && as_saved("League of Legends", "${saved} (2)")
     assert !as_saved("League of Legends", "${saved} trim") && !as_saved("League of Legends", "Baron steal") && !as_saved("DOOM", saved)

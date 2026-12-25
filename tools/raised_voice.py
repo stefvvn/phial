@@ -3,7 +3,7 @@
     python tools/raised_voice.py <recording>...
 
 Prints when each recording's first audio track would trigger at Low, Medium and High. The speech
-check done by the classifier is left out, so music and game audio trigger more here than in Vial.
+check done by the classifier is left out, so music and game audio trigger more here than in Phial.
 Needs numpy and ffmpeg.
 """
 import subprocess

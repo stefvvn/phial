@@ -4,7 +4,7 @@
 namespace recorder
 
 /// Wait this long before encoding a moment: sound arrives late by up to a device period, and
-/// finding Vial's own takes the first tenth of a second of it.
+/// finding Phial's own takes the first tenth of a second of it.
 priv const SLACK: i64 = win.RATE * 3 / 10
 
 pub fn sound_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
@@ -75,14 +75,14 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
     // How loud the microphone is, and is to become. Auto Clips hears it as it comes in.
     let mic_loud: Option<f32> = .None
     let mic_wanted: f32 = 1.0
-    // What Vial plays itself, which does not belong in clips.
+    // What Phial plays itself, which does not belong in clips.
     let own: Option<win.Listener> = .None
     let echo = win.Echo {}
     let start_now = win.now()
     let game_mix = win.Mix.new(start_now)
     let mic_mix = win.Mix.new(start_now)
     let checked: i64 = 0
-    // One of Vial's own sounds comes before this time.
+    // One of Phial's own sounds comes before this time.
     let lively: i64 = 0
     let timer = win.Api.create_timer(0, 0, 2, 0x1f_0003)
     defer { let _ = win.Api.close(timer) }
@@ -134,7 +134,7 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                     f.chat.drain_to(mut f.chat_ear)
                 }
             }
-            // Before the microphone is added, which has none of Vial's own sounds to find.
+            // Before the microphone is added, which has none of Phial's own sounds to find.
             let failed = if own is .Some(l) { try { echo.drain(l, mut game_mix)?; false } catch { win.Error { .. } => true } } else { false }
             if failed { if std.mem.take(mut own) is .Some(l) { l.close() } }
             // After sleep or a stall, carry on from now rather than encode the gap.
@@ -180,7 +180,7 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                     done_wave.clear()
                 }
             }
-            // Windows keeps what Vial plays for a moment only.
+            // Windows keeps what Phial plays for a moment only.
             if win.now() < lively || echo.busy() {
                 let wait: i64 = -40_000
                 let _ = win.Api.set_timer(timer, mut wait, 0, 0, 0, 0)

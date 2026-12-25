@@ -1,4 +1,4 @@
-/// What the user chose, kept as JSON in `%APPDATA%\Vial\settings.json`.
+/// What the user chose, kept as JSON in `%APPDATA%\Phial\settings.json`.
 namespace clip
 
 @derive(std.Json, Eq)
@@ -21,7 +21,7 @@ pub struct Settings {
     pub microphone_volume: u32 = 100
     /// 0 follows the active window; otherwise a display, counting from 1.
     pub display: u32 = 0
-    /// Where clips go; empty is `Videos\Vial`.
+    /// Where clips go; empty is `Videos\Phial`.
     pub folder: str = ""
     pub hotkeys: Vec<Hotkey> = first_hotkeys()
     /// The sounds when something is saved, and how loud they are, in percent.
@@ -37,7 +37,7 @@ pub struct Settings {
     /// Ask games that can tell when the player kills, helps or dies (Counter-Strike and League of Legends),
     /// and mark it in clips.
     pub marks: bool = true
-    /// Save clips on Vial's own when people laugh or yell (`auto_voice`), and of big plays (`auto_events`).
+    /// Save clips on Phial's own when people laugh or yell (`auto_voice`), and of big plays (`auto_events`).
     pub auto_clip: bool = false
     pub auto_voice: bool = true
     pub auto_events: bool = true

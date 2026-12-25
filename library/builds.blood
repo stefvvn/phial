@@ -1,4 +1,4 @@
-/// The builds one can change to from the settings: the released Vial, one for each pull request that
+/// The builds one can change to from the settings: the released Phial, one for each pull request that
 /// is open, and one of `main`. `tools/dev.sh` publishes the last two and the list of them, all in one
 /// prerelease called `dev`, which copies that look for updates never see.
 namespace library
@@ -49,8 +49,8 @@ pub fn my_build() -> Option<Mine> needs { win.Os, std.sys.Fs } {
 
 test "builds are listed newest first, without broken ones" {
     let sha = "0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef"
-    let one = "{\"pr\":3,\"title\":\"Three\",\"version\":\"0.0.9\",\"file\":\"Vial-0.0.9-full.nupkg\",\"sha256\":\"${sha}\",\"size\":5,\"made\":60}"
-    let two = "{\"pr\":0,\"title\":\"main\",\"version\":\"0.0.10\",\"file\":\"Vial-0.0.10-full.nupkg\",\"sha256\":\"${sha}\",\"size\":5,\"made\":70}"
+    let one = "{\"pr\":3,\"title\":\"Three\",\"version\":\"0.0.9\",\"file\":\"Phial-0.0.9-full.nupkg\",\"sha256\":\"${sha}\",\"size\":5,\"made\":60}"
+    let two = "{\"pr\":0,\"title\":\"main\",\"version\":\"0.0.10\",\"file\":\"Phial-0.0.10-full.nupkg\",\"sha256\":\"${sha}\",\"size\":5,\"made\":70}"
     let bad = "{\"pr\":4,\"title\":\"Bad\",\"version\":\"0.0.11\",\"file\":\"..\\\\evil.nupkg\",\"sha256\":\"${sha}\",\"size\":5,\"made\":70}"
     let all = builds_in("{\"last\":11,\"builds\":[${one},${bad},${two}]}")?
     assert all.len() == 2 && all[0].pr == 0 && all[1].title == "Three"

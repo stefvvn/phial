@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publishes a build to try of the branch that is checked out: bash tools/dev.sh
 #
-# Vial lists it under Builds by the title of the branch's pull request, in place of the one before. On
+# Phial lists it under Builds by the title of the branch's pull request, in place of the one before. On
 # `main` it is the build of everything that is shipped and not released. All of them are files of one
 # prerelease on GitHub called `dev`, with the list, `dev.json`; copies that look for updates never see it.
 # Builds of pull requests that are no longer open are taken off the list.
@@ -22,7 +22,7 @@ fi
 for p in clip win recorder library streamdeck; do blood test "$p"; done
 
 # One at a time: other worktrees publish too, and all of them change the same list.
-lock="$(git rev-parse --path-format=absolute --git-common-dir)/vial-dev.lock"
+lock="$(git rev-parse --path-format=absolute --git-common-dir)/phial-dev.lock"
 [[ -z "$(find "$lock" -maxdepth 0 -mmin +20 2>/dev/null)" ]] || rmdir "$lock"
 until mkdir "$lock" 2>/dev/null; do echo "Another build is being published. Waiting."; sleep 5; done
 trap 'rmdir "$lock"' EXIT

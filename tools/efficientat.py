@@ -1,4 +1,4 @@
-"""Exports Florian Schmid's EfficientAT `mn04_as` (AudioSet MobileNetV3, MIT License) to Vial's
+"""Exports Florian Schmid's EfficientAT `mn04_as` (AudioSet MobileNetV3, MIT License) to Phial's
 compact INT8 binary format (`VEAT1`, ~751 KB).
 
 Usage:
@@ -7,7 +7,7 @@ Usage:
 Without arguments, downloads `mn04_as_mAP_432.pt` from EfficientAT GitHub Releases (if not cached
 in `out/`) and writes `out/efficientat.bin`. BatchNorm layers (`eps=1e-3`) are folded into conv
 weights and biases, every Conv2d/Linear op is per-output-channel symmetric INT8 quantized, and the
-527-class AudioSet head is sliced down to the 16 classes used by Vial's Auto Clips detector.
+527-class AudioSet head is sliced down to the 16 classes used by Phial's Auto Clips detector.
 
 Binary format (`VEAT1`, little-endian):
     Header (28 bytes):

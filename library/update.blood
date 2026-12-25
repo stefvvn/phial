@@ -1,5 +1,5 @@
 /// Updates. Releases are on GitHub, packed by Velopack: a feed lists the packages, and Velopack's
-/// `Update.exe`, which the installer put next to Vial's folder, swaps one in. There is one track.
+/// `Update.exe`, which the installer put next to Phial's folder, swaps one in. There is one track.
 namespace library
 
 priv const HOST: str = "github.com"
@@ -53,7 +53,7 @@ priv fn parts(v: str) -> [u64; 3] {
     out
 }
 
-/// The folder Velopack keeps this installation in, or empty when Vial was not installed by it.
+/// The folder Velopack keeps this installation in, or empty when Phial was not installed by it.
 pub fn root() -> str needs { win.Os, std.sys.Fs } {
     let here = win.folder_of(win.program_path())
     let there = try { std.sys.Fs.exists("${here}\\sq.version")? && std.sys.Fs.exists("${win.folder_of(here)}\\Update.exe")? } catch { std.sys.IoError { .. } => false }
@@ -144,14 +144,14 @@ pub fn fetch_model(progress: |u64| -> bool) needs { win.Os, std.Unsafe, std.sys.
     std.sys.Fs.rename("${path}.part", path)?
 }
 
-/// Hands over to `Update.exe`, which waits for this program to end, installs, and starts Vial.
+/// Hands over to `Update.exe`, which waits for this program to end, installs, and starts Phial.
 pub fn install(package: str) needs { win.Os, std.Unsafe } {
     let _ = win.ask(win.ASK_QUIT, 0, 0)
     win.open_path("${win.folder_of(win.folder_of(win.program_path()))}\\Update.exe", "--silent apply --waitPid ${win.Api.process_id()} --package \"${package}\"")
 }
 
 fn asset(v: str, kind: str) -> str {
-    "{\"PackageId\":\"Vial\",\"Version\":\"${v}\",\"Type\":\"${kind}\",\"FileName\":\"Vial-${v}-full.nupkg\",\"SHA1\":\"\",\"SHA256\":\"0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef\",\"Size\":7}"
+    "{\"PackageId\":\"Phial\",\"Version\":\"${v}\",\"Type\":\"${kind}\",\"FileName\":\"Phial-${v}-full.nupkg\",\"SHA1\":\"\",\"SHA256\":\"0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef\",\"Size\":7}"
 }
 
 test "the newest full package wins, by number and not by text" {
@@ -163,6 +163,6 @@ test "the newest full package wins, by number and not by text" {
 }
 
 test "a package name cannot leave the packages folder" {
-    assert safe_name("Vial-0.1.2-full.nupkg")
+    assert safe_name("Phial-0.1.2-full.nupkg")
     assert !safe_name("..\\..\\evil.nupkg") && !safe_name("a/b.nupkg") && !safe_name("evil.exe")
 }

@@ -498,7 +498,7 @@ priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) needs { Skin } {
     let labels: Vec<str> = ["Record", "Marker", "Screenshot"]
     let values: Vec<u32> = [RECORD, MARK, 0]
     for n in [10u32, 30, 60, 120, 300, 600] { if n <= s.settings.seconds { labels.push(short(n)); values.push(n) } }
-    // Longer than Vial holds: it saves all there is.
+    // Longer than Phial holds: it saves all there is.
     let does = if h.record { RECORD } else if h.mark { MARK } else { std.num.min(h.seconds, s.settings.seconds) }
     if !values.any({ n => n == does }) { labels.push(short(does)); values.push(does) }
     let taken = !choosing && s.recorder.taken >> k & 1 == 1
@@ -801,7 +801,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
     if !s.upload_asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
 }
 
-/// The released Vial and the builds to try.
+/// The released Phial and the builds to try.
 priv fn builds(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)

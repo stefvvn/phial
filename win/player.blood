@@ -2,20 +2,20 @@
 /// each new picture is scaled on the graphics card and handed over as pixels.
 namespace win
 
-/// The engine insists on an object to report events to. Vial asks for its state instead, so these
+/// The engine insists on an object to report events to. Phial asks for its state instead, so these
 /// do nothing; they may be called from any thread.
-@c_fn("vial_notify_query") pub fn notify_query(me: u64, _iid: u64, out: u64) -> i32 needs { Api } {
+@c_fn("phial_notify_query") pub fn notify_query(me: u64, _iid: u64, out: u64) -> i32 needs { Api } {
     // The object keeps its own address in its last field.
     Api.copy_mem(out, me + 40, 8)
     0
 }
-@c_fn("vial_notify_count") pub fn notify_count(_me: u64) -> u32 { 1 }
-@c_fn("vial_notify_event") pub fn notify_event(_me: u64, _event: u32, _a: u64, _b: u32) -> i32 { 0 }
+@c_fn("phial_notify_count") pub fn notify_count(_me: u64) -> u32 { 1 }
+@c_fn("phial_notify_event") pub fn notify_event(_me: u64, _event: u32, _a: u64, _b: u32) -> i32 { 0 }
 
 pub shareable extern service Notify {
-    @c_symbol("vial_notify_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
-    @c_symbol("vial_notify_count") fn count() -> std.ffi.CFn<fn(u64) -> u32>;
-    @c_symbol("vial_notify_event") fn event() -> std.ffi.CFn<fn(u64, u32, u64, u32) -> i32>;
+    @c_symbol("phial_notify_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("phial_notify_count") fn count() -> std.ffi.CFn<fn(u64) -> u32>;
+    @c_symbol("phial_notify_event") fn event() -> std.ffi.CFn<fn(u64, u32, u64, u32) -> i32>;
 }
 
 pub struct Player {

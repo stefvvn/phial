@@ -1,7 +1,7 @@
-/// Where this copy of Vial keeps things. A build that is only being tried out, from a pull request or
-/// `main`, is installed in place of the released Vial and works with the same hotkeys and Stream Deck
+/// Where this copy of Phial keeps things. A build that is only being tried out, from a pull request or
+/// `main`, is installed in place of the released Phial and works with the same hotkeys and Stream Deck
 /// buttons. It has `dev.json` beside it, and settings and clips of its own, so that whatever it does
-/// with them, the released Vial finds its own as it left them.
+/// with them, the released Phial finds its own as it left them.
 namespace win
 
 /// Beside the programs of a dev build. Says which one it is.
@@ -67,7 +67,7 @@ pub fn save_stars(all: Vec<str>) -> bool needs { Os, std.Unsafe, std.sys.Fs } {
     } catch { std.sys.IoError { .. } => false }
 }
 
-/// Before the released Vial gives way to a dev build: that starts with the settings as they are now,
+/// Before the released Phial gives way to a dev build: that starts with the settings as they are now,
 /// not as they were the last time. Its clips stay.
 pub fn forget_dev_settings() needs { Os, std.Unsafe, std.sys.Fs } {
     let _ = try { std.sys.Fs.remove(settings_of(true))?; true } catch { std.sys.IoError { .. } => false }

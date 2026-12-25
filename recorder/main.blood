@@ -1,13 +1,13 @@
-/// `Vial.exe`: the recorder, and a command line for it.
+/// `Phial.exe`: the recorder, and a command line for it.
 ///
-///     Vial.exe                 start recording (or, when it already is, open the library)
-///     Vial.exe --background    start recording without opening anything
-///     Vial.exe clip 30         save the last 30 seconds
-///     Vial.exe screenshot      take a screenshot
-///     Vial.exe record          start a recording, or stop it
-///     Vial.exe mark            mark this moment in clips and recordings
-///     Vial.exe reload          use the settings file as it is now
-///     Vial.exe quit
+///     Phial.exe                 start recording (or, when it already is, open the library)
+///     Phial.exe --background    start recording without opening anything
+///     Phial.exe clip 30         save the last 30 seconds
+///     Phial.exe screenshot      take a screenshot
+///     Phial.exe record          start a recording, or stop it
+///     Phial.exe mark            mark this moment in clips and recordings
+///     Phial.exe reload          use the settings file as it is now
+///     Phial.exe quit
 namespace recorder
 
 pub fn main() -> u8 {
@@ -77,7 +77,7 @@ priv fn open_library(args: str) needs { win.Os } {
     win.open_path("${dir}PhialLibrary.exe", args)
 }
 
-/// Vial needs little of the processor, but at the right moment: a game that uses all of it must not
+/// Phial needs little of the processor, but at the right moment: a game that uses all of it must not
 /// hold up the recording. Tasks that can wait lower themselves again.
 priv fn stay_awake() needs { win.Os, std.Unsafe } {
     // ABOVE_NORMAL_PRIORITY_CLASS

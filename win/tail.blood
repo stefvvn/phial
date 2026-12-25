@@ -57,7 +57,7 @@ pub fn read_tail(path: str, offset: u64, limit: u64) -> Option<Tail> needs { Api
 
 test "read_tail reads appended bytes and resets on truncation" {
     provide { win.Api, std.sys.Host } {
-        let path = "out\\vial_tail_test_${Api.process_id()}.tmp"
+        let path = "out\\phial_tail_test_${Api.process_id()}.tmp"
         let _ = try { std.sys.Fs.make_dir_all("out")?; true } catch { std.sys.IoError { .. } => false }
         defer { let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false } }
 

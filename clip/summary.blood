@@ -100,7 +100,7 @@ test "a match's summary is read back, and a damaged one is not" {
     let body = o[b.1..b.2]
     assert read_summary(body) == .Some(s)
     for n in 0..body.len() { assert read_summary(body[0..n]).is_none() }
-    // A newer Vial may write more, and an older one wrote less.
+    // A newer Phial may write more, and an older one wrote less.
     let more: Vec<u8> = []
     more.push_str("{\"champion\":\"Jinx\",\"pentas\":3}")
     assert read_summary(more) == .Some(Summary { champion: "Jinx" })

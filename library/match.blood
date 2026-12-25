@@ -1,6 +1,6 @@
 /// How a match of League of Legends looks: the card of its recording, and what is said of it above the
 /// opened one. The champions' pictures are Riot's own. They come from its server for developers, once each,
-/// and are never part of Vial.
+/// and are never part of Phial.
 namespace library
 
 // ---- Pictures ---------------------------------------------------------------------------------

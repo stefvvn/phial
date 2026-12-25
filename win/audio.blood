@@ -23,9 +23,9 @@ pub struct Listener {
     lower: i64 = -1
 }
 
-/// Windows opens some devices in its own time and tells an object when it is done. Vial asks
+/// Windows opens some devices in its own time and tells an object when it is done. Phial asks
 /// instead, so the object only has to exist.
-@c_fn("vial_opened_query") pub fn opened_query(me: u64, iid: u64, out: u64) -> i32 needs { Api } {
+@c_fn("phial_opened_query") pub fn opened_query(me: u64, iid: u64, out: u64) -> i32 needs { Api } {
     let kind: [u8; 4] = [0, 0, 0, 0]
     let _ = Api.copy_out(mut kind, iid, 4)
     let first = kind[0].to_u32() | kind[1].to_u32() << 8 | kind[2].to_u32() << 16 | kind[3].to_u32() << 24
@@ -37,16 +37,16 @@ pub struct Listener {
     Api.copy_mem(out, me + if yes { 40 } else { 48 }, 8)
     if yes { 0 } else { -2147467262 }
 }
-@c_fn("vial_opened_count") pub fn opened_count(_me: u64) -> u32 { 1 }
-@c_fn("vial_opened_done") pub fn opened_done(_me: u64, _operation: u64) -> i32 { 0 }
+@c_fn("phial_opened_count") pub fn opened_count(_me: u64) -> u32 { 1 }
+@c_fn("phial_opened_done") pub fn opened_done(_me: u64, _operation: u64) -> i32 { 0 }
 /// Called when the volume changes. The new one, a number from 0 to 1, is 20 bytes into `what`.
-@c_fn("vial_volume_changed") pub fn volume_changed(me: u64, what: u64) -> i32 needs { Api } { Api.copy_mem(me + 56, what + 20, 4); 0 }
+@c_fn("phial_volume_changed") pub fn volume_changed(me: u64, what: u64) -> i32 needs { Api } { Api.copy_mem(me + 56, what + 20, 4); 0 }
 
 pub shareable extern service Opened {
-    @c_symbol("vial_opened_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
-    @c_symbol("vial_opened_count") fn count() -> std.ffi.CFn<fn(u64) -> u32>;
-    @c_symbol("vial_opened_done") fn done() -> std.ffi.CFn<fn(u64, u64) -> i32>;
-    @c_symbol("vial_volume_changed") fn changed() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("phial_opened_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("phial_opened_count") fn count() -> std.ffi.CFn<fn(u64) -> u32>;
+    @c_symbol("phial_opened_done") fn done() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("phial_volume_changed") fn changed() -> std.ffi.CFn<fn(u64, u64) -> i32>;
 }
 
 /// An object whose methods are at its first field: a table of four functions, `last` after the usual
@@ -389,7 +389,7 @@ priv fn Listener.settle(mut l: Listener, at: i64, now: i64, level: f32) {
 /// Decibels as a factor.
 priv fn decibels(x: f32) -> f32 { std.f32.pow(10.0, x / 20.0) }
 
-/// What makes up for a volume. Below a thousandth Vial lets it be: nobody plays that quietly, but a device
+/// What makes up for a volume. Below a thousandth Phial lets it be: nobody plays that quietly, but a device
 /// that is being switched on may say so.
 priv fn make_up(level: f32) -> f32 { if level < 0.001 { 1.0 } else { 1.0 / level } }
 
@@ -416,7 +416,7 @@ priv fn Listener.heard(l: Listener, p: Piece, from: f32, to: f32) -> Vec<f32> ne
     out
 }
 
-/// Takes Vial's own sounds out of what the output played. The two recordings hold the very same
+/// Takes Phial's own sounds out of what the output played. The two recordings hold the very same
 /// samples, but Windows is only roughly right about when: each sound's place is found by comparing.
 pub struct Echo {
     /// The sound so far, until its place is known.
@@ -432,7 +432,7 @@ pub struct Echo {
     guess: i64 = NOWHERE
 }
 
-/// The search for a sound's place, some lags at a time. Windows keeps next to nothing of what Vial plays:
+/// The search for a sound's place, some lags at a time. Windows keeps next to nothing of what Phial plays:
 /// what is not fetched within a few hundredths of a second is gone, and would stay in the clip.
 priv struct Search { on: bool = false, ours: Vec<f32> = [], all: Vec<f32> = [], power: f32 = 0.0, best: f32 = 0.0, place: u64 = 0, lag: u64 = 0 }
 
@@ -466,7 +466,7 @@ pub fn Echo.drain(mut e: Echo, l: Listener, mut mix: Mix) needs { Os, std.Unsafe
     }
 }
 
-/// Whether the next pieces are wanted sooner than usual: Vial is heard now.
+/// Whether the next pieces are wanted sooner than usual: Phial is heard now.
 pub fn Echo.busy(e: Echo) -> bool { e.place != .Silent }
 
 priv fn Echo.hear(mut e: Echo, time: i64, frames: u64, heard: Vec<f32>, mut mix: Mix) {
@@ -721,7 +721,7 @@ pub fn Aac.encode(a: Aac, at: i64, pcm: Vec<u8>) -> Vec<Packet> needs { Os, std.
 
 pub fn Aac.close(a: Aac) needs { Os, std.Unsafe } { release(a.mft); Api.mem_free(a.scratch) }
 
-test "a sound of Vial's own is found among others and taken out" {
+test "a sound of Phial's own is found among others and taken out" {
     let sound: Vec<f32> = []
     let mix = Mix { start: 1000 }
     let game: Vec<f32> = []

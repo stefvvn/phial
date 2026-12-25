@@ -175,7 +175,7 @@ priv fn summary_of(text: str) -> Option<Summary> {
 }
 
 /// Takes an answer that came at `now`, and gives what is new since the last one. The first gives nothing: what
-/// happened before Vial listened is over.
+/// happened before Phial listened is over.
 pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<LolHighlight>) {
     let marks: Vec<Mark> = []
     let highs: Vec<LolHighlight> = []

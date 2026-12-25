@@ -1,10 +1,10 @@
-/// `VialDeck.exe`: started by the Stream Deck program with
+/// `PhialDeck.exe`: started by the Stream Deck program with
 ///
-///     VialDeck.exe -port 28196 -pluginUUID ID -registerEvent registerPlugin -info {...}
+///     PhialDeck.exe -port 28196 -pluginUUID ID -registerEvent registerPlugin -info {...}
 ///
-/// Actions are `com.bentsignal.vial.clip10`, `...clip30` and so on, `...screenshot`, `...record` and `...mark`. A key
+/// Actions are `com.stefvvn.phial.clip10`, `...clip30` and so on, `...screenshot`, `...record` and `...mark`. A key
 /// shows nothing when all went well, as the sound has said so, and a warning when it did not. The record
-/// key is red for as long as a recording is made, whoever started it.
+/// key glows blue for as long as a recording is made, whoever started it.
 namespace streamdeck
 
 /// A message from the Stream Deck; other fields are ignored.
