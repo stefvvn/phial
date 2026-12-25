@@ -12,11 +12,9 @@ priv const STEP: u64 = clip.VOICE_RATE / 2
 /// The voices that are listened to.
 priv struct Voices {
     mic: Input_ = Input_ { output: false }
-    chat: Input_ = Input_ { output: true }
     /// The process of the voice chat program, or 0.
     program: u32 = 0
-    mic_ear: clip.Ear = clip.Ear {}
-    chat_ear: clip.Ear = clip.Ear {}
+    ear: clip.Ear = clip.Ear {}
     // One each, as each has a loudness of its own.
     mic_raised: clip.RaisedVoice
     chat_raised: clip.RaisedVoice
@@ -27,9 +25,9 @@ priv struct Voices {
 }
 
 /// Closes everything, and forgets what was not judged yet.
-priv fn Voices.rest(mut v: Voices) needs { win.Os, std.Unsafe } {
+priv fn Voices.rest(mut v: Voices, s: Shared) needs { win.Os, std.Unsafe } {
     v.mic.shut()
-    v.chat.shut()
+    s.auto.with { mut f => f.chat.shut() }
     v.program = 0
     v.mic_raised.rest()
     v.chat_raised.rest()
@@ -39,31 +37,31 @@ priv fn Voices.rest(mut v: Voices) needs { win.Os, std.Unsafe } {
 }
 
 /// Opens what is there to hear now. The microphone only when the sound task does not have it already.
-priv fn Voices.check(mut v: Voices, now: i64, recorded: bool, device: str) needs { win.Os, win.Opened, std.Unsafe } {
+priv fn Voices.check(mut v: Voices, s: Shared, now: i64, recorded: bool, device: str) needs { win.Os, win.Opened, std.Unsafe } {
     if now - v.checked < 2 * clip.SECOND { return }
     v.checked = now
     v.mic.check(!recorded, device)
     let program = win.voice_app_pid()
     // Also when it failed, so it is tried again.
-    if program == v.program && (program == 0 || v.chat.listener.is_some()) { return }
-    v.chat.shut()
+    if program == v.program && (program == 0 || s.auto.with({ mut f => f.chat.listener.is_some() })) { return }
     v.program = program
-    if program != 0 { v.chat.listener = try { .Some(win.Listener.open_process(program)?) } catch { win.Error { .. } => .None } }
+    let new: Option<win.Listener> = if program == 0 { .None } else { try { .Some(win.Listener.open_process(program)?) } catch { win.Error { .. } => .None } }
+    s.auto.with { mut f =>
+        f.chat.shut()
+        f.chat.listener = std.mem.take(mut new)
+    }
 }
 
-/// Hears what came since the last time, with `recorded` from the sound task. Gives how much of the last seconds
-/// each voice was raised, if that is known anew.
-priv fn Voices.hear(mut v: Voices, recorded: Option<Vec<f32>>) -> [Option<f32>; 2] needs { win.Os, std.Unsafe } {
-    let mic_on = recorded.is_some() || v.mic.listener.is_some()
-    let mic = if recorded is .Some(r) { r.clone() } else { v.mic.drain_to(mut v.mic_ear); std.mem.take(mut v.mic_ear.heard) }
-    v.chat.drain_to(mut v.chat_ear)
-    let chat = std.mem.take(mut v.chat_ear.heard)
-    for x in mic { v.mix.mic.push(x) }
+/// Takes what came since the last time from the microphone, if that is on, and from voice chat. Gives how much of
+/// the last seconds each was raised, if that is known anew.
+priv fn Voices.hear(mut v: Voices, mic: Option<Vec<f32>>, chat: Vec<f32>, chat_on: bool) -> [Option<f32>; 2] {
+    let one = mic ?? []
+    for x in one { v.mix.mic.push(x) }
     for x in chat { v.mix.chat.push(x) }
-    v.mix.drain(mic_on, v.chat.listener.is_some(), mut v.pcm)
+    v.mix.drain(mic.is_some(), chat_on, mut v.pcm)
     // Better to miss something than to fall behind.
     if v.pcm.len() > clip.VOICE_RATE * 4 { v.pcm.drop_front(v.pcm.len() - clip.VOICE_RATE * 4) }
-    [v.mic_raised.push(mic), v.chat_raised.push(chat)]
+    [v.mic_raised.push(one), v.chat_raised.push(chat)]
 }
 
 pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs } {
@@ -91,11 +89,11 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
             if model.is_some() { continue }
         }
 
-        let (heard, cs_marks, lol_marks, highs, own) = s.auto.with { mut f =>
-            (std.mem.take(mut f.voice), std.mem.take(mut f.cs_marks), std.mem.take(mut f.lol_marks), std.mem.take(mut f.lol_highs), std.mem.take(mut f.own))
+        let (heard, chat, chat_on, cs_marks, lol_marks, highs, own) = s.auto.with { mut f =>
+            (std.mem.take(mut f.voice), std.mem.take(mut f.chat_ear.heard), f.chat.listener.is_some(), std.mem.take(mut f.cs_marks), std.mem.take(mut f.lol_marks), std.mem.take(mut f.lol_highs), std.mem.take(mut f.own))
         }
         if !on || game == 0 {
-            voices.rest()
+            voices.rest(s)
             let _ = win.Api.wait(s.auto_wake, FOREVER)
             continue
         }
@@ -110,8 +108,13 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
 
         if model is .Some(net) {
             let now = win.now()
-            voices.check(now, recorded, device)
-            for share in voices.hear(if recorded { .Some(heard) } else { .None }) { if share is .Some(x) { note(s, engine.on_raised(now, x)) } }
+            voices.check(s, now, recorded, device)
+            let mic = Option<Vec<f32>>.None
+            if recorded { mic = .Some(heard) } else if voices.mic.listener.is_some() {
+                voices.mic.drain_to(mut voices.ear)
+                mic = .Some(std.mem.take(mut voices.ear.heard))
+            }
+            for share in voices.hear(mic, chat, chat_on) { if share is .Some(x) { note(s, engine.on_raised(now, x)) } }
             while voices.pcm.len() >= clip.VOICE_PATCH_SAMPLES && !quitting(s) {
                 let part = voices.pcm[0..clip.VOICE_PATCH_SAMPLES]
                 if clip.voice_rms(part) < clip.VOICE_SILENCE_RMS { engine.on_voice_quiet() } else {
@@ -120,7 +123,7 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
                 }
                 voices.pcm.drop_front(STEP)
             }
-        } else { voices.rest() }
+        } else { voices.rest(s) }
 
         if engine.poll(win.now()) is .Some(a) {
             s.ring.with { mut r => r.keep(a.from) }
@@ -130,10 +133,9 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
             let _ = win.Api.set_event(s.wake)
         }
 
-        // Windows keeps what a device heard for half a second.
         let _ = win.Api.wait(s.auto_wake, if model.is_some() { 100 } else if engine.hold_from().is_some() { 250 } else { FOREVER })
     }
-    voices.rest()
+    voices.rest(s)
 }
 
 priv fn note(s: Shared, m: Option<clip.Mark>) {
