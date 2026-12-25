@@ -1,0 +1,340 @@
+/// Uploading to YouTube as the window sees it: the question before, the strip that shows how far it
+/// is, and what the engine (`youtube.blood`) tells.
+namespace library
+
+/// YouTube takes no longer title.
+pub const TITLE_MOST: u64 = 100
+/// Longer videos need an account with a verified phone number.
+pub const LONG_UPLOAD: f64 = 900.0
+
+/// The question that comes before an upload.
+pub struct Asking {
+    pub path: str
+    pub title: ui.TextField = ui.TextField {}
+    pub visibility: Visibility = .Unlisted
+    pub bytes: u64
+    pub seconds: f64
+    /// The trim handles were moved, and the whole clip goes up all the same.
+    pub trimmed: bool
+}
+
+pub enum Phase {
+    Sending
+    Done { url: str, copied: bool }
+    Failed { why: str }
+}
+
+/// The upload the strip is about: under way, or how it ended.
+pub struct Upload {
+    pub path: str
+    pub title: str
+    /// Not known of one that an earlier window began.
+    pub visibility: Option<Visibility> = .None
+    pub phase: Phase = .Sending
+    pub sent: u64 = 0
+    pub total: u64 = 0
+    pub pace: Pace = Pace {}
+    /// The seconds left as last worked out.
+    pub left: Option<u64> = .None
+    /// When the user stopped it, or 0.
+    pub stopping: i64 = 0
+}
+
+/// How fast an upload goes, from what was sent when.
+pub struct Pace {
+    /// When and how much, the oldest first.
+    pub seen: Vec<(i64, u64)> = []
+    /// When the amount last grew.
+    pub moved: i64 = 0
+}
+
+/// How far back the speed is taken from, how long it takes to be steady, and how long without a byte
+/// makes it unknown again.
+priv const PACE_OVER: i64 = 30 * clip.SECOND
+priv const PACE_STEADY: i64 = 5 * clip.SECOND
+priv const PACE_STALL: i64 = 10 * clip.SECOND
+
+/// Takes in that `sent` bytes were sent at `now`.
+pub fn Pace.note(mut p: Pace, now: i64, sent: u64) {
+    let n = p.seen.len()
+    // It began again from further back.
+    if n > 0 && sent < p.seen[n - 1].1 { p.seen = [] }
+    if p.seen.len() == 0 || sent > p.seen[p.seen.len() - 1].1 { p.moved = now }
+    // One a second is plenty.
+    if p.seen.len() > 0 && now - p.seen[p.seen.len() - 1].0 < clip.SECOND { return }
+    p.seen.push((now, sent))
+    let keep: Vec<(i64, u64)> = [s for s in p.seen if now - s.0 <= PACE_OVER]
+    p.seen = keep
+}
+
+/// The seconds it takes yet, once the speed is steady enough to tell.
+pub fn Pace.left(p: Pace, now: i64, sent: u64, total: u64) -> Option<u64> {
+    if p.seen.len() == 0 || now - p.moved > PACE_STALL || sent >= total { return .None }
+    let (at, had) = p.seen[0]
+    if now - at < PACE_STEADY || sent <= had { return .None }
+    let each = (sent - had).to_f64() / ((now - at).to_f64() / clip.SECOND.to_f64())
+    .Some(((total - sent).to_f64() / each).to_u64())
+}
+
+/// How much is done, in whole percent. All of it only when all of it is.
+pub fn percent(sent: u64, total: u64) -> u64 {
+    if total == 0 { return 0 }
+    std.num.min(sent, total) * 100 / total
+}
+
+/// `1.2 GB of 3.4 GB`
+pub fn amount_words(sent: u64, total: u64) -> str {
+    if total == 0 { "Starting" } else if sent == 0 { "0 of ${size_name(total)}" } else { "${size_name(sent)} of ${size_name(total)}" }
+}
+
+/// `About 3 min left`, or nothing while that cannot be told.
+pub fn left_words(left: Option<u64>) -> str {
+    let .Some(s) = left else { return "" }
+    if s < 60 { return "Under 1 min left" }
+    let minutes = (s + 30) / 60
+    if minutes < 60 { "About ${minutes} min left" } else if minutes % 60 == 0 { "About ${minutes / 60} h left" } else { "About ${minutes / 60} h ${minutes % 60} min left" }
+}
+
+/// The first `most` letters of `text`.
+pub fn cut_to(text: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == most { break }
+        std.text.push_scalar(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// What a new upload is called: what the user named the clip, or else the game and the day.
+pub fn upload_title(name: str, source: str, saved: i64, zone: i64) -> str {
+    if name.len() > 0 { return cut_to(name, TITLE_MOST) }
+    let d = std.time.at_offset(std.time.Timestamp { ns: day_of(saved, zone) * 86_400_000_000_000 }, 0).date
+    cut_to("${source}, ${MONTHS[d.month.to_u64() - 1]} ${d.day.to_u64()}, ${d.year}", TITLE_MOST)
+}
+
+/// The only addresses the window opens.
+pub fn opens(url: str) -> bool { url.starts_with("https://youtu.be/") }
+
+/// Whether an upload is under way, which leaves no room for another.
+pub fn State.sending(s: State) -> bool { if s.uploading is .Some(u) { u.phase is .Sending } else { false } }
+
+/// Whether a question of the uploader is up, which the window's keys then leave alone.
+pub fn State.upload_asks(s: State) -> bool { s.asking.is_some() || s.stop_asked || s.leave_asked }
+
+/// What was pressed that is about YouTube. `targets` is what the press was about.
+pub fn State.youtube(mut s: State, d: Desk, t: Tube, msg: Msg, targets: Vec<str>) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    match msg {
+        .Upload => if targets.len() == 1 { s.ask_upload(d, t, targets[0]) }
+        .TypeTitle(change) => if std.mem.take(mut s.asking) is .Some(open) {
+            let a = move open
+            let _ = a.title.apply_change(change)
+            let short = cut_to(a.title.value, TITLE_MOST)
+            if short != a.title.value { a.title.set(short) }
+            s.asking = .Some(move a)
+        }
+        .ToTitle => {}
+        .Who(to) => if std.mem.take(mut s.asking) is .Some(open) {
+            let a = move open
+            a.visibility = to
+            s.asking = .Some(move a)
+        }
+        .CloseUpload => s.asking = .None
+        .StartUpload => {
+            let go = if s.asking is .Some(a) { a.title.value.trim().len() > 0 } else { false }
+            if go {
+                if std.mem.take(mut s.asking) is .Some(a) { s.send(t, a.path, a.title.value.trim(), a.visibility, a.bytes) }
+            }
+        }
+        .Retry => {
+            let again = if s.uploading is .Some(u) {
+                if u.phase is .Failed { Option<(str, str, Option<Visibility>)>.Some((u.path.clone(), u.title.clone(), u.visibility)) } else { Option<(str, str, Option<Visibility>)>.None }
+            } else { Option<(str, str, Option<Visibility>)>.None }
+            if again is .Some((path, title, visibility)) {
+                if !(s.link is .SignedIn) { s.connect_first(d, t) }
+                else if visibility is .Some(who) { s.send(t, path, title, who, 0) }
+                // Who could see it is not known, so it is asked again.
+                else { s.ask_upload(d, t, path) }
+            }
+        }
+        .StopUpload => {
+            let much = if s.uploading is .Some(u) { percent(u.sent, u.total) >= 3 } else { false }
+            if much { s.stop_asked = true } else { s.stop_upload(t) }
+        }
+        .StopNow => { s.stop_asked = false; s.stop_upload(t) }
+        .KeepUploading => s.stop_asked = false
+        .CloseStrip => if !s.sending() { s.uploading = .None }
+        .CopyLink => if s.uploading is .Some(u) {
+            if u.phase is .Done { url, .. } { s.say(if win.copy_text(url) { "Link copied" } else { "Windows would not let the clipboard go. Try again." }) }
+        }
+        .OpenLink => if s.uploading is .Some(u) {
+            if u.phase is .Done { url, .. } { if opens(url) { win.open_path(url, "") } }
+        }
+        .PickKey => {
+            let path = win.pick_file(s.window, "JSON files", "*.json")
+            if path.len() > 0 { t.ask(.Key(path)) }
+        }
+        .SignIn => t.ask(.SignIn)
+        .StopSignIn => t.cancel()
+        .SignOut => s.leave_asked = true
+        .SignOutNow => { s.leave_asked = false; t.ask(.SignOut) }
+        .StaySignedIn => s.leave_asked = false
+        .ForgetKey => t.ask(.Forget)
+        _ => {}
+    }
+}
+
+/// Goes to where Vial is connected.
+priv fn State.connect_first(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    s.on(d, t, .Go(.Settings))
+    s.connect = true
+    s.say("Connect Vial to YouTube first")
+}
+
+priv fn State.ask_upload(mut s: State, d: Desk, t: Tube, path: str) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    if s.sending() { s.say("Another upload is under way. One at a time."); return }
+    let found = Option<Item>.None
+    for i in s.all_items { if i.path == path { found = .Some(i.clone()) } }
+    let .Some(item) = found else { s.say("That clip is not there any more"); return }
+    if !item.video { return }
+    if !(s.link is .SignedIn) { s.connect_first(d, t); return }
+    // What the handles of the open clip show, or else what was last done to them.
+    let trimmed = false
+    if cut_of(s.cuts, path, item.seconds) is .Some(c) { trimmed = c.0 > 0.0 || c.1 < item.seconds }
+    if s.open is .Some(o) { if o.item.path == path { trimmed = o.from > 0.0 || o.to < o.item.seconds } }
+    let a = Asking { path: path.clone(), bytes: item.bytes, seconds: item.seconds, trimmed }
+    a.title.set(upload_title(item.name, item.source, item.saved, s.zone))
+    s.asking = .Some(move a)
+    s.pause()
+}
+
+priv fn State.send(mut s: State, t: Tube, path: str, title: str, visibility: Visibility, bytes: u64) needs { win.Os } {
+    let total = bytes
+    for i in s.all_items { if i.path == path { total = i.bytes } }
+    t.ask(.Upload { path: path.clone(), title: title.clone(), visibility })
+    s.uploading = .Some(Upload { path: path.clone(), title: title.clone(), visibility: .Some(visibility), total })
+}
+
+priv fn State.stop_upload(mut s: State, t: Tube) needs { win.Os } {
+    let now = s.now
+    if !s.sending() { return }
+    s.with_upload { mut u => u.stopping = now }
+    t.cancel()
+}
+
+priv fn State.with_upload(mut s: State, f: |mut Upload| -> ()) {
+    if std.mem.take(mut s.uploading) is .Some(open) {
+        let u = move open
+        f(mut u)
+        s.uploading = .Some(move u)
+    }
+}
+
+/// How often the strip's numbers change.
+priv const PACE_EVERY: i64 = clip.SECOND / 4
+
+/// Takes what the engine told, and how much it has sent. Once a turn of the window's loop.
+pub fn State.hear(mut s: State, t: Tube) needs { win.Os, win.Freeing } {
+    for told in t.take() { s.told(told.clone()); s.dirty = true }
+    if !s.sending() || s.now - s.paced < PACE_EVERY { return }
+    s.paced = s.now
+    let sent = t.sent()
+    let now = s.now
+    let changed = false
+    let gone = false
+    s.with_upload { mut u =>
+        let before = (percent(u.sent, u.total), amount_words(u.sent, u.total), left_words(u.left))
+        if sent is .Some((n, all)) { u.sent = n; u.total = all; u.pace.note(now, n) }
+        u.left = u.pace.left(now, u.sent, u.total)
+        changed = before != (percent(u.sent, u.total), amount_words(u.sent, u.total), left_words(u.left))
+        // Nothing was told of it, so there was nothing to stop.
+        gone = u.stopping > 0 && sent.is_none() && now - u.stopping > 3 * clip.SECOND
+    }
+    if gone { s.uploading = .None; changed = true }
+    if changed { s.dirty = true }
+    if !s.sending() { s.stop_asked = false }
+}
+
+priv fn State.told(mut s: State, move told: Told) needs { win.Os, win.Freeing } {
+    match move told {
+        .Link(link) => {
+            s.link = link
+            if !(link is .SignedIn) { s.leave_asked = false }
+        }
+        .SigningIn(on) => s.signing = on
+        .Began { path, title } => {
+            let ours = if s.uploading is .Some(u) { u.phase is .Sending && u.path == path } else { false }
+            if !ours { s.uploading = .Some(Upload { path, title }) }
+        }
+        .Uploaded { path, title, url } => {
+            // The clipboard is the user's while they are busy elsewhere.
+            let copied = win.Api.foreground_window() == s.window && win.copy_text(url)
+            let who = if s.uploading is .Some(u) { u.visibility } else { Option<Visibility>.None }
+            s.uploading = .Some(Upload { path, title, visibility: who, phase: .Done { url, copied } })
+            s.stop_asked = false
+        }
+        .Stopped { path, why } => {
+            // Refused because of the one that is going up, which goes on.
+            if why == BUSY { s.say("Another upload is under way. One at a time."); return }
+            s.stop_asked = false
+            if why.len() == 0 { s.uploading = .None }
+            else if s.uploading.is_some() { s.with_upload { mut u => u.phase = .Failed(why.clone()) } }
+            else {
+                let title = clip.stem_of(path)
+                s.uploading = .Some(Upload { path, title, phase: .Failed(why) })
+            }
+        }
+        .Trouble(why) => {
+            s.say(why)
+            // A long sentence takes longer to read.
+            s.notice_until = s.now + 12 * clip.SECOND
+        }
+    }
+}
+
+test "a new upload is called what the clip is, or the game and the day" {
+    assert upload_title("Baron steal", "League of Legends", 0, 0) == "Baron steal"
+    // 2026-12-25 23:30 UTC, an hour east of it.
+    let late = 1_798_241_400 * 1_000_000_000
+    assert upload_title("", "Counter-Strike 2", late, 0) == "Counter-Strike 2, December 25, 2026"
+    assert upload_title("", "Counter-Strike 2", late, 3600) == "Counter-Strike 2, December 26, 2026"
+    let long = ""
+    for _ in 0..30 { long.push("åbcd ") }
+    assert upload_title(long, "x", 0, 0) == cut_to(long, 100)
+    assert cut_to("åäö", 2) == "åä" && cut_to("ab", 100) == "ab"
+}
+
+test "time left is told only once the speed is steady" {
+    let p = Pace {}
+    let s = clip.SECOND
+    for i in 0..5u64 { p.note(i.to_i64() * s, i * 10) }
+    assert p.left(4 * s, 40, 1000).is_none()
+    p.note(5 * s, 50)
+    assert p.left(5 * s, 50, 1000) == .Some(95u64)
+    // Nothing has arrived for a while.
+    assert p.left(16 * s, 50, 1000).is_none()
+    // It began again from further back.
+    p.note(17 * s, 20)
+    assert p.left(17 * s, 20, 1000).is_none()
+}
+
+test "old speeds are forgotten" {
+    let p = Pace {}
+    let s = clip.SECOND
+    for i in 0..100u64 { p.note(i.to_i64() * s, i) }
+    assert p.seen.len() == 31
+    assert p.left(99 * s, 99, 199) == .Some(100u64)
+}
+
+test "what the strip says" {
+    assert percent(0, 0) == 0 && percent(999, 1000) == 99 && percent(1000, 1000) == 100 && percent(2000, 1000) == 100
+    assert amount_words(1_200_000_000, 3_400_000_000) == "1.2 GB of 3.4 GB"
+    assert amount_words(0, 34_000_000) == "0 of 34 MB" && amount_words(0, 0) == "Starting"
+    assert left_words(.None) == "" && left_words(.Some(12)) == "Under 1 min left" && left_words(.Some(170)) == "About 3 min left"
+    assert left_words(.Some(3600)) == "About 1 h left" && left_words(.Some(4800)) == "About 1 h 20 min left"
+}
+
+test "only links to videos are opened" {
+    assert opens("https://youtu.be/abc") && !opens("http://youtu.be/abc") && !opens("https://youtu.be.example.com/abc") && !opens("calc.exe")
+}

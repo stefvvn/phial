@@ -45,6 +45,9 @@ pub shareable extern service Api {
     fn current_process() -> u64 = "GetCurrentProcess";
     fn process_id() -> u32 = "GetCurrentProcessId";
     fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    fn snapshot(flags: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot";
+    fn proc_first(snap: u64, entry: u64) -> i32 = "Process32FirstW";
+    fn proc_next(snap: u64, entry: u64) -> i32 = "Process32NextW";
 
     // windows and messages
     fn register_class(class: u64) -> u32 = "RegisterClassExW";
@@ -140,6 +143,23 @@ pub shareable extern service Api {
     fn socket_send(socket: u64, kind: u32, @ptr data: [u8], bytes: u32) -> u32 = "WinHttpWebSocketSend";
     fn socket_receive(socket: u64, @ptr mut out: [u8], bytes: u32, mut got: u32, mut kind: u32) -> u32 = "WinHttpWebSocketReceive";
     fn http_close(handle: u64) -> i32 = "WinHttpCloseHandle";
+    fn http_timeouts(handle: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts";
+    fn http_add_headers(request: u64, @ptr headers: [u16], len: u32, how: u32) -> i32 = "WinHttpAddRequestHeaders";
+    fn http_write(request: u64, @ptr data: [u8], n: u32, mut written: u32) -> i32 = "WinHttpWriteData";
+    fn http_header_text(request: u64, info: u32, name: u64, @ptr mut out: [u16], mut bytes: u32, index: u64) -> i32 = "WinHttpQueryHeaders";
+
+    // a file read in pieces while others may still rename or delete it
+    fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn read_file(file: u64, @ptr mut out: [u8], n: u32, mut got: u32, overlapped: u64) -> i32 = "ReadFile";
+    fn seek_file(file: u64, to: i64, mut at: i64, from: u32) -> i32 = "SetFilePointerEx";
+
+    // secrets
+    fn random_bytes(algorithm: u64, @ptr mut out: [u8], n: u32, flags: u32) -> i32 = "BCryptGenRandom";
+    // CryptProtectData and its opposite are looked up in crypt32.dll, so it is loaded only for those
+    // who sign in.
+    fn load_library(@ptr name: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW";
+    fn proc_address(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress";
+    fn local_free(p: u64) -> u64 = "LocalFree";
 
     // COM and WinRT
     fn co_initialize(reserved: u64, mode: u32) -> i32 = "CoInitializeEx";

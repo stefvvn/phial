@@ -215,18 +215,23 @@ priv fn Surround.ways(s: Surround) -> Vec<(f32, f32)> {
 
 /// Records only what this program itself plays.
 pub fn Listener.open_own() -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
+    Listener.open_process(Api.process_id())?
+}
+
+/// Records only what `pid` (and its child process tree) plays, via WASAPI process loopback.
+pub fn Listener.open_process(pid: u32) -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
     // Never freed, because Windows may still be holding it.
     let handler = listening_object(Opened.done().raw())
-    // A PROPVARIANT with a VT_BLOB: process loopback, this process, include it.
+    // A PROPVARIANT with a VT_BLOB: process loopback, `pid`, include its tree.
     let params = zalloc(48)
     defer Api.mem_free(params)
     wr32(params, 0, 65)
     wr32(params, 8, 12)
     wr64(params, 16, params + 24)
     wr32(params, 24, 1)
-    wr32(params, 28, Api.process_id())
+    wr32(params, 28, pid)
     let operation: u64 = 0
-    ok(Api.activate_audio(wide("VAD\\Process_Loopback"), [IID_IAudioClient], params, handler, mut operation), "listen to Vial's own sounds")?
+    ok(Api.activate_audio(wide("VAD\\Process_Loopback"), [IID_IAudioClient], params, handler, mut operation), "listen to a program's audio")?
     defer release(operation)
     let client: u64 = 0
     for _ in 0..100 {
@@ -236,7 +241,7 @@ pub fn Listener.open_own() -> Listener needs { Os, Opened, std.Unsafe } fails { 
         if client != 0 { break }
         Api.sleep(10)
     }
-    listen_to(some(client, "listen to Vial's own sounds")?, "", true, Surround {})?
+    listen_to(some(client, "listen to a program's audio")?, "", true, Surround {})?
 }
 
 /// Starts recording. `loopback` is what an output plays.
@@ -329,6 +334,40 @@ pub fn Listener.drain(mut l: Listener, mut mix: Mix) needs { Os, std.Unsafe } fa
         l.follow(p.at)
         if !p.silent { mix.add(l.next, l.heard(p, std.f32.min(make_up(from), make_up(l.level)), make_up(l.level))) }
         l.next += p.frames.to_i64()
+        l.done(p)?
+    }
+}
+
+/// Adds what the device recorded to `mix` and simultaneously feeds 16 kHz mono samples into `out`
+/// for local voice excitement detection.
+pub fn Listener.drain_tap(mut l: Listener, mut mix: Mix, mut decim: clip.Decimator, mut out: Vec<f32>) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        let drift = p.at - l.next
+        if l.next < 0 || drift > RATE / 25 || drift < 0 - RATE / 25 { l.next = p.at }
+        let from = l.level
+        l.follow(p.at)
+        if !p.silent {
+            let pcm = l.heard(p, std.f32.min(make_up(from), make_up(l.level)), make_up(l.level))
+            decim.push_stereo(pcm, mut out)
+            mix.add(l.next, pcm)
+        } else {
+            decim.push_silence(p.frames, mut out)
+        }
+        l.next += p.frames.to_i64()
+        l.done(p)?
+    }
+}
+
+/// Drains a voice-only listener (such as Discord process loopback or an unrecorded mic) directly
+/// into 16 kHz mono samples without adding it to the clip's audio mix.
+pub fn Listener.drain_voice(mut l: Listener, mut decim: clip.Decimator, mut out: Vec<f32>) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        if !p.silent {
+            let pcm = l.heard(p, 1.0, 1.0)
+            decim.push_stereo(pcm, mut out)
+        } else {
+            decim.push_silence(p.frames, mut out)
+        }
         l.done(p)?
     }
 }
@@ -550,19 +589,66 @@ priv fn soft(x: f32) -> f32 {
     if x < 0.0 { 0.0 - y } else { y }
 }
 
-/// Takes the next AAC frame's worth once the clock is past it by `slack` samples, silence and all.
-pub fn Mix.take(mut m: Mix, now: i64, slack: i64) -> Option<(i64, Vec<u8>)> {
-    if sample_index(now) - slack < m.start + AAC_FRAME.to_i64() { return .None }
-    let pcm: Vec<u8> = Vec.with_capacity(AAC_FRAME * 4)
-    let have = std.num.min(m.samples.len(), AAC_FRAME * 2)
-    for i in 0..AAC_FRAME * 2 {
-        let v = if i < have { std.f32.round(soft(m.samples[i]) * 32767.0).to_i32() } else { 0 }
+/// Converts stereo float samples to 16-bit LE PCM with soft limiting.
+pub fn pcm16(samples: [f32]) -> Vec<u8> {
+    let pcm: Vec<u8> = Vec.with_capacity(samples.len() * 2)
+    for x in samples {
+        let v = std.f32.round(soft(x) * 32767.0).to_i32()
         pcm.push_u16_le((v & 0xffff).to_u16())
     }
+    pcm
+}
+
+/// Makes stereo `samples` louder or quieter, going evenly from one factor to the other so that a change
+/// does not click.
+pub fn turn(mut samples: Vec<f32>, from: f32, to: f32) {
+    if from == 1.0 && to == 1.0 { return }
+    let frames = samples.len() / 2
+    for i in 0..frames {
+        let k = from + (to - from) * (i + 1).to_f32() / frames.to_f32()
+        samples[i * 2] *= k
+        samples[i * 2 + 1] *= k
+    }
+}
+
+test "a new volume is reached by the end of the samples, without a jump" {
+    let s: Vec<f32> = Vec.filled(8, 0.5f32)
+    turn(mut s, 1.0, 1.0)
+    assert s[0] == 0.5 && s[7] == 0.5
+    turn(mut s, 1.0, 2.0)
+    assert s == [0.625f32, 0.625, 0.75, 0.75, 0.875, 0.875, 1.0, 1.0]
+    turn(mut s, 0.0, 0.0)
+    assert s[0] == 0.0 && s[7] == 0.0
+}
+
+/// Sums two equal-length stereo float buffers with soft limiting into 16-bit LE PCM.
+pub fn pcm16_sum(a: [f32], b: [f32]) -> Vec<u8> {
+    let n = std.num.max(a.len(), b.len())
+    let pcm: Vec<u8> = Vec.with_capacity(n * 2)
+    for i in 0..n {
+        let x: f32 = (if i < a.len() { a[i] } else { 0.0 }) + (if i < b.len() { b[i] } else { 0.0 })
+        let v = std.f32.round(soft(x) * 32767.0).to_i32()
+        pcm.push_u16_le((v & 0xffff).to_u16())
+    }
+    pcm
+}
+
+/// Takes the next AAC frame's worth of float stereo samples once the clock is past it by `slack`.
+pub fn Mix.take_f32(mut m: Mix, now: i64, slack: i64) -> Option<(i64, Vec<f32>)> {
+    if sample_index(now) - slack < m.start + AAC_FRAME.to_i64() { return .None }
+    let out: Vec<f32> = Vec.with_capacity(AAC_FRAME * 2)
+    let have = std.num.min(m.samples.len(), AAC_FRAME * 2)
+    for i in 0..AAC_FRAME * 2 { out.push(if i < have { m.samples[i] } else { 0.0 }) }
     m.samples.drop_front(have)
     let at = m.start
     m.start += AAC_FRAME.to_i64()
-    .Some((at, pcm))
+    .Some((at, out))
+}
+
+/// Takes the next AAC frame's worth once the clock is past it by `slack` samples, silence and all.
+pub fn Mix.take(mut m: Mix, now: i64, slack: i64) -> Option<(i64, Vec<u8>)> {
+    let .Some((at, samples)) = m.take_f32(now, slack) else { return .None }
+    .Some((at, pcm16(samples)))
 }
 
 /// A sample index as a time in 100 ns units.

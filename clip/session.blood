@@ -1,0 +1,233 @@
+/// Recordings that Vial makes of every game on its own: when one starts and ends, what must not be in
+/// it, and which of them go when they take too much room. Also the names and stars that say what the
+/// user wants to keep.
+namespace clip
+
+// ---- When ---------------------------------------------------------------------------------------
+
+/// A game counts once it has run this long, so that a launcher's splash is no recording. The ring still
+/// has the time before.
+priv const SETTLED: i64 = 10 * SECOND
+
+/// The game that is followed: since when, when it was last seen running, and whether its recording was
+/// started already. One that the user stops does not start again.
+pub struct Follow { game: u32 = 0, since: i64 = 0, seen: i64 = 0, begun: bool = false }
+
+/// What to do about recordings now.
+@derive(Copy, Eq) pub enum Order { Nothing, Start { from: i64 }, Stop { at: i64 } }
+
+/// Looks at how things are. `game` is the process that is in the picture, or 0, `here` whether it runs, and
+/// `still` whether the one that is followed does.
+pub fn Follow.look(mut f: Follow, now: i64, on: bool, game: u32, here: bool, still: bool) -> Order {
+    let out = Order.Nothing
+    if f.game != 0 && (!still || !on) {
+        // Up to when it was last there, and not what came after it.
+        if f.begun { out = .Stop(if still { now } else { f.seen }) }
+        f = Follow {}
+        return out
+    }
+    if !on { return out }
+    if f.game == 0 && game != 0 && here { f = Follow { game, since: now } }
+    if f.game == 0 { return out }
+    f.seen = now
+    if !f.begun && now - f.since >= SETTLED { f.begun = true; out = .Start(f.since) }
+    out
+}
+
+/// The process that is followed, or 0.
+pub fn Follow.whom(f: Follow) -> u32 { f.game }
+
+// ---- What ---------------------------------------------------------------------------------------
+
+/// From `at` on the picture is of a game, or of the desktop.
+@derive(Copy, Eq) pub struct Turn { pub at: i64, pub game: bool }
+
+/// After a game comes back, the encoder may repeat the desktop's last picture for a moment.
+priv const STALE: i64 = 3 * SECOND
+
+/// Notes that the picture changed at `now`.
+pub fn add_turn(mut turns: Vec<Turn>, now: i64, game: bool) {
+    if turns.len() > 0 { if turns[turns.len() - 1].game == game { return } }
+    turns.push(Turn { at: if game { now + STALE } else { now }, game })
+    // What was before an old turn no longer matters, but which way it went does.
+    while turns.len() > 1 && now - turns[1].at > 900 * SECOND { turns = turns[1..turns.len()].to_vec() }
+}
+
+/// Whether there was nothing but a game in the picture from `from` to `to`.
+pub fn all_game(turns: [Turn], from: i64, to: i64) -> bool {
+    let game = false
+    for t in turns {
+        if t.at <= from { game = t.game } else if t.at <= to && !t.game { return false }
+    }
+    game
+}
+
+// ---- Names and stars ----------------------------------------------------------------------------
+
+/// What comes after `source` and the time in the name Vial gave a file, or nothing if it has another.
+priv fn after_stamp(source: str, stem: str) -> Option<str> {
+    let at = source.len() + 1
+    if !stem.starts_with("${source} ") || stem.len() < at + 19 { return .None }
+    // 2026-12-22 21.03.11
+    for i in 0..19u64 {
+        let b = stem.byte(at + i)
+        let fits = match i { 4 | 7 => b == '-', 10 => b == ' ', 13 | 16 => b == '.', _ => b >= '0' && b <= '9' }
+        if !fits { return .None }
+    }
+    .Some(stem[at + 19..stem.len()].clone())
+}
+
+/// ` (2)`, for the second file of one second.
+priv fn is_count(s: str) -> bool {
+    if s.len() < 4 || !s.starts_with(" (") || !s.ends_with(")") { return false }
+    for i in 2..s.len() - 1 { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+/// Whether a file still has exactly the name it was saved under. `stem` is without the ending.
+pub fn as_saved(source: str, stem: str) -> bool { if after_stamp(source, stem) is .Some(rest) { rest.len() == 0 || is_count(rest) } else { false } }
+
+/// The name the user gave a file, or empty while it has Vial's.
+pub fn own_name(source: str, stem: str) -> str {
+    let .Some(rest) = after_stamp(source, stem) else { return stem.clone() }
+    if rest.len() == 0 || is_count(rest) || rest.starts_with(" trim") { "" } else { stem.clone() }
+}
+
+/// `D:\Clips\DOOM\a.mp4` to `D:\Clips\DOOM\a`.
+pub fn stem_of(path: str) -> str {
+    let name = path[after_last(path, '\\')..path.len()].clone()
+    let dot = after_last(name, '.')
+    if dot == 0 { name } else { name[0..dot - 1].clone() }
+}
+
+/// What a star is kept under: the file and its folder, so that it stays when all clips move elsewhere.
+pub fn star_key(path: str) -> str {
+    let from: u64 = 0
+    let last: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '\\' { from = last; last = i + 1 } }
+    std.text.ascii_lower_str(path[from..path.len()].clone())
+}
+
+@derive(std.Json) priv struct Stars { stars: Vec<str> = [] }
+
+pub fn stars_text(all: Vec<str>) -> str { std.json.encode(Stars { stars: all.clone() }) }
+
+/// Nothing when it cannot be read: then nobody knows what has a star.
+pub fn read_stars(text: str) -> Option<Vec<str>> { try { .Some(std.json.decode<Stars>(text)?.stars) } catch { std.json.Bad { .. } => .None } }
+
+// ---- How much -----------------------------------------------------------------------------------
+
+/// A recording that may go.
+@derive(Copy, Eq) pub struct Stored { pub saved: i64, pub bytes: u64 }
+
+/// Which of `all` must go so that they and `growing`, the bytes of the one being made, take no more than
+/// `most`: the oldest first. The newest finished one stays unless another is being made.
+pub fn too_much(all: [Stored], growing: u64, most: u64) -> Vec<u64> {
+    let order: Vec<u64> = [i for i in 0..all.len()]
+    order.sort_by_key({ i => all[i].saved })
+    let sum = growing
+    for a in all { sum += a.bytes }
+    let out: Vec<u64> = []
+    let keep: u64 = if growing > 0 { 0 } else { 1 }
+    for i in order {
+        if sum <= most || out.len() + keep >= all.len() { break }
+        sum -= all[i].bytes
+        out.push(i)
+    }
+    out
+}
+
+// ---- Moments ------------------------------------------------------------------------------------
+
+/// Marks further apart than this, in seconds, are different moments.
+priv const APART: f64 = 20.0
+
+/// The moments in a row of marks, whose times are in order: from the first mark of each to its last.
+pub fn moments(times: [f64]) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for t in times {
+        let n = out.len()
+        if n > 0 { if t - out[n - 1].1 <= APART { out[n - 1] = (out[n - 1].0, t); continue } }
+        out.push((t, t))
+    }
+    out
+}
+
+/// The part of a recording that shows a moment: what led to it, and a little after.
+pub fn around(moment: (f64, f64), length: f64) -> (f64, f64) { (std.num.max(moment.0 - 15.0, 0.0), std.num.min(moment.1 + 8.0, length)) }
+
+test "a game is recorded from its start until it is closed" {
+    let f = Follow {}
+    let s = SECOND
+    assert f.look(0, true, 0, false, false) == .Nothing
+    assert f.look(2 * s, true, 7, true, false) == .Nothing
+    assert f.look(10 * s, true, 7, true, true) == .Nothing
+    assert f.look(12 * s, true, 7, true, true) == .Start(2 * s)
+    // Minimized, and then another game in front.
+    assert f.look(14 * s, true, 0, false, true) == .Nothing
+    assert f.look(16 * s, true, 8, true, true) == .Nothing
+    // Only until it was last there.
+    assert f.look(18 * s, true, 8, true, false) == .Stop(16 * s)
+    assert f.look(20 * s, true, 8, true, false) == .Nothing
+    assert f.look(30 * s, true, 8, true, true) == .Start(20 * s)
+}
+
+test "a splash is not recorded, and turning it off ends the recording" {
+    let f = Follow {}
+    let s = SECOND
+    assert f.look(0, true, 7, true, false) == .Nothing
+    assert f.look(4 * s, true, 0, false, false) == .Nothing
+    assert f.look(6 * s, true, 8, true, false) == .Nothing
+    assert f.look(16 * s, true, 8, true, true) == .Start(6 * s)
+    assert f.look(18 * s, false, 8, true, true) == .Stop(18 * s)
+    assert f.look(20 * s, false, 8, true, true) == .Nothing && f.whom() == 0
+}
+
+test "the desktop is told from the game" {
+    let turns: Vec<Turn> = []
+    assert !all_game(turns, 0, 1)
+    add_turn(mut turns, 10, true)
+    add_turn(mut turns, 20, true)
+    let on = 10 + STALE
+    assert turns.len() == 1 && !all_game(turns, 10, on + 5) && all_game(turns, on, on + 5)
+    add_turn(mut turns, on + 100, false)
+    assert all_game(turns, on, on + 99) && !all_game(turns, on + 50, on + 150) && !all_game(turns, on + 200, on + 300)
+    add_turn(mut turns, on + 400, true)
+    assert !all_game(turns, on + 50, on + 400 + STALE) && all_game(turns, on + 400 + STALE, on + 500 + STALE)
+    // The way things went is still known when the turn itself was long ago.
+    add_turn(mut turns, 5000 * SECOND, false)
+    assert all_game(turns, 4000 * SECOND, 4001 * SECOND) && !all_game(turns, 5001 * SECOND, 5002 * SECOND)
+}
+
+test "a name the user gave is told from Vial's own" {
+    let saved = "League of Legends 2026-12-25 13.39.11"
+    assert as_saved("League of Legends", saved) && as_saved("League of Legends", "${saved} (2)")
+    assert !as_saved("League of Legends", "${saved} trim") && !as_saved("League of Legends", "Baron steal") && !as_saved("DOOM", saved)
+    assert own_name("League of Legends", saved) == "" && own_name("League of Legends", "${saved} trim 2") == ""
+    assert own_name("League of Legends", "Baron steal") == "Baron steal"
+    assert own_name("League of Legends", "${saved} pentakill") == "${saved} pentakill"
+    assert own_name("DOOM", "DOOM é 2026-12-25") == "DOOM é 2026-12-25"
+    assert stem_of("D:\\Clips\\v1.2\\a.b.mp4") == "a.b" && stem_of("D:\\x\\none") == "none"
+}
+
+test "a star stays with its clip when the folder moves" {
+    assert star_key("D:\\Clips\\DOOM\\One.mp4") == "doom\\one.mp4" && star_key("E:\\a\\b\\DOOM\\One.mp4") == "doom\\one.mp4"
+    assert read_stars(stars_text(["doom\\one.mp4"])) == .Some(["doom\\one.mp4"])
+    assert read_stars("{\"stars\":[\"a").is_none()
+}
+
+test "the oldest recordings go first and the last one stays" {
+    let all = [Stored { saved: 30, bytes: 40 }, Stored { saved: 10, bytes: 40 }, Stored { saved: 20, bytes: 40 }]
+    assert too_much(all, 0, 120).len() == 0
+    assert too_much(all, 0, 100) == [1u64]
+    assert too_much(all, 0, 40) == [1u64, 2]
+    assert too_much(all, 0, 10) == [1u64, 2]
+    assert too_much(all, 50, 60) == [1u64, 2, 0]
+    assert too_much([], 500, 10).len() == 0
+}
+
+test "marks close together are one moment" {
+    assert moments([]).len() == 0
+    assert moments([100.0f64, 110.0, 128.0, 200.0]) == [(100.0f64, 128.0f64), (200.0, 200.0)]
+    assert around((5.0, 5.0), 300.0) == (0.0, 13.0) && around((295.0, 295.0), 300.0) == (280.0, 300.0)
+}

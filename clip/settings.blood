@@ -13,8 +13,12 @@ pub struct Settings {
     pub hevc: bool = false
     pub sound: bool = true
     pub microphone: bool = false
+    /// Keep game audio and microphone on separate tracks in MP4 clips so either can be muted later.
+    pub separate_audio: bool = true
     /// Which microphone, as Windows identifies it; empty is Windows' default.
     pub microphone_id: str = ""
+    /// How loud the microphone is in clips and recordings, in percent of how it comes in. Up to 200.
+    pub microphone_volume: u32 = 100
     /// 0 follows the active window; otherwise a display, counting from 1.
     pub display: u32 = 0
     /// Where clips go; empty is `Videos\Vial`.
@@ -30,8 +34,23 @@ pub struct Settings {
     pub autostart: bool = true
     /// Offer builds that are not released yet.
     pub builds: bool = false
-    /// Ask games that can tell when the player kills, helps or dies, and mark it in clips.
+    /// Ask games that can tell when the player kills, helps or dies (CS2 and League of Legends),
+    /// and mark it in clips.
     pub marks: bool = true
+    /// Automatically save clips on big plays and voice excitement (laughter / shouting).
+    pub auto_clip: bool = false
+    /// Trigger auto clips from local voice reaction analysis (mic & voice chat).
+    pub auto_voice: bool = true
+    /// Trigger auto clips from in-game highlights (CS2 multikills, LoL multikills & objectives).
+    pub auto_events: bool = true
+    /// Maximum auto clips per gaming session; 0 is unlimited.
+    pub auto_limit: u32 = 3
+    /// Voice reaction sensitivity: 0 = Low, 1 = Medium, 2 = High.
+    pub auto_sensitivity: u32 = 1
+    /// Record every game from its start until it is closed.
+    pub auto_record: bool = false
+    /// How much room those recordings may take, in gigabytes, before the oldest are deleted; 0 is no limit.
+    pub record_space: u32 = 100
     /// Show the clips when a game is closed that some were saved from.
     pub open_after: bool = false
     /// How loud the library plays clips, in percent.
@@ -41,11 +60,20 @@ pub struct Settings {
     pub show_kills: bool = true
     pub show_assists: bool = true
     pub show_deaths: bool = true
+    pub show_reactions: bool = true
+    pub show_objectives: bool = true
 }
 
 /// Whether the library shows such marks.
 pub fn Settings.shows(s: Settings, what: What) -> bool {
-    match what { .Own => s.show_own, .Kill | .Headshot => s.show_kills, .Assist => s.show_assists, .Death => s.show_deaths }
+    match what {
+        .Own => s.show_own
+        .Kill | .Headshot => s.show_kills
+        .Assist => s.show_assists
+        .Death => s.show_deaths
+        .Laugh | .Shout => s.show_reactions
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Defeat => s.show_objectives
+    }
 }
 
 /// Shows such marks, or not.
@@ -55,6 +83,8 @@ pub fn Settings.toggle_shown(mut s: Settings, what: What) {
         .Kill | .Headshot => s.show_kills = !s.show_kills
         .Assist => s.show_assists = !s.show_assists
         .Death => s.show_deaths = !s.show_deaths
+        .Laugh | .Shout => s.show_reactions = !s.show_reactions
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Defeat => s.show_objectives = !s.show_objectives
     }
 }
 
@@ -85,6 +115,9 @@ pub fn Settings.read(text: str) -> Settings {
     s.clip_volume = std.num.min(s.clip_volume, 100)
     s.screenshot_volume = std.num.min(s.screenshot_volume, 100)
     s.player_volume = std.num.min(s.player_volume, 100)
+    s.microphone_volume = std.num.min(s.microphone_volume, 200)
+    if s.auto_limit > 20 { s.auto_limit = 20 }
+    if s.auto_sensitivity > 2 { s.auto_sensitivity = 1 }
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
     move s
 }
@@ -126,6 +159,15 @@ test "presets are recognised and new installations start with the middle one" {
     assert s.preset() == .High && s.height == 1440 && s.fps == 60 && s.mbps == 30
 }
 
+test "games are recorded only when the user asks for it, and with a limit" {
+    let s = Settings.read("{}")
+    assert !s.auto_record && s.record_space == 100
+    s.auto_record = true
+    s.record_space = 0
+    let again = Settings.read(std.json.encode(s))
+    assert again.auto_record && again.record_space == 0
+}
+
 test "a clip's size follows the settings" {
     let s = Settings { mbps: 20, height: 1080, fps: 60 }
     assert s.megabytes(60, 2560, 1440) == 151
@@ -140,7 +182,7 @@ test "marks are shown until they are turned off" {
     assert s.shows(.Own) && s.shows(.Headshot)
     s.toggle_shown(.Kill)
     let again = Settings.read(std.json.encode(s))
-    assert !again.shows(.Kill) && !again.shows(.Headshot) && again.shows(.Own) && again.shows(.Death)
+    assert !again.shows(.Kill) && !again.shows(.Headshot) && again.shows(.Own) && again.shows(.Death) && again.shows(.Dragon)
 }
 
 test "sounds that were off stay off" {
@@ -149,6 +191,14 @@ test "sounds that were off stay off" {
     s.clip_sound = true
     let again = Settings.read(std.json.encode(s))
     assert again.clip_sound && !again.screenshot_sound
+}
+
+test "the microphone is as loud as it comes in until it is turned up or down" {
+    assert Settings.read("{\"microphone\":true}").microphone_volume == 100
+    let s = Settings.read("{\"microphone_volume\":900}")
+    assert s.microphone_volume == 200
+    s.microphone_volume = 0
+    assert Settings.read(std.json.encode(s)).microphone_volume == 0
 }
 
 test "sizes keep the display's shape" {
