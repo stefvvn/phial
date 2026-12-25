@@ -17,6 +17,8 @@ pub enum Job {
     Disk { folder: str }
     /// Compute timeline waveform peaks for an older clip without `moov/udta/wave`.
     Wave { path: str, seconds: f64, lead: f64 }
+    /// Compress/prepare a clip under Discord's file-size limit and put it in the Discord cache.
+    Discord { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, limit_mb: u32 }
 }
 
 pub enum Done {
@@ -26,6 +28,8 @@ pub enum Done {
     View { path: str, picture: win.Picture }
     Wave { path: str, wave: clip.Wave }
     Trimmed { path: str }
+    Discord { path: str, bytes: u64 }
+    DiscordCancelled
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
     ModelReady
@@ -37,6 +41,7 @@ pub enum Done {
 
 pub struct Inbox {
     pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0
+    pub discord_pct: u32 = 0, pub discord_cancel: bool = false
     /// The files whose thumbnails are missing, most wanted first, and those being made.
     pub wanted: Vec<str> = [], pub busy: Vec<str> = []
 }
@@ -69,6 +74,10 @@ pub fn Desk.quit(d: Desk) needs { win.Os } {
     d.inbox.with { mut i => i.quit = true }
     let _ = win.Api.set_event(d.wake)
     let _ = win.Api.set_event(d.look)
+}
+
+pub fn Desk.cancel_discord(d: Desk) {
+    d.inbox.with { mut i => i.discord_cancel = true }
 }
 
 /// Makes thumbnails until the window closes.
@@ -162,11 +171,25 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
                 .None => .Wave { path, wave: clip.Wave {} }
             }
         }
+        .Discord { path, from, to, keep_game, keep_voice, limit_mb } => {
+            d.inbox.with { mut i => i.discord_pct = 0; i.discord_cancel = false }
+            try {
+                match export_discord(path, from, to, keep_game, keep_voice, limit_mb, { pct => discord_step(d, pct) })? {
+                    .Ready { path, bytes } => Done.Discord { path, bytes }
+                    .Cancelled => Done.DiscordCancelled
+                }
+            } catch {
+                TrimError { why } => .Failed(why)
+            }
+        }
     }
 }
 
 /// Records how much of an update has arrived. False when it is time to stop.
 priv fn note(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.fetched = n; !i.quit } }
+
+/// Records Discord export progress. False when cancelled or quitting.
+priv fn discord_step(d: Desk, pct: u32) -> bool { d.inbox.with { mut i => i.discord_pct = pct; !i.quit && !i.discord_cancel } }
 
 /// Measures drive free/total space and total bytes used by eligible unstarred auto-recordings.
 priv fn disk_stats(folder: str) -> Option<DiskStats> needs { win.Os, std.Unsafe, std.sys.Fs } {

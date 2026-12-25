@@ -55,6 +55,8 @@ pub struct Settings {
     pub vial_style: bool = false
     /// How loud the library plays clips, in percent.
     pub player_volume: u32 = 100
+    /// Size limit in MB for "Copy for Discord" exports (10, 50, or 100).
+    pub discord_mb: u32 = 10
     /// Which marks the library shows under a clip.
     pub show_own: bool = true
     pub show_kills: bool = true

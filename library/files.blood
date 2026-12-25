@@ -108,8 +108,8 @@ priv fn be32(d: [u8], i: u64) -> u32 { d[i].to_u32() << 24 | d[i + 1].to_u32() <
 pub const DEFAULT_FRAME_SEC: f64 = 0.016666666666666666
 
 /// What the player has to know: the picture's size, how much of the clip comes before its start,
-/// frame duration in seconds, whether it has separate Game and Voice audio tracks, and its embedded waveform.
-pub struct About { pub lead: f64 = 0.0, pub w: u32 = 0, pub h: u32 = 0, pub frame_sec: f64 = DEFAULT_FRAME_SEC, pub multi_audio: bool = false, pub wave: Option<clip.Wave> = .None }
+/// frame duration in seconds, whether it is HEVC, whether it has separate Game and Voice audio tracks, and its embedded waveform.
+pub struct About { pub lead: f64 = 0.0, pub w: u32 = 0, pub h: u32 = 0, pub frame_sec: f64 = DEFAULT_FRAME_SEC, pub hevc: bool = false, pub multi_audio: bool = false, pub wave: Option<clip.Wave> = .None }
 
 pub fn about(path: str) -> About needs { std.sys.Fs } {
     let m = try {
@@ -119,7 +119,7 @@ pub fn about(path: str) -> About needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } | clip.BadMovie { .. } => return About {} }
     let video = m.streams[0]
     let lead = if video.chunks.len() == 0 { 0.0 } else { std.num.max(0.0 - video.chunks[0].start.to_f64() / 10_000_000.0, 0.0) }
-    About { lead, w: video.width, h: video.height, frame_sec: frame_duration(video), multi_audio: m.has_separate_audio(), wave: m.wave }
+    About { lead, w: video.width, h: video.height, frame_sec: frame_duration(video), hevc: video.hevc, multi_audio: m.has_separate_audio(), wave: m.wave }
 }
 
 /// Average frame duration of a video stream in seconds, clamped to 15..240 fps (defaults to 60 fps).
@@ -190,4 +190,168 @@ priv fn trim_file(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bo
     }
     std.sys.Fs.rename(part, new)?
     new
+}
+
+/// Losslessly trims `path` directly to `dst` (used by Discord export's fast path).
+priv fn trim_to(path: str, dst: str, from: f64, to: f64, keep_game: bool, keep_voice: bool) -> u64 needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
+    let source = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move source)
+    let whole = clip.parse(read_moov(source)?)?
+    let m = whole.cut((from * 10_000_000.0).to_i64(), (to * 10_000_000.0).to_i64()).with_audio(keep_game, keep_voice)
+    if m.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
+    let order = m.order()
+    let part = "${dst}.part"
+    let done = try {
+        let out = std.sys.Fs.open(part, .Truncate)?
+        defer std.sys.Fs.close_quiet(move out)
+        std.sys.Fs.write_all(out, m.header(order))?
+        for p in order {
+            let c = m.streams[p.stream].chunks[p.chunk]
+            std.sys.Fs.write_all(out, if c.silent { clip.silence(c.samples.len()) } else { read_part(source, c.offset, c.bytes)? })?
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !done {
+        let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false }
+        fail std.sys.io_of(5, part)
+    }
+    let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.Fs.rename(part, dst)?
+    std.sys.Fs.stat(dst)?.len
+}
+
+pub enum DiscordExport {
+    Ready { path: str, bytes: u64 }
+    Cancelled
+}
+
+/// Produces a Discord-ready MP4 under `limit_mb` in the temporary Discord cache (or returns `path` directly).
+pub fn export_discord(
+    path: str,
+    from: f64,
+    to: f64,
+    keep_game: bool,
+    keep_voice: bool,
+    limit_mb: u32,
+    progress: |u32| -> bool,
+) -> DiscordExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not read the clip file" } }
+    let info = about(path)
+    let total_sec = to
+    let item_probe = Item { path: path.clone(), source: "", video: true, bytes: stat.len, saved: stat.modified.ns, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+    measure(mut item_probe)
+    if item_probe.seconds > 0.1 { total_sec = item_probe.seconds }
+    let clamped_from = std.num.clamp(from, 0.0, total_sec)
+    let clamped_to = if to > clamped_from + 0.1 { std.num.min(to, total_sec) } else { total_sec }
+    let dur = std.num.max(clamped_to - clamped_from, 0.2)
+    let trimmed = clamped_from > 0.05 || clamped_to + 0.05 < total_sec
+    let remixed = info.multi_audio && (!keep_game || !keep_voice)
+    let has_audio = !info.multi_audio || keep_game || keep_voice
+    let src_fps = if info.frame_sec > 0.001 { std.f64.round(1.0 / info.frame_sec).to_u32() } else { 60 }
+
+    let choice = clip.plan_discord(dur, total_sec, info.w, info.h, src_fps, info.hevc, trimmed, remixed, stat.len, limit_mb, has_audio)
+    let dir = win.discord_folder()
+    let dst = unique_discord_path(dir, path)
+    let hard_limit = clip.discord_hard_limit(limit_mb)
+
+    match choice {
+        .DirectCopy => return .Ready { path: path.clone(), bytes: stat.len }
+        .TooLong(why) => fail TrimError { why }
+        .LosslessTrim => {
+            let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+            let trimmed_bytes = try { trim_to(path, dst, clamped_from, clamped_to, keep_game, keep_voice)? } catch {
+                clip.BadMovie { .. } | std.sys.IoError { .. } => 0u64
+            }
+            if trimmed_bytes > 0 && trimmed_bytes <= hard_limit {
+                prune_discord_cache(dir, dst, 10)
+                return .Ready { path: dst, bytes: trimmed_bytes }
+            }
+            let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+            // Fall through to GPU transcode if the lossless slice turned out larger than estimated.
+            let fallback = clip.plan_discord(dur, total_sec, info.w, info.h, src_fps, true, trimmed, remixed, stat.len, limit_mb, has_audio)
+            match fallback {
+                .Transcode(plan) => return run_discord_transcode(path, dir, dst, clamped_from, clamped_to, info, keep_game, keep_voice, has_audio, plan, hard_limit, progress)?
+                .TooLong(why) => fail TrimError { why }
+                _ => fail TrimError { why: "Could not compress this clip for Discord" }
+            }
+        }
+        .Transcode(plan) => return run_discord_transcode(path, dir, dst, clamped_from, clamped_to, info, keep_game, keep_voice, has_audio, plan, hard_limit, progress)?
+    }
+}
+
+priv fn run_discord_transcode(
+    path: str,
+    dir: str,
+    dst: str,
+    from: f64,
+    to: f64,
+    info: About,
+    keep_game: bool,
+    keep_voice: bool,
+    has_audio: bool,
+    plan: clip.DiscordPlan,
+    hard_limit: u64,
+    progress: |u32| -> bool,
+) -> DiscordExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not create Discord export folder" } }
+    let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
+    let p = plan
+    for attempt in 0..2u32 {
+        let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+        let res = try {
+            win.transcode_discord(path, dst, from, to, info.lead, audio_stream, p, progress)?
+        } catch {
+            win.Error { what, .. } => {
+                let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+                fail TrimError { why: "Could not ${what}" }
+            }
+        }
+        match res {
+            .Cancelled => {
+                let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+                return .Cancelled
+            }
+            .Done(bytes) => {
+                if bytes <= hard_limit || attempt == 1 {
+                    prune_discord_cache(dir, dst, 10)
+                    return .Ready { path: dst.clone(), bytes }
+                }
+                p.video_bps = clip.retry_video_bps(p.video_bps, bytes, hard_limit)
+            }
+        }
+    }
+    fail TrimError { why: "Could not compress this clip for Discord" }
+}
+
+priv fn unique_discord_path(dir: str, src_path: str) -> str needs { std.sys.Fs } {
+    let name = clip.discord_filename(src_path)
+    let stem = name[0..name.len() - 4].clone()
+    let candidate = "${dir}\\${name}"
+    let n: u64 = 2
+    while try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => false } {
+        candidate = "${dir}\\${stem} ${n}.mp4"
+        n += 1
+    }
+    candidate
+}
+
+/// Keeps at most `keep` newest exported Discord MP4s in `dir`, always keeping `newest`.
+priv fn prune_discord_cache(dir: str, newest: str, keep: u64) needs { std.sys.Fs } {
+    let files: Vec<(i64, str)> = []
+    for f in entries(dir) {
+        if !f.name.ends_with(".mp4") { continue }
+        let full = "${dir}\\${f.name}"
+        if full == newest { continue }
+        let _ = try {
+            let st = std.sys.Fs.stat(full)?
+            files.push((st.modified.ns, full))
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    if files.len() + 1 <= keep { return }
+    files.sort_by_key({ x => x.0 })
+    let drop = files.len() + 1 - keep
+    for i in 0..drop {
+        let _ = try { std.sys.Fs.remove(files[i].1)?; true } catch { std.sys.IoError { .. } => false }
+    }
 }
