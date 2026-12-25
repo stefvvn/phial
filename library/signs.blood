@@ -1,0 +1,219 @@
+/// The signs above the timeline, for what happened in a clip or a recording.
+namespace library
+
+priv const EVENT: f32 = 22.0
+
+priv fn mark_ink(what: clip.What) -> ui.Color {
+    let t = look()
+    match what {
+        .Kill | .Headshot => t.accent
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory => ui.Color.from_rgb(0xe8a838, 1.0)
+        .Laugh | .Shout => ui.Color.from_rgb(0xff7a90, 1.0)
+        .Assist | .Defeat => t.muted
+        .Death => t.text
+        .Own => ui.Color.from_rgb(0xffc24d, 1.0)
+    }
+}
+
+priv fn mark_icon(mut v: ui.View<Msg>, what: clip.What, ink: ui.Color) {
+    if what == .Death { v.system_symbol("icon", "\u{1f480}", 20.0, 15.0, ui.FACE_REGULAR, ui.IconTint.Color { color: ink }) }
+    else { v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c => event_icon(what, ink, mut c) } }
+}
+
+/// What a mark is called, for `n` of them.
+priv fn mark_name(what: clip.What, n: u64) -> str {
+    let one = match what {
+        .Kill => "Kill"
+        .Headshot => "Headshot"
+        .Assist => "Assist"
+        .Death => "Death"
+        .Own => "Marker"
+        .Objective => "Objective"
+        .Laugh => "Laughter"
+        .Shout => "Excitement"
+        .Dragon => "Dragon"
+        .Baron => "Baron"
+        .Tower => "Tower"
+        .Inhibitor => "Inhibitor"
+        .Victory => "Victory"
+        .Defeat => "Defeat"
+    }
+    if n == 1 { one } else if what == .Laugh || what == .Shout { "${one} ×${n}" } else { "${n} ${std.text.ascii_lower_str(one)}s" }
+}
+
+/// Which of the marks in one place gives it its sign: the lowest.
+priv fn mark_rank(what: clip.What) -> u32 {
+    match what {
+        .Victory | .Defeat => 0
+        .Baron => 1
+        .Kill | .Headshot => 2
+        .Death => 3
+        .Dragon => 4
+        .Laugh | .Shout => 5
+        .Inhibitor => 6
+        .Objective => 7
+        .Tower => 8
+        .Assist => 9
+        .Own => 10
+    }
+}
+
+/// `2 kills, Laughter`
+priv fn group_name(marks: [clip.Mark]) -> str {
+    let kinds: Vec<(clip.What, u64)> = []
+    for m in marks {
+        let known = false
+        for i in 0..kinds.len() { if kinds[i].0 == m.what { kinds[i].1 += 1; known = true } }
+        if !known { kinds.push((m.what, 1)) }
+    }
+    let out = ""
+    for k in kinds { out = "${out}${if out.len() > 0 { ", " } else { "" }}${mark_name(k.0, k.1)}" }
+    out
+}
+
+/// One sign above the timeline: the marks it stands for, where it is, and what pressing it does.
+priv struct Sign { what: clip.What, count: u64, x: f32, label: str, press: Msg }
+
+/// A video longer than this, in seconds, has moments worth cutting out of it.
+priv const LONG: f64 = 120.0
+
+/// In a clip, pressing a mark plays from just before it. In a recording it keeps the part around it, ready to
+/// save, and pressing again goes to the next moment behind the same sign.
+priv fn press(o: Opened, times: Vec<f64>) -> Msg {
+    let jump = Msg.Jump((times[0] - 2.0).to_f32())
+    if o.item.seconds <= LONG { return jump }
+    // The user cut it here by hand.
+    let cut = o.from > 0.0 || o.to < o.item.seconds
+    if cut && !o.framed && times[0] >= o.from && times[0] <= o.to { return jump }
+    let all = clip.moments(times)
+    let next: u64 = 0
+    if o.framed { for i in 0..all.len() { if std.f64.abs(clip.around(all[i], o.item.seconds).0 - o.from) < 0.01 { next = (i + 1) % all.len() } } }
+    .Around { from: all[next].0.to_f32(), to: all[next].1.to_f32() }
+}
+
+/// The signs for the marks that are shown. Those with no room beside each other share one. The user's own
+/// come last, on top of the game's.
+priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
+    let bar = Bar { w, length: o.item.seconds }
+    let out: Vec<Sign> = []
+    for own in [false, true] {
+        let marks: Vec<clip.Mark> = []
+        let xs: Vec<f32> = []
+        for m in o.item.marks {
+            if (m.what == .Own) != own || !settings.shows(m.what) { continue }
+            marks.push(m)
+            xs.push(std.num.clamp(bar.x(m.at.to_f64() / 10_000_000.0) + NEEDLE_W / 2.0 - EVENT / 2.0, 0.0, w - EVENT))
+        }
+        for (from, to) in gather(xs, EVENT) {
+            let what = marks[from].what
+            for i in from..to { if mark_rank(marks[i].what) < mark_rank(what) { what = marks[i].what } }
+            let at = marks[from].at.to_f64() / 10_000_000.0
+            let times: Vec<f64> = [m.at.to_f64() / 10_000_000.0 for m in marks[from..to]]
+            out.push(Sign { what, count: to - from, x: xs[from], label: "${group_name(marks[from..to])} at ${clock(at)}", press: press(o, times) })
+        }
+    }
+    out
+}
+
+/// What happened, above the moment it did. Pointing at a sign says what it is.
+pub fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) {
+    let all = signs(o, settings, w)
+    v.stack("events", ui.Box { h: .Fixed(EVENT) }) { mut v =>
+        let told = all.len()
+        for i in 0..all.len() {
+            v.row_ix(i, ui.Box { h: .Fill }) { mut v =>
+                v.spacer("before", .Fixed(all[i].x), .Fill)
+                v.stack("mark", ui.Box { w: .Fixed(EVENT), h: .Fill }) { mut v =>
+                    if v.hover_within(v.scope_id()) { told = i }
+                    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
+                    v.button_box("hit", all[i].label, .Fill, .Fill, hit, all[i].press.clone())
+                    v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        mark_icon(mut v, all[i].what, mark_ink(all[i].what))
+                    }
+                    if all[i].count > 1 { count_badge(mut v, all[i].count) }
+                }
+            }
+        }
+        if told < all.len() { told_label(mut v, w, all[told].x, all[told].label) }
+    }
+}
+
+/// How many marks share a sign, in its corner.
+priv fn count_badge(mut v: ui.View<Msg>, n: u64) {
+    v.col("many", ui.Box { h: .Fill, align: .End }) { mut v =>
+        v.decorative()
+        let style = v.style(ui.Style { pad: ui.Insets.xy(3.0, 0.0), radius: 5.0, bg: .Some(rgb(0x22161a, 1.0)) })
+        v.row("badge", ui.Box { w: .Hug, style }) { mut v => v.text("n", "${n}", v.style(text_style(9.0, ui.FACE_SEMIBOLD, look().text))) }
+    }
+}
+
+/// Says what the sign at `x` is, on the side of it that has room.
+priv fn told_label(mut v: ui.View<Msg>, w: f32, x: f32, text: str) {
+    let left = x > w / 2.0
+    v.row("told", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.decorative()
+        if left { v.space() } else { v.spacer("before", .Fixed(x + EVENT + 4.0), .Fill) }
+        let style = v.style(ui.Style { pad: ui.Insets.xy(8.0, 2.5), radius: 6.0, border_w: 1.0, border: .Some(rgb(0x523439, 1.0)), bg: .Some(rgb(0x22161a, 1.0)) })
+        v.row("label", ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(text_style(11.5, ui.FACE_SEMIBOLD, look().text))) }
+        if left { v.spacer("after", .Fixed(w - x + 4.0), .Fill) }
+    }
+}
+
+/// A crosshair for a kill, with a dot for a headshot, a plus for an assist, sound bars for a voice
+/// reaction, and a bookmark for the user's own. A horned head is a dragon, a crown Baron, a rook a tower,
+/// a crystal an inhibitor, a diamond any other objective, and a flag the end of the match.
+priv fn event_icon(what: clip.What, ink: ui.Color, mut c: ui.canvas.Ctx) {
+    let pen = ui.canvas.StrokeStyle { ink, width: 2.0 }
+    if what == .Assist { c.line(pt(4.0, 9.0), pt(14.0, 9.0), pen); c.line(pt(9.0, 4.0), pt(9.0, 14.0), pen); return }
+    let shape: Vec<ui.canvas.Pt> = match what {
+        .Objective => [pt(9.0, 3.0), pt(15.0, 9.0), pt(9.0, 15.0), pt(3.0, 9.0), pt(9.0, 3.0)]
+        .Dragon => [pt(2.5, 2.5), pt(6.0, 7.0), pt(12.0, 7.0), pt(15.5, 2.5), pt(14.0, 10.5), pt(9.0, 16.0), pt(4.0, 10.5), pt(2.5, 2.5)]
+        .Baron => [pt(3.0, 14.5), pt(2.5, 5.0), pt(6.0, 9.0), pt(9.0, 3.5), pt(12.0, 9.0), pt(15.5, 5.0), pt(15.0, 14.5), pt(3.0, 14.5)]
+        .Tower => [pt(3.5, 15.5), pt(5.5, 8.0), pt(3.5, 6.0), pt(3.5, 2.5), pt(7.0, 4.5), pt(9.0, 2.5), pt(11.0, 4.5), pt(14.5, 2.5), pt(14.5, 6.0), pt(12.5, 8.0), pt(14.5, 15.5), pt(3.5, 15.5)]
+        .Inhibitor => [pt(9.0, 2.0), pt(13.5, 7.0), pt(9.0, 16.0), pt(4.5, 7.0), pt(9.0, 2.0)]
+        .Victory | .Defeat => [pt(4.5, 16.0), pt(4.5, 2.5), pt(14.5, 6.0), pt(4.5, 9.5)]
+        _ => []
+    }
+    if shape.len() > 0 {
+        for i in 1..shape.len() { c.line(shape[i - 1], shape[i], pen) }
+        if what == .Inhibitor { c.line(pt(4.5, 7.0), pt(13.5, 7.0), pen) }
+        return
+    }
+    if what == .Laugh || what == .Shout {
+        c.line(pt(4.0, 7.0), pt(4.0, 11.0), pen)
+        c.line(pt(7.5, 4.0), pt(7.5, 14.0), pen)
+        c.line(pt(11.0, 5.5), pt(11.0, 12.5), pen)
+        c.line(pt(14.5, 7.5), pt(14.5, 10.5), pen)
+        return
+    }
+    if what == .Own {
+        let corners = [pt(4.5, 2.0), pt(13.5, 2.0), pt(13.5, 15.5), pt(9.0, 11.5), pt(4.5, 15.5), pt(4.5, 2.0)]
+        for i in 1..corners.len() { c.line(corners[i - 1], corners[i], pen) }
+        return
+    }
+    c.arc(pt(9.0, 9.0), 5.5, 0.0, 6.2832, pen)
+    for (dx, dy) in [(0.0f32, -1.0f32), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] { c.line(pt(9.0 + dx * 3.5, 9.0 + dy * 3.5), pt(9.0 + dx * 8.5, 9.0 + dy * 8.5), pen) }
+    if what == .Headshot { c.arc(pt(9.0, 9.0), 1.0, 0.0, 6.2832, pen) }
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+/// Puts marks that would be drawn on top of each other together: `xs` are the places of `size` wide
+/// signs, in order. Each group is a range of them.
+priv fn gather(xs: [f32], size: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 1..xs.len() + 1 {
+        if i == xs.len() || xs[i] - xs[from] >= size { out.push((from, i)); from = i }
+    }
+    if xs.len() == 0 { out.clear() }
+    out
+}
+
+test "signs that would overlap are gathered" {
+    assert gather([], 22.0).len() == 0
+    assert gather([5.0f32], 22.0) == [(0u64, 1u64)]
+    // The third is far enough from the first, though not from the second.
+    assert gather([0.0f32, 10.0, 22.0, 30.0, 100.0], 22.0) == [(0u64, 2u64), (2, 4), (4, 5)]
+}

@@ -9,7 +9,7 @@ pub enum Job {
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
     Fetch { release: Release }
-    /// Download the on-demand voice reaction model (`voice.bin`).
+    /// Download the voice model that auto clips need.
     FetchModel
     /// See which builds one can change to.
     Builds
@@ -30,7 +30,7 @@ pub enum Done {
 }
 
 pub struct Inbox {
-    pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0, pub model_fetched: u64 = 0
+    pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0
     /// The files whose thumbnails are missing, most wanted first, and those being made.
     pub wanted: Vec<str> = [], pub busy: Vec<str> = []
 }
@@ -86,13 +86,13 @@ pub fn paint(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
         let .Some(path) = next else { let _ = win.Api.wait(d.look, 60_000); continue }
         let _ = win.Api.set_event(d.look)
         let picture = Option<win.Picture>.None
-        // Windows gives up on some when it is busy with others, and makes them the next time.
         if is_art(path) { picture = try { .Some(paint_art(path)?) } catch { win.Error { .. } | std.sys.IoError { .. } => .None } }
-        else { for tries in 0..5u32 {
+        // Windows gives up on some when it is busy with others, and makes them the next time.
+        for tries in 0..5u32 {
+            if picture.is_some() || is_art(path) || d.inbox.with({ mut i => i.quit }) { break }
+            if tries > 0 { win.Api.sleep(150 * tries) }
             picture = try { .Some(win.thumbnail(path, 480, 270)?) } catch { win.Error { .. } => .None }
-            if picture.is_some() || d.inbox.with({ mut i => i.quit }) { break }
-            win.Api.sleep(150 * (tries + 1))
-        } }
+        }
         let slot = Option<Done>.Some(.Thumb { path: path.clone(), picture })
         d.inbox.with { mut i =>
             i.busy = [b.clone() for b in i.busy if b != path]
@@ -141,21 +141,16 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             win.Error { what, .. } => .Failed("Could not ${what}")
             std.sys.IoError { .. } => .Failed("Could not save the update")
         }
-        .FetchModel => {
-            d.inbox.with { mut i => i.model_fetched = 0 }
-            try {
-                let _ = fetch_model({ n => note_model(d, n) })?
-                Done.ModelReady
-            } catch {
-                win.Error { what, .. } => .ModelFailed("Could not ${what}")
-                std.sys.IoError { .. } => .ModelFailed("Could not save the voice model")
-            }
+        .FetchModel => try {
+            // It is small, so nobody watches it arrive.
+            fetch_model({ _ => !d.inbox.with({ mut i => i.quit }) })?
+            Done.ModelReady
+        } catch {
+            win.Error { what, .. } => .ModelFailed("Could not ${what}")
+            std.sys.IoError { .. } => .ModelFailed("Could not save the voice model")
         }
     }
 }
 
 /// Records how much of an update has arrived. False when it is time to stop.
 priv fn note(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.fetched = n; !i.quit } }
-
-/// Records how much of the voice model has arrived. False when it is time to stop.
-priv fn note_model(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.model_fetched = n; !i.quit } }
