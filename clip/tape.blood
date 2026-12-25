@@ -77,6 +77,13 @@ pub fn tape_note(source: str, place: str, marks: Vec<Mark>) -> Vec<u8> {
     o
 }
 
+/// How the match goes that is being played. The last one counts.
+pub fn tape_summary(s: Summary) -> Vec<u8> {
+    let o: Vec<u8> = []
+    summary_box(s, mut o)
+    o
+}
+
 /// Reads what a recording starts with. Nothing when it is something else.
 pub fn Tape.open(head: [u8]) -> Option<Tape> {
     let .Some(first) = box_at(head, 0) else { return .None }
@@ -105,7 +112,7 @@ pub fn tape_next(d: [u8]) -> Option<(u64, u64)> {
     let .Some(b) = box_at(d, 0) else { return .None }
     let (kind, head, whole) = b
     if head != 8 || d.len() < 12 { return .None }
-    if kind == "note" { return .Some((whole, whole)) }
+    if kind == "note" || kind == SUMMARY { return .Some((whole, whole)) }
     if stream_of(kind).is_none() { return .None }
     let index = 12 + be32(d, 8).to_u64() * 12
     if index > whole { .None } else { .Some((index, whole)) }
@@ -117,7 +124,9 @@ pub fn Tape.take(mut t: Tape, d: [u8]) {
     if d.len() < next.0 { return }
     let kind = std.text.from_utf8_lossy(d[4..8])
     let n = be32(d, 8).to_u64()
-    if kind == "note" {
+    if kind == SUMMARY {
+        if read_summary(d[8..next.0]) is .Some(s) { t.movie.summary = .Some(s) }
+    } else if kind == "note" {
         let at: u64 = 12
         for _ in 0..n {
             if what_of(be32(d, at + 8)) is .Some(what) { t.movie.marks.push(Mark { at: be64(d, at).to_i64(), what }) }
@@ -209,6 +218,7 @@ priv fn sample_tape(session: bool, without: i64, voice_to: Option<i64>) -> (Vec<
         }
         if i == 3 { pieces.push(tape_note("Counter-Strike 2", "Mirage", [Mark { at: 3 * SECOND, what: .Kill }])) }
         if i == 4 { pieces.push(tape_note("Counter-Strike 2", "", [Mark { at: 9 * SECOND / 2, what: .Death }])) }
+        if session { pieces.push(tape_summary(Summary { champion: "Ahri", kills: i.to_u32() })) }
     }
     for p in pieces { t.take(p); file.push_bytes(p) }
     (file, t)
@@ -251,6 +261,8 @@ test "what is left out of a recording leaves its time, and nothing else" {
     let end = t.end()
     let m = reread(finished(file, t, end))?
     assert m.session && !m.clone().cut(0, SECOND).session
+    // The last one heard, which goes with what is cut from it.
+    assert m.summary == .Some(Summary { champion: "Ahri", kills: 5 }) && m.clone().cut(0, SECOND).summary == m.summary
     // The pictures of the third second are gone, and those after it are as late as before.
     assert m.streams[0].chunks.len() == 3
     let after = m.streams[0].chunks[1]

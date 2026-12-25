@@ -92,9 +92,10 @@ priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_
     let tries: u32 = 0
     while tries < 40 && !s.ring.with({ mut r => r.reached(at) }) { win.Api.sleep(25); tries += 1 }
 
-    let (marks, place) = s.control.with { mut c =>
+    let (marks, place, summary) = s.control.with { mut c =>
         // The game says something at least every half minute while it is played.
-        (c.marks.clone(), if c.source != "Desktop" && at - c.heard < 60 * clip.SECOND { c.place.clone() } else { "" })
+        (c.marks.clone(), if c.source != "Desktop" && at - c.heard < 60 * clip.SECOND { c.place.clone() } else { "" },
+            if clip.is_lol(c.source) && at - c.summed < 60 * clip.SECOND { c.summary.clone() } else { Option<clip.Summary>.None })
     }
     let movie = s.ring.with { mut r =>
         let (video, audio, game_a, mic_a) = r.covering_all(wanted_from)
@@ -113,6 +114,7 @@ priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_
     }
     movie.marks = move marks
     movie.place = move place
+    movie.summary = move summary
     movie.auto = auto.clone()
     if focus_to > focus_from {
         movie.focus_from = std.num.max(focus_from, movie.from)
