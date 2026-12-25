@@ -105,7 +105,7 @@ gives a clip is its file's name.
   `python tools/icon.py` cuts every icon from them, and `python tools/skin.py` makes the blood the window is drawn with. Sounds: `python tools/sound.py`, which names its CC0 sources.
 - The site: `bash site/build.sh`, serve `site/public`, look, then `vercel deploy --prod` in `site`. `/?still` draws one moment
   without the words.
-- Built with Blood 0.0.19. It is before 1.0 and changes often; expect to fix things when moving to a newer one.
+- Built with Blood 0.0.21. It is before 1.0 and changes often; expect to fix things when moving to a newer one.
 
 ## Builds to try
 
