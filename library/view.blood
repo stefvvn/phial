@@ -584,25 +584,25 @@ priv fn about_row(s: State, about: str, mut v: ui.View<Msg>) {
     }
 }
 
-/// Shows the status of the on-demand 3.3 MB voice model, or offers to delete it when disabled.
+/// Shows the status of the on-demand 750 KB voice model, or offers to delete it when disabled.
 priv fn model_row(s: State, active: bool, mut v: ui.View<Msg>) {
     let t = look()
     v.row("model", ui.Box { align: .Center, h: .Fixed(42.0), gap: 10.0, pad: ROW }) { mut v =>
         if s.model_loading {
-            let pct = std.num.min(s.model_fetched * 100 / clip.YAMNET_BYTES, 100)
+            let pct = std.num.min(s.model_fetched * 100 / clip.VOICE_MODEL_BYTES, 100)
             v.text("status", "Downloading voice model, ${pct}%", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
             v.space()
         } else if active {
             if s.model_ready {
-                v.text("status", "Voice model downloaded (3.3 MB), runs locally", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+                v.text("status", "Voice model downloaded (750 KB), runs locally", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
                 v.space()
             } else {
-                v.text("status", "Downloads a 3.3 MB voice model on first use", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+                v.text("status", "Downloads a 750 KB voice model on first use", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
                 v.space()
                 button(mut v, "download", "Download", .Glass, .FetchModel)
             }
         } else {
-            v.text("status", "Voice model on disk (3.3 MB)", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+            v.text("status", "Voice model on disk (750 KB)", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
             v.space()
             button(mut v, "remove", "Delete", .Glass, .DeleteModel)
         }
@@ -634,7 +634,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             switch(mut v, "marks", "Show kills and deaths on Counter-Strike and League of Legends clips", c.marks, .Set(.Marks))
             switch(mut v, "after", "Open Vial after a game you clipped", c.open_after, .Set(.OpenAfter))
         }
-        section(mut v, "auto", "Auto clips", "Saves highlights on its own during a game when people laugh or shout, or when something big happens in a match. Voice detection downloads a 3.3 MB model on first use and runs locally on your computer; nothing is recorded unless microphone recording is on.") { mut v =>
+        section(mut v, "auto", "Auto clips", "Saves highlights on its own during a game when people laugh, yell or get loud, or when something big happens in a match. Voice detection downloads a 750 KB model on first use and runs locally on your computer; nothing is recorded unless microphone recording is on.") { mut v =>
             switch(mut v, "auto_clip", "Save highlights automatically", c.auto_clip, .Set(.AutoClip))
             if c.auto_clip {
                 switch(mut v, "auto_voice", "Clip laughter and excitement in voice", c.auto_voice, .Set(.AutoVoice))
