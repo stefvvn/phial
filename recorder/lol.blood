@@ -8,8 +8,8 @@ pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe } {
     let game = clip.LolMatch {}
     let http: Option<win.LocalHttp> = .None
     while !quitting(s) {
-        let (on, source, auto_on) = s.control.with { mut c =>
-            (c.settings.marks, c.source.clone(), c.settings.auto_clip && c.settings.auto_events)
+        let (on, source, auto_on, voice_on) = s.control.with { mut c =>
+            (c.settings.marks, c.source.clone(), c.settings.auto_clip && c.settings.auto_events, c.settings.auto_clip && c.settings.auto_voice)
         }
         if !on || !clip.is_lol(source) {
             if std.mem.take(mut http) is .Some(h) { h.close() }
@@ -27,8 +27,11 @@ pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe } {
                     c.heard = at
                     for m in news { clip.add_mark(mut c.marks, m) }
                 }
-                if auto_on && highs.len() > 0 {
-                    let _ = s.auto.try_with { mut f => for h in highs { f.lol_highs.push(h) } }
+                if (auto_on && highs.len() > 0) || (voice_on && news.len() > 0) {
+                    let _ = s.auto.try_with { mut f =>
+                        if voice_on { for m in news { f.lol_marks.push(m) } }
+                        if auto_on { for h in highs { f.lol_highs.push(h) } }
+                    }
                     let _ = win.Api.set_event(s.auto_wake)
                 }
             }

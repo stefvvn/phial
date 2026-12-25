@@ -172,6 +172,7 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
         v.text("status", says, v.style(text_style(13.5, ui.FACE_REGULAR, if good { t.muted } else { t.text })))
         if !r.running { button(mut v, "start", "Start Vial", .Blood, .Start) }
         if s.page == .Clips { v.space() }
+        if s.page == .Clips && s.has_auto() { chips(mut v, ["All", "Auto"], if s.auto_only { 1 } else { 0 }, { i => .AutoFilter(i == 1) }) }
         update_button(s, mut v)
         if good && s.page == .Clips || r.taping.is_some() { record_button(s, mut v) }
         if s.page == .Clips { button(mut v, "settings", "Settings", .Glass, .Go(.Settings)) }
@@ -628,6 +629,9 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             switch(mut v, "auto_clip", "Save highlights automatically", c.auto_clip, .Set(.AutoClip))
             if c.auto_clip {
                 switch(mut v, "auto_voice", "Clip laughter and excitement in voice", c.auto_voice, .Set(.AutoVoice))
+                if c.auto_voice {
+                    choices(mut v, "auto_sens", "Voice sensitivity", ["Low", "Medium", "High"], [0, 1, 2], c.auto_sensitivity, { n => .AutoSensitivity(n) })
+                }
                 if c.auto_voice || s.model_loading || s.model_ready { model_row(s, c.auto_voice, mut v) }
                 switch(mut v, "auto_events", "Clip big plays in Counter-Strike and League of Legends", c.auto_events, .Set(.AutoEvents))
                 choices(mut v, "auto_limit", "Auto clips per session", ["3", "5", "10", "Unlimited"], [3, 5, 10, 0], c.auto_limit, { n => .AutoLimit(n) })
