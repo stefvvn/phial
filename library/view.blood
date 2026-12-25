@@ -210,7 +210,10 @@ priv fn header(s: State, mut v: ui.View<Msg>) needs { Skin } {
             let upload: f32 = if video { v.measure_text("Upload", ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)) + 38.0 } else { 0.0 }
             let room = v.width() - EDGE * 2.0 - 42.0 - 96.0 - upload - if good && r.taping.is_none() && s.release.is_none() { 0.0 } else { 240.0 }
             let played = if s.open is .Some(o) { o.item.played() } else { Option<clip.Summary>.None }
-            if played is .Some(m) { if s.open is .Some(o) { match_header(s, o.item, m, room, mut v) } } else {
+            let wow_played = if played.is_none() { if s.open is .Some(o) { o.item.wow_played() } else { Option<clip.WowSummary>.None } } else { Option<clip.WowSummary>.None }
+            if played is .Some(m) { if s.open is .Some(o) { match_header(s, o.item, m, room, mut v) } }
+            else if wow_played is .Some(wm) { if s.open is .Some(o) { wow_header(s, o.item, wm, room, mut v) } }
+            else {
                 let title = if s.open is .Some(o) { fitted(mut v, o.item.title(), 15.0, ui.FACE_SEMIBOLD, room * 0.6) } else if s.page == .Builds { "Builds" } else { "Settings" }
                 let used = v.measure_text(title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)) + 12.0
                 v.text("title", title, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
@@ -300,7 +303,10 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } })
     let stage = v.style(ui.Style { bg: .Some(stage_bg()), clip_children: true, radius: 12.0, border_w: 1.0, border: .Some(t.border) })
     v.col("clip", ui.Box { h: .Fill, gap: 14.0, style: pad }) { mut v =>
-        if banded { if o.item.summary is .Some(m) { band(m, room_w, mut v) } }
+        if banded {
+            if o.item.summary is .Some(m) { band(m, room_w, mut v) }
+            else if o.item.wow_summary is .Some(wm) { wow_band(wm, room_w, mut v) }
+        }
         v.col("stage", ui.Box { h: .Fixed(room_h), align: .Center, justify: .Center, style: stage }) { mut v =>
             if o.item.video && !o.broken { v.on_click(.Play) }
             if o.broken {
@@ -583,6 +589,16 @@ priv fn model_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// Shown in Settings when WoW has been running without writing a combat log.
+priv fn wow_log_hint(mut v: ui.View<Msg>) needs { Skin } {
+    let hint_bg = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), radius: 8.0, border_w: 1.0, border: .Some(look().border), bg: .Some(badge_bg()) })
+    v.row("wow_hint", ui.Box { pad: ROW }) { mut v =>
+        v.row("box", ui.Box { h: .Hug, align: .Center, style: hint_bg }) { mut v =>
+            v.text("text", "World of Warcraft is running, but no combat log is being written yet — type /combatlog in-game to enable boss & PvP markers.", v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
+        }
+    }
+}
+
 priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let c = s.settings
@@ -630,6 +646,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
         }
         section(mut v, "games", "Games", "Marks work in Counter-Strike, League of Legends and World of Warcraft (with /combatlog on). Counter-Strike tells Phial through a small file in its cfg folder, from the next time the game starts.") { mut v =>
             switch(mut v, "marks", "Mark kills, deaths and objectives", c.marks, .Set(.Marks))
+            if s.recorder.wow_log_missing { wow_log_hint(mut v) }
             switch(mut v, "after", "Open Phial after a game you clipped", c.open_after, .Set(.OpenAfter))
         }
         section(mut v, "sound", "Sound", "") { mut v =>

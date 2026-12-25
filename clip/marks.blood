@@ -19,6 +19,58 @@ namespace clip
 /// `at` is on the recording's clock, or from the start of a clip that was read from a file.
 @derive(Copy, Eq) pub struct Mark { pub at: i64, pub what: What }
 
+/// An optional human-readable label attached to a mark (e.g. a boss name or Mythic+ key outcome).
+/// Stored separately in `moov/udta/note` so `moov/udta/vial` stays unchanged.
+@derive(Eq, std.Json) pub struct MarkNote { pub at_ms: i64 = 0, pub text: str = "" }
+
+pub const NOTE_BOX: str = "note"
+pub const MAX_MARK_NOTES: u64 = 64
+pub const MAX_NOTE_BYTES: u64 = 4096
+
+/// Adds a note to those of the last quarter of an hour, capping how many are kept.
+pub fn add_mark_note(mut notes: Vec<MarkNote>, n: MarkNote) {
+    if n.text.len() == 0 { return }
+    notes.push(n.clone())
+    notes.retain({ x => n.at_ms - x.at_ms < 900_000 })
+    if notes.len() > MAX_MARK_NOTES {
+        let drop = notes.len() - MAX_MARK_NOTES
+        notes = notes[drop..notes.len()].to_vec()
+    }
+}
+
+/// Encodes `notes` into a `moov/udta/note` box when non-empty.
+pub fn mark_notes_box(notes: [MarkNote], mut o: Vec<u8>) {
+    if notes.len() == 0 { return }
+    let capped: Vec<MarkNote> = []
+    for n in notes {
+        if n.text.len() == 0 { continue }
+        capped.push(n.clone())
+        if capped.len() >= MAX_MARK_NOTES { break }
+    }
+    if capped.len() == 0 { return }
+    let json = std.json.encode(capped)
+    while capped.len() > 0 && json.len() > MAX_NOTE_BYTES {
+        capped.truncate(capped.len() - 1)
+        json = std.json.encode(capped)
+    }
+    if capped.len() == 0 { return }
+    let at = open_box(mut o, NOTE_BOX)
+    o.push_str(json)
+    close_box(mut o, at)
+}
+
+/// Reads the body of a `moov/udta/note` box. Empty when missing or damaged.
+pub fn read_notes_json(body: [u8]) -> Vec<MarkNote> {
+    if body.len() == 0 || body.len() > MAX_NOTE_BYTES { return [] }
+    let out = try { std.json.decode<Vec<MarkNote>>(std.text.from_utf8_lossy(body))? } catch { std.json.Bad { .. } => return [] }
+    let clean: Vec<MarkNote> = []
+    for n in out {
+        if n.text.len() > 0 && n.at_ms >= 0 { clean.push(n.clone()) }
+        if clean.len() >= MAX_MARK_NOTES { break }
+    }
+    clean
+}
+
 /// How a file numbers them. New ones go at the end.
 pub fn What.number(w: What) -> u32 {
     match w { .Kill => 0, .Headshot => 1, .Assist => 2, .Death => 3, .Own => 4, .Objective => 5, .Laugh => 6, .Shout => 7, .Dragon => 8, .Baron => 9, .Tower => 10, .Inhibitor => 11, .Victory => 12, .Defeat => 13 }
@@ -224,4 +276,20 @@ test "a request is read once it is whole" {
     assert request_body(b"POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\nhel").is_none()
     assert request_body(b"POST / HTTP/1.1\r\nHost: x\r\ncontent-length: 5\r\n\r\nhello") == .Some("hello")
     assert request_body(b"POST / HTTP/1.1\r\n").is_none()
+}
+
+test "mark notes round-trip through their box and ignore bad input" {
+    let notes = [MarkNote { at_ms: 12_000, text: "Pull: Queen Ansurek" }, MarkNote { at_ms: 185_000, text: "Boss kill: Queen Ansurek" }]
+    let o: Vec<u8> = []
+    mark_notes_box(notes, mut o)
+    let .Some(b) = box_at(o, 0) else { assert false; return }
+    assert b.0 == "note" && b.2 == o.len()
+    let body = o[b.1..b.2]
+    assert read_notes_json(body) == notes
+    for n in 0..body.len() { assert read_notes_json(body[0..n]).len() == 0 || n == body.len() }
+    assert read_notes_json(b"not json").len() == 0
+    // Empty notes write no box at all.
+    let empty: Vec<u8> = []
+    mark_notes_box([], mut empty)
+    assert empty.len() == 0
 }
