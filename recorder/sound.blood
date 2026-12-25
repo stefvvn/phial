@@ -89,6 +89,11 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
     let done_mix: Vec<win.Packet> = []
     let done_game: Vec<win.Packet> = []
     let done_mic: Vec<win.Packet> = []
+    let done_wave: Vec<(i64, u8, u8, bool)> = []
+    let wave_bucket: i64 = -1
+    let wave_g_peak: f32 = 0.0
+    let wave_m_peak: f32 = 0.0
+    let wave_has_voice = false
     let result = try {
         loop {
             let now = win.now()
@@ -140,6 +145,19 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                 win.turn(mut m_pcm, mic_loud ?? mic_wanted, mic_wanted)
                 mic_loud = .Some(mic_wanted)
                 let at = win.sample_time(index)
+                let g_peak = peak_of(g_pcm)
+                let m_peak = peak_of(m_pcm)
+                let bucket = at / clip.WAVE_BUCKET_TICKS
+                if wave_bucket < 0 { wave_bucket = bucket }
+                else if bucket != wave_bucket {
+                    done_wave.push((wave_bucket, clip.scale_peak(wave_g_peak), clip.scale_peak(wave_m_peak), wave_has_voice))
+                    wave_bucket = bucket
+                    wave_g_peak = 0.0
+                    wave_m_peak = 0.0
+                }
+                if g_peak > wave_g_peak { wave_g_peak = g_peak }
+                if m_peak > wave_m_peak { wave_m_peak = m_peak }
+                if m_peak > 0.002 { wave_has_voice = true }
                 for p in move encoder.encode(at, win.pcm16_sum(g_pcm, m_pcm))? { done_mix.push(move p) }
                 if separate {
                     if game_enc is .Some(ge) { for p in move ge.encode(at, win.pcm16(g_pcm))? { done_game.push(move p) } }
@@ -154,6 +172,12 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                     done_mix.clear()
                     done_game.clear()
                     done_mic.clear()
+                }
+            }
+            if done_wave.len() > 0 {
+                let _ = s.wave.try_with { mut w =>
+                    for b in done_wave { w.push(b.0, b.1, b.2, b.3) }
+                    done_wave.clear()
                 }
             }
             // Windows keeps what Vial plays for a moment only.
@@ -171,4 +195,14 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
     if mic_enc is .Some(e) { e.close() }
     if own is .Some(l) { l.close() }
     if move result is .Some(e) { fail e }
+}
+
+/// Peak absolute sample amplitude in `pcm`. Zero allocations.
+priv fn peak_of(pcm: [f32]) -> f32 {
+    let peak: f32 = 0.0
+    for x in pcm {
+        let a = if x < 0.0 { 0.0 - x } else { x }
+        if a > peak { peak = a }
+    }
+    peak
 }

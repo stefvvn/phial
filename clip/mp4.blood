@@ -50,6 +50,8 @@ pub struct Movie {
     pub session: bool = false
     /// How the match went, if it was one that says so.
     pub summary: Option<Summary> = .None
+    /// Dual-channel audio peak envelope (`moov/udta/wave`), if recorded.
+    pub wave: Option<Wave> = .None
 }
 
 /// A chunk's place in the file: stream and chunk index.
@@ -144,7 +146,7 @@ pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>)
 priv fn notes(mut o: Vec<u8>, m: Movie) {
     let marks: Vec<Mark> = []
     for k in m.marks { if k.at >= m.from && k.at < m.to { marks.push(k) } }
-    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 && !m.session && m.summary.is_none() { return }
+    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 && !m.session && m.summary.is_none() && m.wave.is_none() { return }
     let udta = open_box(mut o, "udta")
     if m.session { let b = open_box(mut o, "sess"); o.push(1); close_box(mut o, b) }
     if m.summary is .Some(s) { summary_box(s, mut o) }
@@ -169,6 +171,7 @@ priv fn notes(mut o: Vec<u8>, m: Movie) {
         o.push_str(m.auto)
         close_box(mut o, b)
     }
+    if m.wave is .Some(w) { if !w.is_empty() { wave_box(w, mut o) } }
     close_box(mut o, udta)
 }
 
@@ -193,6 +196,9 @@ pub fn read_session(moov: [u8]) -> bool {
 
 /// How the match went that this is from.
 pub fn read_match(moov: [u8]) -> Option<Summary> { read_summary(child(child(moov, "udta"), SUMMARY)) }
+
+/// The dual-channel audio waveform envelope, if present.
+pub fn read_wave_box(moov: [u8]) -> Option<Wave> { read_wave(child(child(moov, "udta"), WAVE_BOX)) }
 
 /// Why Vial saved this clip on its own, or empty.
 pub fn read_auto(moov: [u8]) -> str {
@@ -470,6 +476,7 @@ pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     m.auto = read_auto(moov)
     m.session = read_session(moov)
     m.summary = read_match(moov)
+    m.wave = read_wave_box(moov)
     if read_focus(moov) is .Some((ff, ft)) { m.focus_from = ff; m.focus_to = ft }
     move m
 }
@@ -565,8 +572,15 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
 pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
     // A trimmed clip is all moment.
     let same = from == m.from && to == m.to
+    let wave = if m.wave is .Some(w) {
+        let fs = std.num.max(from - m.from, 0).to_f64() / TICKS.to_f64()
+        let ts = std.num.max(to - m.from, 0).to_f64() / TICKS.to_f64()
+        let sw = w.slice(fs, ts)
+        if sw.is_empty() { Option<Wave>.None } else { Option<Wave>.Some(sw) }
+    } else { Option<Wave>.None }
     let out = Movie {
         from, to, marks: m.marks.clone(), place: m.place.clone(), auto: m.auto.clone(), summary: m.summary.clone()
+        wave
         focus_from: if same { m.focus_from } else { 0 }
         focus_to: if same { m.focus_to } else { 0 }
     }
@@ -611,7 +625,7 @@ pub fn Movie.drop_quiet(mut m: Movie) {
 pub fn Movie.with_audio(move m: Movie, keep_game: bool, keep_voice: bool) -> Movie {
     if m.streams.len() <= 1 { return move m }
     if !m.has_separate_audio() {
-        if !keep_game && !keep_voice { m.streams.truncate(1) }
+        if !keep_game && !keep_voice { m.streams.truncate(1); m.wave = .None }
         return move m
     }
     if keep_game && keep_voice { return move m }
@@ -623,6 +637,13 @@ pub fn Movie.with_audio(move m: Movie, keep_game: bool, keep_voice: bool) -> Mov
     }
     if kept.len() == 2 { kept[1].name = "Phial" }
     m.streams = move kept
+    if !keep_game && !keep_voice { m.wave = .None }
+    else if std.mem.take(mut m.wave) is .Some(w) {
+        let nw = w
+        if !keep_game { for i in 0..nw.game.len() { nw.game[i] = 0u8 } }
+        if !keep_voice { nw.has_voice = false; for i in 0..nw.voice.len() { nw.voice[i] = 0u8 } }
+        m.wave = .Some(move nw)
+    }
     move m
 }
 
@@ -796,6 +817,31 @@ test "a cut keeps the keyframe block before it and drops frames after it" {
     assert m.streams[0].chunks.len() == 2
     assert m.streams[0].chunks[0].start == 2 * TICKS
     assert m.streams[0].chunks[1].samples.len() == 30 && m.streams[0].chunks[1].bytes == 30
+}
+
+test "waveform box survives header parse, cut, and track selection" {
+    let m = sample_movie()
+    let game = m.streams[1].clone()
+    game.name = "Game"
+    let voice = m.streams[1].clone()
+    voice.name = "Voice"
+    m.streams.push(move game)
+    m.streams.push(move voice)
+    let w = Wave { hz: 4, has_voice: true }
+    for i in 0..20u8 { w.push(i * 10, i * 5) }
+    m.wave = .Some(w)
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let back = parse(h[f.2 + v.1..f.2 + v.2])?
+    assert back.wave.is_some()
+    let trimmed = back.clone().cut(TICKS, 3 * TICKS)
+    assert trimmed.wave.is_some()
+    if trimmed.wave is .Some(tw) { assert tw.has_voice && tw.game.len() == 8 }
+    let game_only = back.clone().with_audio(true, false)
+    if game_only.wave is .Some(gw) { assert !gw.has_voice && gw.voice.all({ x => x == 0 }) }
+    let muted = back.with_audio(false, false)
+    assert muted.wave.is_none()
 }
 
 test "a cut starts the sound with the first picture" {
