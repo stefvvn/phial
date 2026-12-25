@@ -1,0 +1,54 @@
+/// Keeps the recordings Vial makes on its own within the room the user gave them. Only those: what the
+/// user started, clipped, starred or renamed is never touched, nor is anything when it is not certain.
+namespace recorder
+
+/// Deletes the oldest recordings of games until they and `growing`, the bytes of the one being made, fit.
+/// They do not go to the recycle bin, where they would still take the room.
+pub fn tidy(s: Shared, growing: u64) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let (on, most) = s.control.with { mut c => (c.settings.auto_record, c.settings.record_space.to_u64() * 1_000_000_000) }
+    if !on || most == 0 { return }
+    let .Some(stars) = win.load_stars() else { return }
+    let root = folder(s)
+    let paths: Vec<str> = []
+    let all: Vec<clip.Stored> = []
+    for d in listed(root) {
+        if !(d.kind is .Dir) { continue }
+        for f in listed("${root}\\${d.name}") {
+            if !f.name.ends_with(".mp4") || !clip.as_saved(d.name, clip.stem_of(f.name)) { continue }
+            let path = "${root}\\${d.name}\\${f.name}"
+            let key = clip.star_key(path)
+            if stars.any({ k => k == key }) { continue }
+            let _ = try {
+                if of_session(path)? {
+                    let stat = std.sys.Fs.stat(path)?
+                    all.push(clip.Stored { saved: stat.modified.ns, bytes: stat.len })
+                    paths.push(path)
+                }
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+    }
+    let gone = false
+    for i in clip.too_much(all, growing, most) {
+        // One that is being watched stays until the next time.
+        if try { std.sys.Fs.remove(paths[i])?; true } catch { std.sys.IoError { .. } => false } { gone = true }
+    }
+    // The library looks again.
+    if gone { s.control.with { mut c => s.page.set(.Saved, s.page.get(.Saved) + 1) } }
+}
+
+priv fn listed(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] } }
+
+/// Whether Vial made this file of a whole game on its own. Such a file has its `moov` last.
+priv fn of_session(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let at: u64 = 0
+    for _ in 0..8 {
+        let .Some(b) = clip.box_at(read_part(file, at, 16)?, 0) else { return false }
+        // What Vial knows comes before the tracks.
+        if b.0 == "moov" { let head = read_part(file, at, 1024)?; return head.len() > b.1 && clip.read_session(head[b.1..head.len()]) }
+        at += b.2
+    }
+    false
+}
