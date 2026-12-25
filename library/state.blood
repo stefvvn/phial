@@ -33,6 +33,8 @@ pub enum Msg {
     Seek { at: f32 }
     /// Plays from this second.
     Jump { at: f32 }
+    /// Keeps the part of a recording around the moment between these seconds, and plays it.
+    Around { from: f32, to: f32 }
     /// How loud clips play here, in percent.
     Volume { v: u32 }
     Mute
@@ -125,6 +127,8 @@ pub struct Opened {
     pub from: f64 = 0.0
     pub to: f64
     pub broken: bool = false
+    /// Whether the part that is kept was picked by pressing a mark.
+    pub framed: bool = false
     pub trimming: bool = false
     /// Whether this clip has separate Game and Voice audio tracks, and which ones are enabled.
     pub multi_audio: bool = false
@@ -334,7 +338,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
         .ToggleGame => s.toggle_track(true)
         .ToggleVoice => s.toggle_track(false)
-        .Play | .Seek { .. } | .Jump { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .Play | .Seek { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .Trim => {
             let job = if s.open is .Some(o) {
                 if o.trimming { Option<Job>.None }
@@ -1006,6 +1010,14 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
             .Play => o.playing = !o.playing
             .Seek(at) => goto = .Some(at.to_f64() * length)
             .Jump(at) => { goto = .Some(std.num.clamp(at.to_f64(), o.from, o.to)); o.playing = true }
+            .Around { from, to } => {
+                let (a, b) = clip.around((from.to_f64(), to.to_f64()), length)
+                o.from = a
+                o.to = std.num.max(b, std.num.min(a + least, length))
+                o.framed = true
+                goto = .Some(a)
+                o.playing = true
+            }
             .Nudge(by) => goto = .Some(o.at + by.to_f64())
             .Hold(by) => o.held = by
             .From(at) => { o.from = std.num.clamp(at.to_f64() * length, 0.0, o.to - least); goto = .Some(o.from) }
@@ -1013,6 +1025,7 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
             .MarkFrom => o.from = std.num.clamp(o.at, 0.0, o.to - least)
             .MarkTo => o.to = std.num.clamp(o.at, o.from + least, length)
             .Whole => {
+                o.framed = false
                 o.from = 0.0
                 o.to = length
                 if o.multi_audio && (!o.keep_game || !o.keep_voice) {
@@ -1032,6 +1045,6 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         cut = .Some(Cut { path: o.item.path.clone(), from: o.from, to: o.to })
     }
     if cut is .Some(c) {
-        if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true }
+        if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true; s.with_open({ mut o => o.framed = false }) }
     }
 }

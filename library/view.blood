@@ -516,6 +516,23 @@ priv fn group_name(marks: [clip.Mark]) -> str {
 /// One sign above the timeline: the marks it stands for, where it is, and what pressing it does.
 priv struct Sign { what: clip.What, count: u64, x: f32, label: str, press: Msg }
 
+/// A video longer than this, in seconds, has moments worth cutting out of it.
+priv const LONG: f64 = 120.0
+
+/// In a clip, pressing a mark plays from just before it. In a recording it keeps the part around it, ready to
+/// save, and pressing again goes to the next moment behind the same sign.
+priv fn press(o: Opened, times: Vec<f64>) -> Msg {
+    let jump = Msg.Jump((times[0] - 2.0).to_f32())
+    if o.item.seconds <= LONG { return jump }
+    // The user cut it here by hand.
+    let cut = o.from > 0.0 || o.to < o.item.seconds
+    if cut && !o.framed && times[0] >= o.from && times[0] <= o.to { return jump }
+    let all = clip.moments(times)
+    let next: u64 = 0
+    if o.framed { for i in 0..all.len() { if std.f64.abs(clip.around(all[i], o.item.seconds).0 - o.from) < 0.01 { next = (i + 1) % all.len() } } }
+    .Around { from: all[next].0.to_f32(), to: all[next].1.to_f32() }
+}
+
 /// The signs for the marks that are shown. Those with no room beside each other share one. The user's own
 /// come last, on top of the game's.
 priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
@@ -533,7 +550,8 @@ priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
             let what = marks[from].what
             for i in from..to { if mark_rank(marks[i].what) < mark_rank(what) { what = marks[i].what } }
             let at = marks[from].at.to_f64() / 10_000_000.0
-            out.push(Sign { what, count: to - from, x: xs[from], label: "${group_name(marks[from..to])} at ${clock(at)}", press: .Jump((at - 2.0).to_f32()) })
+            let times: Vec<f64> = [m.at.to_f64() / 10_000_000.0 for m in marks[from..to]]
+            out.push(Sign { what, count: to - from, x: xs[from], label: "${group_name(marks[from..to])} at ${clock(at)}", press: press(o, times) })
         }
     }
     out
