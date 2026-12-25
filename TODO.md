@@ -27,9 +27,6 @@ Built and tested with made-up data, but not yet used as they are meant to be.
 
 ## Before others use it
 
-- [ ] **An installer.** The README's button gives the original Vial.
-- [ ] **Updates from this fork.** `RELEASES` in `library/update.blood` is the original's, so an installed copy would
-  be offered the original in place of this fork.
 - [ ] **Champion pictures.** Ask Riot whether Vial may show them, and register it if need be.
 - [ ] **YouTube without a key of one's own.** Google would have to check the app: that takes a home page, a privacy
   policy and a short video. Until then 100 people can sign in with one key, and it uploads 100 videos a day.

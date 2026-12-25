@@ -11,15 +11,15 @@
 <br>
 
 <p align="center">
-  <a href="https://github.com/bentsignal/vial/releases/latest/download/Vial-Setup.exe">
+  <a href="https://github.com/stefvvn/vial/releases/latest/download/Vial-Setup.exe">
     <img src="assets/download.svg" alt="Download for Windows" height="54">
   </a>
 </p>
 
 <br>
 
-This is a fork of [Vial](https://github.com/bentsignal/vial). The button gives you the original; the fork has no
-installer yet and is [built from here](AGENTS.md). It adds:
+This is a fork of [Vial](https://github.com/bentsignal/vial). The installer is unsigned for now, so Windows SmartScreen
+will warn when you run it. It adds:
 
 - **Auto clips** of kills, objectives, laughter and yelling, found on your own computer
 - **League of Legends**: kills and objectives on the timeline, and how the match went

@@ -3,7 +3,7 @@
 namespace library
 
 priv const HOST: str = "github.com"
-priv const RELEASES: str = "/bentsignal/vial/releases"
+priv const RELEASES: str = "/stefvvn/vial/releases"
 /// Lists the packages of the newest release. Prereleases do not count.
 pub const FEED: str = "/latest/download/releases.win.json"
 /// The voice model that auto clips need, which `tools/efficientat.py` makes.
