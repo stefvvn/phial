@@ -349,7 +349,7 @@ priv fn request(s: Shared, chimes: Chimes, move r: Request) needs { win.Os, std.
     if r is .Clip { seconds, at, .. } {
         let from = at - seconds.to_i64() * clip.SECOND
         s.ring.with { mut g => g.keep(from) }
-        let _ = s.auto.try_with { mut f => f.manual_clips.push((from, at)) }
+        let _ = s.auto.try_with { mut f => f.own.push((from, at)) }
         let _ = win.Api.set_event(s.auto_wake)
     }
     s.control.with { mut c => c.requests.push(move r) }

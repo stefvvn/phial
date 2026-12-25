@@ -218,11 +218,11 @@ pub fn Listener.open_own() -> Listener needs { Os, Opened, std.Unsafe } fails { 
     Listener.open_process(Api.process_id())?
 }
 
-/// Records only what `pid` (and its child process tree) plays, via WASAPI process loopback.
+/// Records only what one program plays, with the programs it started.
 pub fn Listener.open_process(pid: u32) -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
     // Never freed, because Windows may still be holding it.
     let handler = listening_object(Opened.done().raw())
-    // A PROPVARIANT with a VT_BLOB: process loopback, `pid`, include its tree.
+    // A PROPVARIANT with a VT_BLOB: process loopback, this process, include it.
     let params = zalloc(48)
     defer Api.mem_free(params)
     wr32(params, 0, 65)
@@ -327,47 +327,41 @@ priv fn Listener.done(l: Listener, p: Piece) needs { Os, std.Unsafe } fails { Er
 /// Adds everything the device has recorded to `mix`.
 pub fn Listener.drain(mut l: Listener, mut mix: Mix) needs { Os, std.Unsafe } fails { Error } {
     while l.piece()? is .Some(p) {
-        // Pieces follow on from each other; only a real gap moves the position.
-        let drift = p.at - l.next
-        if l.next < 0 || drift > RATE / 25 || drift < 0 - RATE / 25 { l.next = p.at }
-        let from = l.level
-        l.follow(p.at)
-        if !p.silent { mix.add(l.next, l.heard(p, std.f32.min(make_up(from), make_up(l.level)), make_up(l.level))) }
+        let (from, to) = l.place(p)
+        if !p.silent { mix.add(l.next, l.heard(p, from, to)) }
         l.next += p.frames.to_i64()
         l.done(p)?
     }
 }
 
-/// Adds what the device recorded to `mix` and simultaneously feeds 16 kHz mono samples into `out`
-/// for local voice excitement detection.
-pub fn Listener.drain_tap(mut l: Listener, mut mix: Mix, mut decim: clip.Decimator, mut out: Vec<f32>) needs { Os, std.Unsafe } fails { Error } {
+/// Finds where a piece goes, which is `next` then, and how much louder to make it from its start to its end.
+priv fn Listener.place(mut l: Listener, p: Piece) -> (f32, f32) needs { Os, std.Unsafe } {
+    // Pieces follow on from each other; only a real gap moves the position.
+    let drift = p.at - l.next
+    if l.next < 0 || drift > RATE / 25 || drift < 0 - RATE / 25 { l.next = p.at }
+    let from = l.level
+    l.follow(p.at)
+    (std.f32.min(make_up(from), make_up(l.level)), make_up(l.level))
+}
+
+/// The same, and `ear` hears it too.
+pub fn Listener.drain_heard(mut l: Listener, mut mix: Mix, mut ear: clip.Ear) needs { Os, std.Unsafe } fails { Error } {
     while l.piece()? is .Some(p) {
-        let drift = p.at - l.next
-        if l.next < 0 || drift > RATE / 25 || drift < 0 - RATE / 25 { l.next = p.at }
-        let from = l.level
-        l.follow(p.at)
-        if !p.silent {
-            let pcm = l.heard(p, std.f32.min(make_up(from), make_up(l.level)), make_up(l.level))
-            decim.push_stereo(pcm, mut out)
+        let (from, to) = l.place(p)
+        if p.silent { ear.silence(p.frames) } else {
+            let pcm = l.heard(p, from, to)
+            ear.hear(pcm)
             mix.add(l.next, pcm)
-        } else {
-            decim.push_silence(p.frames, mut out)
         }
         l.next += p.frames.to_i64()
         l.done(p)?
     }
 }
 
-/// Drains a voice-only listener (such as Discord process loopback or an unrecorded mic) directly
-/// into 16 kHz mono samples without adding it to the clip's audio mix.
-pub fn Listener.drain_voice(mut l: Listener, mut decim: clip.Decimator, mut out: Vec<f32>) needs { Os, std.Unsafe } fails { Error } {
+/// Only `ear` hears it, and it goes into no clip.
+pub fn Listener.drain_to(mut l: Listener, mut ear: clip.Ear) needs { Os, std.Unsafe } fails { Error } {
     while l.piece()? is .Some(p) {
-        if !p.silent {
-            let pcm = l.heard(p, 1.0, 1.0)
-            decim.push_stereo(pcm, mut out)
-        } else {
-            decim.push_silence(p.frames, mut out)
-        }
+        if p.silent { ear.silence(p.frames) } else { ear.hear(l.heard(p, 1.0, 1.0)) }
         l.done(p)?
     }
 }
@@ -589,7 +583,7 @@ priv fn soft(x: f32) -> f32 {
     if x < 0.0 { 0.0 - y } else { y }
 }
 
-/// Converts stereo float samples to 16-bit LE PCM with soft limiting.
+/// Samples as the encoder takes them: 16 bits each, with peaks rounded off.
 pub fn pcm16(samples: [f32]) -> Vec<u8> {
     let pcm: Vec<u8> = Vec.with_capacity(samples.len() * 2)
     for x in samples {
@@ -621,7 +615,7 @@ test "a new volume is reached by the end of the samples, without a jump" {
     assert s[0] == 0.0 && s[7] == 0.0
 }
 
-/// Sums two equal-length stereo float buffers with soft limiting into 16-bit LE PCM.
+/// The same for two sounds at once.
 pub fn pcm16_sum(a: [f32], b: [f32]) -> Vec<u8> {
     let n = std.num.max(a.len(), b.len())
     let pcm: Vec<u8> = Vec.with_capacity(n * 2)
@@ -633,7 +627,7 @@ pub fn pcm16_sum(a: [f32], b: [f32]) -> Vec<u8> {
     pcm
 }
 
-/// Takes the next AAC frame's worth of float stereo samples once the clock is past it by `slack`.
+/// Takes the next AAC frame's worth once the clock is past it by `slack` samples, silence and all.
 pub fn Mix.take_f32(mut m: Mix, now: i64, slack: i64) -> Option<(i64, Vec<f32>)> {
     if sample_index(now) - slack < m.start + AAC_FRAME.to_i64() { return .None }
     let out: Vec<f32> = Vec.with_capacity(AAC_FRAME * 2)
@@ -645,7 +639,7 @@ pub fn Mix.take_f32(mut m: Mix, now: i64, slack: i64) -> Option<(i64, Vec<f32>)>
     .Some((at, out))
 }
 
-/// Takes the next AAC frame's worth once the clock is past it by `slack` samples, silence and all.
+/// The same, ready for the encoder.
 pub fn Mix.take(mut m: Mix, now: i64, slack: i64) -> Option<(i64, Vec<u8>)> {
     let .Some((at, samples)) = m.take_f32(now, slack) else { return .None }
     .Some((at, pcm16(samples)))

@@ -1,212 +1,158 @@
-/// The auto-clip task: runs the local EfficientAT spectrogram CNN on voice audio (mic + voice chat)
-/// and combines voice excitement with CS2 and League of Legends game events to automatically save
-/// highlights in the background. Runs at low priority; opens voice-chat loopback and unrecorded
-/// microphone listeners here so `sound_task` never blocks on device activation or process lookups.
+/// The auto-clip task: listens for reactions in the microphone and in voice chat, hears from the other tasks
+/// what happened in the game, and asks for clips of what `clip/auto.blood` thinks is worth one. It opens what it
+/// needs itself and comes last, so nothing that records waits for it.
 namespace recorder
 
-/// 0.5 s hop between 2.0 s voice patches (at 32 kHz).
-priv const PATCH_HOP: u64 = 16_000
+/// How long to wait for something that is told with an event.
+pub const FOREVER: u32 = 0xffff_ffff
 
-/// Voice-only input owned by `auto_task` (used for the microphone when it is not recorded into clips).
-priv struct VoiceMic { listener: Option<win.Listener> = .None }
+/// The network hears two seconds at a time, every half a second.
+priv const STEP: u64 = clip.VOICE_RATE / 2
 
-priv fn VoiceMic.check(mut m: VoiceMic, wanted: bool, device: str) needs { win.Os, win.Opened, std.Unsafe } {
-    let id = if wanted { win.current_device(false, device) } else { "" }
-    let same = if m.listener is .Some(l) { l.device == id } else { id.len() == 0 }
-    if same { return }
-    m.shut()
-    if id.len() > 0 { m.listener = try { .Some(win.Listener.open(false, device)?) } catch { win.Error { .. } => .None } }
+/// The voices that are listened to.
+priv struct Voices {
+    mic: Input_ = Input_ { output: false }
+    chat: Input_ = Input_ { output: true }
+    /// The process of the voice chat program, or 0.
+    program: u32 = 0
+    mic_ear: clip.Ear = clip.Ear {}
+    chat_ear: clip.Ear = clip.Ear {}
+    // One each, as each has a loudness of its own.
+    mic_raised: clip.RaisedVoice
+    chat_raised: clip.RaisedVoice
+    mix: clip.VoiceMix = clip.VoiceMix {}
+    /// Both together, as far as the network has not heard them.
+    pcm: Vec<f32> = []
+    checked: i64 = 0
 }
 
-priv fn VoiceMic.drain(mut m: VoiceMic, mut decim: clip.Decimator, mut out: Vec<f32>) needs { win.Os, std.Unsafe } {
-    let failed = if std.mem.take(mut m.listener) is .Some(open) {
-        let l = move open
-        let bad = try { l.drain_voice(mut decim, mut out)?; false } catch { win.Error { .. } => true }
-        m.listener = .Some(move l)
-        bad
-    } else { false }
-    if failed { m.shut() }
+/// Closes everything, and forgets what was not judged yet.
+priv fn Voices.rest(mut v: Voices) needs { win.Os, std.Unsafe } {
+    v.mic.shut()
+    v.chat.shut()
+    v.program = 0
+    v.mic_raised.rest()
+    v.chat_raised.rest()
+    v.mix.clear()
+    v.pcm.clear()
+    v.checked = 0
 }
 
-priv fn VoiceMic.shut(mut m: VoiceMic) needs { win.Os, std.Unsafe } {
-    if m.listener is .Some(l) { l.close() }
-    m.listener = .None
+/// Opens what is there to hear now. The microphone only when the sound task does not have it already.
+priv fn Voices.check(mut v: Voices, now: i64, recorded: bool, device: str) needs { win.Os, win.Opened, std.Unsafe } {
+    if now - v.checked < 2 * clip.SECOND { return }
+    v.checked = now
+    v.mic.check(!recorded, device)
+    let program = win.voice_app_pid()
+    // Also when it failed, so it is tried again.
+    if program == v.program && (program == 0 || v.chat.listener.is_some()) { return }
+    v.chat.shut()
+    v.program = program
+    if program != 0 { v.chat.listener = try { .Some(win.Listener.open_process(program)?) } catch { win.Error { .. } => .None } }
+}
+
+/// Hears what came since the last time, with `recorded` from the sound task. Gives how much of the last seconds
+/// each voice was raised, if that is known anew.
+priv fn Voices.hear(mut v: Voices, recorded: Option<Vec<f32>>) -> [Option<f32>; 2] needs { win.Os, std.Unsafe } {
+    let mic_on = recorded.is_some() || v.mic.listener.is_some()
+    let mic = if recorded is .Some(r) { r.clone() } else { v.mic.drain_to(mut v.mic_ear); std.mem.take(mut v.mic_ear.heard) }
+    v.chat.drain_to(mut v.chat_ear)
+    let chat = std.mem.take(mut v.chat_ear.heard)
+    for x in mic { v.mix.mic.push(x) }
+    for x in chat { v.mix.chat.push(x) }
+    v.mix.drain(mic_on, v.chat.listener.is_some(), mut v.pcm)
+    // Better to miss something than to fall behind.
+    if v.pcm.len() > clip.VOICE_RATE * 4 { v.pcm.drop_front(v.pcm.len() - clip.VOICE_RATE * 4) }
+    [v.mic_raised.push(mic), v.chat_raised.push(chat)]
 }
 
 pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
-    // Lowest background priority so encoding and audio capture never wait for inference.
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
     let engine = clip.AutoClips {}
-    let sp = clip.Spectrogram.new()
+    let voices = Voices { mic_raised: clip.RaisedVoice.new(), chat_raised: clip.RaisedVoice.new() }
+    let pictures = clip.Spectrogram.new()
     let model: Option<clip.VoiceModel> = .None
-    let tried_load = false
-    let seen_check: u64 = 0
-    let voice_mic = VoiceMic {}
-    let voice_chat: Option<win.Listener> = .None
-    let chat_pid: u32 = 0
-    let mic_decim = clip.Decimator {}
-    let chat_decim = clip.Decimator {}
-    let vmix = clip.VoiceMix {}
-    // One each, because the microphone and voice chat have their own normal loudness.
-    let mic_raised = clip.RaisedVoice.new()
-    let chat_raised = clip.RaisedVoice.new()
-    let pcm: Vec<f32> = []
-    let checked_audio: i64 = 0
+    // Which reading of the settings `voice.bin` was last looked for at.
+    let looked = Option<u64>.None
 
     while !quitting(s) {
-        let (on, voice_on, events_on, limit, sens, max_secs, rec_mic, mic_id, game, mcheck) = s.control.with { mut c =>
-            (c.settings.auto_clip, c.settings.auto_voice, c.settings.auto_events, c.settings.auto_limit, c.settings.auto_sensitivity, c.settings.seconds, c.settings.microphone, c.settings.microphone_id.clone(), c.game, c.model_check)
+        let (on, voice, events, rules, recorded, device, game, check) = s.control.with { mut c =>
+            let k = c.settings
+            c.hearing_voices = k.auto_clip && k.auto_voice && c.game != 0 && model.is_some()
+            (k.auto_clip, k.auto_clip && k.auto_voice, k.auto_events, clip.Rules { limit: k.auto_limit, longest: k.seconds, sensitivity: k.auto_sensitivity }, k.microphone, k.microphone_id.clone(), c.game, c.model_check)
         }
-        if mcheck != seen_check { seen_check = mcheck; tried_load = false }
+        engine.rules = rules
         engine.session(game)
+        if !voice { model = .None; looked = .None }
+        else if game != 0 && model.is_none() && looked != .Some(check) {
+            looked = .Some(check)
+            model = load_voice_model()
+            if model.is_some() { continue }
+        }
 
+        let (heard, cs_marks, lol_marks, highs, own) = s.auto.with { mut f =>
+            (std.mem.take(mut f.voice), std.mem.take(mut f.cs_marks), std.mem.take(mut f.lol_marks), std.mem.take(mut f.lol_highs), std.mem.take(mut f.own))
+        }
         if !on || game == 0 {
-            if !on { model = .None; tried_load = false }
-            voice_mic.shut()
-            if std.mem.take(mut voice_chat) is .Some(l) { l.close() }
-            chat_pid = 0
-            vmix.clear()
-            mic_raised.rest()
-            chat_raised.rest()
-            pcm.clear()
-            let _ = s.auto.try_with { mut f => f.mic_samples.clear(); f.cs_marks.clear(); f.lol_marks.clear(); f.lol_highs.clear(); f.manual_clips.clear() }
-            let _ = win.Api.wait(s.auto_wake, if on { 1000 } else { 2000 })
+            voices.rest()
+            let _ = win.Api.wait(s.auto_wake, FOREVER)
             continue
         }
 
-        let now = win.now()
-        if voice_on {
-            if model.is_none() && !tried_load { tried_load = true; model = load_voice_model() }
-            if now - checked_audio >= 2 * clip.SECOND {
-                checked_audio = now
-                // Open the mic locally only when `sound_task` does not already record it.
-                voice_mic.check(!rec_mic, mic_id)
-                let pid = win.voice_app_pid()
-                if pid != chat_pid {
-                    if std.mem.take(mut voice_chat) is .Some(l) { l.close() }
-                    chat_pid = pid
-                    if pid != 0 { voice_chat = try { .Some(win.Listener.open_process(pid)?) } catch { win.Error { .. } => .None } }
+        for c in own { engine.manual_clip(c.0, c.1) }
+        for m in lol_marks { engine.note(m) }
+        for m in cs_marks { if events { engine.on_cs_mark(m) } else { engine.note(m) } }
+        for h in highs {
+            if h is .Objective { at, .. } { engine.note(clip.Mark { at, what: .Objective }) }
+            if events { engine.on_lol_highlight(h) }
+        }
+
+        if model is .Some(net) {
+            let now = win.now()
+            voices.check(now, recorded, device)
+            for share in voices.hear(if recorded { .Some(heard) } else { .None }) { if share is .Some(x) { note(s, engine.on_raised(now, x)) } }
+            while voices.pcm.len() >= clip.VOICE_PATCH_SAMPLES && !quitting(s) {
+                let part = voices.pcm[0..clip.VOICE_PATCH_SAMPLES]
+                if clip.voice_rms(part) < clip.VOICE_SILENCE_RMS { engine.on_voice_quiet() } else {
+                    let after = (voices.pcm.len() - clip.VOICE_PATCH_SAMPLES).to_i64()
+                    note(s, engine.on_voice(now - after * clip.SECOND / clip.VOICE_RATE.to_i64(), net.predict(pictures.patch(part))))
                 }
+                voices.pcm.drop_front(STEP)
             }
-        } else {
-            model = .None
-            tried_load = false
-            voice_mic.shut()
-            if std.mem.take(mut voice_chat) is .Some(l) { l.close() }
-            chat_pid = 0
-            vmix.clear()
-            mic_raised.rest()
-            chat_raised.rest()
-            pcm.clear()
-        }
+        } else { voices.rest() }
 
-        // Drain feeds from other tasks without holding the lock during inference.
-        let (tap_mic, cs_marks, lol_marks, lol_highs, manuals) = s.auto.with { mut f =>
-            (std.mem.take(mut f.mic_samples), std.mem.take(mut f.cs_marks), std.mem.take(mut f.lol_marks), std.mem.take(mut f.lol_highs), std.mem.take(mut f.manual_clips))
-        }
-
-        for m in manuals { engine.manual_clip(m.0, m.1) }
-        for m in lol_marks { engine.on_lol_mark(m) }
-        for h in lol_highs { engine.note_highlight(h) }
-        if events_on {
-            for m in cs_marks { engine.on_cs_mark(m, limit, max_secs) }
-            for h in lol_highs { engine.on_lol_highlight(h, limit, max_secs) }
-        } else if voice_on {
-            // Still feed CS2 marks for voice+event fusion even if standalone game-event auto-clips are off.
-            for m in cs_marks { engine.on_lol_mark(m) }
-        }
-
-        if voice_on {
-            let mic_had = vmix.mic.len()
-            let chat_had = vmix.chat.len()
-            if rec_mic { for x in tap_mic { vmix.mic.push(x) } }
-            else { voice_mic.drain(mut mic_decim, mut vmix.mic) }
-            let chat_bad = if std.mem.take(mut voice_chat) is .Some(open) {
-                let l = move open
-                let bad = try { l.drain_voice(mut chat_decim, mut vmix.chat)?; false } catch { win.Error { .. } => true }
-                voice_chat = .Some(move l)
-                bad
-            } else { false }
-            if chat_bad { if std.mem.take(mut voice_chat) is .Some(l) { l.close() }; chat_pid = 0 }
-            if model.is_some() {
-                let shares = [mic_raised.push(vmix.mic[mic_had..vmix.mic.len()]), chat_raised.push(vmix.chat[chat_had..vmix.chat.len()])]
-                for share in shares {
-                    if share is .Some(x) && engine.on_raised(now, x, limit, max_secs, sens) is .Some(mark) {
-                        s.control.with { mut c => clip.add_mark(mut c.marks, mark) }
-                    }
-                }
-            }
-            let mic_on = rec_mic || voice_mic.listener.is_some()
-            vmix.drain(mic_on, voice_chat.is_some(), mut pcm)
-            // Keep at most 4 seconds of unanalysed 32 kHz audio so inference never falls far behind.
-            if pcm.len() > 128_000 { pcm.drop_front(pcm.len() - 128_000) }
-
-            if model is .Some(net) {
-                let pcm_end = win.now()
-                while pcm.len() >= clip.VOICE_PATCH_SAMPLES && !quitting(s) {
-                    let window = pcm[0..clip.VOICE_PATCH_SAMPLES]
-                    // Energy gate: skip CNN inference during silence / quiet room tone.
-                    if clip.voice_rms(window) >= clip.VOICE_SILENCE_RMS {
-                        let patch = sp.patch(window)
-                        let scores = net.predict(patch)
-                        let remaining = (pcm.len() - clip.VOICE_PATCH_SAMPLES).to_i64()
-                        let at = pcm_end - remaining * clip.SECOND / clip.VOICE_RATE.to_i64()
-                        if engine.on_voice(at, scores, limit, max_secs, sens) is .Some(mark) {
-                            s.control.with { mut c => clip.add_mark(mut c.marks, mark) }
-                        }
-                    } else {
-                        engine.on_voice_quiet()
-                    }
-                    pcm.drop_front(PATCH_HOP)
-                }
-            }
-        }
-
-        let now = win.now()
-        if engine.poll(now, limit) is .Some(save) {
-            s.ring.with { mut r => r.keep(save.from) }
+        if engine.poll(win.now()) is .Some(a) {
+            s.ring.with { mut r => r.keep(a.from) }
             s.control.with { mut c => c.requests.push(.AutoClip {
-                id: save.id, from: save.from, to: save.to
-                focus_from: save.focus_from, focus_to: save.focus_to
-                reason: save.reason.clone(), replace: save.replace, session_game: game
+                id: a.id, from: a.from, to: a.to, focus_from: a.focus_from, focus_to: a.focus_to, reason: a.reason.clone(), replace: a.replace, session_game: game
             }) }
             let _ = win.Api.set_event(s.wake)
         }
 
-        let wait_ms: u32 = if voice_on && (voice_mic.listener.is_some() || voice_chat.is_some()) { 40 }
-            else if engine.hold_from().is_some() { 250 }
-            else { 500 }
-        let _ = win.Api.wait(s.auto_wake, wait_ms)
+        // Windows keeps what a device heard for half a second.
+        let _ = win.Api.wait(s.auto_wake, if model.is_some() { 100 } else if engine.hold_from().is_some() { 250 } else { FOREVER })
     }
-
-    voice_mic.shut()
-    if voice_chat is .Some(l) { l.close() }
+    voices.rest()
 }
 
-/// Looks for `voice.bin` in `%LOCALAPPDATA%\Vial` (on-demand download) or beside `Vial.exe`.
+priv fn note(s: Shared, m: Option<clip.Mark>) {
+    if m is .Some(new) { s.control.with { mut c => clip.add_mark(mut c.marks, new) } }
+}
+
+/// `voice.bin` from where the window puts it, or from beside the program.
 priv fn load_voice_model() -> Option<clip.VoiceModel> needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let dir = win.folder_of(win.program_path())
-    let candidates: [str; 2] = [win.model_path(), "${dir}\\voice.bin"]
-    for path in candidates {
-        if try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } {
-            let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
-            if clip.VoiceModel.load(bytes) is .Some(m) { return .Some(m) }
-        }
+    for path in [win.model_path(), "${win.folder_of(win.program_path())}\\voice.bin"] {
+        let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
+        if clip.VoiceModel.load(bytes) is .Some(m) { return .Some(m) }
     }
     .None
 }
 
-test "loaded EfficientAT weights match Python INT8 reference end-to-end" {
+test "the network says the same as the one it was made from" {
     provide { std.sys.Host } {
-        // Runs full weight verification when `out/voice.bin` or `out/efficientat.bin` is present locally.
-        let bytes: Vec<u8> = []
-        for path in ["out\\voice.bin", "out\\efficientat.bin", "assets\\voice.bin"] {
-            if try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } {
-                bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => [] }
-                if bytes.len() > 0 { break }
-            }
-        }
+        // Only where `voice.bin` was made.
+        let bytes: Vec<u8> = try { std.sys.Fs.read("out\\voice.bin")? } catch { std.sys.IoError { .. } => [] }
         if bytes.len() == 0 { return }
         let .Some(net) = clip.VoiceModel.load(bytes) else { assert false; return }
         let sp = clip.Spectrogram.new()
@@ -219,8 +165,7 @@ test "loaded EfficientAT weights match Python INT8 reference end-to-end" {
             sig.push(0.35 * env * tone)
         }
         let s = net.predict(sp.patch(sig))
-        // Verified against tools/efficientat.py INT8 forward pass:
-        //   Laughter=0.000300, Speech=0.013828, Music=0.102722, Explosion=0.000569
+        // As `tools/efficientat.py` has them: laughter, speech, music and explosion.
         assert std.f32.abs(s.probs[0] - 0.000300) < 0.0005
         assert std.f32.abs(s.speech - 0.013828) < 0.001
         assert std.f32.abs(s.music - 0.102722) < 0.002
