@@ -1,0 +1,166 @@
+/// Plans how to fit a clip under Discord's file-size limit (10 MB, 50 MB, or 100 MB):
+/// copy directly if already H.264 and small enough, lossless-trim if the slice fits,
+/// or pick a clean resolution, frame rate, and bitrate for GPU transcoding.
+namespace clip
+
+/// Target encoding parameters when transcoding a clip for Discord.
+@derive(Copy, Eq)
+pub struct DiscordPlan {
+    pub width: u32
+    pub height: u32
+    pub fps: u32
+    pub video_bps: u32
+    pub audio_bps: u32
+    pub target_bytes: u64
+}
+
+/// What to do to produce a Discord-ready file.
+@derive(Eq)
+pub enum DiscordChoice {
+    /// Original file is already H.264, untrimmed, unremixed, and within the limit.
+    DirectCopy
+    /// Trimmed/remixed H.264 slice is estimated to fit without re-encoding.
+    LosslessTrim
+    /// Needs GPU H.264/AAC transcode using `plan`.
+    Transcode { plan: DiscordPlan }
+    /// Clip is too long to look watchable within the byte budget.
+    TooLong { why: str }
+}
+
+/// Byte budget with ~6% margin for MP4 container overhead and VBR variance.
+/// Discord's 10 MB limit is 10 MiB (~10.48 MB), so 9.4 MB leaves generous headroom.
+pub fn discord_budget_bytes(limit_mb: u32) -> u64 {
+    let mb = std.num.max(limit_mb, 1).to_u64()
+    mb * 940_000
+}
+
+/// Hard ceiling in bytes that triggers a retry if an encode overshoots.
+pub fn discord_hard_limit(limit_mb: u32) -> u64 {
+    let mb = std.num.max(limit_mb, 1).to_u64()
+    mb * 1_000_000
+}
+
+/// Chooses the fastest clean path (DirectCopy, LosslessTrim, or Transcode) for a clip.
+pub fn plan_discord(
+    duration: f64,
+    total_sec: f64,
+    src_w: u32,
+    src_h: u32,
+    src_fps: u32,
+    src_hevc: bool,
+    trimmed: bool,
+    remixed: bool,
+    src_bytes: u64,
+    limit_mb: u32,
+    has_audio: bool,
+) -> DiscordChoice {
+    let dur = std.num.max(duration, 0.2)
+    let budget = discord_budget_bytes(limit_mb)
+    let hard = discord_hard_limit(limit_mb)
+
+    // Already H.264, untouched, and under the Discord limit: instant copy.
+    if !src_hevc && !trimmed && !remixed && src_bytes > 0 && src_bytes <= hard {
+        return .DirectCopy
+    }
+
+    // H.264 slice estimated well below the limit: lossless stream-copy trim.
+    if !src_hevc && src_bytes > 0 && total_sec > 0.1 {
+        let est = (src_bytes.to_f64() * (dur / total_sec)).to_u64()
+        if est > 0 && est <= budget * 90 / 100 {
+            return .LosslessTrim
+        }
+    }
+
+    // Windows' built-in Media Foundation AAC encoder supports 96 / 128 / 160 / 192 kbps.
+    let audio_bps: u32 = if !has_audio { 0 } else if limit_mb >= 50 && dur <= 120.0 { 128_000 } else { 96_000 }
+    let total_bps = ((budget.to_f64() * 8.0) / dur).to_u64()
+    if total_bps <= audio_bps.to_u64() + 220_000 {
+        return .TooLong("Trim this clip shorter to fit under ${limit_mb} MB for Discord")
+    }
+    let video_bps = std.num.clamp(total_bps - audio_bps.to_u64(), 220_000, 12_000_000).to_u32()
+
+    let base_fps = if src_fps >= 20 && src_fps <= 144 { src_fps } else { 60 }
+    let (max_h, target_fps) = if video_bps >= 2_500_000 {
+        (1080u32, std.num.min(base_fps, 60))
+    } else if video_bps >= 1_200_000 {
+        (720u32, std.num.min(base_fps, 60))
+    } else if video_bps >= 600_000 {
+        (720u32, std.num.min(base_fps, 30))
+    } else {
+        (480u32, std.num.min(base_fps, 30))
+    }
+
+    let sw = if src_w > 0 { src_w } else { 1920 }
+    let sh = if src_h > 0 { src_h } else { 1080 }
+    let (out_w, out_h) = scale_down_even(sw, sh, max_h)
+
+    .Transcode(DiscordPlan {
+        width: out_w, height: out_h, fps: target_fps
+        video_bps, audio_bps, target_bytes: budget
+    })
+}
+
+/// Scales `(w, h)` down proportionally so `height <= max_h` without upscaling, rounded to even dimensions.
+pub fn scale_down_even(w: u32, h: u32, max_h: u32) -> (u32, u32) {
+    if h <= max_h || h == 0 || w == 0 {
+        return (std.num.max(w & 0xffff_fffe, 2), std.num.max(h & 0xffff_fffe, 2))
+    }
+    let out_h = std.num.max(max_h & 0xffff_fffe, 2)
+    let out_w = std.num.max(((w.to_u64() * out_h.to_u64() + h.to_u64() / 2) / h.to_u64()).to_u32() & 0xffff_fffe, 2)
+    (out_w, out_h)
+}
+
+/// Computes a conservative lower video bitrate if a hardware VBR pass overshot the target size.
+pub fn retry_video_bps(prev_video_bps: u32, actual_bytes: u64, limit_bytes: u64) -> u32 {
+    if actual_bytes == 0 || prev_video_bps <= 180_000 { return 180_000 }
+    let target = limit_bytes * 88 / 100
+    let scaled = (prev_video_bps.to_u64() * target / actual_bytes).to_u32()
+    std.num.clamp(scaled, 180_000, prev_video_bps - 1)
+}
+
+/// Builds a clean cache filename for a Discord export from a source clip path.
+pub fn discord_filename(path: str) -> str {
+    let stem = stem_of(path)
+    if stem.len() == 0 { "Phial - Discord.mp4" } else { "${stem} - Discord.mp4" }
+}
+
+test "small untrimmed H.264 clip uses instant direct copy" {
+    let c = plan_discord(15.0, 15.0, 1920, 1080, 60, false, false, false, 7_500_000, 10, true)
+    assert c == .DirectCopy
+    // HEVC always transcodes to H.264 for Discord browser compatibility.
+    let h = plan_discord(15.0, 15.0, 1920, 1080, 60, true, false, false, 7_500_000, 10, true)
+    assert h is .Transcode { .. }
+}
+
+test "small trimmed H.264 slice uses lossless trim" {
+    let c = plan_discord(10.0, 60.0, 1920, 1080, 60, false, true, false, 40_000_000, 10, true)
+    assert c == .LosslessTrim
+}
+
+test "longer clips step down resolution and fps cleanly" {
+    // 25s in 10 MB -> ~2.9 Mbps video -> 1080p 60fps
+    let short = plan_discord(25.0, 25.0, 2560, 1440, 60, false, false, false, 50_000_000, 10, true)
+    assert short is .Transcode(p) && p.height == 1080 && p.width == 1920 && p.fps == 60 && p.audio_bps == 96_000
+
+    // 45s in 10 MB -> ~1.57 Mbps video -> 720p 60fps
+    let med = plan_discord(45.0, 45.0, 1920, 1080, 60, false, false, false, 80_000_000, 10, true)
+    assert med is .Transcode(p) && p.height == 720 && p.width == 1280 && p.fps == 60
+
+    // 90s in 10 MB -> ~739 kbps video -> 720p 30fps, 96k audio
+    let long = plan_discord(90.0, 90.0, 1920, 1080, 60, false, false, false, 160_000_000, 10, true)
+    assert long is .Transcode(p) && p.height == 720 && p.fps == 30 && p.audio_bps == 96_000
+
+    // 180s in 10 MB -> ~353 kbps -> 480p 30fps
+    let vlong = plan_discord(180.0, 180.0, 1920, 1080, 60, false, false, false, 300_000_000, 10, true)
+    assert vlong is .Transcode(p) && p.height == 480 && p.fps == 30
+
+    // 600s in 10 MB -> too long
+    let huge = plan_discord(600.0, 600.0, 1920, 1080, 60, false, false, false, 900_000_000, 10, true)
+    assert huge is .TooLong { .. }
+}
+
+test "retry bitrate scales down proportionally on overshoot" {
+    let next = retry_video_bps(2_000_000, 11_000_000, 10_000_000)
+    assert next == 1_600_000
+    assert discord_filename("D:\\Clips\\WoW\\Queen Ansurek.mp4") == "Queen Ansurek - Discord.mp4"
+}
