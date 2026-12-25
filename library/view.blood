@@ -872,6 +872,12 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             }
             size_row(s, mut v)
         }
+        let hours = c.record_space.to_u64() * 1000 / std.num.max(c.megabytes(3600, s.screen_w, s.screen_h), 1)
+        let room = if c.record_space == 0 { "They are never deleted on their own, so keep an eye on the disk." } else { "Above ${c.record_space} GB, about ${counted(std.num.max(hours, 1), "hour")} at this quality, the oldest are deleted for good, not to the recycle bin. Those you star or rename stay, and so does everything you clip or record yourself." }
+        section(mut v, "every", "Automatic recording", if c.auto_record { "Records each game from its start until you close it, with its kills, objectives and voice moments marked. When you are on the desktop for a while, that part is left out. ${room}" } else { "Records each game from its start until you close it, so you can cut clips from it afterwards." }) { mut v =>
+            switch(mut v, "auto_record", "Record every game", c.auto_record, .Set(.AutoRecord))
+            if c.auto_record { choices(mut v, "space", "Space for these recordings", ["50 GB", "100 GB", "250 GB", "500 GB", "No limit"], [50, 100, 250, 500, 0], c.record_space, { n => .RecordSpace(n) }) }
+        }
         section(mut v, "games", "Games", "Counter-Strike reports through a small file in its cfg folder from the next start. League of Legends reports automatically while a match is running.") { mut v =>
             switch(mut v, "marks", "Mark kills, deaths and objectives in Counter-Strike and League of Legends", c.marks, .Set(.Marks))
             switch(mut v, "after", "Open Vial after a game you clipped", c.open_after, .Set(.OpenAfter))

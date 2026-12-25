@@ -47,6 +47,10 @@ pub struct Settings {
     pub auto_limit: u32 = 3
     /// Voice reaction sensitivity: 0 = Low, 1 = Medium, 2 = High.
     pub auto_sensitivity: u32 = 1
+    /// Record every game from its start until it is closed.
+    pub auto_record: bool = false
+    /// How much room those recordings may take, in gigabytes, before the oldest are deleted; 0 is no limit.
+    pub record_space: u32 = 100
     /// Show the clips when a game is closed that some were saved from.
     pub open_after: bool = false
     /// How loud the library plays clips, in percent.
@@ -153,6 +157,15 @@ test "presets are recognised and new installations start with the middle one" {
     assert s.fps == 120
     s.use_preset(.High)
     assert s.preset() == .High && s.height == 1440 && s.fps == 60 && s.mbps == 30
+}
+
+test "games are recorded only when the user asks for it, and with a limit" {
+    let s = Settings.read("{}")
+    assert !s.auto_record && s.record_space == 100
+    s.auto_record = true
+    s.record_space = 0
+    let again = Settings.read(std.json.encode(s))
+    assert again.auto_record && again.record_space == 0
 }
 
 test "a clip's size follows the settings" {

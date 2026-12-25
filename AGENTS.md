@@ -26,7 +26,10 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
-- Deleting asks first and goes to the recycle bin.
+- Deleting asks first and goes to the recycle bin. The one exception is `recorder/tidy.blood`, which keeps the
+  recordings Vial makes on its own within the room the user set. It may only delete those (`sess` in the file), with
+  the name they were saved under and no star, and nothing when the stars cannot be read.
+- A recording the user did not start shows the game only: what is on the desktop meanwhile stays out of the file.
 - The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.
 - Look: dark, near-black red. In the window, dark glass, and blood in what is on or matters most. Glow stays small
   and only on those: wide halos band and look cheap. Nothing moves by itself, so an idle window is not redrawn.
@@ -74,6 +77,11 @@ first. `python tools/raised_voice.py <recording>` is its reference; keep the con
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows
 as `Vial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the
 next start if Vial was killed. Unlike a clip's, its `moov` is last.
+
+With "Record every game" (`auto_record`, off at first) Vial makes such a recording of each game on its own, from
+its start until it is closed (`clip/session.blood`, `follow_game` in `recorder/main.blood`). Stars are in
+`stars.json` beside the settings, by folder and file name, so they survive a move of all clips. The name the user
+gives a clip is its file's name.
 
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Vial.exe --release`, then `python tools/finish.py out/Vial.exe Vial 0.1.0`.

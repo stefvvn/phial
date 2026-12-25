@@ -46,6 +46,8 @@ pub struct Movie {
     pub from: i64 = 0, pub to: i64 = 0
     pub marks: Vec<Mark> = [], pub place: str = ""
     pub auto: str = "", pub focus_from: i64 = 0, pub focus_to: i64 = 0
+    /// Whether Vial made this recording of a whole game on its own. What is cut from it is not one.
+    pub session: bool = false
 }
 
 /// A chunk's place in the file: stream and chunk index.
@@ -140,8 +142,9 @@ pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>)
 priv fn notes(mut o: Vec<u8>, m: Movie) {
     let marks: Vec<Mark> = []
     for k in m.marks { if k.at >= m.from && k.at < m.to { marks.push(k) } }
-    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 { return }
+    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 && !m.session { return }
     let udta = open_box(mut o, "udta")
+    if m.session { let b = open_box(mut o, "sess"); o.push(1); close_box(mut o, b) }
     if marks.len() > 0 || m.place.len() > 0 {
         let b = open_box(mut o, "vial")
         o.push_u32_be(1)
@@ -177,6 +180,12 @@ pub fn read_notes(moov: [u8]) -> (Vec<Mark>, str) {
     if n > 100_000 || d.len() < 8 + n * 8 { return (marks, "") }
     for i in 0..n { if what_of(be32(d, 12 + i * 8)) is .Some(what) { marks.push(Mark { at: be32(d, 8 + i * 8).to_i64() * MILLISECOND, what }) } }
     (marks, std.text.from_utf8_lossy(d[8 + n * 8..d.len()]))
+}
+
+/// Whether this is a recording Vial made of a whole game on its own.
+pub fn read_session(moov: [u8]) -> bool {
+    let d = child(child(moov, "udta"), "sess")
+    d.len() > 0 && d[0] == 1
 }
 
 /// Why Vial auto-clipped this file, or empty for manual clips.
@@ -453,6 +462,7 @@ pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     m.marks = marks
     m.place = place
     m.auto = read_auto(moov)
+    m.session = read_session(moov)
     if read_focus(moov) is .Some((ff, ft)) { m.focus_from = ff; m.focus_to = ft }
     move m
 }

@@ -1,4 +1,4 @@
-/// The tape task: recordings the user starts and stops. It follows the frames into the ring and takes
+/// The tape task: recordings the user starts and stops, and those of every game. It follows the frames into the ring and takes
 /// them to the disk a moment later, so a recording can be longer than memory and costs next to none.
 namespace recorder
 
@@ -20,14 +20,14 @@ pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             let _ = win.Api.wait(s.tape_wake, 0xffff_ffff)
             continue
         }
-        let result = try { Result<Option<i64>, str>.Ok(film(s, reel.from)?) } catch {
+        let result = try { Result<Option<i64>, str>.Ok(film(s, reel)?) } catch {
             SaveError { why } => .Err(why)
             std.sys.IoError { .. } => .Err("The recording could not be written to ${folder(s)}")
         }
         s.ring.with { mut r => r.tape = clip.NO_HOLD }
         let why = match move result {
             // The frames changed, or the file was long enough: the recording goes on in another one.
-            .Ok(.Some(from)) => { s.control.with { mut c => c.reels[0] = Reel { from, to: c.reels[0].to } }; continue }
+            .Ok(.Some(from)) => { s.control.with { mut c => c.reels[0] = Reel { from, to: c.reels[0].to, session: reel.session } }; continue }
             .Ok(.None) => ""
             .Err(e) => e
         }
@@ -37,6 +37,7 @@ pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             if running { s.page.set(.Recording, 0) }
             running
         }
+        if reel.session { tidy(s, 0) }
         if why.len() > 0 {
             s.page.set_text(.Error, why)
             s.page.set(.Trouble, s.page.get(.Trouble) + 1)
@@ -47,9 +48,12 @@ pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
 }
 
 /// The next block of the ring that belongs in the file.
-@derive(Copy, Eq) priv enum Piece { Nothing, Restarted, Here }
+/// `Skipped` is one that must not be in it.
+@derive(Copy, Eq) priv enum Piece { Nothing, Restarted, Here, Skipped }
 
 priv const NOWHERE: u64 = 0xffff_ffff_ffff
+/// How often a recording of a whole game makes room for itself.
+priv const TIDY: i64 = 300 * clip.SECOND
 
 /// How far the file has got: the next block of each kind, and which start of the ring they count from.
 priv struct Reached { video: u64, audio: u64, starts: u64 }
@@ -57,8 +61,9 @@ priv struct Reached { video: u64, audio: u64, starts: u64 }
 /// Until when the recording goes that is being made.
 priv fn end_of(s: Shared) -> Option<i64> { s.control.with { mut c => c.reels[0].to } }
 
-/// Makes one file, starting at `from`. When the recording must go on in another, says from when.
-priv fn film(s: Shared, from: i64) -> Option<i64> needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+/// Makes one file, starting where `reel` does. When the recording must go on in another, says from when.
+priv fn film(s: Shared, reel: Reel) -> Option<i64> needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+    let from = reel.from
     s.ring.with { mut r => r.tape = from }
     let root = folder(s)
     std.sys.Fs.make_dir_all(root)?
@@ -68,7 +73,7 @@ priv fn film(s: Shared, from: i64) -> Option<i64> needs { win.Os, std.Unsafe, st
         first = s.ring.with { mut r =>
             if r.newest() < from || r.video.blocks.is_empty() { Option<(Reached, Vec<u8>)>.None } else {
                 let (video, audio) = r.covering(from)
-                .Some((Reached { video, audio, starts: r.starts }, clip.tape_head(r.format, win.AAC_CONFIG, from)))
+                .Some((Reached { video, audio, starts: r.starts }, clip.tape_head(r.format, win.AAC_CONFIG, from, reel.session)))
             }
         }
         if first.is_some() { break }
@@ -112,6 +117,8 @@ priv fn write_tape(s: Shared, part: str, head: Vec<u8>, move reached: Reached, f
         std.sys.IoError { .. } => why = "The recording ended because it could not be written to ${folder(s)}"
     }
     let end = if why.len() > 0 || next.is_some() { t.end() } else { end_of(s) ?? t.end() }
+    // Without the desktop that was shown last.
+    if t.session { end = std.num.min(end, t.end()) }
     let source = t.source.clone()
     let whole = finish(file, move t, end)?
     Made { source: if whole { source } else { "" }, next, why }
@@ -125,6 +132,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
     let place = ""
     let marked = from
     let noted = false
+    let tidied = win.now()
     loop {
         let to = end_of(s)
         if to is .Some(end) {
@@ -134,7 +142,10 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
         }
         loop {
             bytes.clear()
-            let piece = s.ring.with { mut r => next_piece(mut r, mut at, to.is_some(), mut bytes) }
+            // The user did not start this one, so it shows the game and nothing else of theirs.
+            let turns = if t.session { Option<Vec<clip.Turn>>.Some(s.control.with({ mut c => c.turns.clone() })) } else { Option<Vec<clip.Turn>>.None }
+            let piece = s.ring.with { mut r => next_piece(mut r, mut at, to.is_some(), turns, mut bytes) }
+            if piece == .Skipped { continue }
             if piece == .Restarted { return .Some(std.num.max(t.end(), from)) }
             if piece == .Nothing { break }
             put(file, t.size, bytes)?
@@ -162,14 +173,15 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
 
         if to.is_some() { return .None }
         if t.end() - from > clip.LONGEST { return .Some(t.end()) }
+        if t.session && win.now() - tidied > TIDY { tidied = win.now(); tidy(s, t.size) }
         if win.room(folder(s)) < ROOM { fail SaveError { why: "The recording ended because the disk is full" } }
         let _ = win.Api.wait(s.tape_wake, 500)
     }
 }
 
 /// Copies the next block out of the ring: the last one, which still grows, only when `all` are wanted.
-/// The ring keeps what comes after it.
-priv fn next_piece(mut r: clip.Ring, mut at: Reached, all: bool, mut out: Vec<u8>) -> Piece {
+/// The ring keeps what comes after it. With `turns`, only what shows a game is copied.
+priv fn next_piece(mut r: clip.Ring, mut at: Reached, all: bool, turns: Option<Vec<clip.Turn>>, mut out: Vec<u8>) -> Piece {
     if r.starts != at.starts { return .Restarted }
     let spare: u64 = if all { 0 } else { 1 }
     let video = r.video.blocks.get(if at.video + spare < r.video.next() { at.video - r.video.first } else { NOWHERE })
@@ -177,9 +189,20 @@ priv fn next_piece(mut r: clip.Ring, mut at: Reached, all: bool, mut out: Vec<u8
     // In order of time, so sound stays near its picture.
     let sound_first = if audio is .Some(a) { if video is .Some(v) { a.start < v.start } else { true } } else { false }
     if sound_first {
-        if audio is .Some(a) { clip.tape_piece(.Audio, a, mut out); r.tape = a.start; at.audio += 1; return .Here }
-    } else if video is .Some(v) { clip.tape_piece(.Video, v, mut out); r.tape = v.start; at.video += 1; return .Here }
+        if audio is .Some(a) { return take_piece(mut r.tape, .Audio, a, mut at.audio, turns, mut out) }
+    } else if video is .Some(v) { return take_piece(mut r.tape, .Video, v, mut at.video, turns, mut out) }
     .Nothing
+}
+
+priv fn take_piece(mut tape: i64, media: clip.Media, b: clip.Block, mut next: u64, turns: Option<Vec<clip.Turn>>, mut out: Vec<u8>) -> Piece {
+    next += 1
+    tape = b.start
+    if turns is .Some(all) {
+        if b.samples.len() == 0 { return .Skipped }
+        if !clip.all_game(all, b.start, b.samples[b.samples.len() - 1].at) { return .Skipped }
+    }
+    clip.tape_piece(media, b, mut out)
+    .Here
 }
 
 /// Writes the index behind the frames. False when there are none.

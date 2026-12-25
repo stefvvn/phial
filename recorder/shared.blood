@@ -1,8 +1,9 @@
 /// What the recorder's tasks share.
 namespace recorder
 
-/// A recording the user asked for: since when, and until when once they asked for its end.
-@derive(Copy) pub struct Reel { pub from: i64, pub to: Option<i64> = .None }
+/// A recording: since when, and until when once its end was asked for. `session` is one that Vial makes of
+/// a whole game on its own, rather than the user.
+@derive(Copy) pub struct Reel { pub from: i64, pub to: Option<i64> = .None, pub session: bool = false }
 
 pub enum Request {
     Clip { id: u64, seconds: u32, at: i64 }
@@ -35,6 +36,8 @@ pub struct Control {
     pub gpu: Option<win.Gpu> = .None
     /// The process of the game that is recorded, or 0.
     pub game: u32 = 0
+    /// When the picture changed between a game and the desktop.
+    pub turns: Vec<clip.Turn> = []
     /// What the user marked and what happened in the game lately, the map it is on, and when it last said so.
     pub marks: Vec<clip.Mark> = []
     pub place: str = ""

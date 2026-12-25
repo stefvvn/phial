@@ -108,6 +108,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                         c.target = want
                         c.source = name.clone()
                         c.game = pid
+                        clip.add_turn(mut c.turns, at, chooser.game.is_some())
                     }
                     let _ = win.Api.set_event(s.lol_wake)
                     let _ = win.Api.set_event(s.auto_wake)
