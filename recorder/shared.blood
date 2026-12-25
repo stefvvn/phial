@@ -6,7 +6,7 @@ namespace recorder
 
 pub enum Request {
     Clip { id: u64, seconds: u32, at: i64 }
-    AutoClip { from: i64, to: i64, reason: str }
+    AutoClip { id: u64, from: i64, to: i64, focus_from: i64, focus_to: i64, reason: str, replace: Option<u64>, session_game: u32 }
     Screenshot { id: u64 }
 }
 

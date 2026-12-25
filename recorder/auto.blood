@@ -148,7 +148,11 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
         let now = win.now()
         if engine.poll(now, limit) is .Some(save) {
             s.ring.with { mut r => r.keep(save.from) }
-            s.control.with { mut c => c.requests.push(.AutoClip { from: save.from, to: save.to, reason: save.reason.clone() }) }
+            s.control.with { mut c => c.requests.push(.AutoClip {
+                id: save.id, from: save.from, to: save.to
+                focus_from: save.focus_from, focus_to: save.focus_to
+                reason: save.reason.clone(), replace: save.replace, session_game: game
+            }) }
             let _ = win.Api.set_event(s.wake)
         }
 

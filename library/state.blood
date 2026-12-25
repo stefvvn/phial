@@ -748,6 +748,13 @@ priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.N
     let item = s.items[index].clone()
     let o = Opened { to: item.seconds, item: item.clone() }
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
+    else if item.focus is .Some((a, b)) {
+        if a >= 0.0 && b > a + 0.5 && b <= item.seconds + 0.05 {
+            o.from = a
+            o.to = std.num.min(b, item.seconds)
+            o.at = a
+        }
+    }
     if item.video {
         let m = about(item.path)
         o.lead = m.lead
