@@ -256,6 +256,10 @@ pub struct State {
     pub model_ready: bool = false
     pub model_loading: bool = false
     pub window: u64 = 0
+    pub astral_big: u64 = 0
+    pub astral_small: u64 = 0
+    pub vial_big: u64 = 0
+    pub vial_small: u64 = 0
     pub fetched: u64 = 0
     pub looked: i64 = 0
     pub pixels: Vec<u8> = []
@@ -285,7 +289,7 @@ pub struct State {
 
 const PREVIEW_W: u32 = 1280
 /// The window property that asks for an update.
-pub const UPDATE: str = "VialUpdate"
+pub const UPDATE: str = "PhialUpdate"
 const PREVIEW_H: u32 = 720
 /// How many thumbnails are kept. Windows keeps at most 256 pictures for a window.
 priv const KEPT: u64 = 120
@@ -435,9 +439,9 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .OpenFolder => { let f = s.folder(); let _ = try { std.sys.Fs.make_dir_all(f)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(f, "") }
         .StreamDeck => {
-            let plugin = "${win.folder_of(win.program_path())}\\Vial.streamDeckPlugin"
+            let plugin = "${win.folder_of(win.program_path())}\\Phial.streamDeckPlugin"
             let there = try { std.sys.Fs.exists(plugin)? } catch { std.sys.IoError { .. } => false }
-            if there { win.open_path(plugin, ""); s.say("Stream Deck will ask to install the Vial buttons") } else { s.say("The Stream Deck plugin is missing. Reinstall Vial.") }
+            if there { win.open_path(plugin, ""); s.say("Stream Deck will ask to install the Phial buttons") } else { s.say("The Stream Deck plugin is missing. Reinstall Phial.") }
         }
         .Check => { d.add(.Check { asked: true }); s.waiting += 1; s.say("Checking for updates") }
         .Update => if !s.updating { if s.release is .Some(r) { d.add(.Fetch { release: r.clone() }); s.updating = true; s.waiting += 1 } }
@@ -469,11 +473,28 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                 s.messages.push(.Update)
             }
         }
-        .Start => win.open_path("${win.folder_of(win.program_path())}\\Vial.exe", "--background")
+        .Start => win.open_path("${win.folder_of(win.program_path())}\\Phial.exe", "--background")
         .Record => { let _ = win.ask(win.ASK_RECORD, 0, if s.recorder.taping.is_some() { 2 } else { 1 }); s.looked = s.now - clip.SECOND * 2 / 5 }
         .Upload | .TypeTitle { .. } | .ToTitle | .Who { .. } | .StartUpload | .CloseUpload | .StopUpload | .StopNow | .KeepUploading | .Retry | .CopyLink | .OpenLink | .CloseStrip => s.youtube(d, t, msg, targets)
         .PickKey | .SignIn | .StopSignIn | .SignOut | .SignOutNow | .StaySignedIn | .ForgetKey => s.youtube(d, t, msg, targets)
     }
+}
+
+/// Prepares the Astral and classic Vial HICON handles once per window.
+pub fn State.load_window_icons(mut s: State) needs { win.Os } {
+    let small = win.Api.system_metric(49)
+    let big = win.Api.system_metric(11)
+    s.astral_big = win.icon_from_png(WIN_BIG, big)
+    s.astral_small = win.icon_from_png(WIN_SMALL, small)
+    s.vial_big = win.icon_from_png(VIAL_WIN_BIG, big)
+    s.vial_small = win.icon_from_png(VIAL_WIN_SMALL, small)
+}
+
+/// Applies the active theme's window and taskbar icon live.
+pub fn State.apply_window_icon(s: State) needs { win.Os } {
+    if s.window == 0 { return }
+    if s.settings.vial_style { win.set_window_icons(s.window, s.vial_big, s.vial_small) }
+    else { win.set_window_icons(s.window, s.astral_big, s.astral_small) }
 }
 
 /// Holds the open clip still, while something is asked.
@@ -516,7 +537,10 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
             if s.settings.vial_style != v {
                 s.settings.vial_style = v
                 if s.host != 0 { load_fill(s.host, v) }
-                if s.window != 0 { win.set_title_colour(s.window, top_ink(v)) }
+                if s.window != 0 {
+                    win.set_title_colour(s.window, top_ink(v))
+                    s.apply_window_icon()
+                }
             }
         }
         .Display(v) => s.settings.display = v
@@ -901,7 +925,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
         .Checked { release, asked } => {
-            if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Vial is up to date" }) }
+            if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Phial is up to date" }) }
             // Not in the place of one that is being fetched.
             if !s.updating { s.release = release }
             if s.eager && s.release.is_some() { s.messages.push(.Update) }
