@@ -45,6 +45,9 @@ pub struct Control {
     pub marks: Vec<clip.Mark> = []
     pub place: str = ""
     pub heard: i64 = 0
+    /// How the match goes that is being played, and when that was last heard.
+    pub summary: Option<clip.Summary> = .None
+    pub summed: i64 = 0
     /// Whether the marks task waits for a game to report.
     pub hearing: bool = false
     /// Incremented on settings reload so `auto_task` rechecks whether the voice model is now on disk.

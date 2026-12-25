@@ -42,6 +42,28 @@ pub const LOL_PATH: str = "/liveclientdata/allgamedata"
     Result: str = ""
 }
 
+/// Everyone in the match. Read apart from the rest, so that marks do not depend on it.
+@derive(std.Json) priv struct LolTeams {
+    activePlayer: LolActive = LolActive {}
+    allPlayers: Vec<LolPlayer> = []
+    gameData: LolGame = LolGame {}
+}
+
+@derive(std.Json) priv struct LolPlayer {
+    championName: str = ""
+    rawChampionName: str = ""
+    skinID: i64 = 0
+    position: str = ""
+    team: str = ""
+    level: i64 = 0
+    riotId: str = ""
+    riotIdGameName: str = ""
+    summonerName: str = ""
+    scores: LolScores = LolScores {}
+}
+
+@derive(std.Json) priv struct LolScores { kills: i64 = 0, deaths: i64 = 0, assists: i64 = 0, creepScore: i64 = 0 }
+
 /// What happened in a League of Legends match that may deserve an automatic clip.
 @derive(Copy, Eq) pub enum LolHighlight {
     Multikill { at: i64, streak: i64 }
@@ -52,6 +74,8 @@ pub const LOL_PATH: str = "/liveclientdata/allgamedata"
 pub struct LolMatch {
     /// Human-readable map name (e.g. `Summoner's Rift`, `Howling Abyss`), or empty.
     pub place: str = ""
+    /// How it goes for the user, once that is known.
+    pub summary: Option<Summary> = .None
     known: bool = false
     last_id: i64 = -1
     last_time: f64 = 0.0
@@ -121,6 +145,37 @@ priv fn normalize_stolen(text: str) -> str {
     std.text.from_utf8_lossy(out)
 }
 
+priv fn count(n: i64) -> u32 { std.num.clamp(n, 0, 1_000_000).to_u32() }
+
+/// Reads how the match goes for the user. `game_character_displayname_FiddleSticks` names the champion's files.
+priv fn summary_of(text: str) -> Option<Summary> {
+    let d = try { std.json.decode<LolTeams>(text)? } catch { std.json.Bad { .. } => return .None }
+    let me = d.activePlayer
+    let at = Option<u64>.None
+    // Two players can have the same name with another tag.
+    for i in 0..d.allPlayers.len() { if me.riotId.len() > 0 && d.allPlayers[i].riotId == me.riotId { at = .Some(i); break } }
+    if at.is_none() {
+        for i in 0..d.allPlayers.len() {
+            let p = d.allPlayers[i]
+            if is_player(p.riotId, me) || is_player(p.riotIdGameName, me) || is_player(p.summonerName, me) { at = .Some(i); break }
+        }
+    }
+    let .Some(found) = at else { return .None }
+    let p = d.allPlayers[found].clone()
+    if p.championName.len() == 0 { return .None }
+    let team: i64 = 0
+    // In Arena, many teams of two or three count as one of the two there are elsewhere.
+    if d.gameData.gameMode != "CHERRY" { for o in d.allPlayers { if o.team == p.team { team += o.scores.kills } } }
+    let raw = p.rawChampionName
+    let from: u64 = 0
+    for i in 0..raw.len() { if raw.byte(i) == '_' { from = i + 1 } }
+    .Some(Summary {
+        champion: p.championName.clone(), id: raw[from..raw.len()].clone(), skin: count(p.skinID), position: p.position.clone(), level: count(p.level)
+        kills: count(p.scores.kills), deaths: count(p.scores.deaths), assists: count(p.scores.assists), cs: count(p.scores.creepScore)
+        team_kills: count(team), length: count(d.gameData.gameTime.to_i64())
+    })
+}
+
 /// Processes one `allgamedata` JSON payload captured at `now`. Returns newly observed marks and
 /// highlight triggers (empty on the very first poll so pre-existing match events are not replayed).
 pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<LolHighlight>) {
@@ -137,6 +192,12 @@ pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<Lo
     }
     m.place = lol_place(d.gameData.mapName, d.gameData.gameMode)
     m.last_time = d.gameData.gameTime
+    if summary_of(clean) is .Some(new) {
+        let s = new
+        // How it ended is known from any time on.
+        for e in d.events.Events { if e.EventName == "GameEnd" { s.result = e.Result.clone() } }
+        m.summary = .Some(s)
+    }
 
     let max_id = m.last_id
     for e in d.events.Events { if e.EventID > max_id { max_id = e.EventID } }
@@ -226,6 +287,32 @@ test "a practice match without other players still gets its objectives marked" {
     let (marks, highs) = m.hear(lol_payload(757.0, events), 200 * SECOND)
     assert [k.what for k in marks] == [What.Tower, What.Dragon, What.Inhibitor, What.Objective, What.Victory]
     assert marks[1].at == 195 * SECOND && highs.len() == 0
+}
+
+priv fn lol_player(name: str, tag: str, champion: str, team: str, kills: u32, deaths: u32, assists: u32) -> str {
+    "{\"championName\":\"${champion}\",\"isBot\":false,\"items\":[{\"itemID\":1001,\"price\":300}],\"level\":11,\"position\":\"BOTTOM\",\"rawChampionName\":\"game_character_displayname_${champion}\",\"respawnTimer\":0.0,\"riotId\":\"${name}#${tag}\",\"riotIdGameName\":\"${name}\",\"scores\":{\"assists\":${assists},\"creepScore\":131,\"deaths\":${deaths},\"kills\":${kills},\"wardScore\":4.5},\"skinID\":4,\"summonerName\":\"${name}#${tag}\",\"team\":\"${team}\"}"
+}
+
+priv fn with_players(players: str, events: str) -> str {
+    let rest = lol_payload(1200.5, events)
+    "{\"allPlayers\":[${players}],${rest[1..rest.len()]}"
+}
+
+test "the user's own numbers are found among all players" {
+    let all = "${lol_player("Faker", "EUW", "Zed", "CHAOS", 9, 9, 9)},${lol_player("Faker", "KR1", "FiddleSticks", "ORDER", 4, 2, 6)},${lol_player("Gumayusi", "KR1", "Jinx", "ORDER", 8, 1, 3)}"
+    let m = LolMatch {}
+    let _ = m.hear(with_players(all, ""), 0)
+    let want = Summary { champion: "FiddleSticks", id: "FiddleSticks", skin: 4, position: "BOTTOM", level: 11, kills: 4, deaths: 2, assists: 6, cs: 131, team_kills: 12, length: 1200 }
+    assert m.summary == .Some(want.clone())
+    // The end is noticed also by who only came to see it.
+    let late = LolMatch {}
+    let _ = late.hear(with_players(all, "{\"EventID\":9,\"EventName\":\"GameEnd\",\"EventTime\":1200.0,\"Result\":\"Lose\"}"), 0)
+    want.result = "Lose"
+    assert late.summary == .Some(want)
+    // Players that cannot be read cost the summary, and not the marks.
+    let odd = LolMatch {}
+    let _ = odd.hear(with_players("{\"championName\":7}", ""), 0)
+    assert odd.summary.is_none() && odd.place == "Summoner's Rift"
 }
 
 test "a new League of Legends match resets event tracking" {

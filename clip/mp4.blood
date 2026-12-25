@@ -48,6 +48,8 @@ pub struct Movie {
     pub auto: str = "", pub focus_from: i64 = 0, pub focus_to: i64 = 0
     /// Whether Vial made this recording of a whole game on its own. What is cut from it is not one.
     pub session: bool = false
+    /// How the match went, if it was one that says so.
+    pub summary: Option<Summary> = .None
 }
 
 /// A chunk's place in the file: stream and chunk index.
@@ -142,9 +144,10 @@ pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>)
 priv fn notes(mut o: Vec<u8>, m: Movie) {
     let marks: Vec<Mark> = []
     for k in m.marks { if k.at >= m.from && k.at < m.to { marks.push(k) } }
-    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 && !m.session { return }
+    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 && !m.session && m.summary.is_none() { return }
     let udta = open_box(mut o, "udta")
     if m.session { let b = open_box(mut o, "sess"); o.push(1); close_box(mut o, b) }
+    if m.summary is .Some(s) { summary_box(s, mut o) }
     if marks.len() > 0 || m.place.len() > 0 {
         let b = open_box(mut o, "vial")
         o.push_u32_be(1)
@@ -187,6 +190,9 @@ pub fn read_session(moov: [u8]) -> bool {
     let d = child(child(moov, "udta"), "sess")
     d.len() > 0 && d[0] == 1
 }
+
+/// How the match went that this is from.
+pub fn read_match(moov: [u8]) -> Option<Summary> { read_summary(child(child(moov, "udta"), SUMMARY)) }
 
 /// Why Vial auto-clipped this file, or empty for manual clips.
 pub fn read_auto(moov: [u8]) -> str {
@@ -463,6 +469,7 @@ pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     m.place = place
     m.auto = read_auto(moov)
     m.session = read_session(moov)
+    m.summary = read_match(moov)
     if read_focus(moov) is .Some((ff, ft)) { m.focus_from = ff; m.focus_to = ft }
     move m
 }
@@ -559,7 +566,7 @@ pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
     // Keep pre-placed focus handles on initial clip save; clear them once the user trims to a new file.
     let same = from == m.from && to == m.to
     let out = Movie {
-        from, to, marks: m.marks.clone(), place: m.place.clone(), auto: m.auto.clone()
+        from, to, marks: m.marks.clone(), place: m.place.clone(), auto: m.auto.clone(), summary: m.summary.clone()
         focus_from: if same { m.focus_from } else { 0 }
         focus_to: if same { m.focus_to } else { 0 }
     }
@@ -728,6 +735,8 @@ test "a damaged header is refused or read, and nothing worse" {
 test "what happened in the game goes with the clip and its trims" {
     let m = sample_movie()
     m.place = "Mirage"
+    let went = Summary { champion: "Ahri", id: "Ahri", kills: 12, result: "Win" }
+    m.summary = .Some(went.clone())
     m.marks = [Mark { at: 0, what: .Death }, Mark { at: TICKS, what: .Kill }, Mark { at: 4 * TICKS, what: .Headshot }, Mark { at: 9 * TICKS, what: .Kill }]
     let h = m.header(m.order())
     let .Some(f) = box_at(h, 0) else { assert false; return }
@@ -738,8 +747,9 @@ test "what happened in the game goes with the clip and its trims" {
     let part = back.cut(TICKS, 4 * TICKS)
     let h = part.header(part.order())
     // The start of the file is enough.
-    let (marks, place) = read_notes(h[f.2 + v.1..400])
+    let (marks, place) = read_notes(h[f.2 + v.1..600])
     assert place == "Mirage" && marks == [Mark { at: TICKS * 5 / 2, what: .Headshot }]
+    assert read_match(h[f.2 + v.1..600]) == .Some(went)
 }
 
 test "auto clip label and pre-placed trim handles survive writing and clear on trim" {

@@ -25,6 +25,7 @@ pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe } {
                 s.control.with { mut c =>
                     if game.place.len() > 0 { c.place = game.place.clone() }
                     c.heard = at
+                    if game.summary is .Some(g) { c.summary = .Some(g.clone()); c.summed = at }
                     for m in news { clip.add_mark(mut c.marks, m) }
                 }
                 if (auto_on || voice_on) && highs.len() > 0 || voice_on && news.len() > 0 {
