@@ -583,6 +583,63 @@ priv fn model_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// Compact dark-glass disk headroom meter shown under `Space for these recordings`.
+priv fn headroom_meter(s: State, disk: DiskStats, mut v: ui.View<Msg>) needs { Skin } {
+    if disk.total == 0 { return }
+    let t = look()
+    let c = s.settings
+    let folder_label = if c.folder.len() > 0 { c.folder.clone() } else if s.mine.is_some() { "Videos\\Phial Dev" } else { "Videos\\Phial" }
+    let floor = clip.reserve_floor(disk.total)
+    let desired = clip.user_record_cap(c.record_space, disk.total)
+    let eff = clip.effective_record_cap(c.record_space, disk.free, disk.total, disk.auto_bytes)
+    let clamped = c.record_space != 0 && eff < desired
+    let inner = std.num.max(std.num.min(v.width() - EDGE * 2.0, 720.0) - ROW.left - ROW.right - 4.0, 200.0)
+    let total_f = disk.total.to_f32()
+    let used_other = if disk.total > disk.free + disk.auto_bytes { disk.total - disk.free - disk.auto_bytes } else { 0 }
+    let raw_headroom = if eff > disk.auto_bytes { eff - disk.auto_bytes } else { 0 }
+    let avail_above_floor = if disk.free > floor { disk.free - floor } else { 0 }
+    let headroom_b = if c.record_space == 0 { 0 } else { std.num.min(raw_headroom, avail_above_floor) }
+    let other_w = used_other.to_f32() / total_f * inner
+    let auto_w = disk.auto_bytes.to_f32() / total_f * inner
+    let head_w = headroom_b.to_f32() / total_f * inner
+    let floor_w = std.num.min(floor.to_f32() / total_f * inner, std.num.max(inner - other_w - auto_w - head_w, 0.0))
+    let used_text = if disk.auto_bytes == 0 { "0 MB" } else { size_name(disk.auto_bytes) }
+    let right_text = if c.record_space == 0 {
+        "No limit (recommended floor: ${size_name(floor)})"
+    } else {
+        "Effective cap: ${size_name(eff)} (keeps ${size_name(floor)} free)"
+    }
+    let right_color = if clamped { warn_gold() } else { t.muted }
+    let note_right = if c.record_space == 0 {
+        "No limit set; keep an eye on free disk space."
+    } else {
+        "Oldest unstarred sessions prune automatically before hitting the floor."
+    }
+    let seg_clip = v.style(ui.Style { radius: 4.0, clip_children: true })
+    v.col("headroom", ui.Box { pad: ui.Insets { left: ROW.left, top: 4.0, right: ROW.right, bottom: 10.0 }, gap: 7.0 }) { mut v =>
+        v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.text("left", "${folder_label} · ${used_text} used by auto-recordings", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+            v.space()
+            v.text("right", right_text, v.style(text_style(12.0, ui.FACE_MEDIUM, right_color)))
+        }
+        v.stack("bar", ui.Box { w: .Fixed(inner), h: .Fixed(8.0) }) { mut v =>
+            v.rect("groove", ui.Box { h: .Fill, style: v.style(groove(4.0)) })
+            v.row("segs", ui.Box { h: .Fill, style: seg_clip }) { mut v =>
+                if other_w > 0.5 { v.rect("other", ui.Box { w: .Fixed(other_w), h: .Fill, style: v.style(ui.Style { bg: .Some(meter_other()) }) }) }
+                if auto_w > 0.5 { v.rect("auto", ui.Box { w: .Fixed(auto_w), h: .Fill, style: v.style(ui.Style { bg: .Some(meter_auto()) }) }) }
+                if head_w > 0.5 { v.rect("head", ui.Box { w: .Fixed(head_w), h: .Fill, style: v.style(ui.Style { bg: .Some(meter_headroom()) }) }) }
+                v.space()
+                if floor_w > 0.5 { v.rect("floor", ui.Box { w: .Fixed(floor_w), h: .Fill, style: v.style(ui.Style { bg: .Some(meter_floor()) }) }) }
+            }
+        }
+        v.row("bottom", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.text("free", "${size_name(disk.free)} currently free", v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+            v.space()
+            v.text("hint", note_right, v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+        }
+    }
+}
+
 priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let c = s.settings
@@ -608,13 +665,23 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             }
             size_row(s, mut v)
         }
-        let hours = c.record_space.to_u64() * 1000 / std.num.max(c.megabytes(3600, s.screen_w, s.screen_h), 1)
-        let room = if c.record_space == 0 { "Phial never deletes them, so keep an eye on the disk." } else {
+        let eff_note = if c.record_space == 0 {
+            "Phial never deletes them, so keep an eye on the disk."
+        } else if c.record_space == clip.RECORD_SPACE_AUTO {
+            let cap_gb = if s.disk is .Some(d) { clip.effective_record_cap(c.record_space, d.free, d.total, d.auto_bytes) / 1_000_000_000 } else { 0 }
+            let hours = cap_gb * 1000 / std.num.max(c.megabytes(3600, s.screen_w, s.screen_h), 1)
+            if cap_gb > 0 { "Automatically sized to ${cap_gb} GB (about ${counted(std.num.max(hours, 1), "hour")}), keeping room free on the drive. Those you star or rename stay." }
+            else { "Automatically sized to 25% of your drive while keeping a protected free-space floor. Those you star or rename stay." }
+        } else {
+            let hours = c.record_space.to_u64() * 1000 / std.num.max(c.megabytes(3600, s.screen_w, s.screen_h), 1)
             "Above ${c.record_space} GB, about ${counted(std.num.max(hours, 1), "hour")}, the oldest are deleted for good. Those you star or rename stay."
         }
-        section(mut v, "every", "Automatic recording", "Records each game until you close it, without the desktop.${if c.auto_record { " ${room}" } else { "" }}") { mut v =>
+        section(mut v, "every", "Automatic recording", "Records each game until you close it, without the desktop.${if c.auto_record { " ${eff_note}" } else { "" }}") { mut v =>
             switch(mut v, "auto_record", "Record every game", c.auto_record, .Set(.AutoRecord))
-            if c.auto_record { choices(mut v, "space", "Space for these recordings", ["50 GB", "100 GB", "250 GB", "500 GB", "No limit"], [50, 100, 250, 500, 0], c.record_space, { n => .RecordSpace(n) }) }
+            if c.auto_record {
+                choices(mut v, "space", "Space for these recordings", ["Auto", "50 GB", "100 GB", "250 GB", "500 GB", "No limit"], [clip.RECORD_SPACE_AUTO, 50, 100, 250, 500, 0], c.record_space, { n => .RecordSpace(n) })
+                if s.disk is .Some(disk) { headroom_meter(s, disk, mut v) }
+            }
         }
         section(mut v, "auto", "Auto clips", "Saves a clip when people laugh or yell, and of big plays. Phial listens on this computer only.") { mut v =>
             switch(mut v, "auto_clip", "Save highlights automatically", c.auto_clip, .Set(.AutoClip))
