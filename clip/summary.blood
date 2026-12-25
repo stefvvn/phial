@@ -1,0 +1,107 @@
+/// How a match went for the user: who they played, what they did, and how it ended. It is kept in the
+/// file, so a recording still says it when the game is long gone.
+namespace clip
+
+/// A match of League of Legends. Numbers are as they were last heard.
+@derive(Eq, std.Json) pub struct Summary {
+    /// The champion as the user's game names it, and as Riot's files do.
+    pub champion: str = ""
+    pub id: str = ""
+    pub skin: u32 = 0
+    /// `TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `UTILITY`, or empty where there are none.
+    pub position: str = ""
+    pub level: u32 = 0
+    pub kills: u32 = 0
+    pub deaths: u32 = 0
+    pub assists: u32 = 0
+    pub cs: u32 = 0
+    /// All kills of the user's team.
+    pub team_kills: u32 = 0
+    /// How long the match had run, in seconds.
+    pub length: u32 = 0
+    /// `Win`, `Lose`, or empty when the end was not heard.
+    pub result: str = ""
+}
+
+pub fn Summary.won(s: Summary) -> bool { s.result == "Win" }
+pub fn Summary.lost(s: Summary) -> bool { s.result == "Lose" }
+
+/// `Victory`, `Defeat`, or empty.
+pub fn Summary.outcome(s: Summary) -> str { if s.won() { "Victory" } else if s.lost() { "Defeat" } else { "" } }
+
+/// As players call it.
+pub fn Summary.role(s: Summary) -> str {
+    match s.position { "TOP" => "Top", "JUNGLE" => "Jungle", "MIDDLE" => "Mid", "BOTTOM" => "Bot", "UTILITY" => "Support", _ => "" }
+}
+
+/// The share of the team's kills the user had a part in, in percent. Nothing when nobody killed anyone.
+pub fn Summary.share(s: Summary) -> Option<u32> {
+    if s.team_kills == 0 { return .None }
+    .Some(std.num.min(((s.kills + s.assists) * 100 + s.team_kills / 2) / s.team_kills, 100))
+}
+
+/// Creeps a minute, in tenths. Nothing in the first minute, when it says little.
+pub fn Summary.pace(s: Summary) -> Option<u32> { if s.length < 60 { .None } else { .Some((s.cs * 600 + s.length / 2) / s.length) } }
+
+/// Whether more happened than time passing: this is worth writing down at once.
+pub fn Summary.news(s: Summary, before: Summary) -> bool {
+    s.id != before.id || s.kills != before.kills || s.deaths != before.deaths || s.assists != before.assists || s.result != before.result
+}
+
+/// What a picture of the champion is called by Riot, or empty. It becomes part of an address and of a file's
+/// name, so it is letters and digits only.
+pub fn Summary.picture(s: Summary) -> str {
+    if s.id.len() == 0 || s.id.len() > 40 { return "" }
+    for i in 0..s.id.len() {
+        let b = s.id.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9') { return "" }
+    }
+    "${s.id}_${s.skin}"
+}
+
+const SUMMARY: str = "mtch"
+
+/// As a box of its own, which players skip.
+pub fn summary_box(s: Summary, mut o: Vec<u8>) {
+    let at = open_box(mut o, SUMMARY)
+    o.push_str(std.json.encode(s))
+    close_box(mut o, at)
+}
+
+/// Reads the body of that box. Nothing when it is damaged or names no champion.
+pub fn read_summary(body: [u8]) -> Option<Summary> {
+    if body.len() == 0 || body.len() > 4096 { return .None }
+    let s = try { std.json.decode<Summary>(std.text.from_utf8_lossy(body))? } catch { std.json.Bad { .. } => return .None }
+    if s.champion.len() == 0 { .None } else { .Some(s) }
+}
+
+test "what a match's numbers mean" {
+    let s = Summary { champion: "Ahri", id: "Ahri", skin: 27, position: "MIDDLE", level: 16, kills: 12, deaths: 3, assists: 9, cs: 214, team_kills: 30, length: 1744, result: "Win" }
+    assert s.won() && !s.lost() && s.outcome() == "Victory" && s.role() == "Mid" && s.picture() == "Ahri_27"
+    assert s.share() == .Some(70) && s.pace() == .Some(74)
+    let start = Summary { champion: "Ahri", id: "Ahri", length: 20 }
+    assert start.share().is_none() && start.pace().is_none() && start.outcome() == "" && start.role() == ""
+    let later = s.clone()
+    later.cs = 300
+    later.level = 17
+    assert s.news(start) && !later.news(s)
+    later.result = ""
+    assert later.news(s)
+    // It goes into an address.
+    for bad in ["", "../x", "Ahri_0?", "Ah ri", "Ähri"] { assert (Summary { champion: "x", id: bad.clone() }).picture() == "" }
+}
+
+test "a match's summary is read back, and a damaged one is not" {
+    let s = Summary { champion: "K'Santé \"x\"", id: "KSante", kills: 2, result: "Lose" }
+    let o: Vec<u8> = []
+    summary_box(s, mut o)
+    let .Some(b) = box_at(o, 0) else { assert false; return }
+    assert b.0 == "mtch" && b.2 == o.len()
+    let body = o[b.1..b.2]
+    assert read_summary(body) == .Some(s)
+    for n in 0..body.len() { assert read_summary(body[0..n]).is_none() }
+    // A newer Vial may write more, and an older one wrote less.
+    let more: Vec<u8> = []
+    more.push_str("{\"champion\":\"Jinx\",\"pentas\":3}")
+    assert read_summary(more) == .Some(Summary { champion: "Jinx" })
+}
