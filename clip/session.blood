@@ -117,6 +117,46 @@ pub fn read_stars(text: str) -> Option<Vec<str>> { try { .Some(std.json.decode<S
 
 // ---- How much -----------------------------------------------------------------------------------
 
+/// Sentinel value for `Settings.record_space` meaning automatic (25% of drive, clamped by floor).
+/// `0` continues to mean no limit so older `settings.json` files keep working.
+pub const RECORD_SPACE_AUTO: u32 = 0xffff_ffff
+
+priv const GB: u64 = 1_000_000_000
+
+/// Protected free-space floor so auto-recordings never fill a drive:
+/// `clamp(drive_total / 20, 15 GB, 25 GB)`, or `min(20 GB, drive_total / 5)` for very small drives.
+pub fn reserve_floor(drive_total: u64) -> u64 {
+    if drive_total == 0 { return 0 }
+    if drive_total < 75 * GB { return std.num.min(20 * GB, drive_total / 5) }
+    std.num.clamp(drive_total / 20, 15 * GB, 25 * GB)
+}
+
+/// Desired auto-recording cap in bytes before clamping to the drive's free space.
+/// Returns `0` when `user_gb == 0` (no limit).
+pub fn user_record_cap(user_gb: u32, drive_total: u64) -> u64 {
+    if user_gb == 0 { return 0 }
+    if user_gb == RECORD_SPACE_AUTO {
+        if drive_total == 0 { return 100 * GB }
+        let quarter = drive_total / 4
+        let floor = reserve_floor(drive_total)
+        let max_possible = if drive_total > floor { drive_total - floor } else { 0 }
+        return std.num.min(std.num.max(quarter, 10 * GB), max_possible)
+    }
+    user_gb.to_u64() * GB
+}
+
+/// Effective auto-recording cap in bytes, keeping at least `reserve_floor(drive_total)` free.
+/// `auto_bytes` is the total size currently taken by eligible auto-recordings.
+/// Returns `0` when `user_gb == 0` (no limit) or when the drive has no room left above the floor.
+pub fn effective_record_cap(user_gb: u32, drive_free: u64, drive_total: u64, auto_bytes: u64) -> u64 {
+    if user_gb == 0 { return 0 }
+    let desired = user_record_cap(user_gb, drive_total)
+    let floor = reserve_floor(drive_total)
+    let available = drive_free + auto_bytes
+    let allowed = if available > floor { available - floor } else { 0 }
+    std.num.min(desired, allowed)
+}
+
 /// A recording that may go.
 @derive(Copy, Eq) pub struct Stored { pub saved: i64, pub bytes: u64 }
 
@@ -230,4 +270,36 @@ test "marks close together are one moment" {
     assert moments([]).len() == 0
     assert moments([100.0f64, 110.0, 128.0, 200.0]) == [(100.0f64, 128.0f64), (200.0, 200.0)]
     assert around((5.0, 5.0), 300.0) == (0.0, 13.0) && around((295.0, 295.0), 300.0) == (280.0, 300.0)
+}
+
+test "reserve floor scales with drive size and stays bounded" {
+    assert reserve_floor(0) == 0
+    // Very small drive: min(20 GB, total / 5)
+    assert reserve_floor(40 * GB) == 8 * GB
+    assert reserve_floor(60 * GB) == 12 * GB
+    // Typical drives: clamp(total / 20, 15 GB, 25 GB)
+    assert reserve_floor(100 * GB) == 15 * GB
+    assert reserve_floor(400 * GB) == 20 * GB
+    assert reserve_floor(1000 * GB) == 25 * GB
+    assert reserve_floor(2000 * GB) == 25 * GB
+}
+
+test "effective record cap respects user cap, auto mode, and protected floor" {
+    // Plenty of space: user cap wins.
+    assert effective_record_cap(100, 500 * GB, 1000 * GB, 20 * GB) == 100 * GB
+    // Tight drive: clamped below user cap to keep floor (25 GB on 1 TB) free.
+    assert effective_record_cap(100, 60 * GB, 1000 * GB, 20 * GB) == 55 * GB
+    // Already-full drive at or below floor: effective cap is 0.
+    assert effective_record_cap(100, 10 * GB, 1000 * GB, 10 * GB) == 0
+    assert effective_record_cap(100, 5 * GB, 1000 * GB, 0) == 0
+    // Auto mode: 25% of drive when space allows.
+    assert effective_record_cap(RECORD_SPACE_AUTO, 600 * GB, 1000 * GB, 10 * GB) == 250 * GB
+    // Auto mode on a tight drive clamps to floor headroom.
+    assert effective_record_cap(RECORD_SPACE_AUTO, 45 * GB, 1000 * GB, 20 * GB) == 40 * GB
+    // Small drive auto mode: at least 10 GB when the drive permits after floor.
+    assert user_record_cap(RECORD_SPACE_AUTO, 32 * GB) == 10 * GB
+    assert user_record_cap(RECORD_SPACE_AUTO, 12 * GB) == 9600_000_000
+    // No limit (0) stays 0 for backwards compatibility.
+    assert effective_record_cap(0, 500 * GB, 1000 * GB, 20 * GB) == 0
+    assert user_record_cap(0, 1000 * GB) == 0
 }

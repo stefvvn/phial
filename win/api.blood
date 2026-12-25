@@ -33,6 +33,7 @@ pub shareable extern service Api {
     fn module_handle(name: u64) -> u64 = "GetModuleHandleW";
     fn module_file_name(module: u64, @ptr mut out: [u16], n: u32) -> u32 = "GetModuleFileNameW";
     fn disk_room(@ptr dir: [u16], mut free: u64, total: u64, all_free: u64) -> i32 = "GetDiskFreeSpaceExW";
+    fn disk_free_space(@ptr dir: [u16], mut free: u64, mut total: u64, all_free: u64) -> i32 = "GetDiskFreeSpaceExW";
     fn file_attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
     fn local_time(@ptr mut out: [u16]) = "GetLocalTime";
     fn current_thread() -> u64 = "GetCurrentThread";
