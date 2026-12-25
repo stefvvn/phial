@@ -47,11 +47,13 @@ From a script: `Vial.exe clip 30`, `Vial.exe screenshot`, `Vial.exe record` to s
 The programs talk through window messages and a page of shared memory (`win/ipc.blood`). An installed
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
 
-Kills and deaths come from Counter-Strike's Game State Integration: the recorder puts
-`gamestate_integration_vial.cfg` in the game's `cfg` folder and listens on 127.0.0.1 port 47625
-(`recorder/marks.blood`, `clip/marks.blood`). They are kept in the MP4 itself, in `moov/udta/vial`,
-with the marks the user makes. To try it
-without the game, post reports like those in the tests to that port.
+Kills and deaths come from Counter-Strike's Game State Integration and League of Legends' Live
+Client Data API: for Counter-Strike, the recorder puts `gamestate_integration_vial.cfg` in the
+game's `cfg` folder and listens on 127.0.0.1 port 47625 (`recorder/marks.blood`, `clip/marks.blood`);
+for League of Legends, it polls `https://127.0.0.1:2999/liveclientdata/allgamedata` while a match is
+active (`recorder/lol.blood`, `clip/lol.blood`). They are kept in the MP4 itself, in `moov/udta/vial`,
+with the marks the user makes. To try CS2 without the game, post reports like those in the tests to
+port 47625.
 
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows
 as `Vial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the

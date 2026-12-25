@@ -1,0 +1,33 @@
+/// The League of Legends task: polls Riot's local Live Client Data API while League of Legends is
+/// the active game, turning kills, assists, deaths and major objectives into timeline marks. Sleeps
+/// quietly whenever another game or the desktop is in front.
+namespace recorder
+
+pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe } {
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -1)
+    let game = clip.LolMatch {}
+    let http: Option<win.LocalHttp> = .None
+    while !quitting(s) {
+        let (on, source) = s.control.with { mut c => (c.settings.marks, c.source.clone()) }
+        if !on || !clip.is_lol(source) {
+            if std.mem.take(mut http) is .Some(h) { h.close() }
+            game = clip.LolMatch {}
+            let _ = win.Api.wait(s.lol_wake, 2000)
+            continue
+        }
+        if http.is_none() { http = win.LocalHttp.open(clip.LOL_PORT) }
+        if http is .Some(h) {
+            if h.get(clip.LOL_PATH) is .Some(text) {
+                let at = win.now()
+                let (news, _) = game.hear(text, at)
+                s.control.with { mut c =>
+                    if game.place.len() > 0 { c.place = game.place.clone() }
+                    c.heard = at
+                    for m in news { clip.add_mark(mut c.marks, m) }
+                }
+            }
+        }
+        let _ = win.Api.wait(s.lol_wake, 1000)
+    }
+    if http is .Some(h) { h.close() }
+}
