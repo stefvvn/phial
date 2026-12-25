@@ -66,7 +66,7 @@ pub fn Desk.quit(d: Desk) needs { win.Os } {
 }
 
 /// Makes thumbnails until the window closes.
-pub fn paint(d: Desk) needs { win.Os, std.Unsafe } {
+pub fn paint(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 2)
     // A new clip gets its picture while the game goes on.
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
@@ -87,11 +87,12 @@ pub fn paint(d: Desk) needs { win.Os, std.Unsafe } {
         let _ = win.Api.set_event(d.look)
         let picture = Option<win.Picture>.None
         // Windows gives up on some when it is busy with others, and makes them the next time.
-        for tries in 0..5u32 {
+        if is_art(path) { picture = try { .Some(paint_art(path)?) } catch { win.Error { .. } | std.sys.IoError { .. } => .None } }
+        else { for tries in 0..5u32 {
             picture = try { .Some(win.thumbnail(path, 480, 270)?) } catch { win.Error { .. } => .None }
             if picture.is_some() || d.inbox.with({ mut i => i.quit }) { break }
             win.Api.sleep(150 * (tries + 1))
-        }
+        } }
         let slot = Option<Done>.Some(.Thumb { path: path.clone(), picture })
         d.inbox.with { mut i =>
             i.busy = [b.clone() for b in i.busy if b != path]

@@ -19,6 +19,8 @@ pub struct Item {
     pub name: str = ""
     /// Whether it is a recording from start to stop, and not a clip.
     pub taped: bool = false
+    /// How the match went that it is from, if the game said so.
+    pub summary: Option<clip.Summary> = .None
 }
 
 /// Everything in Vial's folder, newest first. Folders are one level deep, as Vial makes them. Files
@@ -89,6 +91,7 @@ priv fn measure(mut item: Item) needs { std.sys.Fs } {
     item.taped = taped
     item.place = place
     item.auto = clip.read_auto(head[at..head.len()])
+    item.summary = clip.read_match(head[at..head.len()])
     if clip.read_focus(head[at..head.len()]) is .Some((a, b)) {
         item.focus = .Some((a.to_f64() / 10_000_000.0, b.to_f64() / 10_000_000.0))
     }

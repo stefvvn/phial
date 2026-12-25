@@ -75,6 +75,9 @@ pub fn clips_folder() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_V
 /// Where the on-demand voice reaction model (`voice.bin`) is cached locally.
 pub fn model_path() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_LOCAL)}\\${if is_dev() { "Vial Dev" } else { "Vial" }}\\voice.bin" }
 
+/// Where pictures of champions are kept once they were fetched.
+pub fn art_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_path())}\\art" }
+
 test "a program's folder" {
     assert folder_of("C:\\a\\b.exe") == "C:\\a" && folder_of("b.exe") == ""
 }

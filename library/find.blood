@@ -20,7 +20,7 @@ pub fn Item.title(i: Item) -> str { if i.name.len() > 0 { i.name.clone() } else 
 
 /// What one can look for in a clip: its name, the game, the map, and what happened.
 priv fn Item.text(i: Item) -> str {
-    let out = "${i.name} ${i.source} ${i.place} ${i.auto}"
+    let out = "${i.name} ${i.source} ${i.place} ${i.auto} ${if i.summary is .Some(s) { match_words(s) } else { "" }}"
     let had: Vec<clip.What> = []
     for m in i.marks { if !had.any({ w => w == m.what }) { had.push(m.what); out = "${out} ${mark_name(m.what, 1)}" } }
     std.text.ascii_lower_str(out)
@@ -58,6 +58,15 @@ test "clips are found by any of their words" {
     let i = sample("League of Legends", "", "Laughter", false, [.Dragon, .Dragon, .Kill])
     for words in ["", "  ", "league", "LEGENDS drag", "rift", "laugh kill"] { assert i.has_words(words) }
     assert !i.has_words("league baron") && !i.has_words("doom")
+    let won = i.clone()
+    won.summary = .Some(clip.Summary { champion: "Ahri", position: "MIDDLE", result: "Win" })
+    assert won.has_words("ahri mid victory") && !won.has_words("ahri defeat")
+    // A recording of a match is headed with the champion, until it has a name.
+    assert won.heading() == "League of Legends"
+    won.taped = true
+    assert won.heading() == "Ahri"
+    won.name = "First win"
+    assert won.heading() == "First win"
     assert i.title() == "League of Legends" && sample("DOOM", "First try", "", false, []).title() == "First try"
 }
 

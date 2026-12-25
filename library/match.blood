@@ -1,0 +1,249 @@
+/// How a match of League of Legends looks: the card of its recording, and what is said of it above the
+/// opened one. The champions' pictures are Riot's own. They come from its server for developers, once each,
+/// and are never part of Vial.
+namespace library
+
+// ---- Pictures ---------------------------------------------------------------------------------
+
+priv const ART_HOST: str = "ddragon.leagueoflegends.com"
+/// In the place of a file's path, among the thumbnails.
+priv const ART: str = "art:"
+/// More than any of them has.
+priv const MOST_ART: u64 = 4_000_000
+
+/// The picture behind the card of a match, without its colours when it was lost. Empty when there is none.
+pub fn wide_art(s: clip.Summary) -> str { art_key(if s.lost() { "faded" } else { "centered" }, s) }
+/// The champion's face.
+pub fn face_art(s: clip.Summary) -> str { art_key("tiles", s) }
+
+priv fn art_key(kind: str, s: clip.Summary) -> str { let name = s.picture(); if name.len() == 0 { "" } else { "${ART}${kind}/${name}" } }
+
+pub fn is_art(key: str) -> bool { key.starts_with(ART) }
+
+/// `art:faded/Ahri_27` is made of `centered/Ahri_27`.
+priv fn art_of(key: str) -> (str, bool) {
+    let rest = key[ART.len()..key.len()].clone()
+    if rest.starts_with("faded/") { ("centered/${rest[6..rest.len()]}", true) } else { (rest, false) }
+}
+
+/// The same champion as they first looked: some skins only have another's picture.
+priv fn first_look(name: str) -> str {
+    let end = name.len()
+    for i in 0..name.len() { if name.byte(i) == '_' { end = i } }
+    "${name[0..end]}_0"
+}
+
+/// Loads one of the pictures, from the disk if it was ever needed before.
+pub fn paint_art(key: str) -> win.Picture needs { win.Os, std.Unsafe, std.sys.Fs } fails { win.Error, std.sys.IoError } {
+    let (name, faded) = art_of(key)
+    let dir = win.art_folder()
+    let path = "${dir}\\${name.replace("/", "_")}.jpg"
+    if !std.sys.Fs.exists(path)? {
+        // Riot's server says 403 to what it does not have.
+        let bytes = try { fetch_art(name)? } catch { win.Error { what, hr } => if (hr == 403 || hr == 404) && first_look(name) != name { fetch_art(first_look(name))? } else { fail win.Error { what, hr } } }
+        std.sys.Fs.make_dir_all(dir)?
+        // The same file can be wanted for a match that was won and for one that was lost.
+        let part = "${path}.${if faded { "faded" } else { "plain" }}.part"
+        std.sys.Fs.write(part, bytes)?
+        std.sys.Fs.rename(part, path)?
+    }
+    let p = if name.starts_with("tiles/") { win.thumbnail(path, 128, 128)? } else { win.thumbnail(path, 640, 360)? }
+    if faded { fade(mut p.rgba) }
+    p
+}
+
+priv fn fetch_art(name: str) -> Vec<u8> needs { win.Os, std.Unsafe } fails { win.Error } {
+    let d = win.Download.open(ART_HOST, "/cdn/img/champion/${name}.jpg")?
+    defer d.close()
+    let all: Vec<u8> = []
+    let part = Vec.zeroed_u8(65_536)
+    loop {
+        let n = d.read(mut part)?
+        if n == 0 { break }
+        all.push_bytes(part[0..n])
+        if all.len() > MOST_ART { break }
+    }
+    if all.len() < 1000 || all.len() > MOST_ART || all[0] != 0xff || all[1] != 0xd8 { fail win.Error { what: "get a picture", hr: 0 } }
+    all
+}
+
+/// Takes most of the colour out, and some of the light.
+priv fn fade(mut rgba: Vec<u8>) {
+    let i: u64 = 0
+    while i + 3 < rgba.len() {
+        let (r, g, b) = (rgba[i].to_u32(), rgba[i + 1].to_u32(), rgba[i + 2].to_u32())
+        let grey = (r * 54 + g * 183 + b * 19) >> 8
+        rgba[i] = ((grey * 168 + r * 88) * 218 >> 16).to_u8()
+        rgba[i + 1] = ((grey * 168 + g * 88) * 218 >> 16).to_u8()
+        rgba[i + 2] = ((grey * 168 + b * 88) * 218 >> 16).to_u8()
+        i += 4
+    }
+}
+
+/// The pictures a clip is shown with: its own, unless a champion takes its place. `failed` are the keys of
+/// those that could not be had.
+pub fn Item.pictures(i: Item, thumbs: [Thumb]) -> Vec<str> {
+    let out: Vec<str> = []
+    if i.summary is .Some(s) {
+        let wide = if i.taped { wide_art(s) } else { "" }
+        if wide.len() > 0 { out.push(wide.clone()) }
+        // The recording's own picture has to do.
+        if wide.len() == 0 || thumbs.any({ t => t.path == wide && t.image.is_none() }) { out.push(i.path.clone()) }
+        let face = face_art(s)
+        if face.len() > 0 { out.push(face) }
+    } else { out.push(i.path.clone()) }
+    out
+}
+
+pub fn State.art(s: State, key: str) -> ui.ImageId {
+    if key.len() > 0 { for t in s.thumbs { if t.path == key { return t.image } } }
+    ui.ImageId.none()
+}
+
+// ---- Words ------------------------------------------------------------------------------------
+
+/// The match a recording is of.
+pub fn Item.played(i: Item) -> Option<clip.Summary> { if i.taped { i.summary.clone() } else { .None } }
+
+/// What the card and the page of a clip are headed with: its name, or the champion, or the game.
+pub fn Item.heading(i: Item) -> str {
+    if i.name.len() == 0 { if i.played() is .Some(s) { return s.champion.clone() } }
+    i.title()
+}
+
+/// What one can look for in a match.
+pub fn match_words(s: clip.Summary) -> str { "${s.champion} ${s.role()} ${s.outcome()}" }
+
+/// `Mid, Summoner's Rift`
+priv fn setting(item: Item, s: clip.Summary) -> str {
+    let out = if item.name.len() > 0 { s.champion.clone() } else { "" }
+    for w in [s.role(), item.place.clone()] { if w.len() > 0 { out = if out.len() > 0 { "${out}, ${w}" } else { w.clone() } } }
+    out
+}
+
+/// `74` to `7.4`
+priv fn tenth(n: u32) -> str { "${n / 10}.${n % 10}" }
+
+// ---- Looks ------------------------------------------------------------------------------------
+
+/// The light of a win.
+priv fn win_ink() -> ui.Color { rgb(0xf0cd86, 1.0) }
+priv fn loss_ink() -> ui.Color { rgb(0xc9bab6, 1.0) }
+priv fn outcome_ink(s: clip.Summary) -> ui.Color { if s.won() { win_ink() } else { loss_ink() } }
+
+/// `12 / 3 / 9`, with quiet strokes between.
+priv fn score(mut v: ui.View<Msg>, s: clip.Summary, size: f32) {
+    let t = look()
+    let gap = size / 5.0
+    v.row("score", ui.Box { w: .Hug, gap }) { mut v =>
+        let n = v.style(text_style(size, ui.FACE_SEMIBOLD, t.text))
+        let stroke = v.style(text_style(size, ui.FACE_REGULAR, rgb(0xffffff, 0.4)))
+        v.text("kills", "${s.kills}", n)
+        v.text("one", "/", stroke)
+        v.text("deaths", "${s.deaths}", n)
+        v.text("two", "/", stroke)
+        v.text("assists", "${s.assists}", n)
+    }
+}
+
+/// The dusk at the foot of a match's picture, `h` tall, which its words are read on. A win has a line of
+/// light along the edge.
+pub fn dusk(mut v: ui.View<Msg>, s: clip.Summary, w: f32, h: f32) {
+    let night = 0x0a0506u32
+    v.col("dusk", ui.Box { h: .Fill }) { mut v =>
+        v.decorative()
+        v.spacer("light", .Fill, .Fixed(h * 0.30))
+        v.rect("falling", ui.Box { h: .Fixed(h * 0.50), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.0), to: rgb(night, 0.84), vertical: true }) }) })
+        v.rect("fallen", ui.Box { h: .Fixed(h * 0.20), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.84), to: rgb(night, 0.95), vertical: true }) }) })
+    }
+    if s.won() {
+        v.col("edge", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            v.decorative()
+            v.rect("line", ui.Box { w: .Fixed(w * 0.78), h: .Fixed(2.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: win_ink(), to: win_ink().with_alpha(0.0) }) }) })
+        }
+    }
+}
+
+/// How the match ended, at the foot of its card.
+pub fn verdict(mut v: ui.View<Msg>, s: clip.Summary) {
+    v.col("verdict", ui.Box { w: .Hug, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if s.outcome().len() > 0 { v.text("outcome", s.outcome(), v.style(text_style(12.0, ui.FACE_SEMIBOLD, outcome_ink(s)))) }
+        score(mut v, s, 22.0)
+    }
+}
+
+/// The champion's face, `size` wide, once it is there. True when it is.
+pub fn face(s: State, m: clip.Summary, size: f32, radius: f32, ring: ui.Color, mut v: ui.View<Msg>) -> bool {
+    let image = s.art(face_art(m))
+    if image.is_none() { return false }
+    let frame = v.style(ui.Style { radius, clip_children: true, bg: .Some(rgb(0x100a0b, 1.0)) })
+    v.stack("face", ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        v.decorative()
+        v.stack("frame", ui.Box { h: .Fill, style: frame }) { mut v => v.image("image", ui.Size { w: size, h: size }, image) }
+        v.rect("ring", ui.Box { h: .Fill, style: v.style(ui.Style { radius, border_w: if size > 32.0 { 1.5 } else { 1.0 }, border: .Some(ring) }) })
+    }
+    true
+}
+
+pub const BAND_H: f32 = 64.0
+
+/// Whether the window has room for the band above an opened match. If not, the header says it.
+pub fn has_band(item: Item, w: f32, h: f32) -> bool { item.played().is_some() && h >= 640.0 && w >= 820.0 }
+
+/// The header of an opened match: who, and where and when. `room` is for the words.
+pub fn match_header(s: State, item: Item, m: clip.Summary, room: f32, mut v: ui.View<Msg>) {
+    let t = look()
+    let shown = face(s, m, 40.0, 10.0, if m.won() { win_ink() } else { rgb(0xffe2dc, 0.3) }, mut v)
+    let left = if shown { room - 50.0 } else { room }
+    let where = setting(item, m)
+    let about = "${where}${if where.len() > 0 { " · " } else { "" }}${when(item.saved, s)}, ${size_name(item.bytes)}"
+    if !has_band(item, v.width(), v.height()) {
+        let o = m.outcome()
+        about = "${o}${if o.len() > 0 { ", " } else { "" }}${m.kills} / ${m.deaths} / ${m.assists} · ${about}"
+    }
+    v.col("match", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+        v.text("who", fitted(mut v, item.heading(), 15.0, ui.FACE_SEMIBOLD, left), v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+        v.text("about", fitted(mut v, about, 12.5, ui.FACE_REGULAR, left), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+    }
+}
+
+/// One number of the band and what it is.
+priv fn number(mut v: ui.View<Msg>, key: str, n: str, what: str) {
+    v.col(key, ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+        v.text("n", n, v.style(text_style(19.0, ui.FACE_SEMIBOLD, look().text)))
+        v.text("what", what, v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
+    }
+}
+
+/// The match in numbers, over the picture.
+pub fn band(m: clip.Summary, w: f32, mut v: ui.View<Msg>) {
+    v.stack("band", ui.Box { h: .Fixed(BAND_H), style: v.style(ui.Style { clip_children: true, ..glass(12.0) }) }) { mut v =>
+        v.decorative()
+        if m.won() { v.rect("glow", ui.Box { w: .Fixed(w * 0.45), h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: win_ink().with_alpha(0.05), to: win_ink().with_alpha(0.0) }) }) }) }
+        v.row("numbers", ui.Box { h: .Fill, align: .Center, gap: 34.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            if m.outcome().len() > 0 { v.text("outcome", m.outcome(), v.style(text_style(20.0, ui.FACE_SEMIBOLD, outcome_ink(m)))) }
+            v.col("kda", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                score(mut v, m, 19.0)
+                v.text("what", "Kills, deaths, assists", v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
+            }
+            if m.share() is .Some(n) { number(mut v, "share", "${n}%", "of the team's kills") }
+            number(mut v, "cs", "${m.cs}", if m.pace() is .Some(n) { "CS, ${tenth(n)} a minute" } else { "CS" })
+            if m.level > 0 { number(mut v, "level", "${m.level}", "Level") }
+        }
+    }
+}
+
+test "a champion's pictures are asked for by name, and a lost match shares the file" {
+    let s = clip.Summary { champion: "Ahri", id: "Ahri", skin: 27, result: "Win" }
+    assert wide_art(s) == "art:centered/Ahri_27" && face_art(s) == "art:tiles/Ahri_27" && is_art(wide_art(s)) && !is_art("D:\\art:x.mp4")
+    s.result = "Lose"
+    assert wide_art(s) == "art:faded/Ahri_27" && art_of(wide_art(s)) == ("centered/Ahri_27", true)
+    assert first_look("centered/Ahri_27") == "centered/Ahri_0"
+    assert wide_art(clip.Summary { champion: "Ahri", id: "..\\x" }) == ""
+}
+
+test "a lost match keeps little colour" {
+    let p: Vec<u8> = [255, 0, 0, 255, 200, 200, 200, 255]
+    fade(mut p)
+    assert p[0] > p[1] && p[0] - p[1] < 80 && p[3] == 255 && p[4] == p[5] && p[4] < 180 && p[4] > 150
+}

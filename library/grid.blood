@@ -165,6 +165,9 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
     let chosen = s.selected.any({ p => p == item.path })
     let selecting = s.selected.len() > 0
     let starred = s.starred(item.path)
+    let played = item.played()
+    let shown = item.path.clone()
+    if played is .Some(m) { let art = wide_art(m); if !s.art(art).is_none() { shown = art } }
     let frame = v.style(ui.Style { radius: CARD_R, bg: .Some(rgb(0x100a0b, 1.0)), clip_children: true })
     let under = false
     v.col_ix(k, ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
@@ -174,16 +177,19 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
             if chosen { halo(mut v, w, h, CARD_R) } else { shade(mut v, CARD_R) }
             v.stack("frame", ui.Box { h: .Fill, style: frame }) { mut v =>
                 for th in s.thumbs {
-                    if th.path != item.path || th.image.is_none() { continue }
+                    if th.path != shown || th.image.is_none() { continue }
                     let (iw, ih) = contain(th.w, th.h, w, h)
                     v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("image", ui.Size { w: iw, h: ih }, th.image) }
                 }
+                if played is .Some(m) { dusk(mut v, m, w, h) }
             }
             v.rect("slide", ui.Box { h: .Fill, style: v.style(slide(CARD_R, chosen, under)) })
             v.decorative()
             if item.video {
                 let kills = clip.kills(item.marks)
                 v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
+                    if played is .Some(m) { verdict(mut v, m); v.space(); tag(mut v, "length", clock(item.seconds)); return }
+                    if item.summary is .Some(m) { let _ = face(s, m, 28.0, 7.0, rgb(0xffe2dc, 0.4), mut v) }
                     if item.taped { tag(mut v, "taped", "Recording") }
                     if item.auto.len() > 0 { tag(mut v, "auto", "Auto") }
                     let own = clip.own_marks(item.marks)
@@ -199,7 +205,7 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
         v.row("words", ui.Box { h: .Fixed(18.0), gap: 8.0 }) { mut v =>
             let when = "${time_name(item.saved, s.zone)}, ${size_name(item.bytes)}"
             let left = w - v.measure_text(when, ui.Font.sized(12.0, ui.FACE_REGULAR)) - 12.0
-            v.text("source", fitted(mut v, item.title(), 13.0, ui.FACE_MEDIUM, left), v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+            v.text("source", fitted(mut v, item.heading(), 13.0, ui.FACE_MEDIUM, left), v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
             v.space()
             v.text("when", when, v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
         }
