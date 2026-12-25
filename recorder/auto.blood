@@ -139,7 +139,8 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
             let _ = win.Api.set_event(s.wake)
         }
 
-        let _ = win.Api.wait(s.auto_wake, if model.is_some() { 100 } else if engine.hold_from().is_some() { 250 } else { FOREVER })
+        let listening = model.is_some() && (recorded || voices.mic.listener.is_some() || s.auto.with({ mut f => f.chat.listener.is_some() }))
+        let _ = win.Api.wait(s.auto_wake, if listening { 100 } else if model.is_some() { 500 } else if engine.hold_from().is_some() { 250 } else { FOREVER })
     }
     voices.rest(s)
 }

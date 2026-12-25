@@ -9,7 +9,7 @@ namespace clip
 pub struct Block { pub start: i64, pub data: Vec<u8> = [], pub samples: Vec<Sample> = [] }
 
 /// Blocks in time order. `first` numbers the oldest one, so a block keeps its number as others go.
-pub struct Track { pub blocks: std.VecDeque<Block> = std.VecDeque.new(), pub first: u64 = 0 }
+pub struct Track { pub blocks: std.VecDeque<Block> = std.VecDeque.new(), pub first: u64 = 0, pub total_bytes: u64 = 0 }
 
 pub fn Track.push(mut t: Track, at: i64, starts_block: bool, bytes: [u8]) {
     if starts_block || t.blocks.is_empty() {
@@ -23,6 +23,7 @@ pub fn Track.push(mut t: Track, at: i64, starts_block: bool, bytes: [u8]) {
         block.samples.push(Sample { at, size: bytes.len().to_u32() })
         t.blocks.push_back(move block)
     }
+    t.total_bytes += bytes.len()
 }
 
 pub fn Track.next(t: Track) -> u64 { t.first + t.blocks.len() }
@@ -31,16 +32,12 @@ pub fn Track.next(t: Track) -> u64 { t.first + t.blocks.len() }
 pub fn Track.expire(mut t: Track, oldest: i64) {
     while t.blocks.len() > 1 {
         if t.blocks.get(1) is .Some(second) { if second.start > oldest { return } }
-        let _ = t.blocks.pop_front()
+        if t.blocks.pop_front() is .Some(b) { t.total_bytes -= b.data.len() }
         t.first += 1
     }
 }
 
-pub fn Track.bytes(t: Track) -> u64 {
-    let n: u64 = 0
-    for i in 0..t.blocks.len() { if t.blocks.get(i) is .Some(b) { n += b.data.len() } }
-    n
-}
+pub fn Track.bytes(t: Track) -> u64 { t.total_bytes }
 
 /// How the video in the buffer was encoded; a new `Format` starts an empty buffer.
 pub struct Format {

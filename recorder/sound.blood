@@ -90,6 +90,7 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
     let done_game: Vec<win.Packet> = []
     let done_mic: Vec<win.Packet> = []
     let done_wave: Vec<(i64, u8, u8, bool)> = []
+    let silence: Vec<f32> = Vec.filled(win.AAC_FRAME * 2, 0.0f32)
     let wave_bucket: i64 = -1
     let wave_g_peak: f32 = 0.0
     let wave_m_peak: f32 = 0.0
@@ -141,12 +142,17 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             if now - win.sample_time(game_mix.start) > 5 * clip.SECOND { game_mix = win.Mix.new(now); mic_mix = win.Mix.new(now) }
             while game_mix.take_f32(now, SLACK) is .Some(g_ready) {
                 let (index, g_pcm) = g_ready
-                let m_pcm = if mic_mix.take_f32(now, SLACK) is .Some(m_ready) { m_ready.1 } else { Vec.filled(win.AAC_FRAME * 2, 0.0f32) }
-                win.turn(mut m_pcm, mic_loud ?? mic_wanted, mic_wanted)
-                mic_loud = .Some(mic_wanted)
+                let has_mic = false
+                let m_pcm: Vec<f32> = if mic_mix.take_f32(now, SLACK) is .Some(m_ready) { has_mic = true; m_ready.1 } else { [] }
+                if has_mic {
+                    win.turn(mut m_pcm, mic_loud ?? mic_wanted, mic_wanted)
+                    mic_loud = .Some(mic_wanted)
+                } else {
+                    mic_loud = .Some(mic_wanted)
+                }
                 let at = win.sample_time(index)
                 let g_peak = peak_of(g_pcm)
-                let m_peak = peak_of(m_pcm)
+                let m_peak = if has_mic { peak_of(m_pcm) } else { 0.0 }
                 let bucket = at / clip.WAVE_BUCKET_TICKS
                 if wave_bucket < 0 { wave_bucket = bucket }
                 else if bucket != wave_bucket {
@@ -158,10 +164,10 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                 if g_peak > wave_g_peak { wave_g_peak = g_peak }
                 if m_peak > wave_m_peak { wave_m_peak = m_peak }
                 if m_peak > 0.002 { wave_has_voice = true }
-                for p in move encoder.encode(at, win.pcm16_sum(g_pcm, m_pcm))? { done_mix.push(move p) }
+                for p in move encoder.encode(at, win.pcm16_sum(g_pcm, if has_mic { m_pcm.view_of() } else { silence.view_of() }))? { done_mix.push(move p) }
                 if separate {
                     if game_enc is .Some(ge) { for p in move ge.encode(at, win.pcm16(g_pcm))? { done_game.push(move p) } }
-                    if mic_enc is .Some(me) { for p in move me.encode(at, win.pcm16(m_pcm))? { done_mic.push(move p) } }
+                    if mic_enc is .Some(me) { for p in move me.encode(at, win.pcm16(if has_mic { m_pcm.view_of() } else { silence.view_of() }))? { done_mic.push(move p) } }
                 }
             }
             if done_mix.len() > 0 || done_game.len() > 0 || done_mic.len() > 0 {
@@ -185,7 +191,7 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                 let wait: i64 = -40_000
                 let _ = win.Api.set_timer(timer, mut wait, 0, 0, 0, 0)
                 let _ = win.Api.wait(timer, 100)
-            } else if win.Api.wait(s.sound_wake, 20) == 0 { lively = win.now() + clip.SECOND / 2 }
+            } else if win.Api.wait(s.sound_wake, 50) == 0 { lively = win.now() + clip.SECOND / 2 }
         }
         Option<win.Error>.None
     } catch { win.Error { what, hr } => .Some(win.Error { what, hr }) }
