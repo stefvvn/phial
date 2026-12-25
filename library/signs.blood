@@ -91,6 +91,21 @@ priv fn press(o: Opened, times: Vec<f64>) -> Msg {
     .Around { from: all[next].0.to_f32(), to: all[next].1.to_f32() }
 }
 
+/// Picks a named note matching any mark in `marks` (within 1.5 s), if one exists.
+priv fn note_for(notes: [clip.MarkNote], marks: [clip.Mark]) -> str {
+    if notes.len() == 0 || marks.len() == 0 { return "" }
+    let best = ""
+    let best_gap: i64 = 1501
+    for m in marks {
+        let ms = m.at / 10_000
+        for n in notes {
+            let gap = if n.at_ms >= ms { n.at_ms - ms } else { ms - n.at_ms }
+            if gap < best_gap && n.text.len() > 0 { best_gap = gap; best = n.text.clone() }
+        }
+    }
+    best
+}
+
 /// The signs for the marks that are shown. Those with no room beside each other share one. The user's own
 /// come last, on top of the game's.
 priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
@@ -109,7 +124,9 @@ priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
             for i in from..to { if mark_rank(marks[i].what) < mark_rank(what) { what = marks[i].what } }
             let at = marks[from].at.to_f64() / 10_000_000.0
             let times: Vec<f64> = [m.at.to_f64() / 10_000_000.0 for m in marks[from..to]]
-            out.push(Sign { what, count: to - from, x: xs[from], label: "${group_name(marks[from..to])} at ${clock(at)}", press: press(o, times) })
+            let named = note_for(o.item.notes, marks[from..to])
+            let title = if named.len() > 0 { named } else { group_name(marks[from..to]) }
+            out.push(Sign { what, count: to - from, x: xs[from], label: "${title} at ${clock(at)}", press: press(o, times) })
         }
     }
     out
@@ -216,4 +233,10 @@ test "signs that would overlap are gathered" {
     assert gather([5.0f32], 22.0) == [(0u64, 1u64)]
     // The third is far enough from the first, though not from the second.
     assert gather([0.0f32, 10.0, 22.0, 30.0, 100.0], 22.0) == [(0u64, 2u64), (2, 4), (4, 5)]
+}
+
+test "named mark note is matched to nearby marks" {
+    let notes = [clip.MarkNote { at_ms: 10_000, text: "Boss kill: Queen Ansurek" }]
+    assert note_for(notes, [clip.Mark { at: 105_000_000, what: .Victory }]) == "Boss kill: Queen Ansurek"
+    assert note_for(notes, [clip.Mark { at: 500_000_000, what: .Victory }]) == ""
 }

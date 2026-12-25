@@ -50,6 +50,10 @@ pub struct Movie {
     pub session: bool = false
     /// How the match went, if it was one that says so.
     pub summary: Option<Summary> = .None
+    /// How a World of Warcraft encounter, Mythic+ run, or Arena match went.
+    pub wow_summary: Option<WowSummary> = .None
+    /// Optional named labels attached to marks, stored in `moov/udta/note`.
+    pub notes: Vec<MarkNote> = []
 }
 
 /// A chunk's place in the file: stream and chunk index.
@@ -144,10 +148,19 @@ pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>)
 priv fn notes(mut o: Vec<u8>, m: Movie) {
     let marks: Vec<Mark> = []
     for k in m.marks { if k.at >= m.from && k.at < m.to { marks.push(k) } }
-    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 && !m.session && m.summary.is_none() { return }
+    let from_ms = m.from / MILLISECOND
+    let to_ms = m.to / MILLISECOND
+    let mark_notes: Vec<MarkNote> = []
+    for n in m.notes {
+        if n.at_ms >= from_ms && n.at_ms < to_ms && n.text.len() > 0 {
+            mark_notes.push(MarkNote { at_ms: n.at_ms - from_ms, text: n.text.clone() })
+        }
+    }
+    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 && !m.session && m.summary.is_none() && m.wow_summary.is_none() && mark_notes.len() == 0 { return }
     let udta = open_box(mut o, "udta")
     if m.session { let b = open_box(mut o, "sess"); o.push(1); close_box(mut o, b) }
     if m.summary is .Some(s) { summary_box(s, mut o) }
+    if m.wow_summary is .Some(w) { wow_summary_box(w, mut o) }
     if marks.len() > 0 || m.place.len() > 0 {
         let b = open_box(mut o, "vial")
         o.push_u32_be(1)
@@ -156,6 +169,7 @@ priv fn notes(mut o: Vec<u8>, m: Movie) {
         o.push_str(m.place)
         close_box(mut o, b)
     }
+    if mark_notes.len() > 0 { mark_notes_box(mark_notes, mut o) }
     if m.auto.len() > 0 {
         let b = open_box(mut o, "auto")
         let has_focus = m.focus_to > m.focus_from && m.focus_from >= m.from && m.focus_to <= m.to
@@ -193,6 +207,12 @@ pub fn read_session(moov: [u8]) -> bool {
 
 /// How the match went that this is from.
 pub fn read_match(moov: [u8]) -> Option<Summary> { read_summary(child(child(moov, "udta"), SUMMARY)) }
+
+/// How the World of Warcraft encounter, Mythic+ run, or Arena match went.
+pub fn read_wow(moov: [u8]) -> Option<WowSummary> { read_wow_summary(child(child(moov, "udta"), WOW_SUMMARY)) }
+
+/// Optional named labels attached to marks, timed in ms from the start of the clip.
+pub fn read_mark_notes(moov: [u8]) -> Vec<MarkNote> { read_notes_json(child(child(moov, "udta"), NOTE_BOX)) }
 
 /// Why Vial saved this clip on its own, or empty.
 pub fn read_auto(moov: [u8]) -> str {
@@ -470,6 +490,8 @@ pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     m.auto = read_auto(moov)
     m.session = read_session(moov)
     m.summary = read_match(moov)
+    m.wow_summary = read_wow(moov)
+    m.notes = read_mark_notes(moov)
     if read_focus(moov) is .Some((ff, ft)) { m.focus_from = ff; m.focus_to = ft }
     move m
 }
@@ -567,6 +589,7 @@ pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
     let same = from == m.from && to == m.to
     let out = Movie {
         from, to, marks: m.marks.clone(), place: m.place.clone(), auto: m.auto.clone(), summary: m.summary.clone()
+        wow_summary: m.wow_summary.clone(), notes: m.notes.clone()
         focus_from: if same { m.focus_from } else { 0 }
         focus_to: if same { m.focus_to } else { 0 }
     }
@@ -750,6 +773,26 @@ test "what happened in the game goes with the clip and its trims" {
     let (marks, place) = read_notes(h[f.2 + v.1..600])
     assert place == "Mirage" && marks == [Mark { at: TICKS * 5 / 2, what: .Headshot }]
     assert read_match(h[f.2 + v.1..600]) == .Some(went)
+}
+
+test "wow summary and mark notes survive writing and trimming with shifted offsets" {
+    let m = sample_movie()
+    let ws = WowSummary { kind: "Raid", zone: "Nerub-ar Palace", boss: "Queen Ansurek", difficulty: "Mythic", result: "Kill", pulls: 3, duration: 240 }
+    m.wow_summary = .Some(ws.clone())
+    m.marks = [Mark { at: TICKS, what: .Victory }, Mark { at: 4 * TICKS, what: .Defeat }]
+    m.notes = [MarkNote { at_ms: 1000, text: "Pull: Queen Ansurek" }, MarkNote { at_ms: 4000, text: "Boss kill: Queen Ansurek" }]
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let back = parse(h[f.2 + v.1..f.2 + v.2])?
+    assert back.wow_summary == .Some(ws.clone())
+    // m.from was TICKS / 2 (500 ms).
+    assert back.notes == [MarkNote { at_ms: 500, text: "Pull: Queen Ansurek" }, MarkNote { at_ms: 3500, text: "Boss kill: Queen Ansurek" }]
+    let part = back.cut(TICKS, 4 * TICKS)
+    let h2 = part.header(part.order())
+    assert read_wow(h2[f.2 + v.1..h2.len()]) == .Some(ws)
+    // Only the note inside [1000, 4000) ms remains, shifted by -1000 ms -> 2500 ms.
+    assert read_mark_notes(h2[f.2 + v.1..h2.len()]) == [MarkNote { at_ms: 2500, text: "Boss kill: Queen Ansurek" }]
 }
 
 test "why a clip was saved and its moment are kept, the latter until it is trimmed" {
