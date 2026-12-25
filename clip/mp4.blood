@@ -37,9 +37,9 @@ pub struct Stream {
     pub chunks: Vec<Chunk> = []
 }
 
-/// A clip from `from` to `to` over streams that may start earlier, with what happened in the game
-/// and where that was.
-pub struct Movie { pub streams: Vec<Stream> = [], pub from: i64 = 0, pub to: i64 = 0, pub marks: Vec<Mark> = [], pub place: str = "" }
+/// A clip from `from` to `to` over streams that may start earlier, with what happened in the game,
+/// where that was, and (when auto-clipped) why it was saved.
+pub struct Movie { pub streams: Vec<Stream> = [], pub from: i64 = 0, pub to: i64 = 0, pub marks: Vec<Mark> = [], pub place: str = "", pub auto: str = "" }
 
 /// A chunk's place in the file: stream and chunk index.
 @derive(Copy, Eq) pub struct Place { pub stream: u64, pub chunk: u64 }
@@ -128,19 +128,27 @@ pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>)
     close_box(mut o, moov)
 }
 
-/// What Vial knows about a clip, in a box of its own that players skip. It comes before the tracks, so
-/// that listing clips reads only the start of each file.
+/// What Vial knows about a clip, in boxes of its own that players skip. They come before the tracks,
+/// so that listing clips reads only the start of each file.
 priv fn notes(mut o: Vec<u8>, m: Movie) {
     let marks: Vec<Mark> = []
     for k in m.marks { if k.at >= m.from && k.at < m.to { marks.push(k) } }
-    if marks.len() == 0 && m.place.len() == 0 { return }
+    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 { return }
     let udta = open_box(mut o, "udta")
-    let b = open_box(mut o, "vial")
-    o.push_u32_be(1)
-    o.push_u32_be(marks.len().to_u32())
-    for k in marks { o.push_u32_be(((k.at - m.from) / MILLISECOND).to_u32()); o.push_u32_be(k.what.number()) }
-    o.push_str(m.place)
-    close_box(mut o, b)
+    if marks.len() > 0 || m.place.len() > 0 {
+        let b = open_box(mut o, "vial")
+        o.push_u32_be(1)
+        o.push_u32_be(marks.len().to_u32())
+        for k in marks { o.push_u32_be(((k.at - m.from) / MILLISECOND).to_u32()); o.push_u32_be(k.what.number()) }
+        o.push_str(m.place)
+        close_box(mut o, b)
+    }
+    if m.auto.len() > 0 {
+        let b = open_box(mut o, "auto")
+        o.push(1)
+        o.push_str(m.auto)
+        close_box(mut o, b)
+    }
     close_box(mut o, udta)
 }
 
@@ -155,6 +163,13 @@ pub fn read_notes(moov: [u8]) -> (Vec<Mark>, str) {
     if n > 100_000 || d.len() < 8 + n * 8 { return (marks, "") }
     for i in 0..n { if what_of(be32(d, 12 + i * 8)) is .Some(what) { marks.push(Mark { at: be32(d, 8 + i * 8).to_i64() * MILLISECOND, what }) } }
     (marks, std.text.from_utf8_lossy(d[8 + n * 8..d.len()]))
+}
+
+/// Why Vial auto-clipped this file, or empty for manual clips.
+pub fn read_auto(moov: [u8]) -> str {
+    let d = child(child(moov, "udta"), "auto")
+    if d.len() < 2 || d[0] != 1 { return "" }
+    std.text.from_utf8_lossy(d[1..d.len()])
 }
 
 priv fn matrix(mut o: Vec<u8>) { for v in [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000] { o.push_u32_be(v) } }
@@ -409,6 +424,7 @@ pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     let (marks, place) = read_notes(moov)
     m.marks = marks
     m.place = place
+    m.auto = read_auto(moov)
     move m
 }
 
@@ -495,7 +511,7 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
 
 /// Keeps only the blocks that hold the time from `from` to `to`, and the frames before `to`.
 pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
-    let out = Movie { from, to, marks: m.marks.clone(), place: m.place.clone() }
+    let out = Movie { from, to, marks: m.marks.clone(), place: m.place.clone(), auto: m.auto.clone() }
     for s in move m.streams {
         let stream = s
         let chunks = std.mem.take(mut stream.chunks)
@@ -623,6 +639,20 @@ test "what happened in the game goes with the clip and its trims" {
     // The start of the file is enough.
     let (marks, place) = read_notes(h[f.2 + v.1..400])
     assert place == "Mirage" && marks == [Mark { at: TICKS * 5 / 2, what: .Headshot }]
+}
+
+test "auto clip label survives writing, parsing and trimming" {
+    let m = sample_movie()
+    m.auto = "Laughter"
+    m.marks = [Mark { at: 2 * TICKS, what: .Laugh }]
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let back = parse(h[f.2 + v.1..f.2 + v.2])?
+    assert back.auto == "Laughter" && back.marks == [Mark { at: 3 * TICKS / 2, what: .Laugh }]
+    let part = back.cut(TICKS, 4 * TICKS)
+    let h2 = part.header(part.order())
+    assert read_auto(h2[f.2 + v.1..400]) == "Laughter"
 }
 
 test "a cut keeps the keyframe block before it and drops frames after it" {

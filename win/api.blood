@@ -45,6 +45,9 @@ pub shareable extern service Api {
     fn current_process() -> u64 = "GetCurrentProcess";
     fn process_id() -> u32 = "GetCurrentProcessId";
     fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    fn snapshot(flags: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot";
+    fn proc_first(snap: u64, entry: u64) -> i32 = "Process32FirstW";
+    fn proc_next(snap: u64, entry: u64) -> i32 = "Process32NextW";
 
     // windows and messages
     fn register_class(class: u64) -> u32 = "RegisterClassExW";

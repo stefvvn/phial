@@ -1,0 +1,602 @@
+/// Local voice excitement detector: 48 kHz -> 16 kHz decimation, YAMNet 64-bin Log-Mel
+/// spectrogram, and pure-Blood SIMD MobileNetV1 (YAMNet) INT8 forward pass.
+///
+/// Weights (`assets/yamnet.bin`, format `VYM1`) are exported from Google's AudioSet YAMNet
+/// (Apache 2.0) by `tools/yamnet.py`.
+namespace clip
+
+pub const YAMNET_RATE: u64 = 16_000
+pub const YAMNET_FRAME: u64 = 400
+pub const YAMNET_HOP: u64 = 160
+pub const YAMNET_FFT: u64 = 512
+pub const YAMNET_BINS: u64 = 257
+pub const YAMNET_MELS: u64 = 64
+pub const YAMNET_PATCH_FRAMES: u64 = 96
+pub const YAMNET_PATCH_SAMPLES: u64 = 15_600
+pub const YAMNET_CLASSES: u64 = 16
+
+/// The 13 depthwise-separable MobileNetV1 blocks after `layer1`: `(stride, in_ch, out_ch)`.
+priv const SEP_BLOCKS: [(u64, u64, u64); 13] = [
+    (1, 32, 64), (2, 64, 128), (1, 128, 128), (2, 128, 256), (1, 256, 256),
+    (2, 256, 512), (1, 512, 512), (1, 512, 512), (1, 512, 512), (1, 512, 512),
+    (1, 512, 512), (2, 512, 1024), (1, 1024, 1024),
+]
+
+/// Expected byte size and SHA-256 of the exported `VYM1` model file (`tools/yamnet.py`).
+pub const YAMNET_BYTES: u64 = 3_288_592
+pub const YAMNET_SHA256: str = "8c77b2f61e2e879a5ea27dc5605a016c4ff36977ab42cf1df976b078c2886f3f"
+
+/// 15-tap Hann-windowed low-pass FIR (~6.8 kHz cutoff at 48 kHz) for 3:1 decimation to 16 kHz.
+priv const DECIM_TAPS: [f32; 15] = [
+    0.000_000_0, -0.003_727_6, -0.012_274_1, -0.005_376_5, 0.036_844_1, 0.119_582_7, 0.213_613_6,
+    0.252_675_6,
+    0.213_613_6, 0.119_582_7, 0.036_844_1, -0.005_376_5, -0.012_274_1, -0.003_727_6, 0.000_000_0,
+]
+
+/// Streaming 48 kHz -> 16 kHz mono decimator.
+pub struct Decimator {
+    ring: [f32; 15] = [0.0; 15]
+    pos: u64 = 0
+    phase: u64 = 0
+}
+
+pub fn Decimator.push_mono(mut d: Decimator, pcm: [f32], mut out: Vec<f32>) {
+    for x in pcm {
+        d.ring[d.pos] = x
+        d.pos = (d.pos + 1) % 15
+        d.phase += 1
+        if d.phase == 3 {
+            d.phase = 0
+            let sum: f32 = 0.0
+            for k in 0..15u64 { sum += d.ring[(d.pos + k) % 15] * DECIM_TAPS[k] }
+            out.push(sum)
+        }
+    }
+}
+
+pub fn Decimator.push_stereo(mut d: Decimator, pcm: [f32], mut out: Vec<f32>) {
+    let n = pcm.len() / 2
+    for i in 0..n {
+        let mono = (pcm[i * 2] + pcm[i * 2 + 1]) * 0.5
+        d.ring[d.pos] = mono
+        d.pos = (d.pos + 1) % 15
+        d.phase += 1
+        if d.phase == 3 {
+            d.phase = 0
+            let sum: f32 = 0.0
+            for k in 0..15u64 { sum += d.ring[(d.pos + k) % 15] * DECIM_TAPS[k] }
+            out.push(sum)
+        }
+    }
+}
+
+/// Pushes `frames` silent 48 kHz samples through the decimator without allocating a buffer.
+pub fn Decimator.push_silence(mut d: Decimator, frames: u64, mut out: Vec<f32>) {
+    for _ in 0..frames {
+        d.ring[d.pos] = 0.0
+        d.pos = (d.pos + 1) % 15
+        d.phase += 1
+        if d.phase == 3 {
+            d.phase = 0
+            let sum: f32 = 0.0
+            for k in 0..15u64 { sum += d.ring[(d.pos + k) % 15] * DECIM_TAPS[k] }
+            out.push(sum)
+        }
+    }
+}
+
+/// Aligns and mixes two asynchronous 16 kHz mono voice feeds (e.g. local mic + Discord loopback)
+/// without time-stretching when one stream delivers packets at a different cadence or is silent.
+pub struct VoiceMix {
+    pub mic: Vec<f32> = []
+    pub chat: Vec<f32> = []
+}
+
+/// Max lead (200 ms at 16 kHz) one active stream may build before flushing solo (e.g. idle voice chat).
+priv const MAX_VOICE_LEAD: u64 = 3_200
+
+pub fn VoiceMix.drain(mut v: VoiceMix, mic_on: bool, chat_on: bool, mut out: Vec<f32>) {
+    if mic_on && chat_on {
+        let both = std.num.min(v.mic.len(), v.chat.len())
+        for i in 0..both { out.push(std.f32.clamp(v.mic[i] + v.chat[i], -1.0, 1.0)) }
+        if both > 0 { v.mic.drop_front(both); v.chat.drop_front(both) }
+        if v.mic.len() > MAX_VOICE_LEAD && v.chat.len() == 0 {
+            let flush = v.mic.len() - MAX_VOICE_LEAD
+            for i in 0..flush { out.push(std.f32.clamp(v.mic[i], -1.0, 1.0)) }
+            v.mic.drop_front(flush)
+        }
+        if v.chat.len() > MAX_VOICE_LEAD && v.mic.len() == 0 {
+            let flush = v.chat.len() - MAX_VOICE_LEAD
+            for i in 0..flush { out.push(std.f32.clamp(v.chat[i], -1.0, 1.0)) }
+            v.chat.drop_front(flush)
+        }
+    } else if mic_on {
+        for x in v.mic { out.push(std.f32.clamp(x, -1.0, 1.0)) }
+        v.mic.clear()
+        v.chat.clear()
+    } else if chat_on {
+        for x in v.chat { out.push(std.f32.clamp(x, -1.0, 1.0)) }
+        v.chat.clear()
+        v.mic.clear()
+    } else {
+        v.mic.clear()
+        v.chat.clear()
+    }
+}
+
+pub fn VoiceMix.clear(mut v: VoiceMix) { v.mic.clear(); v.chat.clear() }
+
+// ---- Log-Mel Spectrogram (matches tf.signal.stft + tf.signal.linear_to_mel_weight_matrix) -----
+
+priv struct MelBand { first: u64, weights: Vec<f32> }
+
+pub struct Spectrogram {
+    hann: Vec<f32>
+    rev: Vec<u64>
+    cos_t: Vec<f32>
+    sin_t: Vec<f32>
+    mels: Vec<MelBand>
+}
+
+priv fn hz_to_mel(hz: f32) -> f32 { 1127.0 * std.f32.ln(1.0 + hz / 700.0) }
+
+pub fn Spectrogram.new() -> Spectrogram {
+    let hann: Vec<f32> = Vec.with_capacity(YAMNET_FRAME)
+    for n in 0..YAMNET_FRAME {
+        let (_, c) = std.f32.sin_cos(std.f32.TAU * n.to_f32() / YAMNET_FRAME.to_f32())
+        hann.push(0.5 - 0.5 * c)
+    }
+
+    // 9-bit bit-reversal table for 512-point radix-2 FFT.
+    let rev: Vec<u64> = Vec.with_capacity(YAMNET_FFT)
+    for i in 0..YAMNET_FFT {
+        let r: u64 = 0
+        let x = i
+        for _ in 0..9u64 { r = (r << 1) | (x & 1); x >>= 1 }
+        rev.push(r)
+    }
+
+    // Twiddle factors for stages of size 2..512 (256 entries, angle = -2*pi*k / 512).
+    let cos_t: Vec<f32> = Vec.with_capacity(YAMNET_FFT / 2)
+    let sin_t: Vec<f32> = Vec.with_capacity(YAMNET_FFT / 2)
+    for k in 0..YAMNET_FFT / 2 {
+        let (s, c) = std.f32.sin_cos(0.0 - std.f32.TAU * k.to_f32() / YAMNET_FFT.to_f32())
+        cos_t.push(c)
+        sin_t.push(s)
+    }
+
+    // HTK 64-bin triangular Mel filterbank (125..7500 Hz), DC bin 0 excluded.
+    let mel_lo = hz_to_mel(125.0)
+    let mel_hi = hz_to_mel(7500.0)
+    let edges: Vec<f32> = Vec.with_capacity(YAMNET_MELS + 2)
+    for i in 0..YAMNET_MELS + 2 {
+        edges.push(mel_lo + (mel_hi - mel_lo) * i.to_f32() / (YAMNET_MELS + 1).to_f32())
+    }
+    let bin_mel: Vec<f32> = Vec.with_capacity(YAMNET_BINS)
+    bin_mel.push(0.0)
+    for k in 1..YAMNET_BINS { bin_mel.push(hz_to_mel(k.to_f32() * 8000.0 / 256.0)) }
+
+    let mels: Vec<MelBand> = Vec.with_capacity(YAMNET_MELS)
+    for m in 0..YAMNET_MELS {
+        let lo = edges[m]
+        let mid = edges[m + 1]
+        let hi = edges[m + 2]
+        let first: u64 = 0
+        let weights: Vec<f32> = []
+        for k in 1..YAMNET_BINS {
+            let bm = bin_mel[k]
+            let up = (bm - lo) / (mid - lo)
+            let dn = (hi - bm) / (hi - mid)
+            let w = std.f32.max(0.0, std.f32.min(up, dn))
+            if w > 0.0 {
+                if weights.len() == 0 { first = k }
+                weights.push(w)
+            }
+        }
+        mels.push(MelBand { first, weights })
+    }
+    Spectrogram { hann, rev, cos_t, sin_t, mels }
+}
+
+/// Appends 64 log-mel bins from `samples[at..at + 400]` to `out`.
+pub fn Spectrogram.frame_at(sp: Spectrogram, samples: [f32], at: u64, mut out: Vec<f32>) {
+    let re = Vec.filled(YAMNET_FFT, 0.0f32)
+    let im = Vec.filled(YAMNET_FFT, 0.0f32)
+    for n in 0..YAMNET_FRAME { re[sp.rev[n]] = samples[at + n] * sp.hann[n] }
+
+    // Iterative radix-2 Cooley-Tukey FFT (512 points).
+    let half: u64 = 1
+    let step: u64 = YAMNET_FFT / 2
+    while half < YAMNET_FFT {
+        let size = half * 2
+        let base: u64 = 0
+        while base < YAMNET_FFT {
+            for j in 0..half {
+                let tw = j * step
+                let wr = sp.cos_t[tw]
+                let wi = sp.sin_t[tw]
+                let u = base + j
+                let v = u + half
+                let tr = wr * re[v] - wi * im[v]
+                let ti = wr * im[v] + wi * re[v]
+                re[v] = re[u] - tr
+                im[v] = im[u] - ti
+                re[u] += tr
+                im[u] += ti
+            }
+            base += size
+        }
+        half = size
+        step >>= 1
+    }
+
+    let mag: Vec<f32> = Vec.with_capacity(YAMNET_BINS)
+    for k in 0..YAMNET_BINS { mag.push(std.f32.sqrt(re[k] * re[k] + im[k] * im[k])) }
+
+    for m in 0..YAMNET_MELS {
+        let band = sp.mels[m]
+        let sum: f32 = 0.0
+        for i in 0..band.weights.len() { sum += mag[band.first + i] * band.weights[i] }
+        out.push(std.f32.ln(sum + 0.001))
+    }
+}
+
+/// Computes one `(96, 64)` log-mel patch from at least `YAMNET_PATCH_SAMPLES` (15,600) 16 kHz samples.
+pub fn Spectrogram.patch(sp: Spectrogram, samples: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(YAMNET_PATCH_FRAMES * YAMNET_MELS)
+    if samples.len() < YAMNET_PATCH_SAMPLES { return out }
+    for t in 0..YAMNET_PATCH_FRAMES { sp.frame_at(samples, t * YAMNET_HOP, mut out) }
+    out
+}
+
+// ---- YAMNet MobileNetV1 INT8 Inference --------------------------------------------------------
+
+/// One quantized layer op with per-output-channel scale, fused bias, and signed INT8 weights.
+priv struct Op { scales: Vec<f32>, biases: Vec<f32>, weights: Vec<u8> }
+
+priv struct SepBlock { stride: u64, in_ch: u64, out_ch: u64, dw: Op, pw: Op }
+
+/// Loaded YAMNet model ready for inference.
+pub struct Yamnet {
+    conv1: Op
+    blocks: Vec<SepBlock>
+    head: Op
+}
+
+/// Per-patch classification scores from the 16 selected AudioSet classes.
+pub struct Scores {
+    pub probs: Vec<f32>
+    /// Highest laughter-family score (Laughter, Giggle, Snicker, Belly laugh, Chuckle).
+    pub laugh: f32
+    /// Highest excitement/shouting score (Shout, Whoop, Yell, Screaming, Cheering, Gasp).
+    pub shout: f32
+    /// Context / negative veto classes.
+    pub speech: f32
+    pub music: f32
+    pub veto: f32
+}
+
+@derive(Copy, Eq) pub enum VoiceEvent { Laugh, Shout }
+
+/// Overall excitement score in `[0, 1]` after attenuating coughs, sneezes, explosions and pure music,
+/// together with whether it is primarily laughter or shouting.
+pub fn Scores.excitement(s: Scores) -> (f32, VoiceEvent) {
+    let kind = if s.laugh >= s.shout { VoiceEvent.Laugh } else { VoiceEvent.Shout }
+    let raw = std.f32.max(s.laugh, s.shout)
+    // Suppress coughs, sneezes and explosions; also suppress music-dominated shouts.
+    let penalty = if s.veto > 0.35 { 0.25 } else if kind == .Shout && s.music > 0.5 && s.laugh < 0.2 { 0.4 } else { 1.0 }
+    (raw * penalty, kind)
+}
+
+priv fn le32(d: [u8], at: u64) -> u32 {
+    d[at].to_u32() | d[at + 1].to_u32() << 8 | d[at + 2].to_u32() << 16 | d[at + 3].to_u32() << 24
+}
+
+priv fn read_f32s(d: [u8], mut at: u64, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(std.f32.from_bits(le32(d, at))); at += 4 }
+    out
+}
+
+priv fn read_op(d: [u8], mut at: u64, out_ch: u64, weight_count: u64) -> Op {
+    let scales = read_f32s(d, mut at, out_ch)
+    let biases = read_f32s(d, mut at, out_ch)
+    let weights = d[at..at + weight_count].to_vec()
+    at += weight_count
+    Op { scales, biases, weights }
+}
+
+priv fn i8_f32(b: u8) -> f32 { (b.to_i32() << 24 >> 24).to_f32() }
+
+/// Parses a `VYM1` binary weight file (`assets/yamnet.bin`). Returns `.None` if malformed.
+pub fn Yamnet.load(bytes: [u8]) -> Option<Yamnet> {
+    if bytes.len() != YAMNET_BYTES { return .None }
+    if bytes[0] != 'V' || bytes[1] != 'Y' || bytes[2] != 'M' || bytes[3] != '1' { return .None }
+    if le32(bytes, 4) != 1 || le32(bytes, 8) != YAMNET_CLASSES.to_u32() { return .None }
+    let at: u64 = 16
+    let conv1 = read_op(bytes, mut at, 32, 32 * 9)
+    let blocks: Vec<SepBlock> = Vec.with_capacity(13)
+    for b in SEP_BLOCKS {
+        let (stride, in_ch, out_ch) = b
+        let dw = read_op(bytes, mut at, in_ch, 9 * in_ch)
+        let pw = read_op(bytes, mut at, out_ch, out_ch * in_ch)
+        blocks.push(SepBlock { stride, in_ch, out_ch, dw, pw })
+    }
+    let head = read_op(bytes, mut at, YAMNET_CLASSES, YAMNET_CLASSES * 1024)
+    if at != bytes.len() { return .None }
+    .Some(Yamnet { conv1, blocks, head })
+}
+
+/// SIMD 8-wide dot product of `a[a_off..a_off + n]` and `b[0..n]`. `n` must be a multiple of 8.
+priv fn dot8(a: [f32], a_off: u64, b: [f32], n: u64) -> f32 {
+    let acc0 = std.simd.f32x8.splat(0.0)
+    let acc1 = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i + 16 <= n {
+        acc0 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, a_off + i), std.simd.f32x8.load_slice(b, i), acc0)
+        acc1 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, a_off + i + 8), std.simd.f32x8.load_slice(b, i + 8), acc1)
+        i += 16
+    }
+    while i < n {
+        acc0 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, a_off + i), std.simd.f32x8.load_slice(b, i), acc0)
+        i += 8
+    }
+    std.simd.f32x8.reduce_add(std.simd.f32x8.add(acc0, acc1))
+}
+
+/// First layer: 3x3 Conv2D, stride 2, TF `'same'` padding (pad_top=0, pad_left=0), 1 -> 32, ReLU.
+priv fn conv1_layer(patch: [f32], op: Op) -> Vec<f32> {
+    let h = YAMNET_PATCH_FRAMES
+    let w = YAMNET_MELS
+    let oh = h / 2
+    let ow = w / 2
+    let out_ch: u64 = 32
+    // Unpack weights as [9, 32] so each tap broadcasts cleanly into 4x f32x8 lanes.
+    let wf = Vec.filled(9 * out_ch, 0.0f32)
+    for co in 0..out_ch {
+        let sc = op.scales[co]
+        for k in 0..9u64 { wf[k * out_ch + co] = i8_f32(op.weights[co * 9 + k]) * sc }
+    }
+    let out = Vec.filled(oh * ow * out_ch, 0.0f32)
+    let zero = std.simd.f32x8.splat(0.0)
+    for r in 0..oh {
+        for c in 0..ow {
+            let dst = (r * ow + c) * out_ch
+            let a0 = std.simd.f32x8.load_slice(op.biases, 0)
+            let a1 = std.simd.f32x8.load_slice(op.biases, 8)
+            let a2 = std.simd.f32x8.load_slice(op.biases, 16)
+            let a3 = std.simd.f32x8.load_slice(op.biases, 24)
+            for kh in 0..3u64 {
+                let ir = r * 2 + kh
+                if ir >= h { continue }
+                for kw in 0..3u64 {
+                    let ic = c * 2 + kw
+                    if ic >= w { continue }
+                    let v = std.simd.f32x8.splat(patch[ir * w + ic])
+                    let woff = (kh * 3 + kw) * out_ch
+                    a0 = std.simd.f32x8.fma(v, std.simd.f32x8.load_slice(wf, woff), a0)
+                    a1 = std.simd.f32x8.fma(v, std.simd.f32x8.load_slice(wf, woff + 8), a1)
+                    a2 = std.simd.f32x8.fma(v, std.simd.f32x8.load_slice(wf, woff + 16), a2)
+                    a3 = std.simd.f32x8.fma(v, std.simd.f32x8.load_slice(wf, woff + 24), a3)
+                }
+            }
+            std.simd.f32x8.store_slice(std.simd.f32x8.max(a0, zero), mut out, dst)
+            std.simd.f32x8.store_slice(std.simd.f32x8.max(a1, zero), mut out, dst + 8)
+            std.simd.f32x8.store_slice(std.simd.f32x8.max(a2, zero), mut out, dst + 16)
+            std.simd.f32x8.store_slice(std.simd.f32x8.max(a3, zero), mut out, dst + 24)
+        }
+    }
+    out
+}
+
+/// Depthwise 3x3 Conv2D (TF `'same'` padding: pad=0 for stride 2 on even dims, pad=1 for stride 1), ReLU.
+priv fn dw_layer(inp: [f32], h: u64, w: u64, ch: u64, stride: u64, op: Op, mut out: Vec<f32>, mut wf: Vec<f32>) {
+    let oh = h / stride
+    let ow = w / stride
+    let pad: i64 = if stride == 2 { 0 } else { 1 }
+    // Unpack [3, 3, ch] weights once for the whole layer.
+    wf.clear()
+    for k in 0..9u64 {
+        let base = k * ch
+        for c in 0..ch { wf.push(i8_f32(op.weights[base + c]) * op.scales[c]) }
+    }
+    let need = oh * ow * ch
+    if out.len() < need { out = Vec.filled(need, 0.0f32) }
+    let zero = std.simd.f32x8.splat(0.0)
+    for r in 0..oh {
+        for col in 0..ow {
+            let dst = (r * ow + col) * ch
+            // Initialize output pixel with biases.
+            let c: u64 = 0
+            while c < ch {
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(op.biases, c), mut out, dst + c)
+                c += 8
+            }
+            for kh in 0..3u64 {
+                let ir = (r * stride + kh).to_i64() - pad
+                if ir < 0 || ir >= h.to_i64() { continue }
+                for kw in 0..3u64 {
+                    let ic = (col * stride + kw).to_i64() - pad
+                    if ic < 0 || ic >= w.to_i64() { continue }
+                    let src = (ir.to_u64() * w + ic.to_u64()) * ch
+                    let woff = (kh * 3 + kw) * ch
+                    let c: u64 = 0
+                    while c < ch {
+                        let acc = std.simd.f32x8.load_slice(out, dst + c)
+                        let xv = std.simd.f32x8.load_slice(inp, src + c)
+                        let wv = std.simd.f32x8.load_slice(wf, woff + c)
+                        std.simd.f32x8.store_slice(std.simd.f32x8.fma(xv, wv, acc), mut out, dst + c)
+                        c += 8
+                    }
+                }
+            }
+            // ReLU in-place.
+            let c: u64 = 0
+            while c < ch {
+                let v = std.simd.f32x8.load_slice(out, dst + c)
+                std.simd.f32x8.store_slice(std.simd.f32x8.max(v, zero), mut out, dst + c)
+                c += 8
+            }
+        }
+    }
+}
+
+/// Pointwise 1x1 Conv2D, ReLU. Unpacks one output channel row at a time into L1-resident `wrow`.
+priv fn pw_layer(inp: [f32], pixels: u64, in_ch: u64, out_ch: u64, op: Op, mut out: Vec<f32>, mut wrow: Vec<f32>) {
+    let need = pixels * out_ch
+    if out.len() < need { out = Vec.filled(need, 0.0f32) }
+    for co in 0..out_ch {
+        wrow.clear()
+        let sc = op.scales[co]
+        let base = co * in_ch
+        for ci in 0..in_ch { wrow.push(i8_f32(op.weights[base + ci]) * sc) }
+        let b = op.biases[co]
+        for p in 0..pixels {
+            let v = dot8(inp, p * in_ch, wrow, in_ch) + b
+            out[p * out_ch + co] = if v > 0.0 { v } else { 0.0 }
+        }
+    }
+}
+
+/// Runs the full YAMNet forward pass on one `(96, 64)` log-mel patch.
+pub fn Yamnet.predict(m: Yamnet, patch: [f32]) -> Scores {
+    let cur = conv1_layer(patch, m.conv1)
+    let h: u64 = YAMNET_PATCH_FRAMES / 2
+    let w: u64 = YAMNET_MELS / 2
+    let next: Vec<f32> = Vec.filled(48 * 32 * 64, 0.0f32)
+    let scratch: Vec<f32> = Vec.with_capacity(9 * 1024)
+
+    for b in m.blocks {
+        dw_layer(cur, h, w, b.in_ch, b.stride, b.dw, mut next, mut scratch)
+        h = h / b.stride
+        w = w / b.stride
+        pw_layer(next, h * w, b.in_ch, b.out_ch, b.pw, mut cur, mut scratch)
+    }
+
+    // GlobalAveragePooling2D over (3, 2, 1024) -> 1024.
+    let pixels = h * w
+    let emb = Vec.filled(1024, 0.0f32)
+    let inv = 1.0 / pixels.to_f32()
+    for p in 0..pixels {
+        let base = p * 1024
+        for c in 0..1024u64 { emb[c] += cur[base + c] }
+    }
+    for c in 0..1024u64 { emb[c] *= inv }
+
+    // Final Dense (1024 -> 16) + sigmoid.
+    let probs: Vec<f32> = Vec.with_capacity(YAMNET_CLASSES)
+    for co in 0..YAMNET_CLASSES {
+        scratch.clear()
+        let sc = m.head.scales[co]
+        let base = co * 1024
+        for ci in 0..1024u64 { scratch.push(i8_f32(m.head.weights[base + ci]) * sc) }
+        let logit = dot8(emb, 0, scratch, 1024) + m.head.biases[co]
+        probs.push(1.0 / (1.0 + std.f32.exp(0.0 - logit)))
+    }
+
+    let laugh: f32 = 0.0
+    for i in 0..5u64 { laugh = std.f32.max(laugh, probs[i]) }
+    let shout: f32 = 0.0
+    for i in 5..11u64 { shout = std.f32.max(shout, probs[i]) }
+    let speech = probs[11]
+    let music = probs[12]
+    let veto = std.f32.max(probs[13], std.f32.max(probs[14], probs[15]))
+    Scores { probs, laugh, shout, speech, music, veto }
+}
+
+test "log-mel spectrogram matches TensorFlow YAMNet reference" {
+    let sp = Spectrogram.new()
+    let sig: Vec<f32> = Vec.with_capacity(YAMNET_PATCH_SAMPLES)
+    for i in 0..YAMNET_PATCH_SAMPLES {
+        let t = i.to_f32() / 16_000.0
+        let e = std.f32.max(0.0, std.f32.sin(std.f32.TAU * 5.0 * t))
+        let env = e * e
+        let tone = std.f32.sin(std.f32.TAU * 440.0 * t) + 0.5 * std.f32.sin(std.f32.TAU * 880.0 * t) + 0.25 * std.f32.sin(std.f32.TAU * 1320.0 * t)
+        sig.push(0.35 * env * tone)
+    }
+    let patch = sp.patch(sig)
+    assert patch.len() == YAMNET_PATCH_FRAMES * YAMNET_MELS
+    let sum: f32 = 0.0
+    for x in patch { sum += x }
+    let mean = sum / patch.len().to_f32()
+    // Verified against tools/yamnet.py: mean=-5.365844, [0,0]=-4.628825, [48,32]=-6.569324
+    assert std.f32.abs(mean - (-5.365844)) < 0.001
+    assert std.f32.abs(patch[0] - (-4.628825)) < 0.001
+    assert std.f32.abs(patch[48 * 64 + 32] - (-6.569324)) < 0.001
+}
+
+test "decimator keeps voice frequencies and rejects aliases" {
+    let d = Decimator {}
+    let low: Vec<f32> = []
+    let hi: Vec<f32> = []
+    for i in 0..480u64 {
+        let t = i.to_f32() / 48_000.0
+        low.push(std.f32.sin(std.f32.TAU * 1000.0 * t))
+        hi.push(std.f32.sin(std.f32.TAU * 18_000.0 * t))
+    }
+    let out_low: Vec<f32> = []
+    d.push_mono(low, mut out_low)
+    let d2 = Decimator {}
+    let out_hi: Vec<f32> = []
+    d2.push_mono(hi, mut out_hi)
+    assert out_low.len() == 160 && out_hi.len() == 160
+    let p_low: f32 = 0.0
+    let p_hi: f32 = 0.0
+    for i in 20..160u64 { p_low += out_low[i] * out_low[i]; p_hi += out_hi[i] * out_hi[i] }
+    assert p_low > 40.0 && p_hi < 0.2
+}
+
+test "malformed model bytes are rejected cleanly" {
+    assert Yamnet.load(b"VYM1").is_none()
+    assert Yamnet.load(b"NOPE012345678901").is_none()
+}
+
+test "SIMD depthwise and pointwise CNN kernels match reference math" {
+    // 2x2x8 input, stride=1 depthwise 3x3 with center tap=2 (scale=0.5 -> 1.0) and bias=1.0 -> x + 1.0
+    let inp = Vec.filled(4 * 8, 0.0f32)
+    for p in 0..4u64 { for c in 0..8u64 { inp[p * 8 + c] = (p + 1).to_f32() * 0.5 + c.to_f32() * 0.1 } }
+    let dw_w = Vec.filled(9 * 8, 0u8)
+    for c in 0..8u64 { dw_w[4 * 8 + c] = 2u8 }
+    let dw_op = Op { scales: Vec.filled(8, 0.5f32), biases: Vec.filled(8, 1.0f32), weights: dw_w }
+    let mid: Vec<f32> = []
+    let scratch: Vec<f32> = []
+    dw_layer(inp, 2, 2, 8, 1, dw_op, mut mid, mut scratch)
+    assert mid.len() == 32
+    assert std.f32.abs(mid[0] - 1.5) < 0.0001 && std.f32.abs(mid[3 * 8 + 7] - 3.7) < 0.0001
+
+    // Stride-2 depthwise on 4x4x8 -> 2x2x8 using TF 'same' padding (pad=0: tap (0,0) reads (2r, 2c)).
+    let inp4 = Vec.filled(16 * 8, 0.0f32)
+    inp4[(2 * 4 + 2) * 8 + 3] = 4.0
+    let dw2_w = Vec.filled(9 * 8, 0u8)
+    for c in 0..8u64 { dw2_w[c] = 1u8 }
+    let dw2_op = Op { scales: Vec.filled(8, 1.0f32), biases: Vec.filled(8, 0.0f32), weights: dw2_w }
+    let out2: Vec<f32> = []
+    dw_layer(inp4, 4, 4, 8, 2, dw2_op, mut out2, mut scratch)
+    assert out2.len() == 32 && std.f32.abs(out2[(1 * 2 + 1) * 8 + 3] - 4.0) < 0.0001
+
+    // Pointwise 1x1: 4 pixels, 8 -> 2 channels, channel 0 sums all 8 lanes, channel 1 uses negative weight (ReLU -> 0).
+    let pw_w = Vec.filled(2 * 8, 0u8)
+    for ci in 0..8u64 { pw_w[ci] = 1u8; pw_w[8 + ci] = 0xffu8 }
+    let pw_op = Op { scales: [1.0f32, 1.0], biases: [0.0f32, 0.0], weights: pw_w }
+    let pw_out: Vec<f32> = []
+    pw_layer(mid, 4, 8, 2, pw_op, mut pw_out, mut scratch)
+    // Pixel 0 of mid is [1.5, 1.6, ..., 2.2], sum = 14.8; negative channel clamps to 0.
+    assert std.f32.abs(pw_out[0] - 14.8) < 0.001 && pw_out[1] == 0.0
+}
+
+test "voice mix aligns asynchronous mic and chat without stretching time" {
+    let vm = VoiceMix {}
+    let out: Vec<f32> = []
+    // Mic arrives first, chat arrives on the next tick: output stays 1x length.
+    for _ in 0..100u64 { vm.mic.push(0.25) }
+    vm.drain(true, true, mut out)
+    assert out.len() == 0
+    for _ in 0..100u64 { vm.chat.push(0.5) }
+    vm.drain(true, true, mut out)
+    assert out.len() == 100 && std.f32.abs(out[0] - 0.75) < 0.0001
+    // Solo mic flushes immediately when no voice chat is active.
+    out.clear()
+    for _ in 0..50u64 { vm.mic.push(0.4) }
+    vm.drain(true, false, mut out)
+    assert out.len() == 50 && std.f32.abs(out[0] - 0.4) < 0.0001
+}

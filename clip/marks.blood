@@ -1,7 +1,7 @@
-/// Moments in a recording: those the user marks, and what happened in a game, as the game itself
-/// reports it. Counter-Strike does that through Valve's Game State Integration: a file in its `cfg`
-/// folder names an address, and the game posts its state there whenever it changes. League of
-/// Legends exposes its Live Client Data API on 127.0.0.1:2999 (`lol.blood`).
+/// Moments in a recording: those the user marks, voice reactions, and what happened in a game,
+/// as the game itself reports it. Counter-Strike does that through Valve's Game State Integration:
+/// a file in its `cfg` folder names an address, and the game posts its state there whenever it
+/// changes. League of Legends exposes its Live Client Data API on 127.0.0.1:2999 (`lol.blood`).
 namespace clip
 
 @derive(Copy, Eq) pub enum What {
@@ -10,14 +10,20 @@ namespace clip
     Own
     /// Major in-game objective (e.g. Baron, Elder Dragon, or stolen objective in League of Legends).
     Objective
+    /// Voice reaction detected locally by YAMNet.
+    Laugh, Shout
 }
 
 /// `at` is on the recording's clock, or from the start of a clip that was read from a file.
 @derive(Copy, Eq) pub struct Mark { pub at: i64, pub what: What }
 
 /// How a file numbers them. New ones go at the end.
-pub fn What.number(w: What) -> u32 { match w { .Kill => 0, .Headshot => 1, .Assist => 2, .Death => 3, .Own => 4, .Objective => 5 } }
-pub fn what_of(n: u32) -> Option<What> { match n { 0 => .Some(.Kill), 1 => .Some(.Headshot), 2 => .Some(.Assist), 3 => .Some(.Death), 4 => .Some(.Own), 5 => .Some(.Objective), _ => .None } }
+pub fn What.number(w: What) -> u32 {
+    match w { .Kill => 0, .Headshot => 1, .Assist => 2, .Death => 3, .Own => 4, .Objective => 5, .Laugh => 6, .Shout => 7 }
+}
+pub fn what_of(n: u32) -> Option<What> {
+    match n { 0 => .Some(.Kill), 1 => .Some(.Headshot), 2 => .Some(.Assist), 3 => .Some(.Death), 4 => .Some(.Own), 5 => .Some(.Objective), 6 => .Some(.Laugh), 7 => .Some(.Shout), _ => .None }
+}
 
 /// Adds a mark to those of the last quarter of an hour. Each is later than the one before, so whoever
 /// follows them misses none.

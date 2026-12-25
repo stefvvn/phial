@@ -63,10 +63,15 @@ priv fn hear_games(s: Shared) needs { win.Os, std.sys.Net } fails { std.sys.IoEr
         if s.control.with({ mut c => c.quit || !c.settings.marks }) { return }
         let .Some(text) = report(caller) else { continue }
         let news = game.hear(text, at)
-        s.control.with { mut c =>
+        let auto_on = s.control.with { mut c =>
             c.place = game.place.clone()
             c.heard = at
             for m in news { clip.add_mark(mut c.marks, m) }
+            c.settings.auto_clip && c.settings.auto_events
+        }
+        if auto_on && news.len() > 0 {
+            let _ = s.auto.try_with { mut f => for m in news { f.cs_marks.push(m) } }
+            let _ = win.Api.set_event(s.auto_wake)
         }
     }
 }

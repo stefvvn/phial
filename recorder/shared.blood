@@ -4,7 +4,20 @@ namespace recorder
 /// A recording the user asked for: since when, and until when once they asked for its end.
 @derive(Copy) pub struct Reel { pub from: i64, pub to: Option<i64> = .None }
 
-@derive(Copy) pub enum Request { Clip { id: u64, seconds: u32, at: i64 }, Screenshot { id: u64 } }
+pub enum Request {
+    Clip { id: u64, seconds: u32, at: i64 }
+    AutoClip { from: i64, to: i64, reason: str }
+    Screenshot { id: u64 }
+}
+
+/// Inputs fed to `auto_task` under a dedicated lock so `sound_task` and `video_task` never contend with it.
+pub struct AutoFeed {
+    /// 16 kHz mono microphone samples tapped from `sound_task` when microphone recording is on.
+    pub mic_samples: Vec<f32> = []
+    pub cs_marks: Vec<clip.Mark> = []
+    pub lol_highs: Vec<clip.LolHighlight> = []
+    pub manual_clips: Vec<(i64, i64)> = []
+}
 
 pub struct Control {
     pub settings: clip.Settings
@@ -27,11 +40,14 @@ pub struct Control {
     pub heard: i64 = 0
     /// Whether the marks task waits for a game to report.
     pub hearing: bool = false
+    /// Incremented on settings reload so `auto_task` rechecks whether the voice model is now on disk.
+    pub model_check: u64 = 0
 }
 
 pub struct Shared {
     pub control: std.sync.Mutex<Control>
     pub ring: std.sync.Mutex<clip.Ring>
+    pub auto: std.sync.Mutex<AutoFeed>
     pub page: win.Page
     /// Set when there is a request to save something, or it is time to quit.
     pub wake: u64
@@ -43,6 +59,8 @@ pub struct Shared {
     pub tape_wake: u64
     /// Set just before Vial makes a sound.
     pub sound_wake: u64
+    /// Set when the auto-clip task has new audio, game events, or setting changes.
+    pub auto_wake: u64
 }
 
 /// Tells everyone who looks that a new file is there.

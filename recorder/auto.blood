@@ -1,0 +1,197 @@
+/// The auto-clip task: runs the local YAMNet spectrogram CNN on voice audio (mic + voice chat)
+/// and combines voice excitement with CS2 and League of Legends game events to automatically save
+/// highlights in the background. Runs at low priority; opens voice-chat loopback and unrecorded
+/// microphone listeners here so `sound_task` never blocks on device activation or process lookups.
+namespace recorder
+
+/// 0.48 s hop between YAMNet patches (at 16 kHz).
+priv const PATCH_HOP: u64 = 7_680
+
+/// Voice-only input owned by `auto_task` (used for the microphone when it is not recorded into clips).
+priv struct VoiceMic { listener: Option<win.Listener> = .None }
+
+priv fn VoiceMic.check(mut m: VoiceMic, wanted: bool, device: str) needs { win.Os, win.Opened, std.Unsafe } {
+    let id = if wanted { win.current_device(false, device) } else { "" }
+    let same = if m.listener is .Some(l) { l.device == id } else { id.len() == 0 }
+    if same { return }
+    m.shut()
+    if id.len() > 0 { m.listener = try { .Some(win.Listener.open(false, device)?) } catch { win.Error { .. } => .None } }
+}
+
+priv fn VoiceMic.drain(mut m: VoiceMic, mut decim: clip.Decimator, mut out: Vec<f32>) needs { win.Os, std.Unsafe } {
+    let failed = if std.mem.take(mut m.listener) is .Some(open) {
+        let l = move open
+        let bad = try { l.drain_voice(mut decim, mut out)?; false } catch { win.Error { .. } => true }
+        m.listener = .Some(move l)
+        bad
+    } else { false }
+    if failed { m.shut() }
+}
+
+priv fn VoiceMic.shut(mut m: VoiceMic) needs { win.Os, std.Unsafe } {
+    if m.listener is .Some(l) { l.close() }
+    m.listener = .None
+}
+
+pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs } {
+    let _ = win.Api.co_initialize(0, 0)
+    // Lowest background priority so encoding and audio capture never wait for inference.
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
+    let engine = clip.AutoClips {}
+    let sp = clip.Spectrogram.new()
+    let model: Option<clip.Yamnet> = .None
+    let tried_load = false
+    let seen_check: u64 = 0
+    let voice_mic = VoiceMic {}
+    let voice_chat: Option<win.Listener> = .None
+    let chat_pid: u32 = 0
+    let mic_decim = clip.Decimator {}
+    let chat_decim = clip.Decimator {}
+    let vmix = clip.VoiceMix {}
+    let pcm: Vec<f32> = []
+    let checked_audio: i64 = 0
+
+    while !quitting(s) {
+        let (on, voice_on, events_on, limit, max_secs, rec_mic, mic_id, game, mcheck) = s.control.with { mut c =>
+            (c.settings.auto_clip, c.settings.auto_voice, c.settings.auto_events, c.settings.auto_limit, c.settings.seconds, c.settings.microphone, c.settings.microphone_id.clone(), c.game, c.model_check)
+        }
+        if mcheck != seen_check { seen_check = mcheck; tried_load = false }
+        engine.session(game)
+
+        if !on || game == 0 {
+            if !on { model = .None; tried_load = false }
+            voice_mic.shut()
+            if std.mem.take(mut voice_chat) is .Some(l) { l.close() }
+            chat_pid = 0
+            vmix.clear()
+            pcm.clear()
+            let _ = s.auto.try_with { mut f => f.mic_samples.clear(); f.cs_marks.clear(); f.lol_highs.clear(); f.manual_clips.clear() }
+            let _ = win.Api.wait(s.auto_wake, if on { 1000 } else { 2000 })
+            continue
+        }
+
+        let now = win.now()
+        if voice_on {
+            if model.is_none() && !tried_load { tried_load = true; model = load_yamnet() }
+            if now - checked_audio >= 2 * clip.SECOND {
+                checked_audio = now
+                // Open the mic locally only when `sound_task` does not already record it.
+                voice_mic.check(!rec_mic, mic_id)
+                let pid = win.voice_app_pid()
+                if pid != chat_pid {
+                    if std.mem.take(mut voice_chat) is .Some(l) { l.close() }
+                    chat_pid = pid
+                    if pid != 0 { voice_chat = try { .Some(win.Listener.open_process(pid)?) } catch { win.Error { .. } => .None } }
+                }
+            }
+        } else {
+            model = .None
+            tried_load = false
+            voice_mic.shut()
+            if std.mem.take(mut voice_chat) is .Some(l) { l.close() }
+            chat_pid = 0
+            vmix.clear()
+            pcm.clear()
+        }
+
+        // Drain feeds from other tasks without holding the lock during inference.
+        let (tap_mic, cs_marks, lol_highs, manuals) = s.auto.with { mut f =>
+            (std.mem.take(mut f.mic_samples), std.mem.take(mut f.cs_marks), std.mem.take(mut f.lol_highs), std.mem.take(mut f.manual_clips))
+        }
+
+        for m in manuals { engine.manual_clip(m.0, m.1) }
+        if events_on {
+            for m in cs_marks { engine.on_cs_mark(m, limit, max_secs) }
+            for h in lol_highs { engine.on_lol_highlight(h, limit, max_secs) }
+        }
+
+        if voice_on {
+            if rec_mic { for x in tap_mic { vmix.mic.push(x) } }
+            else { voice_mic.drain(mut mic_decim, mut vmix.mic) }
+            let chat_bad = if std.mem.take(mut voice_chat) is .Some(open) {
+                let l = move open
+                let bad = try { l.drain_voice(mut chat_decim, mut vmix.chat)?; false } catch { win.Error { .. } => true }
+                voice_chat = .Some(move l)
+                bad
+            } else { false }
+            if chat_bad { if std.mem.take(mut voice_chat) is .Some(l) { l.close() }; chat_pid = 0 }
+            let mic_on = rec_mic || voice_mic.listener.is_some()
+            vmix.drain(mic_on, voice_chat.is_some(), mut pcm)
+            // Keep at most 4 seconds of unanalysed audio so inference never falls far behind.
+            if pcm.len() > 64_000 { pcm.drop_front(pcm.len() - 64_000) }
+
+            if model is .Some(net) {
+                let pcm_end = win.now()
+                while pcm.len() >= clip.YAMNET_PATCH_SAMPLES && !quitting(s) {
+                    let patch = sp.patch(pcm[0..clip.YAMNET_PATCH_SAMPLES])
+                    let scores = net.predict(patch)
+                    let remaining = (pcm.len() - clip.YAMNET_PATCH_SAMPLES).to_i64()
+                    let at = pcm_end - remaining * clip.SECOND / clip.YAMNET_RATE.to_i64()
+                    if engine.on_voice(at, scores, limit, max_secs) is .Some(mark) {
+                        s.control.with { mut c => clip.add_mark(mut c.marks, mark) }
+                    }
+                    pcm.drop_front(PATCH_HOP)
+                }
+            }
+        }
+
+        let now = win.now()
+        if engine.poll(now, limit) is .Some(save) {
+            s.ring.with { mut r => r.keep(save.from) }
+            s.control.with { mut c => c.requests.push(.AutoClip { from: save.from, to: save.to, reason: save.reason.clone() }) }
+            let _ = win.Api.set_event(s.wake)
+        }
+
+        let wait_ms: u32 = if voice_on && (voice_mic.listener.is_some() || voice_chat.is_some()) { 40 }
+            else if engine.hold_from().is_some() { 250 }
+            else { 500 }
+        let _ = win.Api.wait(s.auto_wake, wait_ms)
+    }
+
+    voice_mic.shut()
+    if voice_chat is .Some(l) { l.close() }
+}
+
+/// Looks for `yamnet.bin` in `%LOCALAPPDATA%\Vial` (on-demand download) or beside `Vial.exe`.
+priv fn load_yamnet() -> Option<clip.Yamnet> needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let dir = win.folder_of(win.program_path())
+    let candidates: [str; 2] = [win.model_path(), "${dir}\\yamnet.bin"]
+    for path in candidates {
+        if try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } {
+            let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
+            if clip.Yamnet.load(bytes) is .Some(m) { return .Some(m) }
+        }
+    }
+    .None
+}
+
+test "loaded YAMNet weights match Python INT8 reference end-to-end" {
+    provide { std.sys.Host } {
+        // Runs full weight verification when `out/yamnet.bin` or `assets/yamnet.bin` is present locally.
+        let bytes: Vec<u8> = []
+        for path in ["out\\yamnet.bin", "assets\\yamnet.bin"] {
+            if try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } {
+                bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => [] }
+                if bytes.len() > 0 { break }
+            }
+        }
+        if bytes.len() == 0 { return }
+        let .Some(net) = clip.Yamnet.load(bytes) else { assert false; return }
+        let sp = clip.Spectrogram.new()
+        let sig: Vec<f32> = Vec.with_capacity(clip.YAMNET_PATCH_SAMPLES)
+        for i in 0..clip.YAMNET_PATCH_SAMPLES {
+            let t = i.to_f32() / 16_000.0
+            let e = std.f32.max(0.0, std.f32.sin(std.f32.TAU * 5.0 * t))
+            let env = e * e
+            let tone = std.f32.sin(std.f32.TAU * 440.0 * t) + 0.5 * std.f32.sin(std.f32.TAU * 880.0 * t) + 0.25 * std.f32.sin(std.f32.TAU * 1320.0 * t)
+            sig.push(0.35 * env * tone)
+        }
+        let s = net.predict(sp.patch(sig))
+        // Verified against tools/yamnet.py INT8 forward pass:
+        //   Laughter=0.000039, Speech=0.021896, Music=0.031235, Explosion=0.000671
+        assert std.f32.abs(s.probs[0] - 0.000039) < 0.0005
+        assert std.f32.abs(s.speech - 0.021896) < 0.001
+        assert std.f32.abs(s.music - 0.031235) < 0.001
+        assert std.f32.abs(s.probs[15] - 0.000671) < 0.0005
+    }
+}

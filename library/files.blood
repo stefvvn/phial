@@ -10,9 +10,10 @@ pub struct Item {
     /// When it was saved, in nanoseconds since 1970.
     pub saved: i64
     pub seconds: f64
-    /// What happened in the game, and where it was.
+    /// What happened in the game, where it was, and why it was auto-clipped (if it was).
     pub marks: Vec<clip.Mark>
     pub place: str
+    pub auto: str
 }
 
 /// Everything in Vial's folder, newest first. Folders are one level deep, as Vial makes them. Files
@@ -30,7 +31,7 @@ pub fn scan(folder: str, known: Vec<Item>) -> Vec<Item> needs { std.sys.Fs } {
             let path = "${folder}\\${d.name}\\${f.name}"
             let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
             if before.get_cloned(path) is .Some(i) { if known[i].bytes == stat.len && known[i].saved == stat.modified.ns { out.push(known[i].clone()); continue } }
-            let item = Item { path, source: d.name.clone(), video, bytes: stat.len, saved: stat.modified.ns, seconds: 0.0, marks: [], place: "" }
+            let item = Item { path, source: d.name.clone(), video, bytes: stat.len, saved: stat.modified.ns, seconds: 0.0, marks: [], place: "", auto: "" }
             if video { measure(mut item) }
             out.push(move item)
         }
@@ -79,6 +80,7 @@ priv fn measure(mut item: Item) needs { std.sys.Fs } {
     let (marks, place) = clip.read_notes(head[at..head.len()])
     item.marks = marks
     item.place = place
+    item.auto = clip.read_auto(head[at..head.len()])
 }
 
 priv fn be32(d: [u8], i: u64) -> u32 { d[i].to_u32() << 24 | d[i + 1].to_u32() << 16 | d[i + 2].to_u32() << 8 | d[i + 3].to_u32() }

@@ -16,7 +16,11 @@ pub fn main() -> u8 {
         let first = if args.len() > 0 { args[0].clone() } else { "" }
         // The installer runs the program around installs and expects it to finish at once.
         if first.starts_with("--veloapp-") {
-            if first == "--veloapp-uninstall" { set_autostart(false); let _ = ask_games(false) }
+            if first == "--veloapp-uninstall" {
+                set_autostart(false)
+                let _ = ask_games(false)
+                let _ = try { std.sys.Fs.remove(win.model_path())?; true } catch { std.sys.IoError { .. } => false }
+            }
             if first == "--veloapp-uninstall" || first == "--veloapp-obsolete" { let _ = win.ask(win.ASK_QUIT, 0, 0) }
             return 0
         }
@@ -96,21 +100,24 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     let s = Shared {
         control: std.sync.Mutex.new(Control { settings: settings.clone(), target: .Display(win.primary_monitor()) })
         ring: std.sync.Mutex.new(clip.Ring {})
+        auto: std.sync.Mutex.new(AutoFeed {})
         page
         wake: win.Api.create_event(0, 0, 0, 0)
         marks_wake: win.Api.create_event(0, 0, 0, 0)
         lol_wake: win.Api.create_event(0, 0, 0, 0)
         tape_wake: win.Api.create_event(0, 0, 0, 0)
         sound_wake: win.Api.create_event(0, 0, 0, 0)
+        auto_wake: win.Api.create_event(0, 0, 0, 0)
     }
     let hwnd = create_window()
     if show_library { open_library("") }
-    scope(max_concurrency = 7) {
+    scope(max_concurrency = 8) {
         let video = fork { video_task(s) }
         let sound = fork { sound_task(s) }
         let save = fork { save_task(s) }
         let marks = fork { marks_task(s) }
         let lol = fork { lol_task(s) }
+        let auto = fork { auto_task(s) }
         let tape = fork { tape_task(s) }
         messages(s, hwnd)
         let _ = roll(s, 2)
@@ -118,17 +125,20 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         let _ = win.Api.set_event(s.wake)
         let _ = win.Api.set_event(s.tape_wake)
         let _ = win.Api.set_event(s.lol_wake)
+        let _ = win.Api.set_event(s.auto_wake)
         wake_marks(s)
         video.join_ok()
         sound.join_ok()
         save.join_ok()
         marks.join_ok()
         lol.join_ok()
+        auto.join_ok()
         tape.join_ok()
     }
-    let Shared { control, ring, .. } = move s
+    let Shared { control, ring, auto, .. } = move s
     let _ = control.into_inner()
     let _ = ring.into_inner()
+    let _ = auto.into_inner()
     0
 }
 
@@ -193,9 +203,11 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                         && new.hevc == c.settings.hevc && new.seconds == c.settings.seconds && new.display == c.settings.display
                     if !same { c.version += 1 }
                     c.settings = new.clone()
+                    c.model_check += 1
                     marks
                 }
                 if marks { wake_marks(s); let _ = win.Api.set_event(s.lol_wake) }
+                let _ = win.Api.set_event(s.auto_wake)
             }
             win.ASK_KEYS => {
                 hotkeys(s, hwnd, if l > 0 { [] } else { s.control.with({ mut c => c.settings.hotkeys.clone() }) })
@@ -311,9 +323,14 @@ priv fn sound(s: Shared, chimes: Chimes, which: Sound) needs { win.Os, std.Unsaf
 }
 
 /// Answers with a sound, then leaves the work to the save task.
-priv fn request(s: Shared, chimes: Chimes, r: Request) needs { win.Os, std.Unsafe } {
+priv fn request(s: Shared, chimes: Chimes, move r: Request) needs { win.Os, std.Unsafe } {
     sound(s, chimes, if r is .Screenshot(_) { .Screenshot } else { .Clip })
-    if r is .Clip { seconds, at, .. } { s.ring.with { mut g => g.keep(at - seconds.to_i64() * clip.SECOND) } }
-    s.control.with { mut c => c.requests.push(r) }
+    if r is .Clip { seconds, at, .. } {
+        let from = at - seconds.to_i64() * clip.SECOND
+        s.ring.with { mut g => g.keep(from) }
+        let _ = s.auto.try_with { mut f => f.manual_clips.push((from, at)) }
+        let _ = win.Api.set_event(s.auto_wake)
+    }
+    s.control.with { mut c => c.requests.push(move r) }
     let _ = win.Api.set_event(s.wake)
 }

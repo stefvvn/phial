@@ -1,0 +1,220 @@
+/// Auto Clips decision engine: combines local YAMNet voice excitement scores and in-game events
+/// (CS2 & League of Legends) into cleanly framed automatic clips with pre-roll, post-roll,
+/// manual-clip deduplication, cooldowns, and a per-session cap.
+namespace clip
+
+/// A finished auto-clip window ready to be written from the ring.
+@derive(Eq) pub struct AutoSave {
+    pub from: i64
+    pub to: i64
+    /// Short label stored in the MP4's `auto` box (e.g. `Laughter`, `3K`, `Pentakill`).
+    pub reason: str
+}
+
+/// An in-progress highlight window waiting for its post-roll to settle.
+priv struct Pending {
+    from: i64
+    deadline: i64
+    score: u32
+    reason: str
+}
+
+/// Tuning constants (in 100 ns ticks).
+priv const VOICE_PRE: i64 = 25 * SECOND
+priv const VOICE_POST: i64 = 6 * SECOND
+priv const EVENT_PRE: i64 = 20 * SECOND
+priv const EVENT_POST: i64 = 8 * SECOND
+priv const MAX_AUTO_CLIP: i64 = 60 * SECOND
+priv const COOLDOWN: i64 = 15 * SECOND
+priv const CS_STREAK_GAP: i64 = 15 * SECOND
+priv const CS_HS_GAP: i64 = 4 * SECOND
+
+/// Voice thresholds: either 2 consecutive patches >= SUSTAINED or 1 strong peak >= SPIKE.
+priv const VOICE_SUSTAINED: f32 = 0.42
+priv const VOICE_SPIKE: f32 = 0.68
+
+pub struct AutoClips {
+    /// Process ID of the current gaming session, or 0 when not in a game.
+    pub game: u32 = 0
+    /// How many auto clips have been saved during this gaming session.
+    pub saved: u32 = 0
+    pending: Option<Pending> = .None
+    cooldown_until: i64 = 0
+    /// Consecutive YAMNet patches above `VOICE_SUSTAINED`.
+    voice_streak: u32 = 0
+    /// Recent CS2 kills and headshots for burst detection.
+    cs_kills: Vec<i64> = []
+    cs_heads: Vec<i64> = []
+    /// Highest CS2 streak already triggered in the current burst.
+    cs_best: u64 = 0
+}
+
+/// Tracks changes of active game session; resets the per-session cap when a new game starts.
+pub fn AutoClips.session(mut a: AutoClips, game: u32) {
+    if game == a.game { return }
+    a.game = game
+    a.saved = 0
+    a.pending = .None
+    a.cooldown_until = 0
+    a.voice_streak = 0
+    a.cs_kills.clear()
+    a.cs_heads.clear()
+    a.cs_best = 0
+}
+
+/// Suppresses any pending auto clip that overlaps a manual clip the user just asked for.
+pub fn AutoClips.manual_clip(mut a: AutoClips, from: i64, to: i64) {
+    let drop = if a.pending is .Some(p) { to >= p.from && from <= p.deadline } else { false }
+    if drop { a.pending = .None }
+    a.cooldown_until = std.num.max(a.cooldown_until, to + COOLDOWN)
+}
+
+/// Whether the per-session cap still allows another auto clip. `limit == 0` means unlimited.
+pub fn AutoClips.can_save(a: AutoClips, limit: u32) -> bool {
+    a.game != 0 && (limit == 0 || a.saved < limit)
+}
+
+/// Feeds one YAMNet voice classification at `at`. Returns a timeline mark when voice excitement
+/// crosses the trigger threshold.
+pub fn AutoClips.on_voice(mut a: AutoClips, at: i64, scores: Scores, limit: u32, max_seconds: u32) -> Option<Mark> {
+    if !a.can_save(limit) { a.voice_streak = 0; return .None }
+    let (strength, kind) = scores.excitement()
+    if strength >= VOICE_SUSTAINED { a.voice_streak += 1 } else { a.voice_streak = 0 }
+    if strength < VOICE_SPIKE && a.voice_streak < 2 { return .None }
+    let score = std.num.clamp((strength * 85.0).to_u32(), 50, 82)
+    let (reason, what) = match kind { .Laugh => ("Laughter", What.Laugh), .Shout => ("Excitement", What.Shout) }
+    if a.trigger(at, VOICE_PRE, VOICE_POST, score, reason, max_seconds) {
+        return .Some(Mark { at, what })
+    }
+    .None
+}
+
+/// Feeds a Counter-Strike 2 mark (kill/headshot/death) into burst highlight detection.
+pub fn AutoClips.on_cs_mark(mut a: AutoClips, m: Mark, limit: u32, max_seconds: u32) {
+    if !a.can_save(limit) { return }
+    if m.what == .Death {
+        a.cs_kills.clear()
+        a.cs_heads.clear()
+        a.cs_best = 0
+        return
+    }
+    if m.what != .Kill && m.what != .Headshot { return }
+    a.cs_kills.retain({ t => m.at - t <= CS_STREAK_GAP })
+    a.cs_kills.push(m.at)
+    if m.what == .Headshot {
+        a.cs_heads.retain({ t => m.at - t <= CS_HS_GAP })
+        a.cs_heads.push(m.at)
+    }
+    let n = a.cs_kills.len()
+    if n >= 3 && n > a.cs_best {
+        a.cs_best = n
+        let (score, reason) = if n >= 5 { (100u32, "Ace") } else if n == 4 { (88u32, "4K") } else { (72u32, "3K") }
+        let _ = a.trigger(m.at, EVENT_PRE, EVENT_POST, score, reason, max_seconds)
+    } else if a.cs_heads.len() >= 2 && a.cs_best < 2 {
+        a.cs_best = 2
+        let _ = a.trigger(m.at, EVENT_PRE, EVENT_POST, 65, "Double headshot", max_seconds)
+    }
+}
+
+/// Feeds a League of Legends highlight (multikill or major objective) into auto-clip detection.
+pub fn AutoClips.on_lol_highlight(mut a: AutoClips, h: LolHighlight, limit: u32, max_seconds: u32) {
+    if !a.can_save(limit) { return }
+    match h {
+        .Multikill { at, streak } => {
+            let (score, reason) = if streak >= 5 { (100u32, "Pentakill") }
+                else if streak == 4 { (90u32, "Quadra kill") }
+                else { (75u32, "Triple kill") }
+            let _ = a.trigger(at, EVENT_PRE, EVENT_POST, score, reason, max_seconds)
+        }
+        .Objective { at, stolen } => {
+            let (score, reason) = if stolen { (88u32, "Objective steal") } else { (76u32, "Objective") }
+            let _ = a.trigger(at, EVENT_PRE, EVENT_POST, score, reason, max_seconds)
+        }
+    }
+}
+
+/// Opens or extends the pending auto-clip window. True when a new window opened or was extended.
+priv fn AutoClips.trigger(mut a: AutoClips, at: i64, pre: i64, post: i64, score: u32, reason: str, max_seconds: u32) -> bool {
+    let cap = std.num.min(std.num.max(max_seconds.to_i64(), 10) * SECOND, MAX_AUTO_CLIP)
+    if std.mem.take(mut a.pending) is .Some(p) {
+        let next = std.num.min(at + post, p.from + cap)
+        let better = score >= p.score
+        a.pending = .Some(Pending {
+            from: p.from
+            deadline: std.num.max(p.deadline, next)
+            score: if better { score } else { p.score }
+            reason: if better { reason.clone() } else { p.reason.clone() }
+        })
+        return true
+    }
+    if at < a.cooldown_until { return false }
+    let from = at - std.num.min(pre, cap - post)
+    a.pending = .Some(Pending { from, deadline: at + post, score, reason: reason.clone() })
+    true
+}
+
+/// The earliest timestamp that must stay pinned in the ring while a highlight is settling.
+pub fn AutoClips.hold_from(a: AutoClips) -> Option<i64> {
+    if a.pending is .Some(p) { .Some(p.from) } else { .None }
+}
+
+/// Emits a finished `AutoSave` once the pending window's post-roll deadline has elapsed.
+pub fn AutoClips.poll(mut a: AutoClips, now: i64, limit: u32) -> Option<AutoSave> {
+    if !a.can_save(limit) { a.pending = .None; return .None }
+    let .Some(p) = std.mem.take(mut a.pending) else { return .None }
+    if now < p.deadline { a.pending = .Some(move p); return .None }
+    a.saved += 1
+    a.cooldown_until = p.deadline + COOLDOWN
+    .Some(AutoSave { from: p.from, to: p.deadline, reason: p.reason.clone() })
+}
+
+priv fn fake_scores(laugh: f32, shout: f32, veto: f32) -> Scores {
+    Scores { probs: Vec.filled(YAMNET_CLASSES, 0.0f32), laugh, shout, speech: 0.2, music: 0.0, veto }
+}
+
+test "CS2 3K extends into an Ace and saves one clip after post-roll" {
+    let a = AutoClips {}
+    a.session(42)
+    a.on_cs_mark(Mark { at: 100 * SECOND, what: .Kill }, 3, 120)
+    a.on_cs_mark(Mark { at: 102 * SECOND, what: .Kill }, 3, 120)
+    assert a.hold_from().is_none()
+    a.on_cs_mark(Mark { at: 104 * SECOND, what: .Headshot }, 3, 120)
+    assert a.hold_from() == .Some(84 * SECOND)
+    // 4th and 5th kills extend the same window and upgrade the label to Ace.
+    a.on_cs_mark(Mark { at: 107 * SECOND, what: .Kill }, 3, 120)
+    a.on_cs_mark(Mark { at: 110 * SECOND, what: .Headshot }, 3, 120)
+    assert a.poll(115 * SECOND, 3).is_none()
+    let .Some(s) = a.poll(118 * SECOND, 3) else { assert false; return }
+    assert s.from == 84 * SECOND && s.to == 118 * SECOND && s.reason == "Ace" && a.saved == 1
+}
+
+test "voice excitement requires sustained bursts or a strong spike and respects session cap" {
+    let a = AutoClips {}
+    a.session(7)
+    // Single mild chuckle does not trigger.
+    assert a.on_voice(50 * SECOND, fake_scores(0.50, 0.0, 0.0), 2, 120).is_none()
+    // Second consecutive patch confirms laughter.
+    let m = a.on_voice(51 * SECOND, fake_scores(0.55, 0.0, 0.0), 2, 120)
+    assert m == .Some(Mark { at: 51 * SECOND, what: .Laugh })
+    let .Some(s1) = a.poll(57 * SECOND, 2) else { assert false; return }
+    assert s1.reason == "Laughter" && s1.from == 26 * SECOND && s1.to == 57 * SECOND
+
+    // Cough veto suppresses false positive.
+    assert a.on_voice(90 * SECOND, fake_scores(0.0, 0.75, 0.80), 2, 120).is_none()
+
+    // Strong shout triggers second clip.
+    assert a.on_voice(95 * SECOND, fake_scores(0.0, 0.78, 0.0), 2, 120) == .Some(Mark { at: 95 * SECOND, what: .Shout })
+    assert a.poll(101 * SECOND, 2).is_some()
+    // Session cap of 2 prevents a third auto clip in the same game.
+    assert a.on_voice(150 * SECOND, fake_scores(0.90, 0.0, 0.0), 2, 120).is_none()
+}
+
+test "manual clip cancels overlapping pending auto clip" {
+    let a = AutoClips {}
+    a.session(9)
+    a.on_lol_highlight(.Multikill { at: 100 * SECOND, streak: 5 }, 3, 120)
+    assert a.hold_from().is_some()
+    a.manual_clip(70 * SECOND, 102 * SECOND)
+    assert a.hold_from().is_none()
+    assert a.poll(120 * SECOND, 3).is_none()
+}
