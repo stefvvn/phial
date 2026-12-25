@@ -1,6 +1,7 @@
 """Cuts Astral (default) and classic Vial icons from `assets/render/`: python tools/icon.py"""
 import io
 import os
+import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 S = 1024
 WHITE = (255, 255, 255, 255)
@@ -79,7 +80,35 @@ def both(im, name, size):
     im.resize((size * 2, size * 2), Image.LANCZOS).save(f"{DECK}{name}@2x.png")
 
 def phial_key_bg():
-    return lit(ASTRAL_BRIGHT.crop((170, 95, 854, 779)), 1.25, 1.1).resize((S, S), Image.LANCZOS)
+    """Deep Astral midnight backdrop with soft sapphire luminescence behind the crystal phial."""
+    yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+    dx, dy = xx - 0.5, yy - 0.52
+    r2 = dx * dx + dy * dy
+    bloom = np.exp(-r2 / (2.0 * 0.28 * 0.28))
+    bg = np.zeros((S, S, 3), dtype=np.float32)
+    bg[:, :, 0] = 6.0 + bloom * 22.0
+    bg[:, :, 1] = 11.0 + bloom * 52.0
+    bg[:, :, 2] = 24.0 + bloom * 130.0
+    im = Image.fromarray(np.clip(bg, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
+    bottle = lit(ASTRAL_CUTOUT.crop((170, 95, 854, 779)), 1.25, 1.1).resize((S, S), Image.LANCZOS)
+    im.alpha_composite(bottle)
+    return im
+
+def astral_lens():
+    """Recolors the classic red iris lens into a luminous Astral sapphire prism lens."""
+    im = lit(LENS.crop((52, 90, 932, 970)), 1.9).resize((S, S), Image.LANCZOS).convert("RGBA")
+    arr = np.array(im, dtype=np.float32)
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+    redness = np.clip((r - np.maximum(g, b)) / 255.0, 0.0, 1.0)
+    mask = np.clip((r - np.maximum(g, b)) / 32.0, 0.0, 1.0)
+    # Shift red-dominant iris & inner glass reflection into vibrant Astral sapphire
+    nr = r * (1.0 - mask) + (r * 0.24 + 28.0 * redness) * mask
+    ng = g * (1.0 - mask) + (r * 0.58 + 56.0 * redness) * mask
+    nb = b * (1.0 - mask) + np.minimum(255.0, r * 1.08 + 70.0 * redness) * mask
+    arr[:, :, 0] = np.clip(nr, 0, 255)
+    arr[:, :, 1] = np.clip(ng, 0, 255)
+    arr[:, :, 2] = np.clip(nb, 0, 255)
+    return Image.fromarray(arr.astype(np.uint8), mode="RGBA")
 
 def key(text):
     """The phial with how much it saves."""
@@ -93,12 +122,26 @@ def key(text):
 
 for name, text in (("clip10", "10s"), ("clip30", "30s"), ("clip60", "1m"), ("clip120", "2m")):
     both(key(text), name, 72)
-both(lit(LENS.crop((52, 90, 932, 970)), 1.9), "screenshot", 72)
+both(astral_lens(), "screenshot", 72)
 
 def record(on):
-    """A ring on the phial, and while it records a red key with the square that stops it."""
+    """A ring on the phial, and while it records a glowing Astral sapphire key with the stop square."""
     if on:
-        im = Image.new("RGBA", (S, S), (214, 16, 22, 255))
+        yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+        dx, dy = xx - 0.5, yy - 0.45
+        bloom = np.exp(-(dx * dx + dy * dy) / (2.0 * 0.42 * 0.42))
+        bg = np.zeros((S, S, 3), dtype=np.float32)
+        bg[:, :, 0] = 14.0 + bloom * 54.0
+        bg[:, :, 1] = 40.0 + bloom * 102.0
+        bg[:, :, 2] = 126.0 + bloom * 129.0
+        im = Image.fromarray(np.clip(bg, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
+        # Subtle glass edge rim
+        rim = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        ImageDraw.Draw(rim).rounded_rectangle((16, 16, S - 17, S - 17), 90, outline=(190, 222, 255, 130), width=16)
+        im.alpha_composite(rim)
+        shade = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        ImageDraw.Draw(shade).rounded_rectangle((312, 326, 712, 726), 64, fill=(4, 10, 32, 210))
+        im.alpha_composite(shade.filter(ImageFilter.GaussianBlur(32)))
         ImageDraw.Draw(im).rounded_rectangle((322, 322, 702, 702), 60, fill=WHITE)
         return im
     im = phial_key_bg()

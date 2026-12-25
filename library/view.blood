@@ -332,6 +332,12 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                     if room_w < 900.0 { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
                     else { button(mut v, "marks", "Markers", .Glass, .Filter) }
                 }
+                button(mut v, "speed", speed_label(o.speed), if o.speed != 100 { .Blood } else { .Glass }, .Speed)
+                if room_w < 960.0 {
+                    glyph_button(mut v, "loop", if o.loop_trim { "Loop trim on" } else { "Loop trim off" }, "\u{e8ee}", .ToggleLoop)
+                } else {
+                    button(mut v, "loop", "Loop", if o.loop_trim { .Blood } else { .Glass }, .ToggleLoop)
+                }
                 if o.multi_audio {
                     button(mut v, "game_audio", "Game", if o.keep_game { .Blood } else { .Glass }, .ToggleGame)
                     button(mut v, "voice_audio", "Voice", if o.keep_voice { .Blood } else { .Glass }, .ToggleVoice)
@@ -370,6 +376,11 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
         v.key(.Space, none, .Play)
         v.key(.Left, none, .Nudge(-1.0))
         v.key(.Right, none, .Nudge(1.0))
+        v.key(ui.KeyIn.Char { ch: ',' }, none, .StepFrame(false))
+        v.key(ui.KeyIn.Char { ch: '.' }, none, .StepFrame(true))
+        v.key(ui.KeyIn.Char { ch: '[' }, none, .StepSpeed(false))
+        v.key(ui.KeyIn.Char { ch: ']' }, none, .StepSpeed(true))
+        v.key(ui.KeyIn.Char { ch: 'l' }, none, .ToggleLoop)
         v.key(ui.KeyIn.Char { ch: 'm' }, none, .Mute)
         v.key(ui.KeyIn.Char { ch: 'i' }, none, .MarkFrom)
         v.key(ui.KeyIn.Char { ch: 'o' }, none, .MarkTo)

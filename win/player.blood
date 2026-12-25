@@ -126,6 +126,21 @@ pub fn Player.ended(p: Player) -> bool needs { Os, std.Unsafe } { Call.i0(method
 /// From 0 to 1.
 pub fn Player.volume(p: Player, v: f64) needs { Os, std.Unsafe } { let _ = Call.seek(method(p.engine, IMFMediaEngine_SetVolume), p.engine, v) }
 
+/// Playback rate (e.g. 0.25, 0.5, 1.0, 2.0). Setting both default and current rate keeps it across seeks.
+pub fn Player.speed(p: Player, rate: f64) needs { Os, std.Unsafe } {
+    let _ = Call.seek(method(p.engine, IMFMediaEngine_SetDefaultPlaybackRate), p.engine, rate)
+    let _ = Call.seek(method(p.engine, IMFMediaEngine_SetPlaybackRate), p.engine, rate)
+}
+
+/// Steps one video frame forward (or backward if supported). False if the engine rejects it.
+pub fn Player.frame_step(p: Player, forward: bool) -> bool needs { Os, std.Unsafe } {
+    let ex = query(p.engine, IID_IMFMediaEngineEx)
+    if ex == 0 { return false }
+    let hr = Call.i1(method(ex, IMFMediaEngineEx_FrameStep), ex, if forward { 1 } else { 0 })
+    release(ex)
+    hr >= 0
+}
+
 /// Which track is heard: 1 is everything, 2 the game and 3 the microphone. None is silence.
 pub fn Player.select_audio(p: Player, audio_stream: Option<u32>, vol: f64) needs { Os, std.Unsafe } {
     let ex = query(p.engine, IID_IMFMediaEngineEx)
