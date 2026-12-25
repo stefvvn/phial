@@ -99,27 +99,31 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         page
         wake: win.Api.create_event(0, 0, 0, 0)
         marks_wake: win.Api.create_event(0, 0, 0, 0)
+        lol_wake: win.Api.create_event(0, 0, 0, 0)
         tape_wake: win.Api.create_event(0, 0, 0, 0)
         sound_wake: win.Api.create_event(0, 0, 0, 0)
     }
     let hwnd = create_window()
     if show_library { open_library("") }
-    scope(max_concurrency = 6) {
+    scope(max_concurrency = 7) {
         let video = fork { video_task(s) }
         let sound = fork { sound_task(s) }
         let save = fork { save_task(s) }
         let marks = fork { marks_task(s) }
+        let lol = fork { lol_task(s) }
         let tape = fork { tape_task(s) }
         messages(s, hwnd)
         let _ = roll(s, 2)
         s.control.with { mut c => c.quit = true }
         let _ = win.Api.set_event(s.wake)
         let _ = win.Api.set_event(s.tape_wake)
+        let _ = win.Api.set_event(s.lol_wake)
         wake_marks(s)
         video.join_ok()
         sound.join_ok()
         save.join_ok()
         marks.join_ok()
+        lol.join_ok()
         tape.join_ok()
     }
     let Shared { control, ring, .. } = move s
@@ -191,7 +195,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                     c.settings = new.clone()
                     marks
                 }
-                if marks { wake_marks(s) }
+                if marks { wake_marks(s); let _ = win.Api.set_event(s.lol_wake) }
             }
             win.ASK_KEYS => {
                 hotkeys(s, hwnd, if l > 0 { [] } else { s.control.with({ mut c => c.settings.hotkeys.clone() }) })
