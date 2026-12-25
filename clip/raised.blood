@@ -1,9 +1,8 @@
-/// Raised-voice detector: finds yelling and hyped or angry talking that the sound classifier only
-/// hears as "speech". It learns how loud and how high one voice source normally is, then measures
-/// how much of the last few seconds was clearly above both. It knows nothing about words or
-/// language, and cannot tell joy from rage.
+/// Finds yelling and hyped or angry talking, which the network in `clip/voice.blood` only hears as speech. It
+/// learns how loud and how high a voice normally is, then says how much of the last few seconds was clearly
+/// above both. It knows nothing of words, and cannot tell joy from rage.
 ///
-/// `tools/raised_voice.py` is the reference implementation the constants were tuned with.
+/// `tools/raised_voice.py` does the same in Python. The numbers here were found with it.
 namespace clip
 
 priv const RAISED_RATE: f32 = 16_000.0

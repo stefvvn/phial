@@ -21,9 +21,9 @@ pub fn sound_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
 }
 
 /// A device that is recorded while `wanted`, reopened when it changes or fails.
-priv struct Input_ { output: bool, listener: Option<win.Listener> = .None }
+pub struct Input_ { output: bool, listener: Option<win.Listener> = .None }
 
-priv fn Input_.check(mut i: Input_, wanted: bool, device: str) needs { win.Os, win.Opened, std.Unsafe } {
+pub fn Input_.check(mut i: Input_, wanted: bool, device: str) needs { win.Os, win.Opened, std.Unsafe } {
     let id = if wanted { win.current_device(i.output, device) } else { "" }
     let same = if i.listener is .Some(l) { l.device == id } else { id.len() == 0 }
     if same { return }
@@ -31,27 +31,30 @@ priv fn Input_.check(mut i: Input_, wanted: bool, device: str) needs { win.Os, w
     if id.len() > 0 { i.listener = try { .Some(win.Listener.open(i.output, device)?) } catch { win.Error { .. } => .None } }
 }
 
+/// Does `work` with the device, if it is open, and closes it if that fails.
+priv fn Input_.using(mut i: Input_, work: |mut win.Listener| -> bool) needs { win.Os, std.Unsafe } {
+    let .Some(open) = std.mem.take(mut i.listener) else { return }
+    let l = move open
+    let done = work(mut l)
+    i.listener = .Some(move l)
+    if !done { i.shut() }
+}
+
 priv fn Input_.drain(mut i: Input_, mut mix: win.Mix) needs { win.Os, std.Unsafe } {
-    let failed = if std.mem.take(mut i.listener) is .Some(open) {
-        let l = move open
-        let bad = try { l.drain(mut mix)?; false } catch { win.Error { .. } => true }
-        i.listener = .Some(move l)
-        bad
-    } else { false }
-    if failed { i.shut() }
+    i.using({ mut l => try { l.drain(mut mix)?; true } catch { win.Error { .. } => false } })
 }
 
-priv fn Input_.drain_tap(mut i: Input_, mut mix: win.Mix, mut decim: clip.Decimator, mut out: Vec<f32>) needs { win.Os, std.Unsafe } {
-    let failed = if std.mem.take(mut i.listener) is .Some(open) {
-        let l = move open
-        let bad = try { l.drain_tap(mut mix, mut decim, mut out)?; false } catch { win.Error { .. } => true }
-        i.listener = .Some(move l)
-        bad
-    } else { false }
-    if failed { i.shut() }
+/// The same, and `ear` hears it too.
+priv fn Input_.drain_heard(mut i: Input_, mut mix: win.Mix, mut ear: clip.Ear) needs { win.Os, std.Unsafe } {
+    i.using({ mut l => try { l.drain_heard(mut mix, mut ear)?; true } catch { win.Error { .. } => false } })
 }
 
-priv fn Input_.shut(mut i: Input_) needs { win.Os, std.Unsafe } {
+/// Only `ear` hears it.
+pub fn Input_.drain_to(mut i: Input_, mut ear: clip.Ear) needs { win.Os, std.Unsafe } {
+    i.using({ mut l => try { l.drain_to(mut ear)?; true } catch { win.Error { .. } => false } })
+}
+
+pub fn Input_.shut(mut i: Input_) needs { win.Os, std.Unsafe } {
     if i.listener is .Some(l) { l.close() }
     i.listener = .None
 }
@@ -59,15 +62,14 @@ priv fn Input_.shut(mut i: Input_) needs { win.Os, std.Unsafe } {
 priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.Error } {
     let encoder = win.Aac.open()?
     defer encoder.close()
-    // Optional extra AAC encoders for separate Game and Voice tracks when mic + separate_audio are on.
+    // For the game and the microphone apart, when that is wanted.
     let game_enc: Option<win.Aac> = .None
     let mic_enc: Option<win.Aac> = .None
     let output = Input_ { output: true }
     let microphone = Input_ { output: false }
-    // Lightweight tap of the already-open microphone for Auto Clips (no extra listeners here).
-    let mic_decim = clip.Decimator {}
-    let mic_16k: Vec<f32> = []
-    let tap_mic = false
+    // What the microphone hears goes to the auto-clip task as well, if that listens.
+    let ear = clip.Ear {}
+    let listens = false
     let separate = false
     // How loud the microphone is, and is to become. Auto Clips hears it as it comes in.
     let mic_loud: Option<f32> = .None
@@ -91,13 +93,13 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             let now = win.now()
             if now - checked >= 2 * clip.SECOND {
                 checked = now
-                let (sound, mic, sep, split, device, percent, av, stop) = s.control.with { mut c =>
-                    (c.settings.sound, c.settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.settings.auto_clip && c.settings.auto_voice && c.game != 0, c.quit)
+                let (sound, mic, sep, split, device, percent, voices, stop) = s.control.with { mut c =>
+                    (c.settings.sound, c.settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit)
                 }
                 if stop { break }
-                tap_mic = av && mic
+                listens = voices && mic
                 mic_wanted = percent.to_f32() / 100.0
-                if !tap_mic { mic_16k.clear() }
+                if !listens { ear.heard.clear() }
                 let want_sep = sound && mic && sep || split
                 if want_sep && game_enc.is_none() {
                     game_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None }
@@ -114,20 +116,21 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                 if own.is_none() && sound { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
             }
             output.drain(mut game_mix)
-            if tap_mic {
-                microphone.drain_tap(mut mic_mix, mut mic_decim, mut mic_16k)
-                // Ship 100 ms chunks to auto_task via try_with so sound_task never blocks.
-                if mic_16k.len() >= 1600 {
-                    let pushed = s.auto.try_with { mut f =>
-                        if f.mic_samples.len() < 64_000 { for x in mic_16k { f.mic_samples.push(x) } }
+            if listens {
+                microphone.drain_heard(mut mic_mix, mut ear)
+                // A tenth of a second at a time, and never waiting for the other task. What it does not take in
+                // 2 seconds is lost.
+                if ear.heard.len() >= clip.VOICE_RATE / 10 {
+                    let _ = s.auto.try_with { mut f =>
+                        if f.voice.len() < clip.VOICE_RATE * 2 { for x in ear.heard { f.voice.push(x) } }
+                        ear.heard.clear()
                     }
-                    if pushed.is_some() { mic_16k.clear(); let _ = win.Api.set_event(s.auto_wake) }
-                    else if mic_16k.len() > 16_000 { mic_16k.clear() }
+                    if ear.heard.len() > clip.VOICE_RATE / 2 { ear.heard.clear() }
                 }
             } else {
                 microphone.drain(mut mic_mix)
             }
-            // Echo cancellation runs purely on `game_mix` (before mic is summed), which is also cleaner!
+            // Before the microphone is added, which has none of Vial's own sounds to find.
             let failed = if own is .Some(l) { try { echo.drain(l, mut game_mix)?; false } catch { win.Error { .. } => true } } else { false }
             if failed { if std.mem.take(mut own) is .Some(l) { l.close() } }
             // After sleep or a stall, carry on from now rather than encode the gap.
