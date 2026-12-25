@@ -129,12 +129,10 @@ priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_
 
 priv fn write_clip(s: Shared, movie: clip.Movie) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
     if movie.to <= movie.from || movie.streams[0].chunks.len() == 0 || movie.streams[0].config.len() == 0 { fail SaveError { why: "Nothing has been recorded yet" } }
-    // Drop empty audio tracks; only keep separate Game/Voice tracks if both have samples.
+    // Drop empty audio tracks; only keep separate Game/Voice tracks if there is anything in them.
     let m = movie.clone()
-    if m.streams.len() > 1 {
-        if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) }
-        else if m.streams.len() >= 4 && (m.streams[2].chunks.len() == 0 || m.streams[3].chunks.len() == 0) { m.streams.truncate(2) }
-    }
+    if m.streams.len() > 1 { if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) } }
+    m.drop_quiet()
     let order = m.order()
     let path = new_path(s, ".mp4")?
     // Under another name until it is whole, so the library never shows half a clip.

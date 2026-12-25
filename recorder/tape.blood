@@ -25,6 +25,7 @@ pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             std.sys.IoError { .. } => .Err("The recording could not be written to ${folder(s)}")
         }
         s.ring.with { mut r => r.tape = clip.NO_HOLD }
+        s.control.with { mut c => c.split = false }
         let why = match move result {
             // The frames changed, or the file was long enough: the recording goes on in another one.
             .Ok(.Some(from)) => { s.control.with { mut c => c.reels[0] = Reel { from, to: c.reels[0].to, session: reel.session } }; continue }
@@ -51,12 +52,18 @@ pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
 /// `Skipped` is one that must not be in it.
 @derive(Copy, Eq) priv enum Piece { Nothing, Restarted, Here, Skipped }
 
-priv const NOWHERE: u64 = 0xffff_ffff_ffff
 /// How often a recording of a whole game makes room for itself.
 priv const TIDY: i64 = 300 * clip.SECOND
 
-/// How far the file has got: the next block of each kind, and which start of the ring they count from.
-priv struct Reached { video: u64, audio: u64, starts: u64 }
+/// How far the file has got: the next block of each kind, and which start of the ring they count from. With
+/// `split` the game's and the microphone's own sound go in as well.
+priv struct Reached { video: u64, audio: u64, game: u64, voice: u64, split: bool, starts: u64 }
+
+/// Whether the game's and the microphone's own sound are being made now.
+priv fn has_split(r: clip.Ring) -> bool {
+    let late = r.audio.newest() - 2 * clip.SECOND
+    !r.game_audio.blocks.is_empty() && !r.mic_audio.blocks.is_empty() && r.game_audio.newest() > late && r.mic_audio.newest() > late
+}
 
 /// Until when the recording goes that is being made.
 priv fn end_of(s: Shared) -> Option<i64> { s.control.with { mut c => c.reels[0].to } }
@@ -72,8 +79,9 @@ priv fn film(s: Shared, reel: Reel) -> Option<i64> needs { win.Os, std.Unsafe, s
     while first.is_none() {
         first = s.ring.with { mut r =>
             if r.newest() < from || r.video.blocks.is_empty() { Option<(Reached, Vec<u8>)>.None } else {
-                let (video, audio) = r.covering(from)
-                .Some((Reached { video, audio, starts: r.starts }, clip.tape_head(r.format, win.AAC_CONFIG, from, reel.session)))
+                let (video, audio, game, voice) = r.covering_all(from)
+                let split = has_split(r)
+                .Some((Reached { video, audio, game, voice, split, starts: r.starts }, clip.tape_head(r.format, win.AAC_CONFIG, from, reel.session, split)))
             }
         }
         if first.is_some() { break }
@@ -84,6 +92,7 @@ priv fn film(s: Shared, reel: Reel) -> Option<i64> needs { win.Os, std.Unsafe, s
         let _ = win.Api.wait(s.tape_wake, 100)
     }
     let .Some((reached, head)) = move first else { return .None }
+    s.control.with { mut c => c.split = reached.split }
     let stamp = win.time_stamp()
     let part = "${root}\\${NAME}${stamp}${ENDING}"
     let made = write_tape(s, part, head, reached, from)?
@@ -184,25 +193,75 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
 priv fn next_piece(mut r: clip.Ring, mut at: Reached, all: bool, turns: Option<Vec<clip.Turn>>, mut out: Vec<u8>) -> Piece {
     if r.starts != at.starts { return .Restarted }
     let spare: u64 = if all { 0 } else { 1 }
-    let video = r.video.blocks.get(if at.video + spare < r.video.next() { at.video - r.video.first } else { NOWHERE })
-    let audio = r.audio.blocks.get(if at.audio + spare < r.audio.next() { at.audio - r.audio.first } else { NOWHERE })
     // In order of time, so sound stays near its picture.
-    let sound_first = if audio is .Some(a) { if video is .Some(v) { a.start < v.start } else { true } } else { false }
-    if sound_first {
-        if audio is .Some(a) { return take_piece(mut r.tape, .Audio, a, mut at.audio, turns, mut out) }
-    } else if video is .Some(v) { return take_piece(mut r.tape, .Video, v, mut at.video, turns, mut out) }
-    .Nothing
+    let first = Option<(clip.Part, i64)>.None
+    sooner(r.video, .Picture, at.video, spare, mut first)
+    sooner(r.audio, .Mix, at.audio, spare, mut first)
+    if at.split {
+        sooner(r.game_audio, .Game, at.game, spare, mut first)
+        sooner(r.mic_audio, .Voice, at.voice, spare, mut first)
+    }
+    let .Some((part, start)) = first else { return .Nothing }
+    r.tape = start
+    match part {
+        .Picture => take_piece(r.video, part, mut at.video, turns, mut out)
+        .Mix => take_piece(r.audio, part, mut at.audio, turns, mut out)
+        .Game => take_piece(r.game_audio, part, mut at.game, turns, mut out)
+        .Voice => take_piece(r.mic_audio, part, mut at.voice, turns, mut out)
+    }
 }
 
-priv fn take_piece(mut tape: i64, media: clip.Media, b: clip.Block, mut next: u64, turns: Option<Vec<clip.Turn>>, mut out: Vec<u8>) -> Piece {
+/// Makes `first` block `next` of `t`, if it is there and starts before the one in `first`.
+priv fn sooner(t: clip.Track, part: clip.Part, next: u64, spare: u64, mut first: Option<(clip.Part, i64)>) {
+    if next + spare >= t.next() { return }
+    let .Some(b) = t.blocks.get(next - t.first) else { return }
+    if first is .Some((_, start)) { if start <= b.start { return } }
+    first = .Some((part, b.start))
+}
+
+priv fn take_piece(t: clip.Track, part: clip.Part, mut next: u64, turns: Option<Vec<clip.Turn>>, mut out: Vec<u8>) -> Piece {
+    let .Some(b) = t.blocks.get(next - t.first) else { return .Nothing }
     next += 1
-    tape = b.start
     if turns is .Some(all) {
         if b.samples.len() == 0 { return .Skipped }
         if !clip.all_game(all, b.start, b.samples[b.samples.len() - 1].at) { return .Skipped }
     }
-    clip.tape_piece(media, b, mut out)
+    clip.tape_piece(part, b, mut out)
     .Here
+}
+
+test "all sound goes into the file in order of time, the game's and the microphone's only when wanted" {
+    let r = clip.Ring { window: 5 * clip.SECOND }
+    for i in 0..1000i64 {
+        let at = i * clip.SECOND / 100
+        r.push_video(at, i % 200 == 0, b"v")
+        r.push_audio(at + 1, b"a")
+        // The microphone came later.
+        if i >= 300 { r.push_game_audio(at + 2, b"g"); r.push_mic_audio(at + 3, b"m") }
+    }
+    for split in [false, true] {
+        let from = 6 * clip.SECOND
+        let (video, audio, game, voice) = r.covering_all(from)
+        let at = Reached { video, audio, game, voice, split: split && has_split(r), starts: r.starts }
+        let kinds: Vec<str> = []
+        let last: i64 = 0
+        loop {
+            let out: Vec<u8> = []
+            if next_piece(mut r, mut at, true, .None, mut out) != .Here { break }
+            assert r.tape >= last
+            last = r.tape
+            kinds.push(std.text.from_utf8_lossy(out[4..8]))
+            // Nothing that is still wanted goes from memory meanwhile.
+            r.push_video(10 * clip.SECOND + kinds.len().to_i64(), false, b"v")
+        }
+        assert at.video == r.video.next() && at.audio == r.audio.next()
+        assert kinds.any({ k => k == "game" }) == split && kinds.any({ k => k == "mike" }) == split
+        if split { assert at.game == r.game_audio.next() && at.voice == r.mic_audio.next() }
+        r.tape = clip.NO_HOLD
+    }
+    // Once the microphone is off, a new recording does without.
+    for i in 1000..1300i64 { r.push_video(i * clip.SECOND / 100, i % 200 == 0, b"v"); r.push_audio(i * clip.SECOND / 100 + 1, b"a") }
+    assert !has_split(r)
 }
 
 /// Writes the index behind the frames. False when there are none.

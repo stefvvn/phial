@@ -36,6 +36,9 @@ pub struct Control {
     pub gpu: Option<win.Gpu> = .None
     /// The process of the game that is recorded, or 0.
     pub game: u32 = 0
+    /// Whether the recording that is being made has the game and the microphone apart, so that both go on
+    /// until it ends.
+    pub split: bool = false
     /// When the picture changed between a game and the desktop.
     pub turns: Vec<clip.Turn> = []
     /// What the user marked and what happened in the game lately, the map it is on, and when it last said so.

@@ -83,7 +83,9 @@ first. `python tools/raised_voice.py <recording>` is its reference; keep the con
 
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows
 as `Vial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the
-next start if Vial was killed. Unlike a clip's, its `moov` is last.
+next start if Vial was killed. Unlike a clip's, its `moov` is last. As in a clip, the game and the microphone have
+tracks of their own behind the mixed one, `Game` and `Voice`. Whether they do is settled when it starts: a microphone
+that is turned on later is only in the mixed track, and one that is turned off leaves silence.
 
 With "Record every game" (`auto_record`, off at first) Vial makes such a recording of each game on its own, from
 its start until it is closed (`clip/session.blood`, `follow_game` in `recorder/main.blood`). Stars are in
