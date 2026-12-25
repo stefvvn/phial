@@ -91,14 +91,14 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             let now = win.now()
             if now - checked >= 2 * clip.SECOND {
                 checked = now
-                let (sound, mic, sep, device, percent, av, stop) = s.control.with { mut c =>
-                    (c.settings.sound, c.settings.microphone, c.settings.separate_audio, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.settings.auto_clip && c.settings.auto_voice && c.game != 0, c.quit)
+                let (sound, mic, sep, split, device, percent, av, stop) = s.control.with { mut c =>
+                    (c.settings.sound, c.settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.settings.auto_clip && c.settings.auto_voice && c.game != 0, c.quit)
                 }
                 if stop { break }
                 tap_mic = av && mic
                 mic_wanted = percent.to_f32() / 100.0
                 if !tap_mic { mic_16k.clear() }
-                let want_sep = sound && mic && sep
+                let want_sep = sound && mic && sep || split
                 if want_sep && game_enc.is_none() {
                     game_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None }
                     mic_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None }
