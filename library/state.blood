@@ -8,7 +8,7 @@ namespace library
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
-    AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }
+    AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
     Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
@@ -71,6 +71,8 @@ pub enum Msg {
     /// Download or delete the on-demand voice reaction model.
     FetchModel
     DeleteModel
+    /// Switches the clip list between all clips and auto clips only.
+    AutoFilter { on: bool }
     /// Changes to the dev build of this pull request, or to the released Vial.
     Try { pr: Option<u64> }
     Start
@@ -124,7 +126,11 @@ pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 pub struct State {
     pub host: u64
     pub page: Page = .Clips
+    /// Every scanned clip on disk, newest first.
+    pub all_items: Vec<Item> = []
+    /// The clips currently shown in the grid (all, or auto clips only).
     pub items: Vec<Item> = []
+    pub auto_only: bool = false
     pub scanned: bool = false
     /// How far down the list of clips is.
     pub scroll: f32 = 0.0
@@ -343,6 +349,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 }
                 .AutoEvents => s.settings.auto_events = !s.settings.auto_events
                 .AutoLimit(v) => s.settings.auto_limit = v
+                .AutoSensitivity(v) => s.settings.auto_sensitivity = v
                 .Seconds(v) => s.settings.seconds = v
                 .Height(v) => s.settings.height = v
                 .Fps(v) => s.settings.fps = v
@@ -403,6 +410,13 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 let _ = win.ask(win.ASK_RELOAD, 0, 0)
                 s.say("Deleted the voice model")
             } else { s.say("Could not delete the voice model") }
+        }
+        .AutoFilter(on) => if s.auto_only != on {
+            s.auto_only = on
+            s.apply_filter()
+            s.scroll = 0.0
+            s.selected = []
+            s.asked = .None
         }
         .Try(pr) => if !s.updating {
             if s.version.len() == 0 { s.say("This copy was not installed, so it cannot change to another build"); return }
@@ -512,6 +526,14 @@ priv fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs
 }
 
 priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
+
+/// Whether the clip library currently contains any auto-clipped files.
+pub fn State.has_auto(s: State) -> bool { s.all_items.any({ i => i.auto.len() > 0 }) }
+
+priv fn State.apply_filter(mut s: State) {
+    if s.auto_only && !s.has_auto() { s.auto_only = false }
+    s.items = if s.auto_only { [i.clone() for i in s.all_items if i.auto.len() > 0] } else { s.all_items.clone() }
+}
 
 /// Downloads the voice reaction model if it is not already on disk.
 priv fn State.ensure_model(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
@@ -628,21 +650,22 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .Items(items) => {
             // A menu is about a place in the list, which may have moved.
             s.menu = .None
-            s.items = items
+            s.all_items = items
+            s.apply_filter()
             s.scanned = true
             let still: Vec<str> = []
             for p in s.selected { if s.items.any({ i => i.path == p }) { still.push(p.clone()) } }
             s.selected = still
             // An empty list may be a drive that is not there.
-            if s.items.len() > 0 {
+            if s.all_items.len() > 0 {
                 let left: Vec<Cut> = []
-                for c in s.cuts { if s.items.any({ i => i.path == c.path }) { left.push(c.clone()) } }
+                for c in s.cuts { if s.all_items.any({ i => i.path == c.path }) { left.push(c.clone()) } }
                 if left.len() != s.cuts.len() { s.cuts = left; s.cut_changed = true }
             }
             // Forget the thumbnails of files that are gone, and of those that had none: they may now.
             let keep: Vec<Thumb> = []
             for t in s.thumbs {
-                if !t.image.is_none() && s.items.any({ i => i.path == t.path }) { keep.push(t.clone()) } else { s.forget(t) }
+                if !t.image.is_none() && s.all_items.any({ i => i.path == t.path }) { keep.push(t.clone()) } else { s.forget(t) }
             }
             s.thumbs = keep
             s.asked = .None

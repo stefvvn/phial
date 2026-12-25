@@ -28,10 +28,17 @@ priv const MAX_AUTO_CLIP: i64 = 60 * SECOND
 priv const COOLDOWN: i64 = 15 * SECOND
 priv const CS_STREAK_GAP: i64 = 15 * SECOND
 priv const CS_HS_GAP: i64 = 4 * SECOND
+/// Window in which a recent game event (kill/death/objective) fuses with a moderate voice reaction.
+priv const FUSION_WINDOW: i64 = 8 * SECOND
 
-/// Voice thresholds: either 2 consecutive patches >= SUSTAINED or 1 strong peak >= SPIKE.
-priv const VOICE_SUSTAINED: f32 = 0.42
-priv const VOICE_SPIKE: f32 = 0.68
+/// `(sustained, spike, fusion)` thresholds for sensitivity `0 = Low`, `1 = Medium`, `2 = High`.
+priv fn voice_thresholds(sensitivity: u32) -> (f32, f32, f32) {
+    match sensitivity {
+        0 => (0.52, 0.78, 0.38)
+        2 => (0.32, 0.55, 0.22)
+        _ => (0.42, 0.68, 0.30)
+    }
+}
 
 pub struct AutoClips {
     /// Process ID of the current gaming session, or 0 when not in a game.
@@ -40,8 +47,10 @@ pub struct AutoClips {
     pub saved: u32 = 0
     pending: Option<Pending> = .None
     cooldown_until: i64 = 0
-    /// Consecutive YAMNet patches above `VOICE_SUSTAINED`.
+    /// Consecutive YAMNet patches above the sustained threshold.
     voice_streak: u32 = 0
+    /// Recent kills/deaths/objectives from CS2 or League of Legends for voice+event fusion.
+    recent: Vec<Mark> = []
     /// Recent CS2 kills and headshots for burst detection.
     cs_kills: Vec<i64> = []
     cs_heads: Vec<i64> = []
@@ -57,10 +66,14 @@ pub fn AutoClips.session(mut a: AutoClips, game: u32) {
     a.pending = .None
     a.cooldown_until = 0
     a.voice_streak = 0
+    a.recent.clear()
     a.cs_kills.clear()
     a.cs_heads.clear()
     a.cs_best = 0
 }
+
+/// Called when a voice patch is below `VOICE_SILENCE_RMS` so a quiet gap breaks any sustained streak.
+pub fn AutoClips.on_voice_quiet(mut a: AutoClips) { a.voice_streak = 0 }
 
 /// Suppresses any pending auto clip that overlaps a manual clip the user just asked for.
 pub fn AutoClips.manual_clip(mut a: AutoClips, from: i64, to: i64) {
@@ -74,13 +87,41 @@ pub fn AutoClips.can_save(a: AutoClips, limit: u32) -> bool {
     a.game != 0 && (limit == 0 || a.saved < limit)
 }
 
+/// Records a game mark for voice+event fusion (kills, headshots, deaths, objectives).
+priv fn AutoClips.note_recent(mut a: AutoClips, m: Mark) {
+    if m.what != .Kill && m.what != .Headshot && m.what != .Death && m.what != .Objective { return }
+    a.recent.retain({ r => m.at - r.at <= FUSION_WINDOW })
+    a.recent.push(m)
+}
+
+/// Feeds a League of Legends mark (kill/death/objective) so voice reactions right after it can fuse.
+pub fn AutoClips.on_lol_mark(mut a: AutoClips, m: Mark) { a.note_recent(m) }
+
 /// Feeds one YAMNet voice classification at `at`. Returns a timeline mark when voice excitement
-/// crosses the trigger threshold.
-pub fn AutoClips.on_voice(mut a: AutoClips, at: i64, scores: Scores, limit: u32, max_seconds: u32) -> Option<Mark> {
+/// crosses the sensitivity threshold (either standalone or fused with a recent game event).
+pub fn AutoClips.on_voice(mut a: AutoClips, at: i64, scores: Scores, limit: u32, max_seconds: u32, sensitivity: u32) -> Option<Mark> {
     if !a.can_save(limit) { a.voice_streak = 0; return .None }
+    let (sustained, spike, fusion) = voice_thresholds(sensitivity)
     let (strength, kind) = scores.excitement()
-    if strength >= VOICE_SUSTAINED { a.voice_streak += 1 } else { a.voice_streak = 0 }
-    if strength < VOICE_SPIKE && a.voice_streak < 2 { return .None }
+    if strength >= sustained { a.voice_streak += 1 } else { a.voice_streak = 0 }
+
+    // Voice + Game Event fusion: a moderate laugh/shout right after a kill or death is a strong highlight.
+    a.recent.retain({ r => at >= r.at && at - r.at <= FUSION_WINDOW })
+    if strength >= fusion && a.recent.len() > 0 {
+        let last = a.recent[a.recent.len() - 1]
+        let (reason, score, what) = match (last.what, kind) {
+            (.Death, .Laugh) => ("Funny fail", 74u32, What.Laugh)
+            (.Death, .Shout) => ("Excitement", 70u32, What.Shout)
+            (_, .Laugh) => ("Laughter", 76u32, What.Laugh)
+            (_, .Shout) => ("Big play", 76u32, What.Shout)
+        }
+        a.recent.clear()
+        if a.trigger(at, VOICE_PRE, VOICE_POST, score, reason, max_seconds) {
+            return .Some(Mark { at, what })
+        }
+    }
+
+    if strength < spike && a.voice_streak < 2 { return .None }
     let score = std.num.clamp((strength * 85.0).to_u32(), 50, 82)
     let (reason, what) = match kind { .Laugh => ("Laughter", What.Laugh), .Shout => ("Excitement", What.Shout) }
     if a.trigger(at, VOICE_PRE, VOICE_POST, score, reason, max_seconds) {
@@ -89,8 +130,9 @@ pub fn AutoClips.on_voice(mut a: AutoClips, at: i64, scores: Scores, limit: u32,
     .None
 }
 
-/// Feeds a Counter-Strike 2 mark (kill/headshot/death) into burst highlight detection.
+/// Feeds a Counter-Strike 2 mark (kill/headshot/death) into burst highlight detection and fusion.
 pub fn AutoClips.on_cs_mark(mut a: AutoClips, m: Mark, limit: u32, max_seconds: u32) {
+    a.note_recent(m)
     if !a.can_save(limit) { return }
     if m.what == .Death {
         a.cs_kills.clear()
@@ -191,22 +233,38 @@ test "CS2 3K extends into an Ace and saves one clip after post-roll" {
 test "voice excitement requires sustained bursts or a strong spike and respects session cap" {
     let a = AutoClips {}
     a.session(7)
-    // Single mild chuckle does not trigger.
-    assert a.on_voice(50 * SECOND, fake_scores(0.50, 0.0, 0.0), 2, 120).is_none()
+    // Single mild chuckle does not trigger at Medium sensitivity (1).
+    assert a.on_voice(50 * SECOND, fake_scores(0.50, 0.0, 0.0), 2, 120, 1).is_none()
     // Second consecutive patch confirms laughter.
-    let m = a.on_voice(51 * SECOND, fake_scores(0.55, 0.0, 0.0), 2, 120)
+    let m = a.on_voice(51 * SECOND, fake_scores(0.55, 0.0, 0.0), 2, 120, 1)
     assert m == .Some(Mark { at: 51 * SECOND, what: .Laugh })
     let .Some(s1) = a.poll(57 * SECOND, 2) else { assert false; return }
     assert s1.reason == "Laughter" && s1.from == 26 * SECOND && s1.to == 57 * SECOND
 
     // Cough veto suppresses false positive.
-    assert a.on_voice(90 * SECOND, fake_scores(0.0, 0.75, 0.80), 2, 120).is_none()
+    assert a.on_voice(90 * SECOND, fake_scores(0.0, 0.75, 0.80), 2, 120, 1).is_none()
 
     // Strong shout triggers second clip.
-    assert a.on_voice(95 * SECOND, fake_scores(0.0, 0.78, 0.0), 2, 120) == .Some(Mark { at: 95 * SECOND, what: .Shout })
+    assert a.on_voice(95 * SECOND, fake_scores(0.0, 0.78, 0.0), 2, 120, 1) == .Some(Mark { at: 95 * SECOND, what: .Shout })
     assert a.poll(101 * SECOND, 2).is_some()
     // Session cap of 2 prevents a third auto clip in the same game.
-    assert a.on_voice(150 * SECOND, fake_scores(0.90, 0.0, 0.0), 2, 120).is_none()
+    assert a.on_voice(150 * SECOND, fake_scores(0.90, 0.0, 0.0), 2, 120, 1).is_none()
+}
+
+test "voice sensitivity adjusts thresholds and death plus laugh fuses into Funny fail" {
+    let a = AutoClips {}
+    a.session(11)
+    // 0.60 shout triggers immediately at High (2), but not at Low (0).
+    assert a.on_voice(30 * SECOND, fake_scores(0.0, 0.60, 0.0), 3, 120, 0).is_none()
+    assert a.on_voice(31 * SECOND, fake_scores(0.0, 0.60, 0.0), 3, 120, 2) == .Some(Mark { at: 31 * SECOND, what: .Shout })
+    assert a.poll(38 * SECOND, 3).is_some()
+
+    // Moderate laugh (0.34) alone doesn't trigger at Medium, but fuses with a recent death.
+    assert a.on_voice(70 * SECOND, fake_scores(0.34, 0.0, 0.0), 3, 120, 1).is_none()
+    a.on_lol_mark(Mark { at: 75 * SECOND, what: .Death })
+    assert a.on_voice(77 * SECOND, fake_scores(0.34, 0.0, 0.0), 3, 120, 1) == .Some(Mark { at: 77 * SECOND, what: .Laugh })
+    let .Some(s) = a.poll(84 * SECOND, 3) else { assert false; return }
+    assert s.reason == "Funny fail"
 }
 
 test "manual clip cancels overlapping pending auto clip" {
