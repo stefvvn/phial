@@ -9,7 +9,7 @@ pub const FIND_H: f32 = 46.0
 priv const GAME_W: f32 = 168.0
 
 /// Under the header: which clips to show. Says where the words are typed.
-pub fn find(s: State, mut v: ui.View<Msg>) -> ui.Id {
+pub fn find(s: State, mut v: ui.View<Msg>) -> ui.Id needs { Skin } {
     let at = ui.Id.none()
     v.row("find", ui.Box { h: .Fixed(FIND_H), gap: 10.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 14.0 }, align: .Center }) { mut v =>
         typing(mut v, "search", "Search clips", s.narrow.words, .Fill, BUTTON_H, { move c => .Search(move c) })
@@ -50,7 +50,7 @@ pub fn fitted(mut v: ui.View<Msg>, text: str, size: f32, face: u8, w: f32) -> st
 priv const GAMES_W: f32 = 280.0
 
 /// The games to choose from, under their button.
-pub fn games(s: State, mut v: ui.View<Msg>) {
+pub fn games(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let all = games_of(s.all_items)
     // The button ends where the kinds begin.
@@ -76,10 +76,10 @@ pub fn games(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn game_row(mut v: ui.View<Msg>, k: u64, name: str, n: u64, on: bool, msg: Msg) {
+priv fn game_row(mut v: ui.View<Msg>, k: u64, name: str, n: u64, on: bool, msg: Msg) needs { Skin } {
     let t = look()
     v.stack_ix(k, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
-        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
         v.button_box("hit", name, .Fill, .Fill, hit, msg.clone())
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             v.decorative()
@@ -92,7 +92,7 @@ priv fn game_row(mut v: ui.View<Msg>, k: u64, name: str, n: u64, on: bool, msg: 
 }
 
 /// Asks what a clip should be called. Says where that is typed.
-pub fn naming(n: Naming, mut v: ui.View<Msg>) -> ui.Id {
+pub fn naming(n: Naming, mut v: ui.View<Msg>) -> ui.Id needs { Skin } {
     let at = ui.Id.none()
     question(mut v, "Rename", .Unname) { mut v =>
         typing(mut v, "name", "A name, such as Baron steal", n.name, .Fill, 36.0, { move c => .TypeName(move c) })

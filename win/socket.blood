@@ -9,7 +9,7 @@ priv const TEXT: u32 = 2
 /// Connects to `ws://127.0.0.1:port/`.
 pub fn Socket.open(port: u32) -> Socket needs { Os } fails { Error } {
     // WINHTTP_ACCESS_TYPE_NO_PROXY
-    let session = some(Api.http_open(wide("Vial").view_of(), 1, 0, 0, 0), "start WinHTTP")?
+    let session = some(Api.http_open(wide("Phial").view_of(), 1, 0, 0, 0), "start WinHTTP")?
     let connect = some(Api.http_connect(session, wide("127.0.0.1").view_of(), port, 0), "find the Stream Deck")?
     let request = some(Api.http_request(connect, wide("GET").view_of(), wide("/").view_of(), 0, 0, 0, 0), "ask the Stream Deck")?
     defer { let _ = Api.http_close(request) }

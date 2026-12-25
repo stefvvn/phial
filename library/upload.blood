@@ -189,7 +189,7 @@ pub fn State.youtube(mut s: State, d: Desk, t: Tube, msg: Msg, targets: Vec<str>
 priv fn State.connect_first(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.on(d, t, .Go(.Settings))
     s.connect = true
-    s.say("Connect Vial to YouTube first")
+    s.say("Connect Phial to YouTube first")
 }
 
 priv fn State.ask_upload(mut s: State, d: Desk, t: Tube, path: str) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {

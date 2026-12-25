@@ -4,7 +4,7 @@ FOLDER holds the program and what it needs."""
 import json, os, sys, zipfile
 
 folder, version, out = sys.argv[1:4]
-ROOT = "com.bentsignal.vial.sdPlugin/"
+ROOT = "com.stefvvn.phial.sdPlugin/"
 manifest = json.load(open("streamdeck/manifest.json", encoding="utf-8"))
 manifest["Version"] = version + ".0"
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:

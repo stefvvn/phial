@@ -284,7 +284,7 @@ priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets
     zeros(mut o, 8)
     o.push_str(if video { "vide" } else { "soun" })
     zeros(mut o, 12)
-    o.push_str(if s.name.len() > 0 { s.name.clone() } else { "Vial" })
+    o.push_str(if s.name.len() > 0 { s.name.clone() } else { "Phial" })
     o.push(0)
     close_box(mut o, b)
 
@@ -485,7 +485,7 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let stsz = child(stbl, "stsz")
     if mdhd.len() < 20 || hdlr.len() < 12 || stsd.len() < 60 || stts.len() < 8 || stsc.len() < 8 || stsz.len() < 12 || be32(mdhd, 12) == 0 { fail BadMovie { why: "a track is incomplete" } }
     // Pictures stored in another order than they are shown; Vial never does that.
-    if child(stbl, "ctts").len() > 0 { fail BadMovie { why: "it was not saved by Vial" } }
+    if child(stbl, "ctts").len() > 0 { fail BadMovie { why: "it was not saved by Phial" } }
     let video = hdlr[8] == 'v'
     let rate = be32(mdhd, 12)
     let name = ""
@@ -507,7 +507,7 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
         let esds = child(entry[36..entry.len()], "esds")
         // Where Vial puts its length.
         let n = if esds.len() < 28 { 0 } else { esds[25].to_u64() }
-        if n == 0 || 26 + n > esds.len() { fail BadMovie { why: "it was not saved by Vial" } }
+        if n == 0 || 26 + n > esds.len() { fail BadMovie { why: "it was not saved by Phial" } }
         s.config = esds[26..26 + n].to_vec()
     }
 
@@ -621,7 +621,7 @@ pub fn Movie.with_audio(move m: Movie, keep_game: bool, keep_voice: bool) -> Mov
         let take = i == 0 || (keep_game && !keep_voice && i == 2) || (!keep_game && keep_voice && i == 3)
         if take { kept.push(streams[i].clone()) }
     }
-    if kept.len() == 2 { kept[1].name = "Vial" }
+    if kept.len() == 2 { kept[1].name = "Phial" }
     m.streams = move kept
     move m
 }

@@ -31,7 +31,7 @@ work="dist/dev"
 rm -rf -- "$work"
 mkdir -p "$work"
 gh release view dev >/dev/null 2>&1 || gh release create dev --prerelease --latest=false --target main --title "Builds to try" \
-  --notes "Not releases. Vial offers these under Settings, About, to those who turn on builds that are not released yet."
+  --notes "Not releases. Phial offers these under Settings, About, to those who turn on builds that are not released yet."
 if gh release view dev --json assets --jq '.assets[].name' | grep -qx dev.json; then
   gh release download dev --pattern dev.json --dir "$work"
 fi
@@ -39,10 +39,10 @@ gh pr list --state open --limit 200 --json number,title > "$work/open.json"
 
 version="$(python tools/dev.py begin "$work" "$pr")"
 bash tools/pack.sh "$version" "$work/build" "$work/this.json"
-python tools/dev.py list "$work" "$pr" "$version" "$work/build/release/Vial-$version-full.nupkg"
+python tools/dev.py list "$work" "$pr" "$version" "$work/build/release/Phial-$version-full.nupkg"
 
 # The build first, then the list that names it, and only then away with what the list no longer names.
-gh release upload dev "$work/build/release/Vial-$version-full.nupkg"
+gh release upload dev "$work/build/release/Phial-$version-full.nupkg"
 gh release upload dev "$work/dev.json" --clobber
 gh release view dev --json assets --jq '.assets[].name' | tr -d '\r' | { grep nupkg || true; } | while read -r name; do
   grep -qF "\"$name\"" "$work/dev.json" || gh release delete-asset dev "$name" --yes

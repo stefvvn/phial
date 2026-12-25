@@ -134,7 +134,7 @@ pub const REPORT_PORT: u16 = 47_625
 
 /// The file that asks the game for reports.
 pub fn report_config() -> str {
-    "\"Vial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.0\"\n\t\"throttle\" \"0.0\"\n\t\"heartbeat\" \"30.0\"\n\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player_id\" \"1\"\n\t\t\"player_state\" \"1\"\n\t\t\"player_match_stats\" \"1\"\n\t}\n}\n"
+    "\"Phial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.0\"\n\t\"throttle\" \"0.0\"\n\t\"heartbeat\" \"30.0\"\n\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player_id\" \"1\"\n\t\t\"player_state\" \"1\"\n\t\t\"player_match_stats\" \"1\"\n\t}\n}\n"
 }
 
 /// The folders Steam keeps games in, from its `libraryfolders.vdf`.

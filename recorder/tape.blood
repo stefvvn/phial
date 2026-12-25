@@ -5,7 +5,7 @@ namespace recorder
 /// Below this much room on the disk a recording ends, so that it can still be finished.
 priv const ROOM: u64 = 500_000_000
 /// A growing file is in Vial's folder itself, where the library does not look for clips.
-priv const NAME: str = "Vial "
+priv const NAME: str = "Phial "
 priv const ENDING: str = ".mp4.part"
 
 pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {

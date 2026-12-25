@@ -1,9 +1,13 @@
-"""Cuts Vial's icons from the renders of tools/vial.py: python tools/icon.py"""
+"""Cuts Astral (default) and classic Vial icons from `assets/render/`: python tools/icon.py"""
+import io
 import os
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 S = 1024
 WHITE = (255, 255, 255, 255)
-SCENE, CUTOUT, LENS = (Image.open(f"assets/render/{n}.png").convert("RGBA") for n in ("scene", "cutout", "lens"))
+ASTRAL, ASTRAL_CUTOUT, SCENE, CUTOUT, LENS = (
+    Image.open(f"assets/render/{n}.png").convert("RGBA")
+    for n in ("astral", "astral-cutout", "scene", "cutout", "lens")
+)
 
 def rounded(im, radius=0.2):
     mask = Image.new("L", (S, S), 0)
@@ -19,42 +23,52 @@ def lit(im, bright, colour=1.0):
     im.putalpha(alpha)
     return im
 
-def alone():
-    """Just the vial, filling a square."""
-    l, t, r, b = CUTOUT.getchannel("A").point(lambda a: 255 if a > 40 else 0).getbbox()
+def alone(cutout):
+    """Just the bottle, filling a square."""
+    l, t, r, b = cutout.getchannel("A").point(lambda a: 255 if a > 40 else 0).getbbox()
     side = max(b - t, r - l)
     x, y = (l + r - side) // 2, (t + b - side) // 2
-    return CUTOUT.crop((x, y, x + side, y + side))
+    return cutout.crop((x, y, x + side, y + side))
 
-# The brighter vial in front of the same black.
-BRIGHT = Image.new("RGBA", CUTOUT.size, (0, 0, 0, 255))
-BRIGHT.alpha_composite(CUTOUT)
+def make_set(scene, cutout, crop_large, crop_mid):
+    bright = Image.new("RGBA", cutout.size, (0, 0, 0, 255))
+    bright.alpha_composite(cutout)
+    app_im = rounded(scene.crop(crop_large))
+    mid_im = rounded(bright.crop(crop_mid))
+    solo = alone(cutout)
 
-app = rounded(SCENE.crop((97, 108, 927, 938)))
+    def icon(size):
+        if size > 64:
+            return lit(app_im, 1.0 + 24 / size).resize((size, size), Image.LANCZOS)
+        if size >= 48:
+            return lit(mid_im, 1.2).resize((size, size), Image.LANCZOS)
+        im = lit(solo, 1.2 + 14 / size).resize((size, size), Image.LANCZOS)
+        return im.filter(ImageFilter.UnsharpMask(0.6, 60, 0))
 
-def icon(size):
-    if size > 64:
-        return lit(app, 1.0 + 24 / size).resize((size, size), Image.LANCZOS)
-    if size >= 48:
-        return lit(rounded(BRIGHT.crop((102, 116, 922, 936))), 1.2).resize((size, size), Image.LANCZOS)
-    im = lit(alone(), 1.2 + 14 / size).resize((size, size), Image.LANCZOS)
-    return im.filter(ImageFilter.UnsharpMask(0.6, 60, 0))
+    def recording():
+        """The tray icon with a red recording dot."""
+        im = icon(32).resize((S, S), Image.LANCZOS)
+        d = ImageDraw.Draw(im)
+        d.ellipse((480, 480, 1023, 1023), fill=(0, 0, 0, 255))
+        d.ellipse((540, 540, 963, 963), fill=(255, 40, 40, 255))
+        return im.resize((32, 32), Image.LANCZOS)
+
+    return app_im, bright, icon, recording
+
+# Astral 2C (default) and classic Vial (switchable in Settings).
+astral_app, ASTRAL_BRIGHT, astral_icon, astral_recording = make_set(
+    ASTRAL, ASTRAL_CUTOUT, (64, 64, 960, 960), (76, 76, 948, 948)
+)
+vial_app, VIAL_BRIGHT, vial_icon, vial_recording = make_set(
+    SCENE, CUTOUT, (97, 108, 927, 938), (102, 116, 922, 936)
+)
 
 sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
-icon(256).save("assets/vial.ico", sizes=[(n, n) for n in sizes], append_images=[icon(n) for n in sizes[:-1]])
-icon(256).save("assets/vial.png")
-icon(32).save("assets/tray.png")
-lit(icon(32), 1.2, 0.0).save("assets/tray-error.png")
-
-def recording():
-    """The tray's vial with a red light on it."""
-    im = icon(32).resize((S, S), Image.LANCZOS)
-    d = ImageDraw.Draw(im)
-    d.ellipse((480, 480, 1023, 1023), fill=(0, 0, 0, 255))
-    d.ellipse((540, 540, 963, 963), fill=(255, 40, 40, 255))
-    return im.resize((32, 32), Image.LANCZOS)
-
-recording().save("assets/tray-recording.png")
+astral_icon(256).save("assets/phial.ico", sizes=[(n, n) for n in sizes], append_images=[astral_icon(n) for n in sizes[:-1]])
+astral_icon(256).save("assets/phial.png")
+astral_icon(32).save("assets/tray.png")
+lit(astral_icon(32), 1.2, 0.0).save("assets/tray-error.png")
+astral_recording().save("assets/tray-recording.png")
 
 # The Stream Deck plugin: full-colour keys, and white glyphs for its list of actions.
 DECK = "assets/streamdeck/"
@@ -64,12 +78,12 @@ def both(im, name, size):
     im.resize((size, size), Image.LANCZOS).save(f"{DECK}{name}.png")
     im.resize((size * 2, size * 2), Image.LANCZOS).save(f"{DECK}{name}@2x.png")
 
-def vial():
-    return lit(BRIGHT.crop((247, 120, 777, 650)), 1.5).resize((S, S), Image.LANCZOS)
+def phial_key_bg():
+    return lit(ASTRAL_BRIGHT.crop((170, 95, 854, 779)), 1.25, 1.1).resize((S, S), Image.LANCZOS)
 
 def key(text):
-    """The vial with how much it saves."""
-    im = vial()
+    """The phial with how much it saves."""
+    im = phial_key_bg()
     at, font = (S // 2, 735), ImageFont.truetype("segoeuib.ttf", 400)
     shade = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     ImageDraw.Draw(shade).text(at, text, font=font, fill=(0, 0, 0, 255), anchor="mm", stroke_width=36)
@@ -82,12 +96,12 @@ for name, text in (("clip10", "10s"), ("clip30", "30s"), ("clip60", "1m"), ("cli
 both(lit(LENS.crop((52, 90, 932, 970)), 1.9), "screenshot", 72)
 
 def record(on):
-    """A ring on the vial, and while it records a red key with the square that stops it."""
+    """A ring on the phial, and while it records a red key with the square that stops it."""
     if on:
         im = Image.new("RGBA", (S, S), (214, 16, 22, 255))
         ImageDraw.Draw(im).rounded_rectangle((322, 322, 702, 702), 60, fill=WHITE)
         return im
-    im = vial()
+    im = phial_key_bg()
     shade = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     ImageDraw.Draw(shade).ellipse((292, 515, 732, 955), fill=(0, 0, 0, 235))
     im.alpha_composite(shade.filter(ImageFilter.GaussianBlur(34)))
@@ -104,7 +118,7 @@ def bookmark(d, l, t, w, fill):
     d.polygon([(l, t), (l + w, t), (l + w, t + w * 1.45), (l + w / 2, t + w * 1.05), (l, t + w * 1.45)], fill=fill)
 
 def mark():
-    im = vial()
+    im = phial_key_bg()
     shade = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     bookmark(ImageDraw.Draw(shade), 340, 490, 344, (0, 0, 0, 255))
     im.alpha_composite(shade.filter(ImageFilter.GaussianBlur(34)))
@@ -128,13 +142,17 @@ def dot():
     return im
 
 def glyph():
+    """Minimalist faceted phial glyph for Stream Deck action lists."""
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.rounded_rectangle((300, 40, 724, 210), 50, fill=WHITE)
-    d.rectangle((390, 200, 634, 330), fill=WHITE)
-    d.rounded_rectangle((190, 290, 834, 984), 150, fill=WHITE)
-    d.rounded_rectangle((270, 370, 754, 904), 80, fill=(0, 0, 0, 0))
-    d.rounded_rectangle((320, 560, 704, 854), 50, fill=WHITE)
+    # Stopper & collar
+    d.polygon([(380, 50), (644, 50), (618, 190), (406, 190)], fill=WHITE)
+    d.rounded_rectangle((350, 200, 674, 290), 30, fill=WHITE)
+    # Faceted body outline
+    d.polygon([(390, 300), (634, 300), (810, 440), (700, 945), (324, 945), (214, 440)], fill=WHITE)
+    d.polygon([(430, 365), (594, 365), (725, 465), (635, 875), (389, 875), (299, 465)], fill=(0, 0, 0, 0))
+    # High liquid fill inside
+    d.polygon([(345, 510), (679, 510), (610, 835), (414, 835)], fill=WHITE)
     return im
 
 def camera():
@@ -150,14 +168,35 @@ both(glyph(), "clip", 20)
 both(glyph(), "category", 28)
 both(camera(), "shot", 20)
 both(dot(), "dot", 20)
-both(app, "plugin", 256)
+both(astral_app, "plugin", 256)
 
-def literal(path):
-    data = open(path, "rb").read()
+def png_bytes(im):
+    buf = io.BytesIO()
+    im.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+def literal_bytes(data):
     return 'b"' + "".join("\\x%02x" % b for b in data) + '"', len(data)
 
-with open("recorder/icons.blood", "w", newline="\n") as f:
-    f.write("// Generated by tools/icon.py. Do not edit.\nnamespace recorder\n\n")
-    for name, path in (("ICON", "assets/tray.png"), ("ICON_ERROR", "assets/tray-error.png"), ("ICON_RECORDING", "assets/tray-recording.png")):
-        text, n = literal(path)
-        f.write(f"pub const {name}: [u8; {n}] = {text}\n")
+def write_icons(path, ns, items):
+    with open(path, "w", newline="\n") as f:
+        f.write(f"// Generated by tools/icon.py. Do not edit.\nnamespace {ns}\n\n")
+        for name, im in items:
+            text, n = literal_bytes(png_bytes(im))
+            f.write(f"pub const {name}: [u8; {n}] = {text}\n")
+
+write_icons("recorder/icons.blood", "recorder", [
+    ("ICON", astral_icon(32)),
+    ("ICON_ERROR", lit(astral_icon(32), 1.2, 0.0)),
+    ("ICON_RECORDING", astral_recording()),
+    ("VIAL_ICON", vial_icon(32)),
+    ("VIAL_ICON_ERROR", lit(vial_icon(32), 1.2, 0.0)),
+    ("VIAL_ICON_RECORDING", vial_recording()),
+])
+
+write_icons("library/icons.blood", "library", [
+    ("WIN_BIG", astral_icon(64)),
+    ("WIN_SMALL", astral_icon(32)),
+    ("VIAL_WIN_BIG", vial_icon(64)),
+    ("VIAL_WIN_SMALL", vial_icon(32)),
+])

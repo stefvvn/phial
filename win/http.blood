@@ -6,7 +6,7 @@ pub struct Download { session: u64, connect: u64, request: u64 }
 
 /// Starts fetching `https://host/path`, following redirects.
 pub fn Download.open(host: str, path: str) -> Download needs { Os } fails { Error } {
-    let session = some(Api.http_open(wide("Vial").view_of(), 4, 0, 0, 0), "use the network")?
+    let session = some(Api.http_open(wide("Phial").view_of(), 4, 0, 0, 0), "use the network")?
     // WINHTTP_FLAG_SECURE
     let connect = Api.http_connect(session, wide(host).view_of(), 443, 0)
     let request = if connect == 0 { 0 } else { Api.http_request(connect, wide("GET").view_of(), wide(path).view_of(), 0, 0, 0, 0x80_0000) }
@@ -42,7 +42,7 @@ pub fn Download.close(d: Download) needs { Os } {
 pub struct LocalHttp { session: u64, connect: u64 }
 
 pub fn LocalHttp.open(port: u32) -> Option<LocalHttp> needs { Os, std.Unsafe } {
-    let session = Api.http_open(wide("Vial").view_of(), 1, 0, 0, 0)
+    let session = Api.http_open(wide("Phial").view_of(), 1, 0, 0, 0)
     if session == 0 { return .None }
     // WINHTTP_OPTION_CONNECT_TIMEOUT and WINHTTP_OPTION_RECEIVE_TIMEOUT: a second.
     let timeout = zalloc(4)
@@ -101,7 +101,7 @@ pub struct Reply { pub status: u32, pub headers: str, pub body: str }
 /// Without `secure` it speaks plain HTTP and uses no proxy, which is for a server on this computer.
 pub fn Web.open(secure: bool) -> Web needs { Os } {
     // WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY or NO_PROXY
-    let session = Api.http_open(wide("Vial").view_of(), if secure { 4 } else { 1 }, 0, 0, 0)
+    let session = Api.http_open(wide("Phial").view_of(), if secure { 4 } else { 1 }, 0, 0, 0)
     // So nothing hangs for ever when the network does.
     if session != 0 { let _ = Api.http_timeouts(session, 15_000, 15_000, 60_000, 90_000) }
     Web { session, secure }
