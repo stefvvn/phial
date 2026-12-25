@@ -13,12 +13,15 @@ pub enum Job {
     FetchModel
     /// See which builds one can change to.
     Builds
+    /// Compute timeline waveform peaks for an older clip without `moov/udta/wave`.
+    Wave { path: str, seconds: f64, lead: f64 }
 }
 
 pub enum Done {
     Items { items: Vec<Item> }
     Thumb { path: str, picture: Option<win.Picture> }
     View { path: str, picture: win.Picture }
+    Wave { path: str, wave: clip.Wave }
     Trimmed { path: str }
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
@@ -148,6 +151,12 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
         } catch {
             win.Error { what, .. } => .ModelFailed("Could not ${what}")
             std.sys.IoError { .. } => .ModelFailed("Could not save the voice model")
+        }
+        .Wave { path, seconds, lead } => {
+            match win.decode_wave(path, seconds, lead) {
+                .Some(wave) => .Wave { path, wave }
+                .None => .Wave { path, wave: clip.Wave {} }
+            }
         }
     }
 }

@@ -157,6 +157,8 @@ pub struct Opened {
     pub multi_audio: bool = false
     pub keep_game: bool = true
     pub keep_voice: bool = true
+    /// Dual-channel audio peak envelope for timeline rendering.
+    pub wave: Option<clip.Wave> = .None
 }
 
 /// The menu of a clip that was right-clicked.
@@ -923,6 +925,13 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 }
             }
         }
+        .Wave { path, wave } => {
+            if !wave.is_empty() {
+                s.with_open { mut o =>
+                    if o.item.path == path { o.wave = .Some(wave.clone()) }
+                }
+            }
+        }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
         .Checked { release, asked } => {
             if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Phial is up to date" }) }
@@ -994,6 +1003,11 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.N
         let m = about(item.path)
         o.lead = m.lead
         o.multi_audio = m.multi_audio
+        o.wave = m.wave
+        if o.wave.is_none() {
+            d.add(.Wave { path: item.path.clone(), seconds: item.seconds, lead: o.lead })
+            s.waiting += 1
+        }
         // The thumbnail of a file that Vial did not save has its shape too.
         for t in s.thumbs { if t.path == item.path && t.w > 0 && t.h > 0 { o.w = t.w; o.h = t.h } }
         if m.w > 0 && m.h > 0 { o.w = m.w; o.h = m.h }

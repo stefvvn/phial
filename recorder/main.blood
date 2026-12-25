@@ -100,6 +100,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     let s = Shared {
         control: std.sync.Mutex.new(Control { settings: settings.clone(), target: .Display(win.primary_monitor()) })
         ring: std.sync.Mutex.new(clip.Ring {})
+        wave: std.sync.Mutex.new(clip.WaveRing {})
         auto: std.sync.Mutex.new(AutoFeed {})
         page
         wake: win.Api.create_event(0, 0, 0, 0)
@@ -139,9 +140,10 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         auto.join_ok()
         tape.join_ok()
     }
-    let Shared { control, ring, auto, .. } = move s
+    let Shared { control, ring, wave, auto, .. } = move s
     let _ = control.into_inner()
     let _ = ring.into_inner()
+    let _ = wave.into_inner()
     let _ = auto.into_inner()
     0
 }

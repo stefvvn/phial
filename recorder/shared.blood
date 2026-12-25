@@ -68,6 +68,7 @@ pub struct Control {
 pub struct Shared {
     pub control: std.sync.Mutex<Control>
     pub ring: std.sync.Mutex<clip.Ring>
+    pub wave: std.sync.Mutex<clip.WaveRing>
     pub auto: std.sync.Mutex<AutoFeed>
     pub page: win.Page
     /// Set when there is a request to save something, or it is time to quit.
