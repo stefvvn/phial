@@ -1,0 +1,105 @@
+/// The World of Warcraft task: while WoW runs, tails its combat log (`Logs\WoWCombatLog*.txt`)
+/// from the end and marks boss kills, wipes, Mythic+ completions, Arena outcomes, deaths and PvP kills.
+/// Otherwise it sleeps.
+namespace recorder
+
+/// Cap how much of a bursty raid log is read in one second.
+priv const WOW_READ_LIMIT: u64 = 2_000_000
+
+pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -1)
+    let game = clip.WowMatch {}
+    let active_pid: u32 = 0
+    let active_dir = ""
+    let log_path = ""
+    let offset: u64 = 0
+
+    while !quitting(s) {
+        let (on, pid, path, auto_on, voice_on) = s.control.with { mut c =>
+            (c.settings.marks, c.game, c.game_path.clone(), c.settings.auto_clip && c.settings.auto_events, c.settings.auto_clip && c.settings.auto_voice)
+        }
+        if !on || !clip.is_wow(path) {
+            game.reset()
+            active_pid = 0
+            active_dir = ""
+            log_path = ""
+            offset = 0
+            let _ = win.Api.wait(s.wow_wake, FOREVER)
+            continue
+        }
+
+        let dir = clip.wow_logs_dir(path)
+        if dir.len() == 0 {
+            let _ = win.Api.wait(s.wow_wake, 1000)
+            continue
+        }
+
+        if pid != active_pid || dir != active_dir {
+            game.reset()
+            active_pid = pid
+            active_dir = dir.clone()
+            // On first attach to this WoW session, seek to EOF so old history is never scanned.
+            if newest_wow_log(dir) is .Some(found) {
+                log_path = found.clone()
+                offset = win.file_size(found) ?? 0
+            } else {
+                log_path = ""
+                offset = 0
+            }
+        } else if newest_wow_log(dir) is .Some(found) {
+            // A brand-new timestamped log file appeared (user just enabled /combatlog): read from 0.
+            if found != log_path {
+                game.reset()
+                log_path = found
+                offset = 0
+            }
+        }
+
+        if log_path.len() > 0 {
+            if win.read_tail(log_path, offset, WOW_READ_LIMIT) is .Some(t) {
+                if t.reset { game.reset() }
+                offset = t.offset
+                let at = win.now()
+                if t.bytes.len() > 0 {
+                    let text = std.text.from_utf8_lossy(t.bytes.view_of())
+                    let (news, highs) = game.hear(text, at)
+                    s.control.with { mut c =>
+                        if game.place.len() > 0 { c.place = game.place.clone() }
+                        c.heard = at
+                        for m in news { clip.add_mark(mut c.marks, m) }
+                    }
+                    if (auto_on || voice_on) && highs.len() > 0 || voice_on && news.len() > 0 {
+                        let _ = s.auto.try_with { mut f =>
+                            if voice_on { for m in news { f.wow_marks.push(m) } }
+                            for h in highs { f.wow_highs.push(h) }
+                        }
+                        let _ = win.Api.set_event(s.auto_wake)
+                    }
+                } else if game.place.len() > 0 {
+                    // WoW logs go silent between pulls; keep `place` alive while WoW is still running.
+                    s.control.with { mut c => c.heard = at }
+                }
+            }
+        }
+        let _ = win.Api.wait(s.wow_wake, 1000)
+    }
+}
+
+/// Returns the most recently modified `WoWCombatLog*.txt` in `dir`, if any.
+priv fn newest_wow_log(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .None }
+    let best_path = ""
+    let best_name = ""
+    let best_time: i64 = -1
+    for e in entries {
+        if !clip.is_wow_log(e.name) { continue }
+        let full = "${dir}\\${e.name}"
+        let mtime = try { std.sys.Fs.stat(full)?.modified.ns } catch { std.sys.IoError { .. } => continue }
+        if best_path.len() == 0 || mtime > best_time || (mtime == best_time && e.name > best_name) {
+            best_path = full
+            best_name = e.name.clone()
+            best_time = mtime
+        }
+    }
+    if best_path.len() > 0 { .Some(best_path) } else { .None }
+}

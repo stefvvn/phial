@@ -89,8 +89,8 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
             if model.is_some() { continue }
         }
 
-        let (heard, chat, chat_on, cs_marks, lol_marks, highs, own) = s.auto.with { mut f =>
-            (std.mem.take(mut f.voice), std.mem.take(mut f.chat_ear.heard), f.chat.listener.is_some(), std.mem.take(mut f.cs_marks), std.mem.take(mut f.lol_marks), std.mem.take(mut f.lol_highs), std.mem.take(mut f.own))
+        let (heard, chat, chat_on, cs_marks, lol_marks, highs, wow_marks, wow_highs, own) = s.auto.with { mut f =>
+            (std.mem.take(mut f.voice), std.mem.take(mut f.chat_ear.heard), f.chat.listener.is_some(), std.mem.take(mut f.cs_marks), std.mem.take(mut f.lol_marks), std.mem.take(mut f.lol_highs), std.mem.take(mut f.wow_marks), std.mem.take(mut f.wow_highs), std.mem.take(mut f.own))
         }
         if !on || game == 0 {
             voices.rest(s)
@@ -100,10 +100,16 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
 
         for c in own { engine.manual_clip(c.0, c.1) }
         for m in lol_marks { engine.note(m) }
+        for m in wow_marks { engine.note(m) }
         for m in cs_marks { if events { engine.on_cs_mark(m) } else { engine.note(m) } }
         for h in highs {
             if h is .Objective { at, .. } { engine.note(clip.Mark { at, what: .Objective }) }
             if events { engine.on_lol_highlight(h) }
+        }
+        for h in wow_highs {
+            if h is .BossKill { at } { engine.note(clip.Mark { at, what: .Objective }) }
+            else if h is .KeyTimed { at } { engine.note(clip.Mark { at, what: .Objective }) }
+            if events { engine.on_wow_highlight(h) }
         }
 
         if model is .Some(net) {

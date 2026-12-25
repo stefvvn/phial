@@ -7,6 +7,8 @@ pub struct Seen {
     pub monitor: u64
     /// The game's name, when the window belongs to one.
     pub game: Option<str> = .None
+    /// The program's full path, when Windows would say.
+    pub path: str = ""
 }
 
 /// The program that owns `hwnd`, as a full path; empty when Windows will not say.
@@ -102,7 +104,7 @@ pub fn registry_text(key: str, name: str) -> str needs { Os } {
 pub fn look_at(hwnd: u64) -> Seen needs { Os, std.Unsafe } {
     let monitor = Api.monitor_from_window(hwnd, 2)
     let path = window_program(hwnd)
-    let seen = Seen { hwnd, monitor }
+    let seen = Seen { hwnd, monitor, path: path.clone() }
     if path.len() == 0 { return move seen }
     seen.game = clip.game_name(path, window_title(hwnd), listed_as_game(path), fills_display(hwnd, monitor))
     move seen

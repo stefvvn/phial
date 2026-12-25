@@ -57,11 +57,12 @@ each time the question opens.
 The programs talk through window messages and a page of shared memory (`win/ipc.blood`). An installed
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
 
-Kills and deaths come from the games themselves (`clip/marks.blood`, `clip/lol.blood`). For Counter-Strike the
+Kills and deaths come from the games themselves (`clip/marks.blood`, `clip/lol.blood`, `clip/wow.blood`). For Counter-Strike the
 recorder puts `gamestate_integration_vial.cfg` in the game's `cfg` folder and listens on 127.0.0.1, port 47625
 (`recorder/marks.blood`); to try it without the game, post reports like those in the tests of `clip/marks.blood`. League of Legends
 is asked at `https://127.0.0.1:2999/liveclientdata/allgamedata` while a match is on (`recorder/lol.blood`), and also
-tells of dragons, Baron, towers, inhibitors and the end. All of it is in the MP4 itself, in `moov/udta/vial`, with the
+tells of dragons, Baron, towers, inhibitors and the end. World of Warcraft is followed by tailing `Logs\WoWCombatLog*.txt`
+beside the running game (`recorder/wow.blood`) in Retail format, for boss kills and wipes, Mythic+, Arena, deaths and PvP kills. All of it is in the MP4 itself, in `moov/udta/vial`, with the
 marks the user makes and the reactions heard, also those no clip was saved of.
 
 How a match of League of Legends went (`clip/summary.blood`: champion, kills, deaths, assists, creeps, the result) is

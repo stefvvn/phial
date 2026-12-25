@@ -623,7 +623,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
                 choices(mut v, "auto_limit", "Most clips of one game", ["3", "5", "10", "No limit"], [3, 5, 10, 0], c.auto_limit, { n => .AutoLimit(n) })
             }
         }
-        section(mut v, "games", "Games", "Marks work in Counter-Strike and League of Legends. Counter-Strike tells Vial through a small file in its cfg folder, from the next time the game starts.") { mut v =>
+        section(mut v, "games", "Games", "Marks work in Counter-Strike, League of Legends and World of Warcraft (with /combatlog on). Counter-Strike tells Vial through a small file in its cfg folder, from the next time the game starts.") { mut v =>
             switch(mut v, "marks", "Mark kills, deaths and objectives", c.marks, .Set(.Marks))
             switch(mut v, "after", "Open Vial after a game you clipped", c.open_after, .Set(.OpenAfter))
         }

@@ -99,6 +99,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     if std.mem.take(mut input) is .Some(old) { old.close() }
                     current = .Some(want)
                     let name = if chooser.game is .Some(g) { g.name.clone() } else { "Desktop" }
+                    let path = if chooser.game is .Some(g) { g.path.clone() } else { "" }
                     s.page.set_text(.Source, name)
                     s.page.set(.Game, if chooser.game.is_some() { 1 } else { 0 })
                     let pid: u32 = 0
@@ -108,9 +109,11 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                         c.target = want
                         c.source = name.clone()
                         c.game = pid
+                        c.game_path = path.clone()
                         clip.add_turn(mut c.turns, at, chooser.game.is_some())
                     }
                     let _ = win.Api.set_event(s.lol_wake)
+                    let _ = win.Api.set_event(s.wow_wake)
                     let _ = win.Api.set_event(s.auto_wake)
                     // A window can vanish between being seen and being captured: try again soon.
                     input = try { .Some(Input { source: win.Source.open(gpu, want, settings.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }

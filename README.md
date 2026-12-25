@@ -23,6 +23,7 @@ will warn when you run it. It adds:
 
 - **Auto clips** of kills, objectives, laughter and yelling, found on your own computer
 - **League of Legends**: kills and objectives on the timeline, and how the match went
+- **World of Warcraft**: boss kills, wipes, Mythic+, Arena, deaths and PvP kills on the timeline (from `/combatlog`)
 - **Every game recorded** on its own, within the room you give it
 - **Game and microphone apart** in clips and recordings, and a volume for the microphone
 - **Search, stars and names** for clips
