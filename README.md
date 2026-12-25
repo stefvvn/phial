@@ -19,8 +19,9 @@
 - **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, and faceted crystal icons, with a live toggle back to the classic Vial style in Settings
 - **Auto clips**: automatic clips for kills, objectives, laughter, and excitement, detected locally
 - **League of Legends**: timeline marks for kills and objectives, plus match summaries (champion, KDA, result)
-- **World of Warcraft**: timeline marks and auto clips for boss kills, wipes, Mythic+, Arena, deaths, and PvP kills (from `/combatlog`, all WoW flavors)
-- **Automatic game recording**: record every game on its own within a configurable disk-space limit
+- **World of Warcraft**: timeline marks, named boss/event signs, encounter & Mythic+ summary cards, auto clips from `/combatlog` (all WoW flavors), and a quiet `/combatlog` reminder in Settings
+- **Audio waveform on the timeline**: dual-channel Game + Voice/Mic peak waveform inside the trim bar (captured zero-overhead in `moov/udta/wave`, with background decoding for older clips)
+- **Automatic game recording**: record every game on its own with a disk-aware space cap (`Auto` mode, protected free-space floor, and Settings headroom meter)
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume
 - **Search, stars, and renaming** in the clip library
 - **YouTube uploads**: direct uploads using your own Google OAuth Desktop key
