@@ -66,7 +66,7 @@ pub fn Seen.scroll_at(seen: Seen, y: f32) -> f32 {
     if room <= 0.0 { 0.0 } else { std.num.clamp(y / room, 0.0, 1.0) * seen.most }
 }
 
-pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen {
+pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
     let t = look()
     if s.scanned && s.items.len() == 0 {
         v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
@@ -139,10 +139,10 @@ priv fn find_keys(s: State, mut v: ui.View<Msg>) {
 }
 
 /// The bar at the right: drag it, or press anywhere on it to go there.
-priv fn bar(seen: Seen, scroll: f32, mut v: ui.View<Msg>) {
+priv fn bar(seen: Seen, scroll: f32, mut v: ui.View<Msg>) needs { Skin } {
     let (from, to) = seen.grip(scroll)
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
-    let grip = v.style(ui.Style { corners: .Capsule, gradient: .Some(ui.Gradient { from: rgb(0x8d5c60, 1.0), to: rgb(0x54343a, 1.0), rim_alpha: 0.14 }), border_w: 1.0 })
+    let grip = v.style(ui.Style { corners: .Capsule, gradient: .Some(scroll_grip()), border_w: 1.0 })
     v.row("bar", ui.Box { h: .Fill }) { mut v =>
         v.space()
         v.stack("track", ui.Box { w: .Fixed(BAR_W), h: .Fill }) { mut v =>
@@ -158,7 +158,7 @@ priv fn bar(seen: Seen, scroll: f32, mut v: ui.View<Msg>) {
 }
 
 /// One clip. True when the pointer is on it.
-priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
+priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin } {
     let t = look()
     let item = s.items[k]
     let h = w * 9.0 / 16.0
@@ -168,7 +168,7 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
     let played = item.played()
     let shown = item.path.clone()
     if played is .Some(m) { let art = wide_art(m); if !s.art(art).is_none() { shown = art } }
-    let frame = v.style(ui.Style { radius: CARD_R, bg: .Some(rgb(0x100a0b, 1.0)), clip_children: true })
+    let frame = v.style(ui.Style { radius: CARD_R, bg: .Some(card_bg()), clip_children: true })
     let under = false
     v.col_ix(k, ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
         under = v.hover_within(v.scope_id())
@@ -189,7 +189,7 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
                 let kills = clip.kills(item.marks)
                 v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
                     if played is .Some(m) { verdict(mut v, m); v.space(); tag(mut v, "length", clock(item.seconds)); return }
-                    if item.summary is .Some(m) { let _ = face(s, m, 28.0, 7.0, rgb(0xffe2dc, 0.4), mut v) }
+                    if item.summary is .Some(m) { let _ = face(s, m, 28.0, 7.0, face_ring(), mut v) }
                     if item.taped { tag(mut v, "taped", "Recording") }
                     if item.auto.len() > 0 { tag(mut v, "auto", "Auto") }
                     let own = clip.own_marks(item.marks)
@@ -221,11 +221,11 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
 priv const CARD_R: f32 = 12.0
 
 /// A few words on a picture's corner. Kills are written in blood.
-priv fn tag(mut v: ui.View<Msg>, key: str, text: str) {
+priv fn tag(mut v: ui.View<Msg>, key: str, text: str) needs { Skin } {
     let bloody = key == "kills"
     let style = v.style(ui.Style {
-        pad: ui.Insets.xy(7.0, 2.5), radius: 6.0, border_w: 1.0, border: .Some(rgb(0xffe2dc, 0.24))
-        gradient: .Some(if bloody { ui.Gradient { from: rgb(0xc81c2a, 0.95), to: rgb(0x6c0814, 0.95), vertical: true } } else { ui.Gradient { from: rgb(0x2c1d20, 0.84), to: rgb(0x0a0506, 0.84), vertical: true } })
+        pad: ui.Insets.xy(7.0, 2.5), radius: 6.0, border_w: 1.0, border: .Some(tag_border())
+        gradient: .Some(tag_gradient(bloody))
     })
     v.row(key, ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(text_style(11.5, ui.FACE_SEMIBOLD, look().text))) }
 }
@@ -243,7 +243,7 @@ priv fn star_box(k: u64, on: bool, mut v: ui.View<Msg>) {
 }
 
 /// The round box in a clip's corner that selects it.
-priv fn tick_box(k: u64, on: bool, mut v: ui.View<Msg>) {
+priv fn tick_box(k: u64, on: bool, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let white = ui.Color.from_rgb(0xffffff, 1.0)
     v.stack("tick", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>

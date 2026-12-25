@@ -30,7 +30,7 @@ struct Key { context: str, red: Option<bool> = .None }
 
 struct Desk { waiting: std.sync.Mutex<Vec<Waiting>>, keys: std.sync.Mutex<Vec<Key>>, quit: std.sync.Mutex<bool>, wake: u64, socket: win.Socket }
 
-priv const PREFIX: str = "com.bentsignal.vial."
+priv const PREFIX: str = "com.stefvvn.phial."
 priv const NEVER: u64 = 0xffff_ffff_ffff_ffffu64
 priv const SECOND: i64 = 1_000_000_000
 
@@ -146,7 +146,7 @@ priv fn press(what: Wanted, id: u64) -> bool needs { win.Os, std.Unsafe } {
         .Mark => win.ask(win.ASK_MARK, id, 0)
         .Unknown => return false
     }
-    if !sent { win.open_path("${win.known_folder(win.FOLDER_LOCAL)}\\Vial\\current\\Vial.exe", "--background") }
+    if !sent { win.open_path("${win.known_folder(win.FOLDER_LOCAL)}\\Phial\\current\\Phial.exe", "--background") }
     sent
 }
 
@@ -179,11 +179,11 @@ priv fn settle(d: Desk) needs { win.Os, std.Unsafe } {
 priv fn show(d: Desk, event: str, context: str) needs { win.Os } { let _ = d.socket.send(std.json.encode(Show { event: event.clone(), context: context.clone() })) }
 
 test "keys say what they want" {
-    assert wanted("com.bentsignal.vial.clip120") is .Clip(120)
-    assert wanted("com.bentsignal.vial.screenshot") is .Screenshot
-    assert wanted("com.bentsignal.vial.record") is .Record
-    assert wanted("com.bentsignal.vial.mark") is .Mark
-    assert wanted("com.bentsignal.vial.other") is .Unknown
+    assert wanted("com.stefvvn.phial.clip120") is .Clip(120)
+    assert wanted("com.stefvvn.phial.screenshot") is .Screenshot
+    assert wanted("com.stefvvn.phial.record") is .Record
+    assert wanted("com.stefvvn.phial.mark") is .Mark
+    assert wanted("com.stefvvn.phial.other") is .Unknown
 }
 
 test "the command line is read by name" {
