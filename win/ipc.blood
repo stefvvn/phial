@@ -45,7 +45,11 @@ pub fn ask(message: u32, id: u64, arg: u64) -> bool needs { Os } {
     Recording
     /// Counts what went wrong with recordings; the text says what.
     Trouble
+    /// Flags added at the end so older Stream Deck plugins stay compatible.
+    WowLog
 }
+
+pub const WOW_LOG_MISSING: u64 = 1
 
 pub const STATE_STARTING: u64 = 0
 pub const STATE_RECORDING: u64 = 1
@@ -62,7 +66,7 @@ priv const TEXT_UNITS: u64 = 512
 
 priv fn text_at(t: Text) -> u64 { TEXT_AT + TEXT_UNITS * 2 * match t { .Source => 0, .Error => 1, .File => 2 } }
 priv fn slot_at(s: Slot) -> u64 {
-    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13 }
+    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13, .WowLog => 14 }
 }
 
 /// Makes the page; the recorder does this once.

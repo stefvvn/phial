@@ -166,6 +166,7 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
     let selecting = s.selected.len() > 0
     let starred = s.starred(item.path)
     let played = item.played()
+    let wow_played = if played.is_none() { item.wow_played() } else { Option<clip.WowSummary>.None }
     let shown = item.path.clone()
     if played is .Some(m) { let art = wide_art(m); if !s.art(art).is_none() { shown = art } }
     let frame = v.style(ui.Style { radius: CARD_R, bg: .Some(card_bg()), clip_children: true })
@@ -182,6 +183,7 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
                     v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("image", ui.Size { w: iw, h: ih }, th.image) }
                 }
                 if played is .Some(m) { dusk(mut v, m, w, h) }
+                else if wow_played is .Some(wm) { wow_dusk(mut v, wm, w, h) }
             }
             v.rect("slide", ui.Box { h: .Fill, style: v.style(slide(CARD_R, chosen, under)) })
             v.decorative()
@@ -189,6 +191,7 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
                 let kills = clip.kills(item.marks)
                 v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
                     if played is .Some(m) { verdict(mut v, m); v.space(); tag(mut v, "length", clock(item.seconds)); return }
+                    if wow_played is .Some(wm) { wow_verdict(mut v, wm); v.space(); tag(mut v, "length", clock(item.seconds)); return }
                     if item.summary is .Some(m) { let _ = face(s, m, 28.0, 7.0, face_ring(), mut v) }
                     if item.taped { tag(mut v, "taped", "Recording") }
                     if item.auto.len() > 0 { tag(mut v, "auto", "Auto") }

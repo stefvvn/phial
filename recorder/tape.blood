@@ -145,11 +145,14 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
     let source = "Desktop"
     let place = ""
     let marked = from
+    let noted_ms = from / 10_000
     let noted = false
     // How the match went when that was last written down, and when.
     let went = Option<clip.Summary>.None
+    let wow_went = Option<clip.WowSummary>.None
     let wrote: i64 = 0
     let wave_at = from / clip.WAVE_BUCKET_TICKS
+    let wow_wrote: i64 = 0
     let tidied = win.now()
     let tidied_at: u64 = 0
     loop {
@@ -174,10 +177,12 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
         }
 
         // A recording is named after the first game in it.
-        let (now, map, news) = s.control.with { mut c =>
+        let (now, map, news, new_notes) = s.control.with { mut c =>
             let news: Vec<clip.Mark> = []
             for m in c.marks { if m.at > marked { news.push(m) } }
-            (c.source.clone(), if win.now() - c.heard < 60 * clip.SECOND { c.place.clone() } else { "" }, news)
+            let new_notes: Vec<clip.MarkNote> = []
+            for n in c.notes { if n.at_ms > noted_ms { new_notes.push(n.clone()) } }
+            (c.source.clone(), if win.now() - c.heard < 60 * clip.SECOND { c.place.clone() } else { "" }, news, new_notes)
         }
         let same = source != "Desktop" || now == "Desktop"
         if !same { source = now }
@@ -188,6 +193,14 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
             noted = true
             if map.len() > 0 { place = map }
             for m in news { marked = std.num.max(marked, m.at) }
+        }
+        if new_notes.len() > 0 {
+            let piece = clip.tape_mark_notes(new_notes)
+            if piece.len() > 0 {
+                put(file, t.size, piece)?
+                t.take(piece)
+            }
+            for n in new_notes { noted_ms = std.num.max(noted_ms, n.at_ms) }
         }
 
         // Only of a match that was played during this recording, and not one before it.
@@ -211,6 +224,18 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
                 put(file, t.size, piece)?
                 t.take(piece)
                 wave_at = next_w
+            }
+        }
+
+        let wow_sum = s.control.with { mut c => if c.wow_summed > from { c.wow_summary.clone() } else { Option<clip.WowSummary>.None } }
+        if wow_sum is .Some(new) {
+            let worth = if wow_went is .Some(old) { new.news(old) || new != old && (to.is_some() || win.now() - wow_wrote > COUNT) } else { true }
+            if worth {
+                let piece = clip.tape_wow_summary(new)
+                put(file, t.size, piece)?
+                t.take(piece)
+                wow_wrote = win.now()
+                wow_went = .Some(new.clone())
             }
         }
 
