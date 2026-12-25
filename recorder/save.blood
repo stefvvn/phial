@@ -116,6 +116,8 @@ priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_
     movie.place = move place
     movie.summary = move summary
     movie.auto = auto.clone()
+    let wave = s.wave.with { mut w => w.slice(movie.from, at) }
+    if !wave.is_empty() { movie.wave = .Some(move wave) }
     if focus_to > focus_from {
         movie.focus_from = std.num.max(focus_from, movie.from)
         movie.focus_to = std.num.min(focus_to, at)

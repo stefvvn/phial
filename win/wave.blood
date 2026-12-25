@@ -1,0 +1,115 @@
+/// Background waveform extraction for older clips that do not have a `moov/udta/wave` box.
+/// Streams decoded PCM chunks from Media Foundation's `IMFSourceReader` directly into peak buckets
+/// without buffering the full audio track in memory.
+namespace win
+
+/// `MF_SOURCE_READER_ALL_STREAMS` and `MF_SOURCE_READER_FIRST_AUDIO_STREAM`.
+priv const SR_ALL_STREAMS: u64 = 0xffff_fffe
+priv const SR_FIRST_AUDIO: u64 = 0xffff_fffd
+/// `MF_SOURCE_READERF_ENDOFSTREAM`
+priv const SR_END_OF_STREAM: u32 = 2
+/// Maximum bins produced by the fallback decoder (~200 buckets fits the timeline cleanly).
+priv const FALLBACK_BINS: u64 = 200
+
+/// Decodes the primary audio track of `path` into up to 200 perceptual peak buckets.
+/// Returns `None` if Media Foundation cannot open or decode the audio stream.
+pub fn decode_wave(path: str, seconds: f64, lead: f64) -> Option<clip.Wave> needs { Os, std.Unsafe } {
+    let _ = Api.mf_startup(MF_VERSION, 1)
+    let module = Api.load_library(wide("mfreadwrite.dll").view_of(), 0, 0x800)
+    if module == 0 { return .None }
+    let sym = std.bytes.of_str("MFCreateSourceReaderFromURL\0")
+    let create_fn = Api.proc_address(module, sym.view_of())
+    if create_fn == 0 { return .None }
+
+    let scratch = zalloc(96)
+    defer Api.mem_free(scratch)
+    let url = wide(path)
+    // `MFCreateSourceReaderFromURL(url, NULL, &reader)`
+    // Convert `[u16]` slice address via `SysAllocString` so we pass a plain `u64` pointer.
+    let bstr = Api.text_new(url.view_of())
+    if bstr == 0 { return .None }
+    let hr = Call.i2(create_fn, bstr, 0, scratch)
+    Api.text_free(bstr)
+    let reader = rd64(scratch, 0)
+    if hr < 0 || reader == 0 { return .None }
+    defer release(reader)
+
+    let _ = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, SR_ALL_STREAMS, 0)
+    if Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, SR_FIRST_AUDIO, 1) < 0 { return .None }
+
+    let out_type = try { media_type()? } catch { Error { .. } => return .None }
+    let _ = set_guid(out_type, MF_MT_MAJOR_TYPE, MFMediaType_Audio)
+    let _ = set_guid(out_type, MF_MT_SUBTYPE, MFAudioFormat_PCM)
+    let _ = set_u32(out_type, MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
+    let set_hr = Call.i3(method(reader, IMFSourceReader_SetCurrentMediaType), reader, SR_FIRST_AUDIO, 0, out_type)
+    release(out_type)
+    if set_hr < 0 { return .None }
+
+    let dur_sec = if seconds > 0.05 { seconds } else { 30.0 }
+    let bins = std.num.clamp(std.f64.ceil(dur_sec * clip.WAVE_HZ.to_f64()).to_u64(), 1, FALLBACK_BINS)
+    let lead_ticks = std.num.max(lead, 0.0) * 10_000_000.0
+    let dur_ticks = dur_sec * 10_000_000.0
+    let peaks: Vec<f32> = Vec.filled(bins, 0.0f32)
+    let any_sample = false
+    let buf: Vec<u8> = []
+
+    loop {
+        wr32(scratch, 0, 0)
+        wr32(scratch, 8, 0)
+        wr64(scratch, 16, 0)
+        wr64(scratch, 24, 0)
+        let rhr = Call.i6(method(reader, IMFSourceReader_ReadSample), reader, SR_FIRST_AUDIO, 0, scratch, scratch + 8, scratch + 16, scratch + 24)
+        if rhr < 0 { break }
+        let flags = rd32(scratch, 8)
+        let sample = rd64(scratch, 24)
+        if sample != 0 {
+            let ts = rd64(scratch, 16).to_i64().to_f64() - lead_ticks
+            if ts >= 0.0 && ts < dur_ticks {
+                let idx = std.num.min((ts * bins.to_f64() / dur_ticks).to_u64(), bins - 1)
+                let mbuf: u64 = 0
+                if Call.out1(method(sample, IMFSample_ConvertToContiguousBuffer), sample, mut mbuf) >= 0 && mbuf != 0 {
+                    wr64(scratch, 32, 0)
+                    wr32(scratch, 40, 0)
+                    wr32(scratch, 44, 0)
+                    if Call.i3(method(mbuf, IMFMediaBuffer_Lock), mbuf, scratch + 32, scratch + 40, scratch + 44) >= 0 {
+                        let ptr = rd64(scratch, 32)
+                        let n = rd32(scratch, 44).to_u64()
+                        if ptr != 0 && n >= 2 {
+                            let peak = chunk_peak_i16(ptr, n, mut buf)
+                            if peak > peaks[idx] { peaks[idx] = peak }
+                            any_sample = true
+                        }
+                        let _ = Call.i0(method(mbuf, IMFMediaBuffer_Unlock), mbuf)
+                    }
+                    release(mbuf)
+                }
+            }
+            release(sample)
+        }
+        if flags & SR_END_OF_STREAM != 0 { break }
+    }
+
+    if !any_sample { return .None }
+    let hz = std.num.clamp(std.f64.round(bins.to_f64() / dur_sec).to_i32(), 1, 100).to_u8()
+    let game: Vec<u8> = Vec.with_capacity(bins)
+    let voice: Vec<u8> = Vec.zeroed_u8(bins)
+    for p in peaks { game.push(clip.scale_peak(p)) }
+    .Some(clip.Wave { hz, has_voice: false, game, voice })
+}
+
+/// Scans a locked 16-bit little-endian PCM buffer and returns normalized peak amplitude `[0.0, 1.0]`.
+priv fn chunk_peak_i16(ptr: u64, bytes: u64, mut scratch: Vec<u8>) -> f32 needs { Os, std.Unsafe } {
+    if scratch.len() < bytes { scratch = Vec.zeroed_u8(bytes) }
+    let _ = Api.copy_out(mut scratch.slice_mut(0, bytes), ptr, bytes)
+    let best: i32 = 0
+    let count = bytes / 2
+    for i in 0..count {
+        let lo = scratch[i * 2].to_u32()
+        let hi = scratch[i * 2 + 1].to_u32()
+        let raw = (lo | (hi << 8)).to_i32()
+        let s = if raw >= 32768 { raw - 65536 } else { raw }
+        let a = if s < 0 { 0 - s } else { s }
+        if a > best { best = a }
+    }
+    best.to_f32() / 32768.0
+}
