@@ -51,6 +51,8 @@ pub struct Settings {
     pub record_space: u32 = 100
     /// Show the clips when a game is closed that some were saved from.
     pub open_after: bool = false
+    /// Use the original crimson Vial color theme instead of Astral.
+    pub vial_style: bool = false
     /// How loud the library plays clips, in percent.
     pub player_volume: u32 = 100
     /// Which marks the library shows under a clip.
@@ -204,4 +206,11 @@ test "sizes keep the display's shape" {
     assert Settings { height: 1080 }.size(3440, 1440) == (2580, 1080)
     assert Settings { height: 0 }.size(2560, 1440) == (2560, 1440)
     assert Settings { height: 1440 }.size(1920, 1080) == (1920, 1080)
+}
+
+test "Astral is the default color theme and Vial style persists" {
+    let s = Settings.read("{}")
+    assert !s.vial_style
+    s.vial_style = true
+    assert Settings.read(std.json.encode(s)).vial_style
 }

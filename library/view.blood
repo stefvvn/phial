@@ -10,6 +10,11 @@ pub fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style {
 
 /// Draws the window, and says what it shows.
 pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
+    if s.settings.vial_style { provide { Skin.Vial } { draw_themed(s, mut v) } }
+    else { provide { Skin.Astral } { draw_themed(s, mut v) } }
+}
+
+priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
     let seen = Seen {}
     v.stack("window", ui.Box { h: .Fill }) { mut v =>
         backdrop(mut v)
@@ -52,17 +57,17 @@ priv fn lift(s: State) -> f32 {
 /// How much of an open clip's page is not its picture.
 priv fn under_stage(item: Item) -> f32 { if !item.video { 78.0 } else if item.marks.len() > 0 { 162.0 } else { 132.0 } }
 
-priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, msg: Msg) {
+priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, msg: Msg) needs { Skin } {
     face_button(mut v, key, label, msg) { mut v => v.system_symbol("icon", symbol, 16.0, 14.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: look().text }) }
 }
 
 /// A button with one of Windows' icons.
-priv fn glyph_button(mut v: ui.View<Msg>, key: str, label: str, glyph: str, msg: Msg) {
+priv fn glyph_button(mut v: ui.View<Msg>, key: str, label: str, glyph: str, msg: Msg) needs { Skin } {
     face_button(mut v, key, label, msg) { mut v => v.text("glyph", glyph, v.style(text_style(16.0, ICONS, look().text))) }
 }
 
 /// Asks before anything is deleted.
-priv fn confirm(s: State, mut v: ui.View<Msg>) {
+priv fn confirm(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let n = s.doomed.len()
     let pictures = 0u64
@@ -84,7 +89,7 @@ priv const MENU_W: f32 = 200.0
 pub const MENU_ROW: f32 = 32.0
 
 /// What a right click on a clip offers, beside the pointer.
-priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) {
+priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let n = s.targets().len()
     let path = s.items[m.index].path
     let chosen = s.selected.any({ p => p == path })
@@ -122,11 +127,11 @@ priv const RENAME: str = "\u{e8ac}"
 priv const UPLOAD: str = "\u{e898}"
 pub fn gold() -> ui.Color { ui.Color.from_rgb(0xffc24d, 1.0) }
 
-priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger: bool, msg: Msg) {
+priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger: bool, msg: Msg) needs { Skin } {
     let t = look()
     let ink = if danger { warning() } else { t.text }
     v.stack(key, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
-        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
         v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             v.decorative()
@@ -142,7 +147,7 @@ priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger:
 priv const FILTER_LEFT: f32 = EDGE + 32.0 * 2.0 + 100.0 + 8.0 * 3.0
 
 /// Which marks to show, above its button.
-priv fn filter(s: State, mut v: ui.View<Msg>) {
+priv fn filter(s: State, mut v: ui.View<Msg>) needs { Skin } {
     v.stack("filter", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.Filter)
@@ -160,11 +165,11 @@ priv fn filter(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn filter_row(mut v: ui.View<Msg>, what: clip.What, label: str, on: bool) {
+priv fn filter_row(mut v: ui.View<Msg>, what: clip.What, label: str, on: bool) needs { Skin } {
     let t = look()
     let ink = if on { t.text } else { t.subtle }
     v.stack(label, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
-        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
         v.button_box("hit", if on { "Hide ${label}" } else { "Show ${label}" }, .Fill, .Fill, hit, .Show(what))
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             v.decorative()
@@ -178,7 +183,7 @@ priv fn filter_row(mut v: ui.View<Msg>, what: clip.What, label: str, on: bool) {
     }
 }
 
-priv fn notice(text: str, lift: f32, mut v: ui.View<Msg>) {
+priv fn notice(text: str, lift: f32, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: std.num.max(lift, 20.0) } })
     let pill = v.style(ui.Style {
@@ -191,7 +196,7 @@ priv fn notice(text: str, lift: f32, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn header(s: State, mut v: ui.View<Msg>) {
+priv fn header(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let bar = v.style(ui.Style { pad: ui.Insets.xy(EDGE, 12.0) })
     v.row("header", ui.Box { h: .Fixed(60.0), align: .Center, gap: 10.0, style: bar }) { mut v =>
@@ -232,11 +237,11 @@ priv fn header(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Starts a recording. While one is made, shows how long it is and stops it.
-priv fn record_button(s: State, mut v: ui.View<Msg>) {
+priv fn record_button(s: State, mut v: ui.View<Msg>) needs { Skin } {
     record_key(mut v, if s.recorder.taping is .Some(n) { "Stop recording, ${clock(n.to_f64())}" } else { "Record" }, s.recorder.taping.is_some(), .Record)
 }
 
-priv fn update_button(s: State, mut v: ui.View<Msg>) {
+priv fn update_button(s: State, mut v: ui.View<Msg>) needs { Skin } {
     if s.page == .Clips && s.tries_builds() {
         let again = s.made_again()
         button(mut v, "builds", if again { "New build" } else if s.mine is .Some(m) { "Build ${build_name(m.pr)}" } else { "Builds" }, if again { .Blood } else { .Glass }, .Go(.Builds))
@@ -261,7 +266,7 @@ priv fn facts(item: Item, s: State) -> str {
 }
 
 /// The header while clips are selected.
-priv fn selection(s: State, mut v: ui.View<Msg>) {
+priv fn selection(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     icon_button(mut v, "none", "Stop selecting", "xmark", .SelectNone)
     v.text("count", "${s.selected.len()} selected", v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
@@ -286,14 +291,14 @@ priv fn contain(w: u32, h: u32, room_w: f32, room_h: f32) -> (f32, f32) {
 
 // ---- One clip ---------------------------------------------------------------------------------
 
-priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
+priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let room_w = v.width() - EDGE * 2.0
     let marked = o.item.marks.len() > 0
     let banded = has_band(o.item, v.width(), v.height())
     let room_h = std.num.max(v.height() - 60.0 - under_stage(o.item) - if banded { BAND_H + 14.0 } else { 0.0 }, 120.0)
     let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } })
-    let stage = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x030102, 1.0)), clip_children: true, radius: 12.0, border_w: 1.0, border: .Some(t.border) })
+    let stage = v.style(ui.Style { bg: .Some(stage_bg()), clip_children: true, radius: 12.0, border_w: 1.0, border: .Some(t.border) })
     v.col("clip", ui.Box { h: .Fill, gap: 14.0, style: pad }) { mut v =>
         if banded { if o.item.summary is .Some(m) { band(m, room_w, mut v) } }
         v.col("stage", ui.Box { h: .Fixed(room_h), align: .Center, justify: .Center, style: stage }) { mut v =>
@@ -366,7 +371,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) {
 }
 
 /// The bar under a clip: press anywhere to go there, and drag either end to trim.
-priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) {
+priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) needs { Skin } {
     let bar = Bar { w, length: o.item.seconds }
     // The outer sides of the caps.
     let from = bar.x(o.from) - GRIP_W
@@ -401,7 +406,7 @@ priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) {
 pub const ROW: ui.Insets = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }
 
 /// A labelled row of choices. `values` are what each label stands for.
-priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values: [u32], now: u32, change: |u32| -> Change) {
+priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values: [u32], now: u32, change: |u32| -> Change) needs { Skin } {
     let t = look()
     v.row(key, ui.Box { align: .Center, h: .Fixed(44.0), pad: ROW }) { mut v =>
         v.text("title", title, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
@@ -426,7 +431,7 @@ priv fn spelled(seconds: u32) -> str { if seconds % 60 == 0 { counted(seconds.to
 pub fn short(seconds: u32) -> str { if seconds % 60 == 0 { "${seconds / 60} min" } else { "${seconds} s" } }
 
 /// One hotkey: its keys, what it does, and a way to be rid of it.
-priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) {
+priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let h = s.settings.hotkeys[k]
     let choosing = s.choosing == .Some(k)
@@ -450,7 +455,7 @@ priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) {
 }
 
 /// Three qualities to pick from, and everything they are made of for those who want it.
-priv fn quality(s: State, mut v: ui.View<Msg>) {
+priv fn quality(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let c = s.settings
     let now: u32 = if s.custom { 3 } else { match c.preset() { .Low => 0, .Medium => 1, .High => 2, .Custom => 3 } }
@@ -468,7 +473,7 @@ priv fn quality(s: State, mut v: ui.View<Msg>) {
 }
 
 /// What clips of these settings take.
-priv fn size_row(s: State, mut v: ui.View<Msg>) {
+priv fn size_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     v.row("size", ui.Box { align: .Center, h: .Fixed(44.0), gap: 18.0, pad: ROW }) { mut v =>
         v.text("title", "Size of a clip", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
@@ -484,7 +489,7 @@ priv fn size_row(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Which microphone to record, under its switch.
-priv fn microphones(s: State, mut v: ui.View<Msg>) {
+priv fn microphones(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let chosen = s.settings.microphone_id
     let at = Option<u64>.None
@@ -502,7 +507,7 @@ priv fn microphones(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut ui.View<Msg>| -> ()) {
+pub fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut ui.View<Msg>| -> ()) needs { Skin } {
     let t = look()
     let box_ = v.style(ui.Style { pad: ui.Insets.xy(2.0, 8.0), ..glass(14.0) })
     v.col(key, ui.Box { gap: 8.0 }) { mut v =>
@@ -513,7 +518,7 @@ pub fn section(mut v: ui.View<Msg>, key: str, title: str, note: str, body: |mut 
 }
 
 /// A switch with the sound's volume beside it.
-priv fn sound_row(mut v: ui.View<Msg>, key: str, title: str, on: bool, volume: u32, toggle: Msg, change: |u32| -> Change) {
+priv fn sound_row(mut v: ui.View<Msg>, key: str, title: str, on: bool, volume: u32, toggle: Msg, change: |u32| -> Change) needs { Skin } {
     let t = look()
     let beside = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 76.0, bottom: 0.0 } })
     v.stack(key, ui.Box { h: .Fixed(42.0) }) { mut v =>
@@ -527,7 +532,7 @@ priv fn sound_row(mut v: ui.View<Msg>, key: str, title: str, on: bool, volume: u
 }
 
 /// How loud the microphone is recorded. The middle is as it comes in.
-priv fn microphone_volume(mut v: ui.View<Msg>, volume: u32) {
+priv fn microphone_volume(mut v: ui.View<Msg>, volume: u32) needs { Skin } {
     let t = look()
     // The bar ends above those of the sounds below, which leave room for a switch.
     v.row("mic_volume", ui.Box { align: .Center, h: .Fixed(42.0), gap: 10.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 76.0, bottom: 0.0 } }) { mut v =>
@@ -538,7 +543,7 @@ priv fn microphone_volume(mut v: ui.View<Msg>, volume: u32) {
     }
 }
 
-priv fn deck_row(mut v: ui.View<Msg>) {
+priv fn deck_row(mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v =>
         v.text("title", "Vial buttons", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
@@ -547,7 +552,7 @@ priv fn deck_row(mut v: ui.View<Msg>) {
     }
 }
 
-priv fn files_row(s: State, mut v: ui.View<Msg>) {
+priv fn files_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let c = s.settings
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
@@ -558,7 +563,7 @@ priv fn files_row(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn about_row(s: State, about: str, mut v: ui.View<Msg>) {
+priv fn about_row(s: State, about: str, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
         v.text("title", about, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
@@ -569,7 +574,7 @@ priv fn about_row(s: State, about: str, mut v: ui.View<Msg>) {
 }
 
 /// Shown while the voice model is missing, which is only for a moment unless its download failed.
-priv fn model_row(s: State, mut v: ui.View<Msg>) {
+priv fn model_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     v.row("model", ui.Box { align: .Center, h: .Fixed(42.0), gap: 10.0, pad: ROW }) { mut v =>
         let status = if s.model_loading { "Downloading what this needs" } else { "This needs a small download that is missing" }
         v.text("status", status, v.style(text_style(12.5, ui.FACE_REGULAR, look().muted)))
@@ -578,7 +583,7 @@ priv fn model_row(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn settings(s: State, mut v: ui.View<Msg>) {
+priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let c = s.settings
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
@@ -646,6 +651,9 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             files_row(s, mut v)
             switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
         }
+        section(mut v, "look", "Appearance", "") { mut v =>
+            choices(mut v, "theme", "Color theme", ["Astral", "Vial"], [0, 1], if c.vial_style { 1 } else { 0 }, { n => .VialStyle(n == 1) })
+        }
         section(mut v, "about", "About", "") { mut v =>
             about_row(s, about, mut v)
             if s.mine.is_none() { switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds)) }
@@ -655,7 +663,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
 }
 
 /// The released Vial and the builds to try.
-priv fn builds(s: State, mut v: ui.View<Msg>) {
+priv fn builds(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
     let under: f32 = if s.uploading.is_some() { 40.0 + STRIP_ROOM } else { 40.0 }
@@ -678,13 +686,13 @@ priv fn builds(s: State, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Go(.Clips))
 }
 
-priv fn no_row(why: str, mut v: ui.View<Msg>) {
+priv fn no_row(why: str, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     v.row("none", ui.Box { align: .Center, h: .Fixed(60.0), pad: ROW }) { mut v => v.text("text", why, v.style(text_style(13.5, ui.FACE_REGULAR, t.muted))) }
 }
 
 /// `here` when it is what runs now, or an earlier build of the same is.
-priv fn build_row(s: State, key: str, title: str, note: str, r: Release, here: bool, msg: Msg, mut v: ui.View<Msg>) {
+priv fn build_row(s: State, key: str, title: str, note: str, r: Release, here: bool, msg: Msg, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     v.row(key, ui.Box { align: .Center, h: .Fixed(60.0), gap: 12.0, pad: ROW }) { mut v =>
         v.col("what", ui.Box { gap: 3.0 }) { mut v =>

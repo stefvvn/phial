@@ -86,8 +86,8 @@ priv fn window(d: Desk, t: Tube, update: bool, raise: bool) -> u8 needs { win.Os
             s.host = r.window_handle(ui.app.MAIN)
             let hwnd = win.window_titled("BloodUiWindowClass", TITLE)
             win.set_window_icon(hwnd)
-            win.set_title_colour(hwnd, TOP_INK)
-            load_blood(s.host)
+            win.set_title_colour(hwnd, top_ink(s.settings.vial_style))
+            load_fill(s.host, s.settings.vial_style)
             s.dirty = true
             s.window = hwnd
             watch_mouse(hwnd)

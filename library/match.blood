@@ -132,7 +132,7 @@ priv fn loss_ink() -> ui.Color { rgb(0xc9bab6, 1.0) }
 priv fn outcome_ink(s: clip.Summary) -> ui.Color { if s.won() { win_ink() } else { loss_ink() } }
 
 /// `12 / 3 / 9`, with quiet strokes between.
-priv fn score(mut v: ui.View<Msg>, s: clip.Summary, size: f32) {
+priv fn score(mut v: ui.View<Msg>, s: clip.Summary, size: f32) needs { Skin } {
     let t = look()
     let gap = size / 5.0
     v.row("score", ui.Box { w: .Hug, gap }) { mut v =>
@@ -148,8 +148,8 @@ priv fn score(mut v: ui.View<Msg>, s: clip.Summary, size: f32) {
 
 /// The dusk at the foot of a match's picture, `h` tall, which its words are read on. A win has a line of
 /// light along the edge.
-pub fn dusk(mut v: ui.View<Msg>, s: clip.Summary, w: f32, h: f32) {
-    let night = 0x0a0506u32
+pub fn dusk(mut v: ui.View<Msg>, s: clip.Summary, w: f32, h: f32) needs { Skin } {
+    let night = dusk_night()
     v.col("dusk", ui.Box { h: .Fill }) { mut v =>
         v.decorative()
         v.spacer("light", .Fill, .Fixed(h * 0.30))
@@ -165,7 +165,7 @@ pub fn dusk(mut v: ui.View<Msg>, s: clip.Summary, w: f32, h: f32) {
 }
 
 /// How the match ended, at the foot of its card.
-pub fn verdict(mut v: ui.View<Msg>, s: clip.Summary) {
+pub fn verdict(mut v: ui.View<Msg>, s: clip.Summary) needs { Skin } {
     v.col("verdict", ui.Box { w: .Hug, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         if s.outcome().len() > 0 { v.text("outcome", s.outcome(), v.style(text_style(12.0, ui.FACE_SEMIBOLD, outcome_ink(s)))) }
         score(mut v, s, 22.0)
@@ -173,10 +173,10 @@ pub fn verdict(mut v: ui.View<Msg>, s: clip.Summary) {
 }
 
 /// The champion's face, `size` wide, once it is there. True when it is.
-pub fn face(s: State, m: clip.Summary, size: f32, radius: f32, ring: ui.Color, mut v: ui.View<Msg>) -> bool {
+pub fn face(s: State, m: clip.Summary, size: f32, radius: f32, ring: ui.Color, mut v: ui.View<Msg>) -> bool needs { Skin } {
     let image = s.art(face_art(m))
     if image.is_none() { return false }
-    let frame = v.style(ui.Style { radius, clip_children: true, bg: .Some(rgb(0x100a0b, 1.0)) })
+    let frame = v.style(ui.Style { radius, clip_children: true, bg: .Some(card_bg()) })
     v.stack("face", ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
         v.decorative()
         v.stack("frame", ui.Box { h: .Fill, style: frame }) { mut v => v.image("image", ui.Size { w: size, h: size }, image) }
@@ -191,9 +191,9 @@ pub const BAND_H: f32 = 64.0
 pub fn has_band(item: Item, w: f32, h: f32) -> bool { item.played().is_some() && h >= 640.0 && w >= 820.0 }
 
 /// The header of an opened match: who, and where and when. `room` is for the words.
-pub fn match_header(s: State, item: Item, m: clip.Summary, room: f32, mut v: ui.View<Msg>) {
+pub fn match_header(s: State, item: Item, m: clip.Summary, room: f32, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
-    let shown = face(s, m, 40.0, 10.0, if m.won() { win_ink() } else { rgb(0xffe2dc, 0.3) }, mut v)
+    let shown = face(s, m, 40.0, 10.0, if m.won() { win_ink() } else { face_ring() }, mut v)
     let left = if shown { room - 50.0 } else { room }
     let where = setting(item, m)
     let about = "${where}${if where.len() > 0 { " · " } else { "" }}${when(item.saved, s)}, ${size_name(item.bytes)}"
@@ -208,7 +208,7 @@ pub fn match_header(s: State, item: Item, m: clip.Summary, room: f32, mut v: ui.
 }
 
 /// One number of the band and what it is.
-priv fn number(mut v: ui.View<Msg>, key: str, n: str, what: str) {
+priv fn number(mut v: ui.View<Msg>, key: str, n: str, what: str) needs { Skin } {
     v.col(key, ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
         v.text("n", n, v.style(text_style(19.0, ui.FACE_SEMIBOLD, look().text)))
         v.text("what", what, v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
@@ -216,7 +216,7 @@ priv fn number(mut v: ui.View<Msg>, key: str, n: str, what: str) {
 }
 
 /// The match in numbers, over the picture.
-pub fn band(m: clip.Summary, w: f32, mut v: ui.View<Msg>) {
+pub fn band(m: clip.Summary, w: f32, mut v: ui.View<Msg>) needs { Skin } {
     v.stack("band", ui.Box { h: .Fixed(BAND_H), style: v.style(ui.Style { clip_children: true, ..glass(12.0) }) }) { mut v =>
         v.decorative()
         if m.won() { v.rect("glow", ui.Box { w: .Fixed(w * 0.45), h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: win_ink().with_alpha(0.05), to: win_ink().with_alpha(0.0) }) }) }) }
