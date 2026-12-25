@@ -3,7 +3,6 @@
 namespace win
 
 priv const SR_ANY_STREAM: u64 = 0xffff_fffe
-priv const SR_FIRST_AUDIO_DC: u64 = 0xffff_fffd
 priv const SR_ALL_STREAMS_DC: u64 = 0xffff_fffe
 priv const SR_EOF_DC: u32 = 2
 priv const GUID_NULL: Guid = Guid { lo: 0, hi: 0 }
@@ -57,15 +56,35 @@ pub fn transcode_discord(
     if reader == 0 { fail Error { what: "open clip for Discord export", hr: 0x8000_4005u32 } }
     defer release(reader)
 
+    // Discover actual video and audio stream indices: Windows Media Foundation's MP4 source
+    // does not guarantee video is stream 0 (audio tracks often precede video).
+    let v_stream = Option<u64>.None
+    let a_streams: Vec<u64> = []
+    for idx in 0..16u64 {
+        wr64(scratch, 88, 0)
+        if Call.i3(method(reader, IMFSourceReader_GetNativeMediaType), reader, idx, 0, scratch + 88) < 0 { break }
+        let nat = rd64(scratch, 88)
+        if nat == 0 { break }
+        wr64(scratch, 96, 0)
+        wr64(scratch, 104, 0)
+        let ghr = Call.guid_1(method(nat, IMFAttributes_GetGUID), nat, [MF_MT_MAJOR_TYPE], scratch + 96)
+        release(nat)
+        if ghr < 0 { continue }
+        let maj = Guid { lo: rd64(scratch, 96), hi: rd64(scratch, 104) }
+        if maj == MFMediaType_Video && v_stream.is_none() { v_stream = .Some(idx) }
+        else if maj == MFMediaType_Audio { a_streams.push(idx) }
+    }
+    let .Some(v_idx) = v_stream else { fail Error { what: "find a video stream in this clip", hr: 0xc00d_36b3u32 } }
+
     let _ = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, SR_ALL_STREAMS_DC, 0)
-    ok(Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, 0, 1), "select video stream")?
+    ok(Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, v_idx, 1), "select video stream")?
 
     // Request NV12 at target scaled resolution; fall back to native NV12 if driver declines scaling.
     let v_dec = media_type()?
     let _ = set_guid(v_dec, MF_MT_MAJOR_TYPE, MFMediaType_Video)
     let _ = set_guid(v_dec, MF_MT_SUBTYPE, MFVideoFormat_NV12)
     let _ = set_u64(v_dec, MF_MT_FRAME_SIZE, pair(plan.width, plan.height))
-    let set_v = Call.i3(method(reader, IMFSourceReader_SetCurrentMediaType), reader, 0, 0, v_dec)
+    let set_v = Call.i3(method(reader, IMFSourceReader_SetCurrentMediaType), reader, v_idx, 0, v_dec)
     release(v_dec)
     let out_w = plan.width
     let out_h = plan.height
@@ -73,13 +92,13 @@ pub fn transcode_discord(
         let v_plain = media_type()?
         let _ = set_guid(v_plain, MF_MT_MAJOR_TYPE, MFMediaType_Video)
         let _ = set_guid(v_plain, MF_MT_SUBTYPE, MFVideoFormat_NV12)
-        let set_v2 = Call.i3(method(reader, IMFSourceReader_SetCurrentMediaType), reader, 0, 0, v_plain)
+        let set_v2 = Call.i3(method(reader, IMFSourceReader_SetCurrentMediaType), reader, v_idx, 0, v_plain)
         release(v_plain)
         ok(set_v2, "decode video stream")?
     }
 
     let v_in_type: u64 = 0
-    ok(Call.out2(method(reader, IMFSourceReader_GetCurrentMediaType), reader, 0, mut v_in_type), "read decoded video format")?
+    ok(Call.out2(method(reader, IMFSourceReader_GetCurrentMediaType), reader, v_idx, mut v_in_type), "read decoded video format")?
     defer release(v_in_type)
 
     // Read actual decoded dimensions in case the fallback path kept native size.
@@ -89,19 +108,13 @@ pub fn transcode_discord(
         out_h = (actual_sz & 0xffff_ffff).to_u32()
     }
 
-    // Optional audio stream selection (1 = Mixed, 2 = Game, 3 = Voice).
+    // Optional audio stream selection (1 = Mixed, 2 = Game, 3 = Voice -> index into discovered audio streams).
     let a_reader_idx = Option<u64>.None
     let a_in_type: u64 = 0
-    if audio_stream is .Some(want) && plan.audio_bps > 0 {
-        let chosen: u64 = want.to_u64()
+    if audio_stream is .Some(want) && plan.audio_bps > 0 && want >= 1 && a_streams.len() > 0 {
+        let ordinal = (want - 1).to_u64()
+        let chosen = if ordinal < a_streams.len() { a_streams[ordinal] } else { a_streams[0] }
         let sel = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, chosen, 1)
-        if sel < 0 && chosen == 1 {
-            // Non-Phial clips may have audio on a different index.
-            if Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, SR_FIRST_AUDIO_DC, 1) >= 0 {
-                chosen = SR_FIRST_AUDIO_DC
-                sel = 0
-            }
-        }
         if sel >= 0 {
             let a_dec = media_type()?
             let _ = set_guid(a_dec, MF_MT_MAJOR_TYPE, MFMediaType_Audio)
@@ -209,13 +222,13 @@ pub fn transcode_discord(
         let sample = rd64(scratch, 40)
 
         if flags & SR_EOF_DC != 0 {
-            if stream_ix == 0 { video_done = true } else { audio_done = true }
+            if stream_ix == v_idx { video_done = true } else if a_reader_idx == .Some(stream_ix) { audio_done = true }
             release(sample)
             continue
         }
         if sample == 0 { continue }
 
-        if stream_ix == 0 {
+        if stream_ix == v_idx {
             if ts >= end_ticks {
                 video_done = true
             } else if ts >= start_ticks {
@@ -245,7 +258,7 @@ pub fn transcode_discord(
                     }
                 }
             }
-        } else if a_sink_idx is .Some(asink) {
+        } else if a_reader_idx == .Some(stream_ix) && a_sink_idx is .Some(asink) {
             if ts >= end_ticks {
                 audio_done = true
             } else if ts >= start_ticks - 250_000 {
@@ -270,9 +283,10 @@ pub fn transcode_discord(
 
 priv fn open_sink_writer(create_writer: u64, dst_path: str, hardware: bool, scratch: u64) -> u64 needs { Os, std.Unsafe } {
     let attrs: u64 = 0
-    if Api.mf_create_attributes(mut attrs, 2) < 0 { return 0 }
+    if Api.mf_create_attributes(mut attrs, 1) < 0 { return 0 }
     if hardware { let _ = set_u32(attrs, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1) }
-    let _ = set_u32(attrs, MF_MPEG4SINK_MOOV_BEFORE_MDAT, 1)
+    // Note: MF_MPEG4SINK_MOOV_BEFORE_MDAT must NOT be set with MFCreateSinkWriterFromURL, because
+    // the URL-created byte stream is write-only and Finalize() fails with E_ACCESSDENIED (0x80070005).
     let bstr = Api.text_new(wide(dst_path).view_of())
     if bstr == 0 { release(attrs); return 0 }
     wr64(scratch, 0, 0)

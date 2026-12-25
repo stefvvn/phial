@@ -165,6 +165,7 @@ pub fn dusk(mut v: ui.View<Msg>, s: clip.Summary, w: f32, h: f32) needs { Skin }
         v.rect("falling", ui.Box { h: .Fixed(h * 0.50), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.0), to: rgb(night, 0.84), vertical: true }) }) })
         v.rect("fallen", ui.Box { h: .Fixed(h * 0.20), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.84), to: rgb(night, 0.95), vertical: true }) }) })
     }
+    dusk_shimmer(mut v, w, h)
     if s.won() {
         v.col("edge", ui.Box { h: .Fill, justify: .End }) { mut v =>
             v.decorative()
@@ -253,6 +254,7 @@ pub fn wow_dusk(mut v: ui.View<Msg>, s: clip.WowSummary, w: f32, h: f32) needs {
         v.rect("falling", ui.Box { h: .Fixed(h * 0.50), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.0), to: rgb(night, 0.84), vertical: true }) }) })
         v.rect("fallen", ui.Box { h: .Fixed(h * 0.20), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.84), to: rgb(night, 0.95), vertical: true }) }) })
     }
+    dusk_shimmer(mut v, w, h)
     if s.won() {
         v.col("edge", ui.Box { h: .Fill, justify: .End }) { mut v =>
             v.decorative()
@@ -306,6 +308,36 @@ pub fn wow_band(m: clip.WowSummary, w: f32, mut v: ui.View<Msg>) needs { Skin } 
             if m.pulls > 1 { number(mut v, "pulls", "${m.pulls}", "Pulls") }
             number(mut v, "deaths", "${m.deaths}", if m.deaths == 1 { "Death" } else { "Deaths" })
         }
+    }
+}
+
+/// Nocturnal dusk + subtle texture shimmer + tapered accent edge line for CS2 / Auto cards.
+pub fn card_dusk(mut v: ui.View<Msg>, w: f32, h: f32, gold_edge: bool) needs { Skin } {
+    let night = dusk_night()
+    v.col("card_dusk", ui.Box { h: .Fill }) { mut v =>
+        v.decorative()
+        v.spacer("light", .Fill, .Fixed(h * 0.30))
+        v.rect("falling", ui.Box { h: .Fixed(h * 0.50), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.0), to: rgb(night, 0.82), vertical: true }) }) })
+        v.rect("fallen", ui.Box { h: .Fixed(h * 0.20), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.82), to: rgb(night, 0.95), vertical: true }) }) })
+    }
+    dusk_shimmer(mut v, w, h)
+    let edge_c = if gold_edge { win_ink() } else { look().accent }
+    v.col("edge", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        v.decorative()
+        v.rect("line", ui.Box { w: .Fixed(w * 0.78), h: .Fixed(2.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: edge_c, to: edge_c.with_alpha(0.0) }) }) })
+    }
+}
+
+/// Cohesive map + kill/headshot verdict at the foot of a CS2 / map-tagged video card.
+pub fn cs_verdict(mut v: ui.View<Msg>, place: str, kills: u64, hs: u64) needs { Skin } {
+    let top = if place.len() > 0 && hs > 0 { "${place} · ${hs} HS" }
+        else if place.len() > 0 { place.clone() }
+        else if hs > 0 { "${hs} HS" }
+        else { "" }
+    let main = if kills > 0 { counted(kills, "kill") } else { place.clone() }
+    v.col("verdict", ui.Box { w: .Hug, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if top.len() > 0 && top != main { v.text("place", top, v.style(text_style(11.5, ui.FACE_SEMIBOLD, win_ink()))) }
+        if main.len() > 0 { v.text("main", main, v.style(text_style(19.0, ui.FACE_SEMIBOLD, look().text))) }
     }
 }
 

@@ -118,6 +118,63 @@ pub fn retry_video_bps(prev_video_bps: u32, actual_bytes: u64, limit_bytes: u64)
     std.num.clamp(scaled, 180_000, prev_video_bps - 1)
 }
 
+/// What the live Discord glass vessel button should show before clicking.
+@derive(Copy, Eq)
+pub enum DiscordKind {
+    /// Fits under the Discord limit directly or via lossless trim.
+    Instant
+    /// Needs GPU H.264/AAC compression to fit under the limit.
+    Distill
+    /// Too long to fit cleanly under the limit; trim shorter.
+    Overflow
+}
+
+/// Live preview of how the current clip/trim will export for Discord.
+@derive(Eq)
+pub struct DiscordEstimate {
+    pub kind: DiscordKind
+    /// Fill fraction of the Discord limit (`0.0..=1.0`) for the vessel button's liquid level.
+    pub fill: f32
+    /// Estimated output size in bytes (0 when overflowing).
+    pub est_bytes: u64
+    /// Target height/fps when distilling (0 otherwise).
+    pub height: u32
+    pub fps: u32
+}
+
+/// Estimates how the current clip slice will export for Discord so the button can show live feedback.
+pub fn discord_estimate(
+    duration: f64,
+    total_sec: f64,
+    src_w: u32,
+    src_h: u32,
+    src_fps: u32,
+    src_hevc: bool,
+    trimmed: bool,
+    remixed: bool,
+    src_bytes: u64,
+    limit_mb: u32,
+    has_audio: bool,
+) -> DiscordEstimate {
+    let dur = std.num.max(duration, 0.2)
+    let hard = discord_hard_limit(limit_mb)
+    let est = if src_bytes > 0 && total_sec > 0.1 {
+        if !trimmed && !remixed { src_bytes } else { (src_bytes.to_f64() * (dur / total_sec)).to_u64() }
+    } else { 0 }
+    match plan_discord(duration, total_sec, src_w, src_h, src_fps, src_hevc, trimmed, remixed, src_bytes, limit_mb, has_audio) {
+        .DirectCopy | .LosslessTrim => {
+            let ratio = if hard > 0 && est > 0 { std.num.clamp(est.to_f64() / hard.to_f64(), 0.14, 1.0).to_f32() } else { 0.35 }
+            DiscordEstimate { kind: .Instant, fill: ratio, est_bytes: est, height: 0, fps: 0 }
+        }
+        .Transcode(plan) => {
+            let out_bytes = std.num.min(plan.target_bytes, hard)
+            let ratio = if hard > 0 { std.num.clamp(out_bytes.to_f64() / hard.to_f64(), 0.72, 0.96).to_f32() } else { 0.94 }
+            DiscordEstimate { kind: .Distill, fill: ratio, est_bytes: out_bytes, height: plan.height, fps: plan.fps }
+        }
+        .TooLong(_) => DiscordEstimate { kind: .Overflow, fill: 1.0, est_bytes: 0, height: 0, fps: 0 }
+    }
+}
+
 /// Builds a clean cache filename for a Discord export from a source clip path.
 pub fn discord_filename(path: str) -> str {
     let stem = stem_of(path)
@@ -163,4 +220,13 @@ test "retry bitrate scales down proportionally on overshoot" {
     let next = retry_video_bps(2_000_000, 11_000_000, 10_000_000)
     assert next == 1_600_000
     assert discord_filename("D:\\Clips\\WoW\\Queen Ansurek.mp4") == "Queen Ansurek - Discord.mp4"
+}
+
+test "discord_estimate reports instant, distill, and overflow fill ratios" {
+    let inst = discord_estimate(15.0, 15.0, 1920, 1080, 60, false, false, false, 4_800_000, 10, true)
+    assert inst.kind == .Instant && inst.est_bytes == 4_800_000 && inst.fill > 0.45 && inst.fill < 0.52
+    let dist = discord_estimate(45.0, 45.0, 1920, 1080, 60, false, false, false, 80_000_000, 10, true)
+    assert dist.kind == .Distill && dist.height == 720 && dist.fps == 60 && dist.fill >= 0.90
+    let over = discord_estimate(600.0, 600.0, 1920, 1080, 60, false, false, false, 900_000_000, 10, true)
+    assert over.kind == .Overflow && over.fill == 1.0
 }

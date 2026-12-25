@@ -9,7 +9,7 @@ namespace library
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
-    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, VialStyle { v: bool }, DiscordLimit { v: u32 },
+    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, VialStyle { v: bool }, MarkStyle { v: u32 }, DiscordLimit { v: u32 },
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -54,6 +54,12 @@ pub enum Msg {
     StepFrame { forward: bool }
     /// Toggles looping inside the trimmed [from, to] range.
     ToggleLoop
+    /// Pointer hovered over the timeline bar (`0.0..=1.0`), or left it.
+    HoverTimeline { at: Option<f32> }
+    /// Jumps/frames the next or previous Major moment.
+    StepMoment { forward: bool }
+    /// Switches the active Settings category tab (0..=4).
+    SettingsTab { tab: u32 }
     /// A cap of the bar was pressed, and its place is this far from there. Then it is dragged.
     Hold { by: f32 }
     From { at: f32 }
@@ -174,6 +180,10 @@ pub struct Opened {
     pub multi_audio: bool = false
     pub keep_game: bool = true
     pub keep_voice: bool = true
+    /// Whether the source video is HEVC (for live Discord size/mode estimate).
+    pub hevc: bool = false
+    /// Where the pointer currently hovers along the timeline (`0.0..=1.0`), or None.
+    pub hover_at: Option<f32> = .None
     /// Dual-channel audio peak envelope for timeline rendering.
     pub wave: Option<clip.Wave> = .None
 }
@@ -242,6 +252,8 @@ pub struct State {
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
     pub settings: clip.Settings
+    /// Active category tab in Settings: 0 Recording, 1 Auto & Games, 2 Audio, 3 Integrations, 4 Appearance.
+    pub settings_tab: u32 = 0
     /// Whether the settings show every choice about quality.
     pub custom: bool = false
     /// The volume that `Mute` goes back to.
@@ -424,7 +436,9 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
         .ToggleGame => s.toggle_track(true)
         .ToggleVoice => s.toggle_track(false)
-        .Play | .Seek { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .Play | .Seek { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .StepMoment(forward) => s.step_moment(forward)
+        .SettingsTab(tab) => { s.connect = false; s.settings_tab = std.num.min(tab, 4) }
         .Trim => {
             let job = if s.open is .Some(o) {
                 if o.trimming { Option<Job>.None }
@@ -596,6 +610,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
                 }
             }
         }
+        .MarkStyle(v) => s.settings.mark_style = std.num.min(v, 3)
         .DiscordLimit(v) => s.settings.discord_mb = v
         .Display(v) => s.settings.display = v
         .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
@@ -1079,6 +1094,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.N
         o.lead = m.lead
         o.frame_sec = m.frame_sec
         o.multi_audio = m.multi_audio
+        o.hevc = m.hevc
         o.wave = m.wave
         if o.wave.is_none() {
             d.add(.Wave { path: item.path.clone(), seconds: item.seconds, lead: o.lead })
@@ -1220,6 +1236,7 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
                 }
             }
             .ToggleLoop => o.loop_trim = !o.loop_trim
+            .HoverTimeline(at) => { o.hover_at = at; return }
             .Hold(by) => o.held = by
             .From(at) => { o.from = std.num.clamp(at.to_f64() * length, 0.0, o.to - least); goto = .Some(o.from) }
             .To(at) => { o.to = std.num.clamp(at.to_f64() * length, o.from + least, length); goto = .Some(o.to); o.playing = false }
@@ -1249,6 +1266,20 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
     if cut is .Some(c) {
         if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true; s.with_open({ mut o => o.framed = false }) }
     }
+}
+
+/// Jumps to or frames the next/previous Major moment in the open video.
+priv fn State.step_moment(mut s: State, forward: bool) needs { win.Os, std.Unsafe } {
+    let target = if s.open is .Some(o) {
+        let ms = major_moments(o, s.settings)
+        if ms.len() == 0 { Option<Msg>.None } else {
+            let idx = next_moment_index(o.at, ms, forward)
+            let m = ms[idx]
+            if o.item.seconds > LONG { Option<Msg>.Some(.Around { from: m.0.to_f32(), to: m.1.to_f32() }) }
+            else { Option<Msg>.Some(.Jump(std.num.max(m.0 - 2.0, 0.0).to_f32())) }
+        }
+    } else { Option<Msg>.None }
+    if target is .Some(msg) { s.playback(msg) }
 }
 
 /// Starts a background "Copy for Discord" export for the open clip or selected grid video.

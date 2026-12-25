@@ -167,6 +167,10 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
     let starred = s.starred(item.path)
     let played = item.played()
     let wow_played = if played.is_none() { item.wow_played() } else { Option<clip.WowSummary>.None }
+    let kills = if item.video { clip.kills(item.marks) } else { 0 }
+    let hs = if item.video { clip.headshots(item.marks) } else { 0 }
+    let cs_card = item.video && played.is_none() && wow_played.is_none() && !clip.is_lol(item.source) && (item.place.len() > 0 && (item.taped || kills > 0))
+    let auto_card = item.video && played.is_none() && wow_played.is_none() && !cs_card && item.auto.len() > 0
     let shown = item.path.clone()
     if played is .Some(m) { let art = wide_art(m); if !s.art(art).is_none() { shown = art } }
     let frame = v.style(ui.Style { radius: CARD_R, bg: .Some(card_bg()), clip_children: true })
@@ -184,20 +188,29 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
                 }
                 if played is .Some(m) { dusk(mut v, m, w, h) }
                 else if wow_played is .Some(wm) { wow_dusk(mut v, wm, w, h) }
+                else if cs_card { card_dusk(mut v, w, h, false) }
+                else if auto_card { card_dusk(mut v, w, h, true) }
             }
             v.rect("slide", ui.Box { h: .Fill, style: v.style(slide(CARD_R, chosen, under)) })
             v.decorative()
             if item.video {
-                let kills = clip.kills(item.marks)
                 v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
                     if played is .Some(m) { verdict(mut v, m); v.space(); tag(mut v, "length", clock(item.seconds)); return }
                     if wow_played is .Some(wm) { wow_verdict(mut v, wm); v.space(); tag(mut v, "length", clock(item.seconds)); return }
+                    if cs_card { cs_verdict(mut v, item.place, kills, hs); v.space(); tag(mut v, "length", clock(item.seconds)); return }
+                    if auto_card {
+                        gold_tag(mut v, "auto", "Auto · ${item.auto}")
+                        v.space()
+                        tag(mut v, "length", clock(item.seconds))
+                        return
+                    }
                     if item.summary is .Some(m) { let _ = face(s, m, 28.0, 7.0, face_ring(), mut v) }
-                    if item.taped { tag(mut v, "taped", "Recording") }
-                    if item.auto.len() > 0 { tag(mut v, "auto", "Auto") }
+                    // Cap non-verdict pills to at most 2 so narrow 250 px cards never pile up.
+                    let shown_tags: u64 = 0
+                    if kills > 0 { tag(mut v, "kills", counted(kills, "kill")); shown_tags += 1 }
                     let own = clip.own_marks(item.marks)
-                    if own > 0 { tag(mut v, "own", counted(own, "marker")) }
-                    if kills > 0 { tag(mut v, "kills", counted(kills, "kill")) }
+                    if own > 0 && shown_tags < 2 { tag(mut v, "own", counted(own, "marker")); shown_tags += 1 }
+                    if item.taped && shown_tags < 2 { tag(mut v, "taped", "Recording") }
                     v.space()
                     tag(mut v, "length", clock(item.seconds))
                 }
@@ -231,6 +244,12 @@ priv fn tag(mut v: ui.View<Msg>, key: str, text: str) needs { Skin } {
         gradient: .Some(tag_gradient(bloody))
     })
     v.row(key, ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(text_style(11.5, ui.FACE_SEMIBOLD, look().text))) }
+}
+
+/// Warm starlight-gold frosted glass tag for Auto clips.
+priv fn gold_tag(mut v: ui.View<Msg>, key: str, text: str) needs { Skin } {
+    let style = v.style(gold_tag_style())
+    v.row(key, ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(text_style(11.5, ui.FACE_SEMIBOLD, rgb(0xf4d694, 1.0)))) }
 }
 
 /// The star in a clip's other corner, which keeps it.

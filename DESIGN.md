@@ -1,0 +1,71 @@
+# Phial Design Language
+
+Phial is a lightweight Windows clip recorder built around a single physical metaphor: **a faceted obsidian-and-sapphire glass phial holding luminous starlight elixir** (with a live toggle back to the classic crimson **Vial** theme).
+
+Every surface, control, and accent should feel carved from dark celestial glass with burnished antique-gold rims—restrained, legible, and completely still when untouched.
+
+---
+
+## 1. Core Principles
+
+- **Materiality over icons**: Express Phial's magic through **layered obsidian glass, the real swirling `ASTRAL` nebula texture, specular upper-edge light, and color temperature**—never by pasting decorative star glyphs, potion cartoons, or ornamental brackets onto flat boxes.
+- **Cut glass, not flat cards**: Panels and buttons are dark glass that catch subtle light along their upper beveled edge (`edge()`, `glass_rim`).
+- **Elixir only on what matters**: Active states, filled progress, recordings in progress, and primary actions fill with luminous textured **Astral** sapphire energy (`ASTRAL` texture from `tools/skin.py` + dark scrim so white text stays crisp). Everything idle stays dark obsidian glass.
+- **Burnished gold is the clasp**: Interactive buttons, trim grips, win accents, and subtle hairline highlights use warm antique starlight gold (`#e0c284` / `#f0cd86`) rather than harsh neon cyan or flat gray borders.
+- **Clean modern sans UI typography**: Keep the in-app UI strictly in crisp system sans (`Segoe UI Variable` / `Segoe UI`, tabular numerals for timestamps and sizes, clean weight hierarchy). Reserve editorial serif strictly for external hero/marketing wordmarks, never inside app controls or cards.
+- **Tight glow, never wide halos**: Light falls off quickly (`REACH = 8` px in `library/skin.blood`). Wide radial glows band on 8-bit displays and look cheap.
+- **Zero idle motion**: Nothing pulses, breathes, or animates by itself. An untouched window is never redrawn.
+- **No layout shift**: Pages and controls reserve their space up front so dragging trim handles or loading thumbnails never moves elements under the pointer.
+
+---
+
+## 2. Color Tokens
+
+### Astral (Default)
+
+| Role | Hex / Alpha | Usage |
+| --- | --- | --- |
+| Window backdrop | `#060912` (top dusk `#0d1428`) | Main canvas and title bar |
+| Glass surface | `#0f1629` · border `#b0ceff` @ 17% | Settings cards, bands, glass containers |
+| Interactive key (`key_glass`) | `#16213d` (hover `#22345e`, press `#0c1324`) | Buttons, controls, steppers |
+| Interactive key rim | `#e0c284` @ 28% (hover `#ebd29a` @ 54%) | Burnished antique-gold hairline border |
+| Upper-edge sheen (`edge`) | `#e8d09a` @ 30% | 1 px top highlight on sheets and popovers |
+| Etched groove (`groove`) | `#04060c` → `#0d1426` · border `#223055` | Recessed tracks: timeline, sliders, chip trays |
+| Primary accent / elixir | `#4c7dff` / `#163894` + `ASTRAL` texture | Active toggles, primary CTA, played timeline, kills |
+| Tight accent bloom (`halo`) | `#6b9aff` (8 px falloff) | Active/primary buttons and selected cards only |
+| Starlight gold | `#f0cd86` / `#e8a838` / `#ffc24d` | Wins, Baron/objectives, manual bookmarks, voice waveform, disk floor |
+| Text hierarchy | `#eef3fc` / `#9eb0cf` / `#6e80a3` | Primary / muted / subtle |
+| Danger / error | `#ff8078` | Delete actions, error notices, hotkey conflicts |
+| Reactions | `#ff7a90` | Laughter & excitement timeline marks |
+| Pearl bead (`bead`) | `#fffaf0` → `#b0b8cc` | Slider thumbs and switch toggles |
+
+### Classic Vial (Live Toggle)
+
+Preserves the original dark crimson glass aesthetic (`Skin.Vial` in `library/skin.blood`):
+- Backdrop `#0b0708` (top dusk `#1b0b0e`), surface `#1b1113`, border `#38262a`.
+- Interactive key `#271619` with warm rose-white rim `#ffc4bc` @ 22%.
+- Active fills use the crimson `BLOOD` texture (`#8c0a18` / `#d61f2c`) with `#e8202e` tight bloom.
+- Every new UI element must read from `Skin` / `look()` / helper functions in `library/skin.blood` so Astral and Vial stay first-class and switch instantaneously.
+
+---
+
+## 3. Signature Visual Motifs
+
+- **The Vessel Timeline**: The clip scrubber is a recessed dark-glass tube (`TUBE_H = 40`, `TUBE_R = 10`) sealed by smoked gold-rimmed trim grips (`grip()`), filled with Phial's real swirling `ASTRAL` nebula texture up to the playhead needle, with dual-channel audio waveforms inside (cool ice-blue `#cee8ff` for Game, warm gold `#f4ce86` for Voice). Trim duration pills and hover scrub timecodes are quiet frosted dark-glass chips over a thin light-refraction slit.
+- **Nocturnal Dusk Cards with Texture Shimmer (`library/match.blood`, `library/grid.blood`)**: Match and highlight cards fade smoothly into `#050812` with a faint whisper of the `ASTRAL` texture tucked inside the shadow and a 2 px tapered sapphire or starlight-gold edge line—zero extra decorative icons.
+- **Tiered Timeline Marks (`library/signs.blood`)**: Visual weight matches moment importance (**Major** multikills/objectives/bookmarks/bosses > **Notable** kills/reactions > **Minor** routine assists/deaths/towers), across four user-selectable styles (`Constellation`, `Notches`, `Ribbons`, `Skyline`).
+- **Shadowed Labels over Elixir**: White labels over bright Astral fills (`shadowed_label()`) carry a dark `#02040d` scrim and 1 px drop shadow so text stays readable over any part of the swirling texture.
+- **The Control Is the Vessel**: Capacity and export states (like Discord's 10/50/100 MB cap) fill the **button's own glass interior** proportionally—warm champagne-gold glaze for instant lossless copy, real swirling `ASTRAL` texture for GPU compression, dimmed frosted glass with a coral-rose rim when overflowing—communicating state purely through glass, texture, and color without extra icons.
+
+---
+
+## 4. Layout & Ergonomics
+
+- **Responsive widths (`760 px` min → `1080 px` vertical → `2560 px` ultrawide)**:
+  - Never allow numeric readouts (timestamps, percentages, file sizes) to wrap vertically; measure and fix their width.
+  - On narrow/vertical displays (`room_w < 1180–1410 px` depending on marks/tracks), split player controls cleanly into two rows (Playback + Timestamp on Row 1; Trim + Clip Actions on Row 2) with full readable labels, reserving trim room upfront so dragging grips never shifts the timeline.
+- **Iconography**:
+  - Faceted crystal phial (`assets/phial.ico`, `assets/render/astral-cutout.png`) for app, tray, and Stream Deck.
+  - Crisp 1.5–2 px vector line art (`ui.canvas`) for game event glyphs and Windows `Segoe MDL2 Assets` (`ICONS`) for system controls.
+- **Sound Design**:
+  - Astral Starlight chimes (`assets/sounds/astral-*.wav`) pair crystalline harmonic bells with instant feedback before disk I/O begins; classic Vial chimes remain available when Vial theme is active.

@@ -73,6 +73,30 @@ pub fn tag_gradient(accented: bool) -> ui.Gradient needs { Skin } {
     }
 }
 
+/// Warm starlight-gold frosted glass tag for Auto highlights.
+pub fn gold_tag_style() -> ui.Style needs { Skin } {
+    ui.Style {
+        pad: ui.Insets.xy(7.0, 2.5), radius: 6.0, border_w: 1.0, border: .Some(rgb(0xf0cd86, 0.44))
+        gradient: .Some(ui.Gradient { from: rgb(0x342814, 0.88), to: rgb(0x140f0a, 0.92), vertical: true })
+    }
+}
+
+/// Subtle Astral/Vial texture shimmer tucked inside the nocturnal dusk shadow of a card.
+pub fn dusk_shimmer(mut v: ui.View<Msg>, w: f32, h: f32) needs { Skin } {
+    let band_h = std.num.max(h * 0.42, 36.0)
+    let night = dusk_night()
+    v.col("shimmer_pos", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        v.decorative()
+        v.stack("shimmer", ui.Box { w: .Fixed(w), h: .Fixed(band_h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let n = (w / TILE_W).to_u64() + 1
+            v.row("tiles", ui.Box { w: .Fixed(n.to_f32() * TILE_W), h: .Fixed(TILE_H), style: v.style(ui.Style { opacity: 0.16 }) }) { mut v =>
+                for i in 0..n { v.row_ix(i, ui.Box { w: .Fixed(TILE_W) }) { mut v => v.image("tile", ui.Size { w: TILE_W, h: TILE_H }, FILL_IMAGE) } }
+            }
+            v.rect("veil", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 1.0), to: rgb(night, 0.12), vertical: true }) }) })
+        }
+    }
+}
+
 pub fn scroll_grip() -> ui.Gradient needs { Skin } {
     if Skin.classic() { ui.Gradient { from: rgb(0x8d5c60, 1.0), to: rgb(0x54343a, 1.0), rim_alpha: 0.14 } }
     else { ui.Gradient { from: rgb(0x4c6291, 1.0), to: rgb(0x2a3a5e, 1.0), rim_alpha: 0.14 } }
@@ -306,6 +330,109 @@ pub fn face_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg, face: |m
         let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
         v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); face(mut v) }
+    }
+}
+
+/// Compact etched dark-glass stepper (`‹ 2 / 5 ›`) for flipping through Major moments.
+pub fn moment_stepper(mut v: ui.View<Msg>, current: u64, total: u64) needs { Skin } {
+    let t = look()
+    let count_text = "${current} / ${total}"
+    let mid_w = std.num.max(v.measure_text(count_text, ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 16.0, 44.0)
+    let arrow_w: f32 = 24.0
+    let w = arrow_w * 2.0 + mid_w + 2.0
+    let div = if Skin.classic() { rgb(0xffc4bc, 0.14) } else { rgb(0xb0ceff, 0.14) }
+    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
+    v.stack("moment_stepper", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H), style: v.style(ui.Style { clip_children: true, ..key_glass(8.0) }) }) { mut v =>
+        v.row("inner", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.stack("prev", ui.Box { w: .Fixed(arrow_w), h: .Fill }) { mut v =>
+                v.button_box("hit", "Previous major moment (P)", .Fill, .Fill, hit, .StepMoment(false))
+                v.col("g", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    v.text("a", "\u{2039}", v.style(text_style(15.0, ui.FACE_MEDIUM, t.text)))
+                }
+            }
+            v.rect("d1", ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: v.style(ui.Style { bg: .Some(div) }) })
+            v.col("mid", ui.Box { w: .Fixed(mid_w), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.text("n", count_text, v.style(text_style(12.0, ui.FACE_MEDIUM, t.muted)))
+            }
+            v.rect("d2", ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: v.style(ui.Style { bg: .Some(div) }) })
+            v.stack("next", ui.Box { w: .Fixed(arrow_w), h: .Fill }) { mut v =>
+                v.button_box("hit", "Next major moment (N)", .Fill, .Fill, hit, .StepMoment(true))
+                v.col("g", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    v.text("a", "\u{203a}", v.style(text_style(15.0, ui.FACE_MEDIUM, t.text)))
+                }
+            }
+        }
+    }
+}
+
+/// The Discord export button rendered as a living glass vessel whose interior fills proportionally
+/// to the Discord size cap: warm gold glaze for instant lossless copy, real Astral/Vial texture for
+/// GPU compression, and dimmed coral-rimmed glass when the clip exceeds the limit.
+pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEstimate, busy: bool, compact: bool, msg: Msg) needs { Skin } {
+    if busy { button(mut v, key, "Exporting…", .Blood, msg); return }
+    let sub = match est.kind {
+        .Instant => if compact { "Instant" } else if est.est_bytes > 0 { "${size_name(est.est_bytes)} · Instant" } else { "Instant" }
+        .Distill => if compact { "~${size_name(est.est_bytes)}" } else { "~${size_name(est.est_bytes)} · ${est.height}p${est.fps}" }
+        .Overflow => "Trim shorter"
+    }
+    let main_font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    let sub_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+    let w = v.measure_text("Discord", main_font) + v.measure_text(sub, sub_font) + 32.0
+    let fill_w = std.num.clamp(est.fill, 0.0, 1.0) * w
+    let border_c = match est.kind {
+        .Instant => rgb(0xe0c284, 0.42)
+        .Distill => if Skin.classic() { rgb(0xff9c94, 0.48) } else { rgb(0x9ec4ff, 0.48) }
+        .Overflow => rgb(0xff8078, 0.44)
+    }
+    let sub_c = match est.kind {
+        .Instant => rgb(0xf5d896, 1.0)
+        .Distill => if Skin.classic() { rgb(0xffe0dc, 1.0) } else { rgb(0xd6e6ff, 1.0) }
+        .Overflow => warning()
+    }
+    let outer_bg = if Skin.classic() { rgb(0x160c0e, 1.0) } else { rgb(0x0a1020, 1.0) }
+    let frame = v.style(ui.Style {
+        radius: 8.0, clip_children: true, bg: .Some(outer_bg), border_w: 1.0, border: .Some(border_c)
+        opacity: if est.kind == .Overflow { 0.68 } else { 1.0 }
+        glass: .Surface, glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 7.0, glow: 0.02, sheen: 0.4, corner: 0.35, wash: 0.04 })
+    })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
+        if est.kind == .Distill { halo(mut v, w, BUTTON_H, 8.0) }
+        v.stack("vessel", ui.Box { h: .Fill, style: frame }) { mut v =>
+            match est.kind {
+                .Instant => if fill_w >= 2.0 {
+                    v.row("liq", ui.Box { h: .Fill }) { mut v =>
+                        v.decorative()
+                        v.rect("gold", ui.Box { w: .Fixed(fill_w), h: .Fill, style: v.style(ui.Style {
+                            gradient: .Some(ui.Gradient { from: rgb(0xd6a64a, 0.34), to: rgb(0xecc672, 0.50) })
+                        }) })
+                        v.rect("rim", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(0xf6dc9c, 0.52)) }) })
+                    }
+                }
+                .Distill => if fill_w >= 2.0 {
+                    v.row("liq", ui.Box { h: .Fill }) { mut v =>
+                        v.decorative()
+                        blood_under_text(mut v, "elixir", fill_w, BUTTON_H, 8.0, 0.0)
+                    }
+                }
+                .Overflow => {
+                    v.rect("warn", ui.Box { h: .Fill, style: v.style(ui.Style {
+                        gradient: .Some(ui.Gradient { from: rgb(0xff8078, 0.16), to: rgb(0x78181e, 0.24), vertical: true })
+                    }) })
+                    v.decorative()
+                }
+            }
+            let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..over_blood(8.0) })
+            v.button_box("hit", "Copy for Discord (${sub})", .Fill, .Fill, hit, msg.clone())
+            v.row("words", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+                v.decorative()
+                v.text("lbl", "Discord", v.style(ui.Style { font: main_font, color: .Some(rgb(0xffffff, 1.0)) }))
+                v.space()
+                v.text("sub", sub, v.style(ui.Style { font: sub_font, color: .Some(sub_c) }))
+            }
+        }
     }
 }
 

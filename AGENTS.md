@@ -9,6 +9,7 @@ being asked, and never tell them to run a file from here.
 
 - Making a change: [.agents/skills/phial-change](.agents/skills/phial-change/SKILL.md)
 - Releasing: [.agents/skills/phial-release](.agents/skills/phial-release/SKILL.md). Only when the owner asks.
+- Design language: [DESIGN.md](DESIGN.md). Follow it for every UI surface, mockup, icon, and theme token.
 
 This repository is public. Keep names, machine paths and keys out of it.
 

@@ -1,7 +1,17 @@
 /// The signs above the timeline, for what happened in a clip or a recording.
+/// Supports four visual styles controlled by `Settings.mark_style`:
+///   0 = Constellation (medallions / medium icons / quiet pips)
+///   1 = Notches       (floating heroes & notable pins / rim tick notches for minor marks)
+///   2 = Ribbons       (duration/intensity rail spans + tiered icons)
+///   3 = Skyline       (height-scaled stemmed pins from the timeline bar)
 namespace library
 
-priv const EVENT: f32 = 22.0
+pub const EVENT_H: f32 = 36.0
+priv const GATHER_PX: f32 = 20.0
+priv const EDGE_PAD: f32 = 13.0
+
+/// How big a moment a sign represents, regardless of which visual style renders it.
+@derive(Copy, Eq) priv enum Tier { Major, Notable, Minor }
 
 priv fn mark_ink(what: clip.What) -> ui.Color needs { Skin } {
     let t = look()
@@ -16,8 +26,16 @@ priv fn mark_ink(what: clip.What) -> ui.Color needs { Skin } {
 }
 
 priv fn mark_icon(mut v: ui.View<Msg>, what: clip.What, ink: ui.Color) {
-    if what == .Death { v.system_symbol("icon", "\u{1f480}", 20.0, 15.0, ui.FACE_REGULAR, ui.IconTint.Color { color: ink }) }
-    else { v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c => event_icon(what, ink, mut c) } }
+    mark_icon_sized(mut v, what, ink, 16.0)
+}
+
+priv fn mark_icon_sized(mut v: ui.View<Msg>, what: clip.What, ink: ui.Color, size: f32) {
+    if what == .Death {
+        let font_sz = std.num.clamp(size * 0.84, 11.0, 16.0)
+        v.system_symbol("icon", "\u{1f480}", size + 2.0, font_sz, ui.FACE_REGULAR, ui.IconTint.Color { color: ink })
+    } else {
+        v.canvas_static("icon", ui.Size { w: size, h: size }) { mut c => event_icon(what, ink, size, mut c) }
+    }
 }
 
 /// What a mark is called, for `n` of them.
@@ -58,6 +76,26 @@ priv fn mark_rank(what: clip.What) -> u32 {
     }
 }
 
+/// Classifies a mark cluster into Major (hero moment), Notable (action moment), or Minor (routine tick).
+priv fn tier_of(what: clip.What, marks: [clip.Mark], named: str) -> Tier {
+    if named.len() > 0 { return .Major }
+    if what == .Victory || what == .Baron || what == .Own { return .Major }
+    let kills: u64 = 0
+    let reacts: u64 = 0
+    let notable_any = false
+    for m in marks {
+        match m.what {
+            .Kill | .Headshot => { kills += 1; notable_any = true }
+            .Laugh | .Shout => { reacts += 1; notable_any = true }
+            .Dragon | .Inhibitor => notable_any = true
+            _ => {}
+        }
+    }
+    if kills >= 3 || (kills >= 2 && reacts >= 1) || marks.len() >= 4 { return .Major }
+    if notable_any { return .Notable }
+    .Minor
+}
+
 /// `2 kills, Laughter`
 priv fn group_name(marks: [clip.Mark]) -> str {
     let kinds: Vec<(clip.What, u64)> = []
@@ -71,8 +109,9 @@ priv fn group_name(marks: [clip.Mark]) -> str {
     out
 }
 
-/// One sign above the timeline: the marks it stands for, where it is, and what pressing it does.
-priv struct Sign { what: clip.What, count: u64, x: f32, label: str, press: Msg }
+/// One sign above the timeline: the marks it stands for, its tier, center `x` and span `x0..x1`,
+/// tooltip label, and click action.
+priv struct Sign { what: clip.What, tier: Tier, count: u64, x: f32, x0: f32, x1: f32, label: str, press: Msg }
 
 /// A video longer than this, in seconds, has moments worth cutting out of it.
 priv const LONG: f64 = 120.0
@@ -106,112 +145,419 @@ priv fn note_for(notes: [clip.MarkNote], marks: [clip.Mark]) -> str {
     best
 }
 
-/// The signs for the marks that are shown. Those with no room beside each other share one. The user's own
-/// come last, on top of the game's.
+/// The signs for the marks that are shown, ordered back-to-front (Minor, Notable, Major, then Own).
 priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
     let bar = Bar { w, length: o.item.seconds }
-    let out: Vec<Sign> = []
+    let raw: Vec<(bool, Sign)> = []
     for own in [false, true] {
         let marks: Vec<clip.Mark> = []
         let xs: Vec<f32> = []
         for m in o.item.marks {
             if (m.what == .Own) != own || !settings.shows(m.what) { continue }
             marks.push(m)
-            xs.push(std.num.clamp(bar.x(m.at.to_f64() / 10_000_000.0) + NEEDLE_W / 2.0 - EVENT / 2.0, 0.0, w - EVENT))
+            xs.push(std.num.clamp(bar.x(m.at.to_f64() / 10_000_000.0) + NEEDLE_W / 2.0, EDGE_PAD, std.num.max(w - EDGE_PAD, EDGE_PAD)))
         }
-        for (from, to) in gather(xs, EVENT) {
+        for (from, to) in gather(xs, GATHER_PX) {
             let what = marks[from].what
             for i in from..to { if mark_rank(marks[i].what) < mark_rank(what) { what = marks[i].what } }
             let at = marks[from].at.to_f64() / 10_000_000.0
             let times: Vec<f64> = [m.at.to_f64() / 10_000_000.0 for m in marks[from..to]]
             let named = note_for(o.item.notes, marks[from..to])
+            let tier = tier_of(what, marks[from..to], named)
             let title = if named.len() > 0 { named } else { group_name(marks[from..to]) }
-            out.push(Sign { what, count: to - from, x: xs[from], label: "${title} at ${clock(at)}", press: press(o, times) })
+            let x0 = xs[from]
+            let x1 = xs[to - 1]
+            let cx = std.num.clamp((x0 + x1) / 2.0, EDGE_PAD, std.num.max(w - EDGE_PAD, EDGE_PAD))
+            raw.push((own, Sign { what, tier, count: to - from, x: cx, x0, x1, label: "${title} at ${clock(at)}", press: press(o, times) }))
+        }
+    }
+    // Paint Minor behind Notable behind Major, with manual bookmarks always on top.
+    let out: Vec<Sign> = []
+    for own in [false, true] {
+        for want in [Tier.Minor, Tier.Notable, Tier.Major] {
+            for r in raw { if r.0 == own && r.1.tier == want { out.push(r.1.clone()) } }
         }
     }
     out
 }
 
+/// Tinted glass background for hero medallions, adapting to Astral and classic Vial themes.
+priv fn medallion_bg(what: clip.What) -> ui.Color needs { Skin } {
+    let warm = what == .Baron || what == .Victory || what == .Own || what == .Dragon || what == .Objective || what == .Tower || what == .Inhibitor
+    if warm { return rgb(0x2d210d, 0.90) }
+    if Skin.classic() { rgb(0x291218, 0.92) } else { rgb(0x111d3a, 0.92) }
+}
+
+/// Height of the quiet pill strip above unmarked timelines (holds trim duration & hover timecode).
+pub const PILL_H: f32 = 26.0
+
+/// Clusters shown marks chronologically into highlight moments for the `‹ n / total ›` stepper.
+/// Prefers `Major` moments; falls back to `Notable`, then all shown moments so the stepper always works.
+pub fn major_moments(o: Opened, settings: clip.Settings) -> Vec<(f64, f64)> {
+    let shown: Vec<clip.Mark> = []
+    for m in o.item.marks { if settings.shows(m.what) { shown.push(m) } }
+    if shown.len() == 0 { return [] }
+    let clusters: Vec<(f64, f64, Tier)> = []
+    let from: u64 = 0
+    while from < shown.len() {
+        let to = from + 1
+        while to < shown.len() && shown[to].at - shown[to - 1].at <= 12 * clip.SECOND { to += 1 }
+        let what = shown[from].what
+        for i in from..to { if mark_rank(shown[i].what) < mark_rank(what) { what = shown[i].what } }
+        let named = note_for(o.item.notes, shown[from..to])
+        let tier = tier_of(what, shown[from..to], named)
+        let a = shown[from].at.to_f64() / 10_000_000.0
+        let b = shown[to - 1].at.to_f64() / 10_000_000.0
+        clusters.push((a, b, tier))
+        from = to
+    }
+    let out: Vec<(f64, f64)> = [(c.0, c.1) for c in clusters if c.2 == .Major]
+    if out.len() > 0 { return out }
+    let notable: Vec<(f64, f64)> = [(c.0, c.1) for c in clusters if c.2 == .Notable]
+    if notable.len() > 0 { return notable }
+    [(c.0, c.1) for c in clusters]
+}
+
+/// 1-based index of the moment nearest to or containing `at` (for the `2 / 5` stepper readout).
+pub fn active_moment(at: f64, moments: [(f64, f64)]) -> u64 {
+    if moments.len() == 0 { return 0 }
+    let best: u64 = 0
+    for i in 0..moments.len() {
+        if at >= moments[i].0 - 15.0 { best = i }
+    }
+    best + 1
+}
+
+/// 0-based index of the next or previous moment to jump/frame from playhead `at`.
+pub fn next_moment_index(at: f64, moments: [(f64, f64)], forward: bool) -> u64 {
+    if moments.len() == 0 { return 0 }
+    if forward {
+        for i in 0..moments.len() { if moments[i].0 > at + 1.5 { return i } }
+        0
+    } else {
+        let i = moments.len()
+        while i > 0 {
+            i -= 1
+            if moments[i].0 < at - 2.5 { return i }
+        }
+        moments.len() - 1
+    }
+}
+
+/// Draws a quiet frosted-glass pill centered at `cx` (clamped inside `0..w`).
+priv fn floating_pill(mut v: ui.View<Msg>, key: str, w: f32, cx: f32, text: str, tinted: bool) needs { Skin } {
+    let font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    let pw = v.measure_text(text, font) + 18.0
+    let left = std.num.clamp(cx - pw / 2.0, 0.0, std.num.max(w - pw, 0.0))
+    let bg = if tinted {
+        if Skin.classic() { rgb(0x3a141a, 0.94) } else { rgb(0x13244f, 0.94) }
+    } else { badge_bg() }
+    let border = if tinted {
+        if Skin.classic() { rgb(0xff8a82, 0.45) } else { rgb(0x8ab6ff, 0.45) }
+    } else { badge_border() }
+    let style = v.style(ui.Style { pad: ui.Insets.xy(9.0, 2.5), radius: 7.0, border_w: 1.0, border: .Some(border), bg: .Some(bg) })
+    v.row(key, ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.decorative()
+        v.spacer("before", .Fixed(left), .Fill)
+        v.row("pill", ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(ui.Style { font, color: .Some(look().text) })) }
+    }
+}
+
+/// Quiet frosted-glass trim duration and hover-scrub timecode pills above an unmarked timeline.
+pub fn timeline_pills(o: Opened, w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let bar = Bar { w, length: o.item.seconds }
+    let trimmed = o.from > 0.0 || o.to < o.item.seconds
+    let trim_cx = (bar.x(o.from) + bar.x(o.to) + NEEDLE_W) / 2.0
+    let hover_x: Option<f32> = if o.hover_at is .Some(p) { .Some(bar.x(p.to_f64() * o.item.seconds) + NEEDLE_W / 2.0) } else { .None }
+    v.stack("pills", ui.Box { h: .Fixed(PILL_H) }) { mut v =>
+        if trimmed {
+            let show_trim = if hover_x is .Some(hx) { std.f32.abs(hx - trim_cx) > 96.0 } else { true }
+            if show_trim {
+                let dur = o.to - o.from
+                let label = if dur < 60.0 { "${tenths(dur)} s" } else { clock(dur) }
+                floating_pill(mut v, "trim_pill", w, trim_cx, label, true)
+            }
+        }
+        if o.hover_at is .Some(p) {
+            if hover_x is .Some(hx) {
+                floating_pill(mut v, "scrub_pill", w, hx, clock(p.to_f64() * o.item.seconds), false)
+            }
+        }
+    }
+}
+
 /// What happened, above the moment it did. Pointing at a sign says what it is.
 pub fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) needs { Skin } {
     let all = signs(o, settings, w)
-    v.stack("events", ui.Box { h: .Fixed(EVENT) }) { mut v =>
+    let style = settings.mark_style
+    v.stack("events", ui.Box { h: .Fixed(EVENT_H) }) { mut v =>
+        // Option C (Ribbons): subtle rail hugging the top of the timeline bar.
+        if style == 2 && w > GRIP_W * 2.0 {
+            let rail_c = if Skin.classic() { rgb(0x523439, 0.40) } else { rgb(0x2f4370, 0.42) }
+            v.col("rail_pos", ui.Box { h: .Fill, pad: ui.Insets { left: GRIP_W, top: 29.0, right: GRIP_W, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.rect("rail", ui.Box { h: .Fixed(2.0), style: v.style(ui.Style { radius: 1.0, bg: .Some(rail_c) }) })
+            }
+        }
         let told = all.len()
         for i in 0..all.len() {
+            let sg = all[i]
+            let ink = mark_ink(sg.what)
+            let hit_w: f32 = if sg.tier == .Major { 26.0 } else if sg.tier == .Notable { 20.0 } else { 14.0 }
+            let ribbon_w: f32 = if style == 2 {
+                let min_w: f32 = if sg.tier == .Major { 24.0 } else if sg.tier == .Notable { 12.0 } else { 6.0 }
+                std.num.max(sg.x1 - sg.x0 + 8.0, min_w)
+            } else { 0.0 }
+            let box_w = std.num.max(hit_w, ribbon_w)
+            let left = std.num.clamp(sg.x - box_w / 2.0, 0.0, std.num.max(w - box_w, 0.0))
             v.row_ix(i, ui.Box { h: .Fill }) { mut v =>
-                v.spacer("before", .Fixed(all[i].x), .Fill)
-                v.stack("mark", ui.Box { w: .Fixed(EVENT), h: .Fill }) { mut v =>
+                v.spacer("before", .Fixed(left), .Fill)
+                v.stack("mark", ui.Box { w: .Fixed(box_w), h: .Fill }) { mut v =>
                     if v.hover_within(v.scope_id()) { told = i }
                     let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
-                    v.button_box("hit", all[i].label, .Fill, .Fill, hit, all[i].press.clone())
-                    v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.decorative()
-                        mark_icon(mut v, all[i].what, mark_ink(all[i].what))
+                    v.button_box("hit", sg.label, .Fill, .Fill, hit, sg.press.clone())
+                    match style {
+                        1 => draw_notches(sg, ink, mut v)
+                        2 => draw_ribbons(sg, ink, ribbon_w, mut v)
+                        3 => draw_skyline(sg, ink, mut v)
+                        _ => draw_constellation(sg, ink, mut v)
                     }
-                    if all[i].count > 1 { count_badge(mut v, all[i].count) }
                 }
             }
         }
-        if told < all.len() { told_label(mut v, w, all[told].x, all[told].label) }
+        if told < all.len() {
+            told_label(mut v, w, all[told].x, all[told].label)
+        } else {
+            let bar = Bar { w, length: o.item.seconds }
+            if o.hover_at is .Some(p) {
+                let hx = bar.x(p.to_f64() * o.item.seconds) + NEEDLE_W / 2.0
+                floating_pill(mut v, "scrub_pill", w, hx, clock(p.to_f64() * o.item.seconds), false)
+            } else if o.from > 0.0 || o.to < o.item.seconds {
+                let trim_cx = (bar.x(o.from) + bar.x(o.to) + NEEDLE_W) / 2.0
+                let dur = o.to - o.from
+                let label = if dur < 60.0 { "${tenths(dur)} s" } else { clock(dur) }
+                floating_pill(mut v, "trim_pill", w, trim_cx, label, true)
+            }
+        }
     }
 }
 
-/// How many marks share a sign, in its corner.
-priv fn count_badge(mut v: ui.View<Msg>, n: u64) needs { Skin } {
-    v.col("many", ui.Box { h: .Fill, align: .End }) { mut v =>
+/// Option A — Constellation: framed circular medallions for Major, medium icons for Notable,
+/// and quiet colored pips for Minor marks.
+priv fn draw_constellation(sg: Sign, ink: ui.Color, mut v: ui.View<Msg>) needs { Skin } {
+    match sg.tier {
+        .Major => {
+            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+                v.decorative()
+                let ring = v.style(ui.Style {
+                    corners: .Circle, bg: .Some(medallion_bg(sg.what)), border_w: 1.2, border: .Some(ink.with_alpha(0.60))
+                    shadow_blur: 6.0, shadow_dy: 0.0, shadow_alpha: 0.32
+                })
+                v.stack("medallion", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: ring }) { mut v =>
+                    v.col("in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        mark_icon_sized(mut v, sg.what, ink, 15.0)
+                    }
+                }
+            }
+            if sg.count > 1 { count_badge(mut v, sg.count, ink.with_alpha(0.55)) }
+        }
+        .Notable => {
+            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                v.decorative()
+                mark_icon_sized(mut v, sg.what, ink, 14.0)
+            }
+            if sg.count > 1 { count_badge(mut v, sg.count, badge_border()) }
+        }
+        .Minor => {
+            let d: f32 = if sg.count > 1 { 6.5 } else { 4.8 }
+            let alpha: f32 = if sg.what == .Death { 0.65 } else { 0.50 }
+            v.col("pip_pos", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 7.0 } }) { mut v =>
+                v.decorative()
+                v.rect("pip", ui.Box { w: .Fixed(d), h: .Fixed(d), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink.with_alpha(alpha)) }) })
+            }
+        }
+    }
+}
+
+/// Option B — Notches: Minor marks sit as crisp vertical tick notches flush against the top rim
+/// of the timeline bar; Major and Notable marks float cleanly above with subtle stems.
+priv fn draw_notches(sg: Sign, ink: ui.Color, mut v: ui.View<Msg>) needs { Skin } {
+    match sg.tier {
+        .Major => {
+            v.col("stem_pos", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.decorative()
+                v.rect("stem", ui.Box { w: .Fixed(1.5), h: .Fixed(11.0), style: v.style(ui.Style { bg: .Some(ink.with_alpha(0.55)) }) })
+            }
+            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Start, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                let frame = v.style(ui.Style { radius: 7.0, bg: .Some(medallion_bg(sg.what)), border_w: 1.2, border: .Some(ink.with_alpha(0.58)) })
+                v.stack("box", ui.Box { w: .Fixed(23.0), h: .Fixed(23.0), style: frame }) { mut v =>
+                    v.col("in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        mark_icon_sized(mut v, sg.what, ink, 15.0)
+                    }
+                }
+            }
+            if sg.count > 1 { count_badge(mut v, sg.count, ink.with_alpha(0.55)) }
+        }
+        .Notable => {
+            v.col("stem_pos", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.decorative()
+                v.rect("stem", ui.Box { w: .Fixed(1.0), h: .Fixed(9.0), style: v.style(ui.Style { bg: .Some(ink.with_alpha(0.35)) }) })
+            }
+            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+                v.decorative()
+                mark_icon_sized(mut v, sg.what, ink, 14.0)
+            }
+        }
+        .Minor => {
+            let nh: f32 = if sg.count > 1 { 9.0 } else { 6.5 }
+            let alpha: f32 = if sg.what == .Death { 0.72 } else { 0.56 }
+            v.col("notch_pos", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.decorative()
+                v.rect("notch", ui.Box { w: .Fixed(2.4), h: .Fixed(nh), style: v.style(ui.Style { radius: 1.0, bg: .Some(ink.with_alpha(alpha)) }) })
+            }
+        }
+    }
+}
+
+/// Option C — Ribbons: horizontal spans along the top rail show duration and intensity,
+/// topped with tiered icons for Major and Notable moments and slim dashes for Minor marks.
+priv fn draw_ribbons(sg: Sign, ink: ui.Color, ribbon_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    match sg.tier {
+        .Major => {
+            v.col("bar_pos", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 3.5 } }) { mut v =>
+                v.decorative()
+                let pill = v.style(ui.Style {
+                    corners: .Capsule, bg: .Some(ink.with_alpha(0.90))
+                    shadow_blur: 5.0, shadow_dy: 0.0, shadow_alpha: 0.35
+                })
+                v.rect("span", ui.Box { w: .Fixed(ribbon_w), h: .Fixed(5.5), style: pill })
+            }
+            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Start, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                mark_icon_sized(mut v, sg.what, ink, 17.0)
+            }
+            if sg.count > 1 { count_badge(mut v, sg.count, ink.with_alpha(0.55)) }
+        }
+        .Notable => {
+            v.col("bar_pos", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+                v.decorative()
+                v.rect("span", ui.Box { w: .Fixed(ribbon_w), h: .Fixed(4.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink.with_alpha(0.68)) }) })
+            }
+            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Start, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                mark_icon_sized(mut v, sg.what, ink, 13.5)
+            }
+        }
+        .Minor => {
+            let alpha: f32 = if sg.what == .Death { 0.65 } else { 0.52 }
+            v.col("bar_pos", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.5 } }) { mut v =>
+                v.decorative()
+                v.rect("dash", ui.Box { w: .Fixed(if sg.count > 1 { 7.5 } else { 5.5 }), h: .Fixed(3.2), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink.with_alpha(alpha)) }) })
+            }
+        }
+    }
+}
+
+/// Option D — Skyline: every mark sits on a vertical stem whose height and cap scale with importance.
+priv fn draw_skyline(sg: Sign, ink: ui.Color, mut v: ui.View<Msg>) needs { Skin } {
+    match sg.tier {
+        .Major => {
+            v.col("stem_pos", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.decorative()
+                v.rect("stem", ui.Box { w: .Fixed(1.5), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(ink.with_alpha(0.70)) }) })
+            }
+            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Start, pad: ui.Insets { left: 0.0, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                let ring = v.style(ui.Style { corners: .Circle, bg: .Some(medallion_bg(sg.what)), border_w: 1.25, border: .Some(ink.with_alpha(0.65)) })
+                v.stack("medallion", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: ring }) { mut v =>
+                    v.col("in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        mark_icon_sized(mut v, sg.what, ink, 14.5)
+                    }
+                }
+            }
+            if sg.count > 1 { count_badge(mut v, sg.count, ink.with_alpha(0.60)) }
+        }
+        .Notable => {
+            v.col("stem_pos", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.decorative()
+                v.rect("stem", ui.Box { w: .Fixed(1.2), h: .Fixed(11.0), style: v.style(ui.Style { bg: .Some(ink.with_alpha(0.45)) }) })
+            }
+            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 11.0 } }) { mut v =>
+                v.decorative()
+                mark_icon_sized(mut v, sg.what, ink, 13.5)
+            }
+        }
+        .Minor => {
+            let alpha: f32 = if sg.what == .Death { 0.65 } else { 0.52 }
+            v.col("stem_pos", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.decorative()
+                v.rect("cap", ui.Box { w: .Fixed(4.5), h: .Fixed(4.5), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink.with_alpha(alpha)) }) })
+                v.rect("stem", ui.Box { w: .Fixed(1.2), h: .Fixed(5.5), style: v.style(ui.Style { bg: .Some(ink.with_alpha(alpha * 0.72)) }) })
+            }
+        }
+    }
+}
+
+/// How many marks share a sign, in its top-right corner.
+priv fn count_badge(mut v: ui.View<Msg>, n: u64, border: ui.Color) needs { Skin } {
+    v.col("many", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.decorative()
-        let style = v.style(ui.Style { pad: ui.Insets.xy(3.0, 0.0), radius: 5.0, bg: .Some(badge_bg()) })
-        v.row("badge", ui.Box { w: .Hug, style }) { mut v => v.text("n", "${n}", v.style(text_style(9.0, ui.FACE_SEMIBOLD, look().text))) }
+        let style = v.style(ui.Style { pad: ui.Insets.xy(3.0, 0.0), radius: 5.0, border_w: 1.0, border: .Some(border), bg: .Some(badge_bg()) })
+        v.row("badge", ui.Box { w: .Hug, style }) { mut v => v.text("n", "${n}", v.style(text_style(8.5, ui.FACE_SEMIBOLD, look().text))) }
     }
 }
 
-/// Says what the sign at `x` is, on the side of it that has room.
+/// Says what the sign at center `x` is, on the side of it that has room.
 priv fn told_label(mut v: ui.View<Msg>, w: f32, x: f32, text: str) needs { Skin } {
     let left = x > w / 2.0
     v.row("told", ui.Box { h: .Fill, align: .Center }) { mut v =>
         v.decorative()
-        if left { v.space() } else { v.spacer("before", .Fixed(x + EVENT + 4.0), .Fill) }
+        if left { v.space() } else { v.spacer("before", .Fixed(std.num.min(x + 16.0, w)), .Fill) }
         let style = v.style(ui.Style { pad: ui.Insets.xy(8.0, 2.5), radius: 6.0, border_w: 1.0, border: .Some(badge_border()), bg: .Some(badge_bg()) })
         v.row("label", ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(text_style(11.5, ui.FACE_SEMIBOLD, look().text))) }
-        if left { v.spacer("after", .Fixed(w - x + 4.0), .Fill) }
+        if left { v.spacer("after", .Fixed(std.num.max(w - x + 16.0, 0.0)), .Fill) }
     }
 }
 
 /// A crosshair for a kill, with a dot for a headshot, a plus for an assist, sound bars for a voice
 /// reaction, and a bookmark for the user's own. A horned head is a dragon, a crown Baron, a rook a tower,
 /// a crystal an inhibitor, a diamond any other objective, and a flag the end of the match.
-priv fn event_icon(what: clip.What, ink: ui.Color, mut c: ui.canvas.Ctx) {
-    let pen = ui.canvas.StrokeStyle { ink, width: 2.0 }
-    if what == .Assist { c.line(pt(4.0, 9.0), pt(14.0, 9.0), pen); c.line(pt(9.0, 4.0), pt(9.0, 14.0), pen); return }
+priv fn event_icon(what: clip.What, ink: ui.Color, size: f32, mut c: ui.canvas.Ctx) {
+    let k = size / 18.0
+    let pen = ui.canvas.StrokeStyle { ink, width: std.num.clamp(2.0 * k, 1.4, 2.1) }
+    if what == .Assist { c.line(pt(4.0 * k, 9.0 * k), pt(14.0 * k, 9.0 * k), pen); c.line(pt(9.0 * k, 4.0 * k), pt(9.0 * k, 14.0 * k), pen); return }
     let shape: Vec<ui.canvas.Pt> = match what {
-        .Objective => [pt(9.0, 3.0), pt(15.0, 9.0), pt(9.0, 15.0), pt(3.0, 9.0), pt(9.0, 3.0)]
-        .Dragon => [pt(2.5, 2.5), pt(6.0, 7.0), pt(12.0, 7.0), pt(15.5, 2.5), pt(14.0, 10.5), pt(9.0, 16.0), pt(4.0, 10.5), pt(2.5, 2.5)]
-        .Baron => [pt(3.0, 14.5), pt(2.5, 5.0), pt(6.0, 9.0), pt(9.0, 3.5), pt(12.0, 9.0), pt(15.5, 5.0), pt(15.0, 14.5), pt(3.0, 14.5)]
-        .Tower => [pt(3.5, 15.5), pt(5.5, 8.0), pt(3.5, 6.0), pt(3.5, 2.5), pt(7.0, 4.5), pt(9.0, 2.5), pt(11.0, 4.5), pt(14.5, 2.5), pt(14.5, 6.0), pt(12.5, 8.0), pt(14.5, 15.5), pt(3.5, 15.5)]
-        .Inhibitor => [pt(9.0, 2.0), pt(13.5, 7.0), pt(9.0, 16.0), pt(4.5, 7.0), pt(9.0, 2.0)]
-        .Victory | .Defeat => [pt(4.5, 16.0), pt(4.5, 2.5), pt(14.5, 6.0), pt(4.5, 9.5)]
+        .Objective => [pt(9.0 * k, 3.0 * k), pt(15.0 * k, 9.0 * k), pt(9.0 * k, 15.0 * k), pt(3.0 * k, 9.0 * k), pt(9.0 * k, 3.0 * k)]
+        .Dragon => [pt(2.5 * k, 2.5 * k), pt(6.0 * k, 7.0 * k), pt(12.0 * k, 7.0 * k), pt(15.5 * k, 2.5 * k), pt(14.0 * k, 10.5 * k), pt(9.0 * k, 16.0 * k), pt(4.0 * k, 10.5 * k), pt(2.5 * k, 2.5 * k)]
+        .Baron => [pt(3.0 * k, 14.5 * k), pt(2.5 * k, 5.0 * k), pt(6.0 * k, 9.0 * k), pt(9.0 * k, 3.5 * k), pt(12.0 * k, 9.0 * k), pt(15.5 * k, 5.0 * k), pt(15.0 * k, 14.5 * k), pt(3.0 * k, 14.5 * k)]
+        .Tower => [pt(3.5 * k, 15.5 * k), pt(5.5 * k, 8.0 * k), pt(3.5 * k, 6.0 * k), pt(3.5 * k, 2.5 * k), pt(7.0 * k, 4.5 * k), pt(9.0 * k, 2.5 * k), pt(11.0 * k, 4.5 * k), pt(14.5 * k, 2.5 * k), pt(14.5 * k, 6.0 * k), pt(12.5 * k, 8.0 * k), pt(14.5 * k, 15.5 * k), pt(3.5 * k, 15.5 * k)]
+        .Inhibitor => [pt(9.0 * k, 2.0 * k), pt(13.5 * k, 7.0 * k), pt(9.0 * k, 16.0 * k), pt(4.5 * k, 7.0 * k), pt(9.0 * k, 2.0 * k)]
+        .Victory | .Defeat => [pt(4.5 * k, 16.0 * k), pt(4.5 * k, 2.5 * k), pt(14.5 * k, 6.0 * k), pt(4.5 * k, 9.5 * k)]
         _ => []
     }
     if shape.len() > 0 {
         for i in 1..shape.len() { c.line(shape[i - 1], shape[i], pen) }
-        if what == .Inhibitor { c.line(pt(4.5, 7.0), pt(13.5, 7.0), pen) }
+        if what == .Inhibitor { c.line(pt(4.5 * k, 7.0 * k), pt(13.5 * k, 7.0 * k), pen) }
         return
     }
     if what == .Laugh || what == .Shout {
-        c.line(pt(4.0, 7.0), pt(4.0, 11.0), pen)
-        c.line(pt(7.5, 4.0), pt(7.5, 14.0), pen)
-        c.line(pt(11.0, 5.5), pt(11.0, 12.5), pen)
-        c.line(pt(14.5, 7.5), pt(14.5, 10.5), pen)
+        c.line(pt(4.0 * k, 7.0 * k), pt(4.0 * k, 11.0 * k), pen)
+        c.line(pt(7.5 * k, 4.0 * k), pt(7.5 * k, 14.0 * k), pen)
+        c.line(pt(11.0 * k, 5.5 * k), pt(11.0 * k, 12.5 * k), pen)
+        c.line(pt(14.5 * k, 7.5 * k), pt(14.5 * k, 10.5 * k), pen)
         return
     }
     if what == .Own {
-        let corners = [pt(4.5, 2.0), pt(13.5, 2.0), pt(13.5, 15.5), pt(9.0, 11.5), pt(4.5, 15.5), pt(4.5, 2.0)]
+        let corners = [pt(4.5 * k, 2.0 * k), pt(13.5 * k, 2.0 * k), pt(13.5 * k, 15.5 * k), pt(9.0 * k, 11.5 * k), pt(4.5 * k, 15.5 * k), pt(4.5 * k, 2.0 * k)]
         for i in 1..corners.len() { c.line(corners[i - 1], corners[i], pen) }
         return
     }
-    c.arc(pt(9.0, 9.0), 5.5, 0.0, 6.2832, pen)
-    for (dx, dy) in [(0.0f32, -1.0f32), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] { c.line(pt(9.0 + dx * 3.5, 9.0 + dy * 3.5), pt(9.0 + dx * 8.5, 9.0 + dy * 8.5), pen) }
-    if what == .Headshot { c.arc(pt(9.0, 9.0), 1.0, 0.0, 6.2832, pen) }
+    c.arc(pt(9.0 * k, 9.0 * k), 5.5 * k, 0.0, 6.2832, pen)
+    for (dx, dy) in [(0.0f32, -1.0f32), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
+        c.line(pt((9.0 + dx * 3.5) * k, (9.0 + dy * 3.5) * k), pt((9.0 + dx * 8.5) * k, (9.0 + dy * 8.5) * k), pen)
+    }
+    if what == .Headshot { c.arc(pt(9.0 * k, 9.0 * k), 1.0 * k, 0.0, 6.2832, pen) }
 }
 
 priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
@@ -239,4 +585,37 @@ test "named mark note is matched to nearby marks" {
     let notes = [clip.MarkNote { at_ms: 10_000, text: "Boss kill: Queen Ansurek" }]
     assert note_for(notes, [clip.Mark { at: 105_000_000, what: .Victory }]) == "Boss kill: Queen Ansurek"
     assert note_for(notes, [clip.Mark { at: 500_000_000, what: .Victory }]) == ""
+}
+
+test "moments are tiered by impact" {
+    let kill = clip.Mark { at: 0, what: .Kill }
+    let death = clip.Mark { at: 0, what: .Death }
+    let assist = clip.Mark { at: 0, what: .Assist }
+    let laugh = clip.Mark { at: 0, what: .Laugh }
+    let baron = clip.Mark { at: 0, what: .Baron }
+    let own = clip.Mark { at: 0, what: .Own }
+    // Solo routine marks stay Minor.
+    assert tier_of(.Assist, [assist], "") == .Minor
+    assert tier_of(.Death, [death, death], "") == .Minor
+    // Kills and reactions are Notable.
+    assert tier_of(.Kill, [kill], "") == .Notable
+    assert tier_of(.Laugh, [laugh], "") == .Notable
+    // Multikills, kill+reaction combos, Baron, bookmarks, 4+ clusters, and named bosses are Major.
+    assert tier_of(.Kill, [kill, kill, kill], "") == .Major
+    assert tier_of(.Kill, [kill, kill, laugh], "") == .Major
+    assert tier_of(.Baron, [baron], "") == .Major
+    assert tier_of(.Own, [own], "") == .Major
+    assert tier_of(.Death, [death, assist, assist, death], "") == .Major
+    assert tier_of(.Defeat, [death], "Boss wipe: Queen Ansurek") == .Major
+}
+
+test "moment stepper cycles forward and backward cleanly" {
+    let ms = [(10.0f64, 15.0f64), (60.0, 68.0), (140.0, 145.0)]
+    assert active_moment(0.0, ms) == 1
+    assert active_moment(62.0, ms) == 2
+    assert active_moment(150.0, ms) == 3
+    assert next_moment_index(12.0, ms, true) == 1
+    assert next_moment_index(142.0, ms, true) == 0
+    assert next_moment_index(62.0, ms, false) == 0
+    assert next_moment_index(5.0, ms, false) == 2
 }
