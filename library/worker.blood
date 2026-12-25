@@ -5,7 +5,7 @@ namespace library
 pub enum Job {
     Scan { folder: str }
     View { path: str }
-    Trim { path: str, from: f64, to: f64 }
+    Trim { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool }
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
     Fetch { release: Release }
@@ -129,7 +129,7 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             } catch { std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
             match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
         }
-        .Trim { path, from, to } => try { Done.Trimmed(trim(path, from, to)?) } catch { TrimError { why } => .Failed(why) }
+        .Trim { path, from, to, keep_game, keep_voice } => try { Done.Trimmed(trim(path, from, to, keep_game, keep_voice)?) } catch { TrimError { why } => .Failed(why) }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
         }
