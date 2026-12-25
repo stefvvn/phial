@@ -189,6 +189,17 @@ pub fn set_title_colour(hwnd: u64, colour: u32) needs { Os } {
     let _ = Api.window_attribute(hwnd, 35, mut bgr, 4)
 }
 
+/// Creates an `HICON` from embedded PNG bytes at `size` by `size` pixels.
+pub fn icon_from_png(png: [u8], size: i32) -> u64 needs { Os } {
+    Api.icon_from_bytes(png, png.len().to_u32(), 1, 0x30000, size, size, 0)
+}
+
+/// Gives a window its big (taskbar/Alt+Tab) and small (title bar) icons.
+pub fn set_window_icons(hwnd: u64, big: u64, small: u64) needs { Os } {
+    if small != 0 { let _ = Api.send_message(hwnd, 0x80, 0, small) }
+    if big != 0 { let _ = Api.send_message(hwnd, 0x80, 1, big) }
+}
+
 /// Gives a window the program's own icon, for its title bar and the taskbar.
 pub fn set_window_icon(hwnd: u64) needs { Os } {
     let icon = Api.load_icon(Api.module_handle(0), 1)

@@ -45,10 +45,10 @@ pub fn create_window() -> u64 needs { win.Os, std.Unsafe, Proc } {
     win.wr64(c, win.WNDCLASSEXW_lpszClassName, name)
     let _ = win.Api.register_class(c)
     // WS_EX_TOOLWINDOW, so it never shows in Alt+Tab; it is never shown at all.
-    win.Api.create_window(0x80, class.view_of(), win.wide("Vial").view_of(), 0, 0, 0, 0, 0, 0, 0, instance, 0)
+    win.Api.create_window(0x80, class.view_of(), win.wide("Phial").view_of(), 0, 0, 0, 0, 0, 0, 0, instance, 0)
 }
 
-@derive(Copy) pub struct Tray { hwnd: u64, data: u64, good: u64, bad: u64, busy: u64 }
+@derive(Copy) pub struct Tray { hwnd: u64, data: u64, good: u64, bad: u64, busy: u64, vial_good: u64, vial_bad: u64, vial_busy: u64 }
 
 /// What the icon shows: ready for clips, not working, or making a recording.
 @derive(Copy, Eq) pub enum Face { Ready, Failed, Recording }
@@ -59,7 +59,11 @@ pub fn Tray.new(hwnd: u64) -> Tray needs { win.Os, std.Unsafe } {
     win.wr64(data, 8, hwnd)
     win.wr32(data, win.NOTIFYICONDATAW_uID, 1)
     win.wr32(data, win.NOTIFYICONDATAW_uCallbackMessage, win.FROM_TRAY)
-    Tray { hwnd, data, good: icon(ICON), bad: icon(ICON_ERROR), busy: icon(ICON_RECORDING) }
+    Tray {
+        hwnd, data
+        good: icon(ICON), bad: icon(ICON_ERROR), busy: icon(ICON_RECORDING)
+        vial_good: icon(VIAL_ICON), vial_bad: icon(VIAL_ICON_ERROR), vial_busy: icon(VIAL_ICON_RECORDING)
+    }
 }
 
 priv fn icon(png: [u8]) -> u64 needs { win.Os } {
@@ -67,11 +71,16 @@ priv fn icon(png: [u8]) -> u64 needs { win.Os } {
     win.Api.icon_from_bytes(png, png.len().to_u32(), 1, 0x30000, size, size, 0)
 }
 
-/// Shows the icon with `tip`; `again` when the taskbar has forgotten it.
-pub fn Tray.show(t: Tray, tip: str, face: Face, again: bool) needs { win.Os, std.Unsafe } {
+/// Shows the icon with `tip`; `classic` picks the Vial icon set; `again` when the taskbar has forgotten it.
+pub fn Tray.show(t: Tray, tip: str, face: Face, classic: bool, again: bool) needs { win.Os, std.Unsafe } {
     // NIF_MESSAGE | NIF_ICON | NIF_TIP
     win.wr32(t.data, win.NOTIFYICONDATAW_uFlags, 7)
-    win.wr64(t.data, win.NOTIFYICONDATAW_hIcon, match face { .Ready => t.good, .Failed => t.bad, .Recording => t.busy })
+    let hicon = if classic {
+        match face { .Ready => t.vial_good, .Failed => t.vial_bad, .Recording => t.vial_busy }
+    } else {
+        match face { .Ready => t.good, .Failed => t.bad, .Recording => t.busy }
+    }
+    win.wr64(t.data, win.NOTIFYICONDATAW_hIcon, hicon)
     win.put_wide(t.data + win.NOTIFYICONDATAW_szTip, tip, 127)
     let _ = win.Api.notify_icon(if again { 0 } else { 1 }, t.data)
 }
@@ -83,7 +92,7 @@ pub fn Tray.remove(t: Tray) needs { win.Os } { let _ = win.Api.notify_icon(2, t.
 /// Shows the menu at the pointer and waits for a choice.
 pub fn Tray.menu(t: Tray, s: clip.Settings, recording: bool) -> Choice needs { win.Os } {
     let menu = win.Api.create_menu()
-    let _ = win.Api.append_menu(menu, 0, 1, win.wide("Open Vial").view_of())
+    let _ = win.Api.append_menu(menu, 0, 1, win.wide("Open Phial").view_of())
     let _ = win.Api.append_menu(menu, 0, 2, win.wide("Open clips folder").view_of())
     let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
     for seconds in [10u32, 30, 60, 120] {
@@ -92,8 +101,8 @@ pub fn Tray.menu(t: Tray, s: clip.Settings, recording: bool) -> Choice needs { w
     let _ = win.Api.append_menu(menu, 0, 3, win.wide("Take a screenshot${shortcut(s, 0)}").view_of())
     let _ = win.Api.append_menu(menu, 0, 6, win.wide("${if recording { "Stop recording" } else { "Start recording" }}${record_shortcut(s)}").view_of())
     let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
-    let _ = win.Api.append_menu(menu, 0, 5, win.wide("Update Vial").view_of())
-    let _ = win.Api.append_menu(menu, 0, 4, win.wide("Quit Vial").view_of())
+    let _ = win.Api.append_menu(menu, 0, 5, win.wide("Update Phial").view_of())
+    let _ = win.Api.append_menu(menu, 0, 4, win.wide("Quit Phial").view_of())
     // What a left click does, in bold.
     let _ = win.Api.menu_default(menu, 1, 0)
     let at: [i32; 2] = [0, 0]

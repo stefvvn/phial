@@ -21,13 +21,13 @@ user = ctypes.windll.user32
 user.FindWindowExW.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_wchar_p] * 2
 user.FindWindowExW.restype = ctypes.c_void_p
 user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint64, ctypes.c_uint64]
-recorder = lambda: user.FindWindowExW(None, None, "VialRecorder", None)
+recorder = lambda: user.FindWindowExW(None, None, "PhialRecorder", None)
 
 if recorder():
-    sys.exit("Vial is already running. Quit it first.")
-work = tempfile.mkdtemp(prefix="vial-smooth-")
+    sys.exit("Phial is already running. Quit it first.")
+work = tempfile.mkdtemp(prefix="phial-smooth-")
 # As win/identity.blood has it.
-name = "Vial Dev" if os.path.exists("out/dev.json") else "Vial"
+name = "Phial Dev" if os.path.exists("out/dev.json") else "Phial"
 settings = os.path.join(os.environ["APPDATA"], name, "settings.json")
 before = open(settings, "rb").read() if os.path.exists(settings) else None
 os.makedirs(os.path.dirname(settings), exist_ok=True)
@@ -58,12 +58,12 @@ try:
     tone = "aevalsrc=0.28*sin(2*PI*440*t):s=48000"
     started.append(subprocess.Popen(["ffplay", "-v", "quiet", "-f", "lavfi", "-left", "100", "-top", "100", picture], creationflags=HIGH))
     started.append(subprocess.Popen(["ffplay", "-v", "quiet", "-nodisp", "-f", "lavfi", tone], creationflags=HIGH))
-    vial = subprocess.Popen([os.path.join("out", "Vial.exe"), "--background"])
+    phial = subprocess.Popen([os.path.join("out", "Phial.exe"), "--background"])
     time.sleep(4)
     started += [subprocess.Popen([sys.executable, "-c", "while 1: pass"]) for _ in range(load)]
     user.PostMessageW(recorder(), RECORD, 0, 1)
     time.sleep(SECONDS + 3)
-    page = mmap.mmap(-1, 4096, "Local\\VialStatus", access=mmap.ACCESS_READ)
+    page = mmap.mmap(-1, 4096, "Local\\PhialStatus", access=mmap.ACCESS_READ)
     answered = lambda: struct.unpack_from("<Q", page, 32)[0]
     number = int(time.time() * 1000)
     waits, presses = {}, []
@@ -101,7 +101,7 @@ try:
 finally:
     for p in started:
         p.kill()
-    subprocess.run([os.path.join("out", "Vial.exe"), "quit"])
+    subprocess.run([os.path.join("out", "Phial.exe"), "quit"])
     time.sleep(2)
     if before is None:
         os.remove(settings)

@@ -104,7 +104,7 @@ priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_
         let config = if r.format.hevc { clip.hevc_config(r.format.params) } else { clip.avc_config(r.format.params) }
         m.streams.push(clip.Stream { media: .Video, width: r.format.width, height: r.format.height, hevc: r.format.hevc, config, chunks: chunks(r.video, video) })
         if !r.audio.blocks.is_empty() {
-            m.streams.push(clip.Stream { media: .Audio, name: "Vial", config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.audio, audio) })
+            m.streams.push(clip.Stream { media: .Audio, name: "Phial", config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.audio, audio) })
             if !r.game_audio.blocks.is_empty() && !r.mic_audio.blocks.is_empty() {
                 m.streams.push(clip.Stream { media: .Audio, name: "Game", config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.game_audio, game_a) })
                 m.streams.push(clip.Stream { media: .Audio, name: "Voice", config: win.AAC_CONFIG.to_vec(), chunks: chunks(r.mic_audio, mic_a) })

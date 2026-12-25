@@ -117,8 +117,8 @@ pub fn about(path: str) -> About needs { std.sys.Fs } {
 /// The body of a clip's `moov` box, which describes all of it.
 priv fn read_moov(file: std.os.Fd) -> Vec<u8> needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
     let taped = false
-    let .Some((at, moov)) = find_moov(file, mut taped)? else { fail clip.BadMovie { why: "it was not saved by Vial" } }
-    if moov.2 > 256_000_000 { fail clip.BadMovie { why: "it was not saved by Vial" } }
+    let .Some((at, moov)) = find_moov(file, mut taped)? else { fail clip.BadMovie { why: "it was not saved by Phial" } }
+    if moov.2 > 256_000_000 { fail clip.BadMovie { why: "it was not saved by Phial" } }
     read_part(file, at + moov.1, moov.2 - moov.1)?
 }
 

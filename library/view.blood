@@ -226,9 +226,9 @@ priv fn header(s: State, mut v: ui.View<Msg>) needs { Skin } {
         }
         // Next to a clip there is little room, and the good news can wait.
         if s.open.is_some() && good { if r.taping.is_some() { record_button(s, mut v) }; update_button(s, mut v); return }
-        let says = if !r.running { "Vial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else { "Ready to clip ${r.text}" }
+        let says = if !r.running { "Phial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else { "Ready to clip ${r.text}" }
         v.text("status", says, v.style(text_style(13.5, ui.FACE_REGULAR, if good { t.muted } else { t.text })))
-        if !r.running { button(mut v, "start", "Start Vial", .Blood, .Start) }
+        if !r.running { button(mut v, "start", "Start Phial", .Blood, .Start) }
         if s.page == .Clips { v.space() }
         update_button(s, mut v)
         if good && s.page == .Clips || r.taping.is_some() { record_button(s, mut v) }
@@ -280,7 +280,7 @@ priv fn selection(s: State, mut v: ui.View<Msg>) needs { Skin } {
 /// How to save the first clip.
 priv fn how_to(c: clip.Settings) -> str {
     for h in c.hotkeys { if h.seconds > 0 && h.key != 0 && h.saves() { return "Press ${h.name()} to save the last ${spelled(h.seconds)}." } }
-    "Add a hotkey in Settings, or right-click Vial by the clock."
+    "Add a hotkey in Settings, or right-click Phial by the clock."
 }
 
 /// `w` by `h` scaled to fit inside `room_w` by `room_h`.
@@ -503,7 +503,7 @@ priv fn microphones(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 v.row_ix(i, ui.Box {}) { mut v => ui.kit.radio_row(mut v, "one", s.microphones[i].name, at == .Some(i), .PickMicrophone(.Some(i)), .Dark) }
             }
         }
-        if chosen.len() > 0 && at.is_none() { v.text("gone", "The microphone you picked is not connected, so Vial uses the one Windows uses until it is back.", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))) }
+        if chosen.len() > 0 && at.is_none() { v.text("gone", "The microphone you picked is not connected, so Phial uses the one Windows uses until it is back.", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))) }
     }
 }
 
@@ -546,7 +546,7 @@ priv fn microphone_volume(mut v: ui.View<Msg>, volume: u32) needs { Skin } {
 priv fn deck_row(mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v =>
-        v.text("title", "Vial buttons", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.text("title", "Phial buttons", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
         button(mut v, "install", "Add to Stream Deck", .Glass, .StreamDeck)
     }
@@ -556,7 +556,7 @@ priv fn files_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let c = s.settings
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
-        v.text("title", if c.folder.len() > 0 { c.folder.clone() } else if s.mine.is_some() { "Videos\\Vial Dev" } else { "Videos\\Vial" }, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.text("title", if c.folder.len() > 0 { c.folder.clone() } else if s.mine.is_some() { "Videos\\Phial Dev" } else { "Videos\\Phial" }, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
         button(mut v, "open", "Open", .Glass, .OpenFolder)
         button(mut v, "change", "Change", .Glass, .PickFolder)
@@ -592,7 +592,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
     // Opened to connect to YouTube, it is a list of its own that starts with that: there is no
     // scrolling to a place in the toolkit.
     v.scroll(if s.connect { "connect" } else { "settings" }, ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
-        let about = if s.mine is .Some(m) { "Vial, ${build_name(m.pr)}" } else if s.version.len() > 0 { "Vial ${s.version}" } else { "Vial, a development copy" }
+        let about = if s.mine is .Some(m) { "Phial, ${build_name(m.pr)}" } else if s.version.len() > 0 { "Phial ${s.version}" } else { "Phial, a development copy" }
         if s.connect { youtube_section(s, mut v) }
         section(mut v, "keys", "Hotkeys", "They work whatever window is in front, also with Ctrl or Shift held down in a game. Click the keys to change them.") { mut v =>
             for k in 0..c.hotkeys.len() { hotkey_row(s, k, mut v) }
@@ -609,14 +609,14 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             size_row(s, mut v)
         }
         let hours = c.record_space.to_u64() * 1000 / std.num.max(c.megabytes(3600, s.screen_w, s.screen_h), 1)
-        let room = if c.record_space == 0 { "Vial never deletes them, so keep an eye on the disk." } else {
+        let room = if c.record_space == 0 { "Phial never deletes them, so keep an eye on the disk." } else {
             "Above ${c.record_space} GB, about ${counted(std.num.max(hours, 1), "hour")}, the oldest are deleted for good. Those you star or rename stay."
         }
         section(mut v, "every", "Automatic recording", "Records each game until you close it, without the desktop.${if c.auto_record { " ${room}" } else { "" }}") { mut v =>
             switch(mut v, "auto_record", "Record every game", c.auto_record, .Set(.AutoRecord))
             if c.auto_record { choices(mut v, "space", "Space for these recordings", ["50 GB", "100 GB", "250 GB", "500 GB", "No limit"], [50, 100, 250, 500, 0], c.record_space, { n => .RecordSpace(n) }) }
         }
-        section(mut v, "auto", "Auto clips", "Saves a clip when people laugh or yell, and of big plays. Vial listens on this computer only.") { mut v =>
+        section(mut v, "auto", "Auto clips", "Saves a clip when people laugh or yell, and of big plays. Phial listens on this computer only.") { mut v =>
             switch(mut v, "auto_clip", "Save highlights automatically", c.auto_clip, .Set(.AutoClip))
             if c.auto_clip {
                 switch(mut v, "auto_voice", "Laughter and excitement", c.auto_voice, .Set(.AutoVoice))
@@ -628,9 +628,9 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 choices(mut v, "auto_limit", "Most clips of one game", ["3", "5", "10", "No limit"], [3, 5, 10, 0], c.auto_limit, { n => .AutoLimit(n) })
             }
         }
-        section(mut v, "games", "Games", "Marks work in Counter-Strike and League of Legends. Counter-Strike tells Vial through a small file in its cfg folder, from the next time the game starts.") { mut v =>
+        section(mut v, "games", "Games", "Marks work in Counter-Strike and League of Legends. Counter-Strike tells Phial through a small file in its cfg folder, from the next time the game starts.") { mut v =>
             switch(mut v, "marks", "Mark kills, deaths and objectives", c.marks, .Set(.Marks))
-            switch(mut v, "after", "Open Vial after a game you clipped", c.open_after, .Set(.OpenAfter))
+            switch(mut v, "after", "Open Phial after a game you clipped", c.open_after, .Set(.OpenAfter))
         }
         section(mut v, "sound", "Sound", "") { mut v =>
             switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
@@ -643,7 +643,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
             sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
         }
-        section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, to mark a moment, and to record, which is red while Vial records. They work whatever window is in front.") { mut v =>
+        section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, to mark a moment, and to record, which is red while Phial records. They work whatever window is in front.") { mut v =>
             deck_row(mut v)
         }
         if !s.connect { youtube_section(s, mut v) }
@@ -671,10 +671,10 @@ priv fn builds(s: State, mut v: ui.View<Msg>) needs { Skin } {
     v.scroll("builds", ui.Box { h: .Fill, gap: 26.0, style: pad }) { mut v =>
         section(mut v, "stable", "Stable", "Your own settings and clips are here. Builds to try never touch them.") { mut v =>
             if s.stable is .Some(r) {
-                build_row(s, "stable", "Vial ${r.version}", "What everyone has", r, s.mine.is_none(), .Try(.None), mut v)
+                build_row(s, "stable", "Phial ${r.version}", "What everyone has", r, s.mine.is_none(), .Try(.None), mut v)
             } else { no_row(s.no_builds, mut v) }
         }
-        section(mut v, "dev", "Builds to try", "Vial starts again as the one you pick, with your hotkeys and Stream Deck buttons. It begins with a copy of your settings and saves clips in a folder of its own.") { mut v =>
+        section(mut v, "dev", "Builds to try", "Phial starts again as the one you pick, with your hotkeys and Stream Deck buttons. It begins with a copy of your settings and saves clips in a folder of its own.") { mut v =>
             if s.builds.len() == 0 { no_row(s.no_builds, mut v) }
             for b in s.builds {
                 let here = if s.mine is .Some(m) { m.pr == b.pr } else { false }

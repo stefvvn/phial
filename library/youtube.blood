@@ -421,7 +421,7 @@ priv fn Tube.browse(t: Tube, mut u: Uploader) -> str needs { win.Os, std.Unsafe,
             .Forged => answer_browser(fd, "400 Bad Request", NOT_CONNECTED)
             .Refused(error) => {
                 answer_browser(fd, "200 OK", NOT_CONNECTED)
-                return if error == "access_denied" { "You did not let Vial upload, so it is not signed in." } else { "Google did not sign you in. Try again." }
+                return if error == "access_denied" { "You did not let Phial upload, so it is not signed in." } else { "Google did not sign you in. Try again." }
             }
             .Code(code) => {
                 let why = t.redeem(mut u, code, verifier, redirect)
@@ -444,7 +444,7 @@ priv fn Tube.redeem(t: Tube, mut u: Uploader, code: str, verifier: str, redirect
         return if clip.error_word(reply.body) == "invalid_client" { "Google does not accept this key. Download its JSON file again and choose it." } else { "Google did not sign you in. Try again." }
     }
     let .Some(token) = clip.read_token(reply.body) else { return "Google did not sign you in. Try again." }
-    if !clip.may_upload(token.scope) { return "Vial was not given permission to upload. Sign in again and leave that box ticked." }
+    if !clip.may_upload(token.scope) { return "Phial was not given permission to upload. Sign in again and leave that box ticked." }
     if token.refresh.len() == 0 { return "Google did not sign you in. Try again." }
     u.use_token(token)
     u.kept.refresh_token = token.refresh.clone()
@@ -453,8 +453,8 @@ priv fn Tube.redeem(t: Tube, mut u: Uploader, code: str, verifier: str, redirect
     ""
 }
 
-priv const CONNECTED: str = "Vial is connected to YouTube. You can close this tab."
-priv const NOT_CONNECTED: str = "Vial was not connected to YouTube. Go back to Vial and try again."
+priv const CONNECTED: str = "Phial is connected to YouTube. You can close this tab."
+priv const NOT_CONNECTED: str = "Phial was not connected to YouTube. Go back to Phial and try again."
 
 /// The first line of what a browser asks, once it has sent all of its headers, within 2 seconds.
 priv fn Tube.request_line(t: Tube, caller: std.os.Fd) -> Option<str> needs { win.Os, std.sys.Net } {
@@ -476,7 +476,7 @@ priv fn Tube.request_line(t: Tube, caller: std.os.Fd) -> Option<str> needs { win
 /// A small dark page, or nothing at all. Nothing in it comes from the request.
 priv fn answer_browser(caller: std.os.Fd, status: str, words: str) needs { std.sys.Net } {
     let page = if words.len() == 0 { "" } else {
-        "<!doctype html><meta charset=utf-8><title>Vial</title><body style=\"margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0c0708;color:#eee;font:18px system-ui,sans-serif\"><p>${words}</p>"
+        "<!doctype html><meta charset=utf-8><title>Phial</title><body style=\"margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#060912;color:#eef3fc;font:18px system-ui,sans-serif\"><p>${words}</p>"
     }
     let reply = std.bytes.of_str("HTTP/1.1 ${status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${page.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n${page}")
     let _ = try { std.sys.Net.send(caller, reply.view_of())?; true } catch { std.sys.IoError { .. } => false }
@@ -491,7 +491,7 @@ priv fn Tube.sign_out(t: Tube, mut u: Uploader) needs { win.Os, std.Unsafe, std.
         clip.push_pair(mut form, "token", u.kept.refresh_token)
         // 400: Google no longer knows it, which is as good.
         let told = if t.post_form(u, "/revoke", form) is .Some(reply) { reply.status == 200 || reply.status == 400 } else { false }
-        if !told { t.tell(.Trouble("Signed out here, but Google could not be told. You can remove Vial's access at myaccount.google.com/permissions.")) }
+        if !told { t.tell(.Trouble("Signed out here, but Google could not be told. You can remove Phial's access at myaccount.google.com/permissions.")) }
     }
     t.forget_sign_in(mut u)
 }
@@ -634,7 +634,7 @@ priv fn Tube.again(t: Tube, u: Uploader, mut tries: u64, after: Option<u64>, ses
     tries += 1
     if tries >= TRIES {
         let what = if reached { "YouTube is having trouble." } else { "Could not reach Google." }
-        return .Some(if session.len() > 0 { .Later("${what} The upload goes on when you open Vial again.") } else { .Failed("${what} Try again later.") })
+        return .Some(if session.len() > 0 { .Later("${what} The upload goes on when you open Phial again.") } else { .Failed("${what} Try again later.") })
     }
     if t.pause((after ?? clip.backoff(tries)) * u.g.second_ms) { .None } else { .Some(t.stop_end()) }
 }
@@ -692,7 +692,7 @@ priv fn Tube.carry(t: Tube, mut u: Uploader, mut p: clip.Unsent) -> End needs { 
             }
             if reply.status == 200 {
                 let location = clip.header_value(reply.headers, "Location") ?? ""
-                if upload_target(u.g, location).is_none() { return .Failed("YouTube answered in a way Vial does not know.") }
+                if upload_target(u.g, location).is_none() { return .Failed("YouTube answered in a way Phial does not know.") }
                 p.session = location
                 u.kept.upload = .Some(p.clone())
                 t.keep(u)

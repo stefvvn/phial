@@ -20,15 +20,19 @@ pub fn is_dev() -> bool needs { Os } {
     Api.file_attributes(wide("${folder_of(program_path())}\\${DEV_FILE}").view_of()) != 0xffff_ffff
 }
 
-priv fn settings_of(dev: bool) -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_ROAMING)}\\${if dev { "Vial Dev" } else { "Vial" }}\\settings.json" }
+priv fn settings_of(dev: bool) -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_ROAMING)}\\${if dev { "Phial Dev" } else { "Phial" }}\\settings.json" }
 
 pub fn settings_path() -> str needs { Os, std.Unsafe } { settings_of(is_dev()) }
 
-/// The settings. A dev build starts with those of the released Vial.
+/// The settings. A dev build starts with those of the released Phial; a fresh install of Phial
+/// seeds from an older Vial settings file if present, without writing back to it.
 pub fn load_settings() -> clip.Settings needs { Os, std.Unsafe, std.sys.Fs } {
     let dev = is_dev()
     if text_of(settings_of(dev)) is .Some(text) { return clip.Settings.read(text) }
-    if !dev { return clip.Settings.read("{}") }
+    if !dev {
+        let legacy = "${known_folder(FOLDER_ROAMING)}\\Vial\\settings.json"
+        return clip.Settings.read(text_of(legacy) ?? "{}")
+    }
     let s = clip.Settings.read(text_of(settings_of(false)) ?? "{}")
     // Beside the clips folder the user picked, and not in it.
     if s.folder.len() > 0 { s.folder = "${s.folder} Dev" }
@@ -70,10 +74,10 @@ pub fn forget_dev_settings() needs { Os, std.Unsafe, std.sys.Fs } {
 }
 
 /// Where clips go when the user picked no folder.
-pub fn clips_folder() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_VIDEOS)}\\${if is_dev() { "Vial Dev" } else { "Vial" }}" }
+pub fn clips_folder() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_VIDEOS)}\\${if is_dev() { "Phial Dev" } else { "Phial" }}" }
 
 /// Where `voice.bin` is kept once it was downloaded.
-pub fn model_path() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_LOCAL)}\\${if is_dev() { "Vial Dev" } else { "Vial" }}\\voice.bin" }
+pub fn model_path() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_LOCAL)}\\${if is_dev() { "Phial Dev" } else { "Phial" }}\\voice.bin" }
 
 /// Where pictures of champions are kept once they were fetched.
 pub fn art_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_path())}\\art" }
