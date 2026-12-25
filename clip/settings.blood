@@ -30,7 +30,8 @@ pub struct Settings {
     pub autostart: bool = true
     /// Offer builds that are not released yet.
     pub builds: bool = false
-    /// Ask games that can tell when the player kills, helps or dies, and mark it in clips.
+    /// Ask games that can tell when the player kills, helps or dies (CS2 and League of Legends),
+    /// and mark it in clips.
     pub marks: bool = true
     /// Show the clips when a game is closed that some were saved from.
     pub open_after: bool = false
@@ -45,14 +46,14 @@ pub struct Settings {
 
 /// Whether the library shows such marks.
 pub fn Settings.shows(s: Settings, what: What) -> bool {
-    match what { .Own => s.show_own, .Kill | .Headshot => s.show_kills, .Assist => s.show_assists, .Death => s.show_deaths }
+    match what { .Own => s.show_own, .Kill | .Headshot | .Objective => s.show_kills, .Assist => s.show_assists, .Death => s.show_deaths }
 }
 
 /// Shows such marks, or not.
 pub fn Settings.toggle_shown(mut s: Settings, what: What) {
     match what {
         .Own => s.show_own = !s.show_own
-        .Kill | .Headshot => s.show_kills = !s.show_kills
+        .Kill | .Headshot | .Objective => s.show_kills = !s.show_kills
         .Assist => s.show_assists = !s.show_assists
         .Death => s.show_deaths = !s.show_deaths
     }

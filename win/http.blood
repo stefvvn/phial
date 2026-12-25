@@ -36,3 +36,54 @@ pub fn Download.read(d: Download, mut into: Vec<u8>) -> u64 needs { Os } fails {
 pub fn Download.close(d: Download) needs { Os } {
     for h in [d.request, d.connect, d.session] { if h != 0 { let _ = Api.http_close(h) } }
 }
+
+/// Reusable loopback HTTPS client for `https://127.0.0.1:<port>` (used for League of Legends'
+/// Live Client Data API, which serves a self-signed certificate on loopback). Keeps one WinHTTP
+/// session and connection open across polls instead of recreating them every second.
+pub struct LocalHttp { session: u64, connect: u64 }
+
+pub fn LocalHttp.open(port: u32) -> Option<LocalHttp> needs { Os, std.Unsafe } {
+    let session = Api.http_open(wide("Vial").view_of(), 1, 0, 0, 0)
+    if session == 0 { return .None }
+    // Short connect and receive timeouts (1 s) so polling never stalls.
+    let timeout = zalloc(4)
+    wr32(timeout, 0, 1000)
+    let _ = Api.http_option(session, 3, timeout, 4)
+    let _ = Api.http_option(session, 6, timeout, 4)
+    Api.mem_free(timeout)
+    let connect = Api.http_connect(session, wide("127.0.0.1").view_of(), port, 0)
+    if connect == 0 { let _ = Api.http_close(session); return .None }
+    .Some(LocalHttp { session, connect })
+}
+
+pub fn LocalHttp.get(h: LocalHttp, path: str) -> Option<str> needs { Os, std.Unsafe } {
+    // WINHTTP_FLAG_SECURE
+    let request = Api.http_request(h.connect, wide("GET").view_of(), wide(path).view_of(), 0, 0, 0, 0x80_0000)
+    if request == 0 { return .None }
+    defer { let _ = Api.http_close(request) }
+    // WINHTTP_OPTION_SECURITY_FLAGS (31): ignore self-signed cert on 127.0.0.1 only.
+    let flags = zalloc(4)
+    defer Api.mem_free(flags)
+    wr32(flags, 0, 0x3300)
+    let _ = Api.http_option(request, 31, flags, 4)
+    if Api.http_send(request, 0, 0, 0, 0, 0, 0) == 0 || Api.http_receive(request, 0) == 0 { return .None }
+    let status: u32 = 0
+    let bytes: u32 = 4
+    let _ = Api.http_header(request, 0x2000_0013, 0, mut status, mut bytes, 0)
+    if status != 200 { return .None }
+    let out: Vec<u8> = []
+    let buf = Vec.filled(16_384, 0u8)
+    loop {
+        let got: u32 = 0
+        if Api.http_read(request, mut buf.view_of_mut(), 16_384, mut got) == 0 { return .None }
+        if got == 0 { break }
+        out.push_bytes(buf[0..got.to_u64()])
+        if out.len() > 2_000_000 { return .None }
+    }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+pub fn LocalHttp.close(h: LocalHttp) needs { Os } {
+    let _ = Api.http_close(h.connect)
+    let _ = Api.http_close(h.session)
+}

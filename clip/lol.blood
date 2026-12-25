@@ -1,0 +1,234 @@
+/// League of Legends Live Client Data API (`https://127.0.0.1:2999/liveclientdata/allgamedata`).
+/// Parses kills, assists, deaths, multikills and major objectives into Vial marks and auto-clip
+/// highlights, keeping exact in-game event timing.
+namespace clip
+
+pub const LOL_PORT: u32 = 2999
+pub const LOL_PATH: str = "/liveclientdata/allgamedata"
+
+@derive(std.Json) priv struct LolState {
+    activePlayer: LolActive = LolActive {}
+    gameData: LolGame = LolGame {}
+    events: LolEvents = LolEvents {}
+}
+
+@derive(std.Json) priv struct LolActive {
+    riotId: str = ""
+    riotIdGameName: str = ""
+    summonerName: str = ""
+}
+
+@derive(std.Json) priv struct LolGame {
+    gameMode: str = ""
+    gameTime: f64 = 0.0
+    mapName: str = ""
+}
+
+@derive(std.Json) priv struct LolEvents {
+    Events: Vec<LolEvent> = []
+}
+
+@derive(std.Json) priv struct LolEvent {
+    EventID: i64 = -1
+    EventName: str = ""
+    EventTime: f64 = 0.0
+    KillerName: str = ""
+    VictimName: str = ""
+    Assisters: Vec<str> = []
+    KillStreak: i64 = 0
+    Multikill: i64 = 0
+    DragonType: str = ""
+    Stolen: str = ""
+}
+
+/// What happened in a League of Legends match that may deserve an automatic clip.
+@derive(Copy, Eq) pub enum LolHighlight {
+    Multikill { at: i64, streak: i64 }
+    Objective { at: i64, stolen: bool }
+}
+
+/// Tracks one League of Legends match across Live Client Data polls.
+pub struct LolMatch {
+    /// Human-readable map name (e.g. `Summoner's Rift`, `Howling Abyss`), or empty.
+    pub place: str = ""
+    known: bool = false
+    last_id: i64 = -1
+    last_time: f64 = 0.0
+}
+
+/// Whether `who` refers to the local player (handles Riot ID `Name#TAG`, `riotIdGameName` and legacy `summonerName`).
+priv fn is_player(who: str, p: LolActive) -> bool {
+    if who.len() == 0 { return false }
+    let w = std.text.ascii_lower_str(who)
+    if p.riotIdGameName.len() > 0 && w == std.text.ascii_lower_str(p.riotIdGameName) { return true }
+    if p.summonerName.len() > 0 && w == std.text.ascii_lower_str(p.summonerName) { return true }
+    if p.riotId.len() > 0 {
+        let rid = std.text.ascii_lower_str(p.riotId)
+        if w == rid { return true }
+        let base = before_hash(rid)
+        if base.len() > 0 && w == base { return true }
+    }
+    false
+}
+
+priv fn before_hash(s: str) -> str {
+    for i in 0..s.len() { if s.byte(i) == '#' { return s[0..i].clone() } }
+    s.clone()
+}
+
+/// Translates Riot's internal map ID into the map name players use.
+pub fn lol_place(map: str, mode: str) -> str {
+    match map {
+        "Map11" => "Summoner's Rift"
+        "Map12" => "Howling Abyss"
+        "Map21" => "Nexus Blitz"
+        "Map22" => "Convergence"
+        "Map30" => "Arena"
+        "Map35" => "Brawl"
+        _ => match mode {
+            "CLASSIC" => "Summoner's Rift"
+            "ARAM" => "Howling Abyss"
+            "CHERRY" => "Arena"
+            "ULTBOOK" => "Summoner's Rift"
+            _ => ""
+        }
+    }
+}
+
+/// Quotes unquoted JSON booleans after `"Stolen":` so both Riot's legacy `"True"`/`"False"`
+/// strings and newer `true`/`false` booleans decode cleanly into `LolEvent.Stolen`.
+priv fn normalize_stolen(text: str) -> str {
+    if !text.contains("\"Stolen\"") { return text.clone() }
+    let out: Vec<u8> = Vec.with_capacity(text.len() + 16)
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if i + 8 <= n && text[i..i + 8] == "\"Stolen\"" {
+            out.push_str("\"Stolen\"")
+            i += 8
+            while i < n && (text.byte(i) == ' ' || text.byte(i) == '\t' || text.byte(i) == '\r' || text.byte(i) == '\n' || text.byte(i) == ':') {
+                out.push(text.byte(i))
+                i += 1
+            }
+            if i + 4 <= n && text[i..i + 4] == "true" { out.push_str("\"True\""); i += 4 }
+            else if i + 5 <= n && text[i..i + 5] == "false" { out.push_str("\"False\""); i += 5 }
+        } else {
+            out.push(text.byte(i))
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Processes one `allgamedata` JSON payload captured at `now`. Returns newly observed marks and
+/// highlight triggers (empty on the very first poll so pre-existing match events are not replayed).
+pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<LolHighlight>) {
+    let marks: Vec<Mark> = []
+    let highs: Vec<LolHighlight> = []
+    let clean = normalize_stolen(text)
+    let d = try { std.json.decode<LolState>(clean)? } catch { std.json.Bad { .. } => return (marks, highs) }
+    let me = d.activePlayer
+    if me.riotId.len() == 0 && me.riotIdGameName.len() == 0 && me.summonerName.len() == 0 { return (marks, highs) }
+
+    // A new match started when the game clock resets backwards.
+    if m.known && d.gameData.gameTime + 2.0 < m.last_time {
+        m = LolMatch {}
+    }
+    m.place = lol_place(d.gameData.mapName, d.gameData.gameMode)
+    m.last_time = d.gameData.gameTime
+
+    let max_id = m.last_id
+    for e in d.events.Events { if e.EventID > max_id { max_id = e.EventID } }
+
+    // Joined mid-match: remember where we are without retroactively marking older events.
+    if !m.known {
+        m.known = true
+        m.last_id = max_id
+        return (marks, highs)
+    }
+
+    for e in d.events.Events {
+        if e.EventID <= m.last_id { continue }
+        let ago = std.num.clamp(((d.gameData.gameTime - e.EventTime) * SECOND.to_f64()).to_i64(), 0, 10 * SECOND)
+        let at = now - ago
+        match e.EventName {
+            "ChampionKill" => {
+                if is_player(e.KillerName, me) {
+                    marks.push(Mark { at, what: .Kill })
+                    if e.Multikill >= 3 { highs.push(LolHighlight.Multikill { at, streak: e.Multikill }) }
+                } else if is_player(e.VictimName, me) { marks.push(Mark { at, what: .Death }) }
+                else if e.Assisters.any({ a => is_player(a, me) }) { marks.push(Mark { at, what: .Assist }) }
+            }
+            "Multikill" => {
+                if is_player(e.KillerName, me) && e.KillStreak >= 3 {
+                    highs.push(LolHighlight.Multikill { at, streak: e.KillStreak })
+                }
+            }
+            "BaronKill" | "DragonKill" | "HeraldKill" | "AtakhanKill" => {
+                let stolen = std.text.ascii_lower_str(e.Stolen) == "true"
+                let big = stolen || e.EventName == "BaronKill" || e.DragonType == "Elder"
+                if is_player(e.KillerName, me) && big {
+                    marks.push(Mark { at, what: .Objective })
+                    highs.push(LolHighlight.Objective { at, stolen })
+                }
+            }
+            _ => {}
+        }
+    }
+    m.last_id = max_id
+    (marks, highs)
+}
+
+/// Whether `source` (Vial's active game name) is League of Legends.
+pub fn is_lol(source: str) -> bool {
+    let low = std.text.ascii_lower_str(source)
+    low == "league of legends" || low.contains("league of legends")
+}
+
+priv fn lol_payload(time: f64, events: str) -> str {
+    "{\"activePlayer\":{\"riotId\":\"Faker#KR1\",\"riotIdGameName\":\"Faker\",\"summonerName\":\"Faker\"},\"gameData\":{\"gameMode\":\"CLASSIC\",\"gameTime\":${time},\"mapName\":\"Map11\"},\"events\":{\"Events\":[${events}]}}"
+}
+
+test "League of Legends kills, assists, deaths, multikills and objectives are tracked" {
+    let m = LolMatch {}
+    // Joining mid-match skips historical events.
+    let e0 = "{\"EventID\":1,\"EventName\":\"ChampionKill\",\"EventTime\":100.0,\"KillerName\":\"Faker\",\"VictimName\":\"Caps\",\"Assisters\":[]}"
+    let (m0, h0) = m.hear(lol_payload(120.0, e0), 500 * SECOND)
+    assert m0.len() == 0 && h0.len() == 0 && m.place == "Summoner's Rift"
+
+    // New kill, assist, death, triple kill, and stolen Baron.
+    let e1 = "${e0},{\"EventID\":2,\"EventName\":\"ChampionKill\",\"EventTime\":121.0,\"KillerName\":\"Faker\",\"VictimName\":\"A\",\"Assisters\":[]},{\"EventID\":3,\"EventName\":\"ChampionKill\",\"EventTime\":122.0,\"KillerName\":\"Ally\",\"VictimName\":\"B\",\"Assisters\":[\"Faker\"]},{\"EventID\":4,\"EventName\":\"ChampionKill\",\"EventTime\":123.0,\"KillerName\":\"Enemy\",\"VictimName\":\"Faker\",\"Assisters\":[]},{\"EventID\":5,\"EventName\":\"Multikill\",\"EventTime\":123.5,\"KillerName\":\"Faker\",\"KillStreak\":3},{\"EventID\":6,\"EventName\":\"BaronKill\",\"EventTime\":124.0,\"KillerName\":\"Faker\",\"Stolen\":\"True\"}"
+    let (m1, h1) = m.hear(lol_payload(124.5, e1), 505 * SECOND)
+    assert m1.len() == 4
+    assert m1[0].what == .Kill && m1[1].what == .Assist && m1[2].what == .Death && m1[3].what == .Objective
+    assert h1 == [LolHighlight.Multikill { at: 504 * SECOND, streak: 3 }, LolHighlight.Objective { at: 505 * SECOND - SECOND / 2, stolen: true }]
+
+    // Polling the same state again emits nothing.
+    let (m2, h2) = m.hear(lol_payload(125.0, e1), 506 * SECOND)
+    assert m2.len() == 0 && h2.len() == 0
+
+    // Boolean JSON `Stolen: true` (as newer Riot patches emit) also decodes cleanly.
+    let e2 = "${e1},{\"EventID\":7,\"EventName\":\"DragonKill\",\"EventTime\":126.0,\"KillerName\":\"Faker\",\"DragonType\":\"Fire\",\"Stolen\":true}"
+    let (m3, h3) = m.hear(lol_payload(126.5, e2), 507 * SECOND)
+    assert m3.len() == 1 && m3[0].what == .Objective
+    assert h3 == [LolHighlight.Objective { at: 507 * SECOND - SECOND / 2, stolen: true }]
+}
+
+test "a new League of Legends match resets event tracking" {
+    let m = LolMatch {}
+    let e0 = "{\"EventID\":10,\"EventName\":\"ChampionKill\",\"EventTime\":900.0,\"KillerName\":\"Faker\",\"VictimName\":\"X\",\"Assisters\":[]}"
+    let _ = m.hear(lol_payload(910.0, e0), 100 * SECOND)
+    // Next match starts at gameTime=10s.
+    let (m1, _) = m.hear(lol_payload(10.0, ""), 200 * SECOND)
+    assert m1.len() == 0
+    let e1 = "{\"EventID\":1,\"EventName\":\"ChampionKill\",\"EventTime\":65.0,\"KillerName\":\"Faker\",\"VictimName\":\"Y\",\"Assisters\":[]}"
+    let (m2, _) = m.hear(lol_payload(66.0, e1), 256 * SECOND)
+    assert m2.len() == 1 && m2[0].what == .Kill
+}
+
+test "League of Legends map names" {
+    assert lol_place("Map11", "CLASSIC") == "Summoner's Rift"
+    assert lol_place("Map12", "ARAM") == "Howling Abyss"
+    assert lol_place("Map30", "CHERRY") == "Arena"
+    assert is_lol("League of Legends") && !is_lol("Counter-Strike Global Offensive")
+}

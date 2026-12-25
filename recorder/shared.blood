@@ -37,6 +37,8 @@ pub struct Shared {
     pub wake: u64
     /// Set when the marks task has to look at the settings again.
     pub marks_wake: u64
+    /// Set when the League of Legends task has to look at the game or settings again.
+    pub lol_wake: u64
     /// Set when a recording was started or stopped.
     pub tape_wake: u64
     /// Set just before Vial makes a sound.
