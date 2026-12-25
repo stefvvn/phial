@@ -89,7 +89,7 @@
       "UUID": "com.stefvvn.phial.record",
       "Name": "Record",
       "Icon": "images/dot",
-      "Tooltip": "Starts a recording, and stops it. The key is red while Phial records",
+      "Tooltip": "Starts a recording, and stops it. The key glows blue while Phial records",
       "Controllers": [
         "Keypad"
       ],
