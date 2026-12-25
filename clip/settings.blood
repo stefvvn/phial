@@ -13,7 +13,7 @@ pub struct Settings {
     pub hevc: bool = false
     pub sound: bool = true
     pub microphone: bool = false
-    /// Keep game audio and microphone on separate tracks in MP4 clips so either can be muted later.
+    /// Keep the game and the microphone apart as well, so either can be left out later.
     pub separate_audio: bool = true
     /// Which microphone, as Windows identifies it; empty is Windows' default.
     pub microphone_id: str = ""
@@ -34,18 +34,16 @@ pub struct Settings {
     pub autostart: bool = true
     /// Offer builds that are not released yet.
     pub builds: bool = false
-    /// Ask games that can tell when the player kills, helps or dies (CS2 and League of Legends),
+    /// Ask games that can tell when the player kills, helps or dies (Counter-Strike and League of Legends),
     /// and mark it in clips.
     pub marks: bool = true
-    /// Automatically save clips on big plays and voice excitement (laughter / shouting).
+    /// Save clips on Vial's own when people laugh or yell (`auto_voice`), and of big plays (`auto_events`).
     pub auto_clip: bool = false
-    /// Trigger auto clips from local voice reaction analysis (mic & voice chat).
     pub auto_voice: bool = true
-    /// Trigger auto clips from in-game highlights (CS2 multikills, LoL multikills & objectives).
     pub auto_events: bool = true
-    /// Maximum auto clips per gaming session; 0 is unlimited.
+    /// The most auto clips of one game; 0 is no limit.
     pub auto_limit: u32 = 3
-    /// Voice reaction sensitivity: 0 = Low, 1 = Medium, 2 = High.
+    /// How easily a reaction makes one, from 0 to 2.
     pub auto_sensitivity: u32 = 1
     /// Record every game from its start until it is closed.
     pub auto_record: bool = false

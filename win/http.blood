@@ -37,15 +37,14 @@ pub fn Download.close(d: Download) needs { Os } {
     for h in [d.request, d.connect, d.session] { if h != 0 { let _ = Api.http_close(h) } }
 }
 
-/// Reusable loopback HTTPS client for `https://127.0.0.1:<port>` (used for League of Legends'
-/// Live Client Data API, which serves a self-signed certificate on loopback). Keeps one WinHTTP
-/// session and connection open across polls instead of recreating them every second.
+/// Asks a program on this computer, which is how League of Legends tells what happens in it. The connection
+/// stays open from one question to the next.
 pub struct LocalHttp { session: u64, connect: u64 }
 
 pub fn LocalHttp.open(port: u32) -> Option<LocalHttp> needs { Os, std.Unsafe } {
     let session = Api.http_open(wide("Vial").view_of(), 1, 0, 0, 0)
     if session == 0 { return .None }
-    // Short connect and receive timeouts (1 s) so polling never stalls.
+    // WINHTTP_OPTION_CONNECT_TIMEOUT and WINHTTP_OPTION_RECEIVE_TIMEOUT: a second.
     let timeout = zalloc(4)
     wr32(timeout, 0, 1000)
     let _ = Api.http_option(session, 3, timeout, 4)
@@ -61,7 +60,7 @@ pub fn LocalHttp.get(h: LocalHttp, path: str) -> Option<str> needs { Os, std.Uns
     let request = Api.http_request(h.connect, wide("GET").view_of(), wide(path).view_of(), 0, 0, 0, 0x80_0000)
     if request == 0 { return .None }
     defer { let _ = Api.http_close(request) }
-    // WINHTTP_OPTION_SECURITY_FLAGS (31): ignore self-signed cert on 127.0.0.1 only.
+    // WINHTTP_OPTION_SECURITY_FLAGS: the game signs its certificate itself. This only ever asks 127.0.0.1.
     let flags = zalloc(4)
     defer Api.mem_free(flags)
     wr32(flags, 0, 0x3300)

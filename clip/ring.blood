@@ -57,7 +57,7 @@ pub const NO_HOLD: i64 = 0x7fff_ffff_ffff_ffffi64
 pub struct Ring {
     pub video: Track = Track {}
     pub audio: Track = Track {}
-    /// Optional separate game-only and microphone-only AAC tracks for multi-track MP4s.
+    /// The game and the microphone apart, when that is wanted.
     pub game_audio: Track = Track {}
     pub mic_audio: Track = Track {}
     pub format: Format = Format {}
