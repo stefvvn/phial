@@ -7,14 +7,21 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
     // Behind the recording, and level with other programs.
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
+    // Tracks auto clips saved in the current game session so Best-N replacement can recycle weaker ones.
+    let auto_game: u32 = 0
+    let auto_paths: Vec<(u64, str)> = []
     while !quitting(s) {
         let _ = win.Api.wait(s.wake, 1000)
         for r in s.control.with({ mut c => std.mem.take(mut c.requests) }) {
             let answer: Option<u64> = match r { .Clip { id, .. } => .Some(id), .Screenshot(id) => .Some(id), .AutoClip { .. } => .None }
+            let auto_meta: Option<(u64, Option<u64>, u32)> = match r {
+                .AutoClip { id, replace, session_game, .. } => .Some((id, replace, session_game))
+                _ => .None
+            }
             let saved = try {
                 match move r {
-                    .Clip { seconds, at, .. } => save_range(s, at - seconds.to_i64() * clip.SECOND, at, "")?
-                    .AutoClip { from, to, reason } => save_range(s, from, to, reason)?
+                    .Clip { seconds, at, .. } => save_range(s, at - seconds.to_i64() * clip.SECOND, at, 0, 0, "")?
+                    .AutoClip { from, to, focus_from, focus_to, reason, .. } => save_range(s, from, to, focus_from, focus_to, reason)?
                     .Screenshot(_) => save_screenshot(s)?
                 }
             } catch {
@@ -23,7 +30,20 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                 image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { if answer.is_some() { s.page.set_text(.Error, "Could not make a PNG") }; "" }
                 std.sys.IoError { .. } => { if answer.is_some() { s.page.set_text(.Error, "Could not write to ${folder(s)}") }; "" }
             }
-            if saved.len() > 0 { announce(s, saved) }
+            if saved.len() > 0 {
+                if auto_meta is .Some((id, replace, sg)) {
+                    if sg != auto_game { auto_game = sg; auto_paths.clear() }
+                    if replace is .Some(old_id) {
+                        let victim = ""
+                        let keep: Vec<(u64, str)> = []
+                        for p in auto_paths { if p.0 == old_id { victim = p.1.clone() } else { keep.push((p.0, p.1.clone())) } }
+                        auto_paths = keep
+                        if victim.len() > 0 { let _ = win.recycle([victim]) }
+                    }
+                    auto_paths.push((id, saved.clone()))
+                }
+                announce(s, saved)
+            }
             if answer is .Some(id) {
                 // The result goes first: whoever waits looks at the request number.
                 s.page.set(.Result, if saved.len() > 0 { win.RESULT_SAVED } else { win.RESULT_FAILED })
@@ -65,9 +85,9 @@ priv fn chunks(t: clip.Track, first: u64) -> Vec<clip.Chunk> {
     out
 }
 
-/// Writes the clip from `from` to `at`, which `Ring.keep` was told to keep. The recording goes on
-/// meanwhile: blocks are copied out of the ring one at a time.
-priv fn save_range(s: Shared, wanted_from: i64, at: i64, auto: str) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+/// Writes the clip from `wanted_from` to `at`, which `Ring.keep` was told to keep. The recording
+/// goes on meanwhile: blocks are copied out of the ring one at a time.
+priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_to: i64, auto: str) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
     // The moment the clip ends may still be encoding.
     let tries: u32 = 0
     while tries < 40 && !s.ring.with({ mut r => r.reached(at) }) { win.Api.sleep(25); tries += 1 }
@@ -88,6 +108,10 @@ priv fn save_range(s: Shared, wanted_from: i64, at: i64, auto: str) -> str needs
     movie.marks = move marks
     movie.place = move place
     movie.auto = auto.clone()
+    if focus_to > focus_from {
+        movie.focus_from = std.num.max(focus_from, movie.from)
+        movie.focus_to = std.num.min(focus_to, at)
+    }
     let from = movie.from
     let done = try { Result<str, str>.Ok(write_clip(s, (move movie).cut(from, at))?) } catch {
         SaveError { why } => .Err(why)

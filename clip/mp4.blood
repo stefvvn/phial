@@ -38,8 +38,13 @@ pub struct Stream {
 }
 
 /// A clip from `from` to `to` over streams that may start earlier, with what happened in the game,
-/// where that was, and (when auto-clipped) why it was saved.
-pub struct Movie { pub streams: Vec<Stream> = [], pub from: i64 = 0, pub to: i64 = 0, pub marks: Vec<Mark> = [], pub place: str = "", pub auto: str = "" }
+/// where that was, and (when auto-clipped) why it was saved plus optional suggested trim handles.
+pub struct Movie {
+    pub streams: Vec<Stream> = []
+    pub from: i64 = 0, pub to: i64 = 0
+    pub marks: Vec<Mark> = [], pub place: str = ""
+    pub auto: str = "", pub focus_from: i64 = 0, pub focus_to: i64 = 0
+}
 
 /// A chunk's place in the file: stream and chunk index.
 @derive(Copy, Eq) pub struct Place { pub stream: u64, pub chunk: u64 }
@@ -145,7 +150,14 @@ priv fn notes(mut o: Vec<u8>, m: Movie) {
     }
     if m.auto.len() > 0 {
         let b = open_box(mut o, "auto")
-        o.push(1)
+        let has_focus = m.focus_to > m.focus_from && m.focus_from >= m.from && m.focus_to <= m.to
+        if has_focus {
+            o.push(2)
+            o.push_u32_be(((m.focus_from - m.from) / MILLISECOND).to_u32())
+            o.push_u32_be(((m.focus_to - m.from) / MILLISECOND).to_u32())
+        } else {
+            o.push(1)
+        }
         o.push_str(m.auto)
         close_box(mut o, b)
     }
@@ -168,8 +180,18 @@ pub fn read_notes(moov: [u8]) -> (Vec<Mark>, str) {
 /// Why Vial auto-clipped this file, or empty for manual clips.
 pub fn read_auto(moov: [u8]) -> str {
     let d = child(child(moov, "udta"), "auto")
-    if d.len() < 2 || d[0] != 1 { return "" }
-    std.text.from_utf8_lossy(d[1..d.len()])
+    if d.len() >= 10 && d[0] == 2 { return std.text.from_utf8_lossy(d[9..d.len()]) }
+    if d.len() >= 2 && d[0] == 1 { return std.text.from_utf8_lossy(d[1..d.len()]) }
+    ""
+}
+
+/// Pre-placed trim handles for an auto clip (in 100 ns ticks from clip start), if any.
+pub fn read_focus(moov: [u8]) -> Option<(i64, i64)> {
+    let d = child(child(moov, "udta"), "auto")
+    if d.len() < 10 || d[0] != 2 { return .None }
+    let from = be32(d, 1).to_i64() * MILLISECOND
+    let to = be32(d, 5).to_i64() * MILLISECOND
+    if to > from { .Some((from, to)) } else { .None }
 }
 
 priv fn matrix(mut o: Vec<u8>) { for v in [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000] { o.push_u32_be(v) } }
@@ -425,6 +447,7 @@ pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     m.marks = marks
     m.place = place
     m.auto = read_auto(moov)
+    if read_focus(moov) is .Some((ff, ft)) { m.focus_from = ff; m.focus_to = ft }
     move m
 }
 
@@ -511,7 +534,13 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
 
 /// Keeps only the blocks that hold the time from `from` to `to`, and the frames before `to`.
 pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
-    let out = Movie { from, to, marks: m.marks.clone(), place: m.place.clone(), auto: m.auto.clone() }
+    // Keep pre-placed focus handles on initial clip save; clear them once the user trims to a new file.
+    let same = from == m.from && to == m.to
+    let out = Movie {
+        from, to, marks: m.marks.clone(), place: m.place.clone(), auto: m.auto.clone()
+        focus_from: if same { m.focus_from } else { 0 }
+        focus_to: if same { m.focus_to } else { 0 }
+    }
     for s in move m.streams {
         let stream = s
         let chunks = std.mem.take(mut stream.chunks)
@@ -641,18 +670,21 @@ test "what happened in the game goes with the clip and its trims" {
     assert place == "Mirage" && marks == [Mark { at: TICKS * 5 / 2, what: .Headshot }]
 }
 
-test "auto clip label survives writing, parsing and trimming" {
+test "auto clip label and pre-placed trim handles survive writing and clear on trim" {
     let m = sample_movie()
     m.auto = "Laughter"
+    m.focus_from = TICKS
+    m.focus_to = 4 * TICKS
     m.marks = [Mark { at: 2 * TICKS, what: .Laugh }]
     let h = m.header(m.order())
     let .Some(f) = box_at(h, 0) else { assert false; return }
     let .Some(v) = box_at(h, f.2) else { assert false; return }
     let back = parse(h[f.2 + v.1..f.2 + v.2])?
     assert back.auto == "Laughter" && back.marks == [Mark { at: 3 * TICKS / 2, what: .Laugh }]
+    assert back.focus_from == TICKS / 2 && back.focus_to == 7 * TICKS / 2
     let part = back.cut(TICKS, 4 * TICKS)
     let h2 = part.header(part.order())
-    assert read_auto(h2[f.2 + v.1..400]) == "Laughter"
+    assert read_auto(h2[f.2 + v.1..400]) == "Laughter" && read_focus(h2[f.2 + v.1..400]).is_none()
 }
 
 test "a cut keeps the keyframe block before it and drops frames after it" {
