@@ -44,6 +44,15 @@ pub fn look() -> ui.Theme needs { Skin } {
 /// What is dangerous, and what went wrong.
 pub fn warning() -> ui.Color { rgb(0xff8078, 1.0) }
 
+/// Soft warm gold for notices like a disk-clamped recording cap.
+pub fn warn_gold() -> ui.Color { rgb(0xe8bd6c, 1.0) }
+
+/// Headroom meter segment colours matching both Astral and classic Vial themes.
+pub fn meter_other() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x473035, 1.0) } else { rgb(0x283659, 1.0) } }
+pub fn meter_auto() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0xd61f2c, 1.0) } else { rgb(0x4c7dff, 1.0) } }
+pub fn meter_headroom() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x8e3a42, 0.55) } else { rgb(0x3a62c9, 0.45) } }
+pub fn meter_floor() -> ui.Color { rgb(0xe8bd6c, 0.35) }
+
 /// Theme-matched helpers for views outside `skin.blood`.
 pub fn row_hover() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x47292e, 1.0) } else { rgb(0x1e2d52, 1.0) } }
 pub fn card_bg() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x100a0b, 1.0) } else { rgb(0x090e1c, 1.0) } }
