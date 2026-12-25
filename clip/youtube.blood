@@ -215,7 +215,7 @@ pub fn clean_title(title: str) -> str {
         std.text.push_char(mut out, std.text.Char(shown))
     }
     let t = out.trim()
-    if t.len() == 0 { "Vial clip" } else { t.clone() }
+    if t.len() == 0 { "Phial clip" } else { t.clone() }
 }
 
 /// What YouTube is told of a new video. `privacy` is always said, as a video without it is public.
@@ -348,7 +348,7 @@ test "response headers, ranges and waits" {
 
 test "titles YouTube takes" {
     assert clean_title("  a <b> \"c\"\n ") == "a b \"c\""
-    assert clean_title("<>") == "Vial clip" && clean_title("") == "Vial clip"
+    assert clean_title("<>") == "Phial clip" && clean_title("") == "Phial clip"
     let long = ""
     for _ in 0..120 { long.push("é") }
     assert clean_title(long).len() == 200

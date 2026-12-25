@@ -1,15 +1,15 @@
 {
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
-  "UUID": "com.bentsignal.vial",
-  "Name": "Vial",
+  "UUID": "com.stefvvn.phial",
+  "Name": "Phial",
   "Version": "0.0.0.0",
-  "Author": "bentsignal",
-  "Description": "Clip the last seconds or minutes of your game or desktop, record for as long as you like, mark moments, or take a screenshot, with Vial.",
-  "URL": "https://github.com/bentsignal/vial",
-  "Category": "Vial",
+  "Author": "stefvvn",
+  "Description": "Clip the last seconds or minutes of your game or desktop, record for as long as you like, mark moments, or take a screenshot, with Phial.",
+  "URL": "https://github.com/stefvvn/vial",
+  "Category": "Phial",
   "CategoryIcon": "images/category",
   "Icon": "images/plugin",
-  "CodePath": "VialDeck.exe",
+  "CodePath": "PhialDeck.exe",
   "SDKVersion": 2,
   "Software": {
     "MinimumVersion": "6.5"
@@ -22,7 +22,7 @@
   ],
   "Actions": [
     {
-      "UUID": "com.bentsignal.vial.clip10",
+      "UUID": "com.stefvvn.phial.clip10",
       "Name": "Clip 10 seconds",
       "Icon": "images/clip",
       "Tooltip": "Saves the last 10 seconds of your game or desktop",
@@ -38,7 +38,7 @@
       ]
     },
     {
-      "UUID": "com.bentsignal.vial.clip30",
+      "UUID": "com.stefvvn.phial.clip30",
       "Name": "Clip 30 seconds",
       "Icon": "images/clip",
       "Tooltip": "Saves the last 30 seconds of your game or desktop",
@@ -54,7 +54,7 @@
       ]
     },
     {
-      "UUID": "com.bentsignal.vial.clip60",
+      "UUID": "com.stefvvn.phial.clip60",
       "Name": "Clip 1 minute",
       "Icon": "images/clip",
       "Tooltip": "Saves the last minute of your game or desktop",
@@ -70,7 +70,7 @@
       ]
     },
     {
-      "UUID": "com.bentsignal.vial.clip120",
+      "UUID": "com.stefvvn.phial.clip120",
       "Name": "Clip 2 minutes",
       "Icon": "images/clip",
       "Tooltip": "Saves the last 2 minutes of your game or desktop",
@@ -86,10 +86,10 @@
       ]
     },
     {
-      "UUID": "com.bentsignal.vial.record",
+      "UUID": "com.stefvvn.phial.record",
       "Name": "Record",
       "Icon": "images/dot",
-      "Tooltip": "Starts a recording, and stops it. The key is red while Vial records",
+      "Tooltip": "Starts a recording, and stops it. The key is red while Phial records",
       "Controllers": [
         "Keypad"
       ],
@@ -108,7 +108,7 @@
       ]
     },
     {
-      "UUID": "com.bentsignal.vial.mark",
+      "UUID": "com.stefvvn.phial.mark",
       "Name": "Marker",
       "Icon": "images/flag",
       "Tooltip": "Marks this moment, so you find it in your clips and recordings",
@@ -124,7 +124,7 @@
       ]
     },
     {
-      "UUID": "com.bentsignal.vial.screenshot",
+      "UUID": "com.stefvvn.phial.screenshot",
       "Name": "Screenshot",
       "Icon": "images/shot",
       "Tooltip": "Takes a screenshot of your game or desktop",

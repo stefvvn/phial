@@ -9,13 +9,13 @@ priv const LIBRARIES: [str; 9] = [
 ]
 
 /// Programs in those folders, or full screen, that are not games.
-priv const NEVER: [str; 45] = [
+priv const NEVER: [str; 47] = [
     "explorer", "dwm", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "lockapp", "textinputhost",
     "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "discord", "slack", "teams", "zoom",
     "obs64", "vlc", "mpv", "mpc-hc64", "spotify", "plex", "netflix", "code", "devenv", "windowsterminal", "powershell",
     "steam", "steamwebhelper", "epicgameslauncher", "riotclientservices", "riotclientux", "leagueclientux", "galaxyclient",
     "wallpaper32", "wallpaper64", "wallpaperui32", "vrserver", "vrmonitor", "unitycrashhandler64", "vial", "viallibrary",
-    "applicationframehost",
+    "phial", "phiallibrary", "applicationframehost",
 ]
 
 /// `C:\Games\Foo.exe` to `foo`.

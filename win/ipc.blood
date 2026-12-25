@@ -2,7 +2,7 @@
 /// the recorder's hidden window; its state is a page of shared memory anyone can read.
 namespace win
 
-pub const RECORDER_CLASS: str = "VialRecorder"
+pub const RECORDER_CLASS: str = "PhialRecorder"
 
 /// Messages: `w` is a request number the status page answers to, `l` the argument.
 pub const ASK_CLIP: u32 = 0x8001
@@ -67,13 +67,13 @@ priv fn slot_at(s: Slot) -> u64 {
 
 /// Makes the page; the recorder does this once.
 pub fn Page.create() -> Page needs { Os } fails { Error } {
-    let map = Api.create_file_mapping(0xffff_ffff_ffff_ffffu64, 0, 4, 0, 4096, wide("Local\\VialStatus").view_of())
+    let map = Api.create_file_mapping(0xffff_ffff_ffff_ffffu64, 0, 4, 0, 4096, wide("Local\\PhialStatus").view_of())
     Page { at: some(Api.map_view(map, 6, 0, 0, 0), "share the recorder's status")? }
 }
 
 /// Opens the running recorder's page.
 pub fn Page.open() -> Option<Page> needs { Os } {
-    let map = Api.open_file_mapping(4, 0, wide("Local\\VialStatus").view_of())
+    let map = Api.open_file_mapping(4, 0, wide("Local\\PhialStatus").view_of())
     if map == 0 { return .None }
     let at = Api.map_view(map, 4, 0, 0, 0)
     let _ = Api.close(map)
