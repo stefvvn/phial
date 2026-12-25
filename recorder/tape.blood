@@ -54,6 +54,7 @@ pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 /// How often a recording of a whole game makes room for itself.
 priv const TIDY: i64 = 300 * clip.SECOND
+priv const TIDY_BYTES: u64 = 500_000_000
 
 /// How far the file has got: the next block of each kind, and which start of the ring they count from. With
 /// `split` the game's and the microphone's own sound go in as well.
@@ -77,6 +78,7 @@ priv fn film(s: Shared, reel: Reel) -> Option<i64> needs { win.Os, std.Unsafe, s
     s.ring.with { mut r => r.tape = from }
     let root = folder(s)
     std.sys.Fs.make_dir_all(root)?
+    if reel.session { tidy(s, 0) }
     if win.room(root) < ROOM { fail SaveError { why: "The recording ended because the disk is full" } }
     let first = Option<(Reached, Vec<u8>)>.None
     while first.is_none() {
@@ -148,6 +150,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
     let went = Option<clip.Summary>.None
     let wrote: i64 = 0
     let tidied = win.now()
+    let tidied_at: u64 = 0
     loop {
         let to = end_of(s)
         if to is .Some(end) {
@@ -201,7 +204,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
 
         if to.is_some() { return .None }
         if t.end() - from > clip.LONGEST { return .Some(t.end()) }
-        if t.session && win.now() - tidied > TIDY { tidied = win.now(); tidy(s, t.size) }
+        if t.session && (win.now() - tidied > TIDY || (t.size > tidied_at && t.size - tidied_at >= TIDY_BYTES)) { tidied = win.now(); tidied_at = t.size; tidy(s, t.size) }
         if win.room(folder(s)) < ROOM { fail SaveError { why: "The recording ended because the disk is full" } }
         let _ = win.Api.wait(s.tape_wake, 500)
     }

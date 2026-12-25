@@ -175,6 +175,13 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
     pub taping: Option<u64> = .None
 }
 
+/// Drive space and eligible auto-recording usage, fetched on the worker thread.
+@derive(Copy, Eq) pub struct DiskStats {
+    pub free: u64 = 0
+    pub total: u64 = 0
+    pub auto_bytes: u64 = 0
+}
+
 pub struct State {
     pub host: u64
     pub page: Page = .Clips
@@ -284,6 +291,8 @@ pub struct State {
     pub leave_asked: bool = false
     /// The settings were opened to connect to YouTube, so that comes first in them.
     pub connect: bool = false
+    /// Last fetched drive free space and auto-recording usage for the Settings headroom meter.
+    pub disk: Option<DiskStats> = .None
     pub quitting: bool = false
 }
 
@@ -298,6 +307,12 @@ priv const MOST_NEAR: u64 = 200
 
 pub fn State.folder(s: State) -> str needs { win.Os, std.Unsafe } {
     if s.settings.folder.len() > 0 { s.settings.folder.clone() } else { win.clips_folder() }
+}
+
+/// Asks the worker thread to measure drive space and eligible auto-recording usage.
+pub fn State.ask_disk(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    s.waiting += 1
+    d.add(.Disk(s.folder()))
 }
 
 fn State.say(mut s: State, text: str) { s.notice = text.clone(); s.notice_until = s.now + 5 * clip.SECOND }
@@ -359,7 +374,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.page = page
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen(); s.model_ready = has_model(); s.looked = 0 }
+            if page == .Settings { s.listen(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d) }
             if page == .Builds { s.look_for_builds(d) }
         }
         .Toggle(index) => s.toggle(index)
@@ -435,7 +450,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .PickFolder => {
             let folder = win.pick_folder(win.Api.foreground_window())
-            if folder.len() > 0 { s.settings.folder = folder; s.save_settings(); s.rescan(d) }
+            if folder.len() > 0 { s.settings.folder = folder; s.save_settings(); s.rescan(d); s.ask_disk(d) }
         }
         .OpenFolder => { let f = s.folder(); let _ = try { std.sys.Fs.make_dir_all(f)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(f, "") }
         .StreamDeck => {
@@ -511,8 +526,8 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         }
         .Marks => s.settings.marks = !s.settings.marks
         .OpenAfter => s.settings.open_after = !s.settings.open_after
-        .AutoRecord => s.settings.auto_record = !s.settings.auto_record
-        .RecordSpace(v) => s.settings.record_space = v
+        .AutoRecord => { s.settings.auto_record = !s.settings.auto_record; s.ask_disk(d) }
+        .RecordSpace(v) => { s.settings.record_space = v; s.ask_disk(d) }
         .AutoClip => { s.settings.auto_clip = !s.settings.auto_clip; s.want_model(d) }
         .AutoVoice => { s.settings.auto_voice = !s.settings.auto_voice; s.want_model(d) }
         .AutoEvents => s.settings.auto_events = !s.settings.auto_events
@@ -898,7 +913,9 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             }
             s.thumbs = keep
             s.asked = .None
+            if s.page == .Settings { s.ask_disk(d) }
         }
+        .Disk(stats) => { s.disk = stats; s.dirty = true }
         .Thumb { path, picture } => {
             let left: Vec<Thumb> = []
             for t in s.thumbs { if t.path == path { s.forget(t) } else { left.push(t.clone()) } }

@@ -13,10 +13,13 @@ pub enum Job {
     FetchModel
     /// See which builds one can change to.
     Builds
+    /// Measure drive free space and eligible auto-recording usage.
+    Disk { folder: str }
 }
 
 pub enum Done {
     Items { items: Vec<Item> }
+    Disk { stats: Option<DiskStats> }
     Thumb { path: str, picture: Option<win.Picture> }
     View { path: str, picture: win.Picture }
     Trimmed { path: str }
@@ -123,6 +126,7 @@ pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
 priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
     match move job {
         .Scan(folder) => { known = scan(folder, known); .Items(known.clone()) }
+        .Disk(folder) => .Disk(disk_stats(folder))
         .View(path) => {
             let shown = try {
                 let i = image.decode(std.sys.Fs.read(path)?, image.Caps {})?
@@ -154,3 +158,44 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
 
 /// Records how much of an update has arrived. False when it is time to stop.
 priv fn note(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.fetched = n; !i.quit } }
+
+/// Measures drive free/total space and total bytes used by eligible unstarred auto-recordings.
+priv fn disk_stats(folder: str) -> Option<DiskStats> needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let sp = win.disk_space(folder)?
+    let stars = win.load_stars() ?? []
+    let auto_bytes: u64 = 0
+    for d in entries(folder) {
+        if !(d.kind is .Dir) { continue }
+        for f in entries("${folder}\\${d.name}") {
+            if !f.name.ends_with(".mp4") || !clip.as_saved(d.name, clip.stem_of(f.name)) { continue }
+            let path = "${folder}\\${d.name}\\${f.name}"
+            let key = clip.star_key(path)
+            if stars.any({ k => k == key }) { continue }
+            let _ = try {
+                if is_session_file(path)? { auto_bytes += std.sys.Fs.stat(path)?.len }
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+    }
+    .Some(DiskStats { free: sp.free, total: sp.total, auto_bytes })
+}
+
+priv fn is_session_file(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let b = std.bytes.Bytes.new()
+    let at: u64 = 0
+    for _ in 0..8 {
+        b.clear()
+        let _ = std.sys.Fs.read_at(fd, at, 16, mut b)?
+        let .Some(box_) = clip.box_at(b.view_of(), 0) else { return false }
+        if box_.0 == "moov" {
+            b.clear()
+            let _ = std.sys.Fs.read_at(fd, at, 1024, mut b)?
+            let head = b.view_of()
+            return head.len() > box_.1 && clip.read_session(head[box_.1..head.len()])
+        }
+        at += box_.2
+    }
+    false
+}

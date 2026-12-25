@@ -47,7 +47,7 @@ pub struct Settings {
     pub auto_sensitivity: u32 = 1
     /// Record every game from its start until it is closed.
     pub auto_record: bool = false
-    /// How much room those recordings may take, in gigabytes, before the oldest are deleted; 0 is no limit.
+    /// How much room those recordings may take, in gigabytes, before the oldest are deleted; 0 is no limit, `RECORD_SPACE_AUTO` is automatic.
     pub record_space: u32 = 100
     /// Show the clips when a game is closed that some were saved from.
     pub open_after: bool = false
@@ -166,6 +166,9 @@ test "games are recorded only when the user asks for it, and with a limit" {
     s.record_space = 0
     let again = Settings.read(std.json.encode(s))
     assert again.auto_record && again.record_space == 0
+    s.record_space = RECORD_SPACE_AUTO
+    let auto = Settings.read(std.json.encode(s))
+    assert auto.auto_record && auto.record_space == RECORD_SPACE_AUTO
 }
 
 test "a clip's size follows the settings" {
