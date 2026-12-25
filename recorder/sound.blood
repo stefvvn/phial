@@ -69,6 +69,7 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
     let microphone = Input_ { output: false }
     // What the microphone hears goes to the auto-clip task as well, if that listens.
     let ear = clip.Ear {}
+    let voices = false
     let listens = false
     let separate = false
     // How loud the microphone is, and is to become. Auto Clips hears it as it comes in.
@@ -93,11 +94,12 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             let now = win.now()
             if now - checked >= 2 * clip.SECOND {
                 checked = now
-                let (sound, mic, sep, split, device, percent, voices, stop) = s.control.with { mut c =>
+                let (sound, mic, sep, split, device, percent, hearing, stop) = s.control.with { mut c =>
                     (c.settings.sound, c.settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit)
                 }
                 if stop { break }
-                listens = voices && mic
+                voices = hearing
+                listens = hearing && mic
                 mic_wanted = percent.to_f32() / 100.0
                 if !listens { ear.heard.clear() }
                 let want_sep = sound && mic && sep || split
@@ -116,19 +118,16 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                 if own.is_none() && sound { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
             }
             output.drain(mut game_mix)
-            if listens {
-                microphone.drain_heard(mut mic_mix, mut ear)
-                // A tenth of a second at a time, and never waiting for the other task. What it does not take in
-                // 2 seconds is lost.
-                if ear.heard.len() >= clip.VOICE_RATE / 10 {
-                    let _ = s.auto.try_with { mut f =>
-                        if f.voice.len() < clip.VOICE_RATE * 2 { for x in ear.heard { f.voice.push(x) } }
-                        ear.heard.clear()
-                    }
-                    if ear.heard.len() > clip.VOICE_RATE / 2 { ear.heard.clear() }
+            if listens { microphone.drain_heard(mut mic_mix, mut ear) } else { microphone.drain(mut mic_mix) }
+            if voices {
+                // Never waiting for the other task. What that does not take in 2 seconds is lost.
+                let _ = s.auto.try_with { mut f =>
+                    if f.voice.len() > clip.VOICE_RATE * 2 { f.voice.clear() }
+                    if f.chat_ear.heard.len() > clip.VOICE_RATE * 2 { f.chat_ear.heard.clear() }
+                    for x in ear.heard { f.voice.push(x) }
+                    ear.heard.clear()
+                    f.chat.drain_to(mut f.chat_ear)
                 }
-            } else {
-                microphone.drain(mut mic_mix)
             }
             // Before the microphone is added, which has none of Vial's own sounds to find.
             let failed = if own is .Some(l) { try { echo.drain(l, mut game_mix)?; false } catch { win.Error { .. } => true } } else { false }

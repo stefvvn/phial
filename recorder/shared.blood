@@ -15,6 +15,10 @@ pub enum Request {
 pub struct AutoFeed {
     /// What the microphone heard, when it is recorded, as `clip.Ear` gives it.
     pub voice: Vec<f32> = []
+    /// Voice chat, which the auto-clip task opens. The sound task hears it, as Windows keeps what another program
+    /// plays for 30 ms only.
+    pub chat: Input_ = Input_ { output: true }
+    pub chat_ear: clip.Ear = clip.Ear {}
     pub cs_marks: Vec<clip.Mark> = []
     pub lol_marks: Vec<clip.Mark> = []
     pub lol_highs: Vec<clip.LolHighlight> = []
