@@ -8,6 +8,7 @@ namespace library
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
+    AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }
     Sound, Microphone, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
@@ -67,6 +68,9 @@ pub enum Msg {
     StreamDeck
     Check
     Update
+    /// Download or delete the on-demand voice reaction model.
+    FetchModel
+    DeleteModel
     /// Changes to the dev build of this pull request, or to the released Vial.
     Try { pr: Option<u64> }
     Start
@@ -184,6 +188,10 @@ pub struct State {
     pub updating: bool = false
     /// Whether an update should be installed as soon as it is found.
     pub eager: bool = false
+    /// Whether the on-demand voice model is on disk, currently downloading, and how many bytes arrived.
+    pub model_ready: bool = false
+    pub model_loading: bool = false
+    pub model_fetched: u64 = 0
     pub window: u64 = 0
     pub fetched: u64 = 0
     pub looked: i64 = 0
@@ -268,7 +276,7 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.selected = []
             s.page = page
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen(); s.looked = 0 }
+            if page == .Settings { s.listen(); s.model_ready = model_exists(); s.looked = 0 }
             if page == .Builds { s.look_for_builds(d) }
         }
         .Toggle(index) => s.toggle(index)
@@ -325,6 +333,16 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 }
                 .Marks => s.settings.marks = !s.settings.marks
                 .OpenAfter => s.settings.open_after = !s.settings.open_after
+                .AutoClip => {
+                    s.settings.auto_clip = !s.settings.auto_clip
+                    if s.settings.auto_clip && s.settings.auto_voice { s.ensure_model(d) }
+                }
+                .AutoVoice => {
+                    s.settings.auto_voice = !s.settings.auto_voice
+                    if s.settings.auto_clip && s.settings.auto_voice { s.ensure_model(d) }
+                }
+                .AutoEvents => s.settings.auto_events = !s.settings.auto_events
+                .AutoLimit(v) => s.settings.auto_limit = v
                 .Seconds(v) => s.settings.seconds = v
                 .Height(v) => s.settings.height = v
                 .Fps(v) => s.settings.fps = v
@@ -378,6 +396,14 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
         }
         .Check => { d.add(.Check { asked: true }); s.waiting += 1; s.say("Checking for updates") }
         .Update => if !s.updating { if s.release is .Some(r) { d.add(.Fetch { release: r.clone() }); s.updating = true; s.waiting += 1 } }
+        .FetchModel => s.ensure_model(d)
+        .DeleteModel => if !s.model_loading {
+            if delete_model() {
+                s.model_ready = false
+                let _ = win.ask(win.ASK_RELOAD, 0, 0)
+                s.say("Deleted the voice model")
+            } else { s.say("Could not delete the voice model") }
+        }
         .Try(pr) => if !s.updating {
             if s.version.len() == 0 { s.say("This copy was not installed, so it cannot change to another build"); return }
             let new = if pr is .Some(n) {
@@ -487,6 +513,16 @@ priv fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs
 
 priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
 
+/// Downloads the voice reaction model if it is not already on disk.
+priv fn State.ensure_model(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    s.model_ready = model_exists()
+    if s.model_ready || s.model_loading { return }
+    s.model_loading = true
+    s.model_fetched = 0
+    s.waiting += 1
+    d.add(.FetchModel)
+}
+
 /// Whether the user wants to see builds that are not released, or is in one.
 pub fn State.tries_builds(s: State) -> bool { s.settings.builds || s.mine.is_some() }
 
@@ -541,10 +577,11 @@ pub fn State.tick(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe,
             s.listen()
         }
     }
-    let (done, fetched, pictures) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0) }
+    let (done, fetched, model_fetched, pictures) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.model_fetched, i.wanted.len() + i.busy.len() > 0) }
     s.pictures = pictures
-    if fetched != s.fetched || done.len() > 0 { s.dirty = true }
+    if fetched != s.fetched || model_fetched != s.model_fetched || done.len() > 0 { s.dirty = true }
     s.fetched = fetched
+    s.model_fetched = model_fetched
     for r in move done { s.take(d, move r) }
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
     // Showing a picture takes some milliseconds. The needle comes after it, so that it is where it is by then.
@@ -645,6 +682,14 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .Fetched(package) => {
             if s.mine.is_none() { if s.release is .Some(r) { if r.tag == "dev" { win.forget_dev_settings() } } }
             install(package); s.quitting = true }
+        .ModelReady => {
+            s.model_loading = false
+            s.model_ready = true
+            s.model_fetched = 0
+            let _ = win.ask(win.ASK_RELOAD, 0, 0)
+            s.say("Voice model ready")
+        }
+        .ModelFailed(why) => { s.model_loading = false; s.model_fetched = 0; s.say(why) }
         .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => o.trimming = false }); s.say(why) }
     }
 }

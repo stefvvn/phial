@@ -195,3 +195,42 @@ pub fn set_window_icon(hwnd: u64) needs { Os } {
     if icon == 0 { return }
     for size in 0..2u64 { let _ = Api.send_message(hwnd, 0x80, size, icon) }
 }
+
+/// Known voice chat executables whose process tree Vial can tap via WASAPI process loopback to
+/// detect laughter and shouting without game SFX polluting the signal.
+priv const VOICE_APPS: [str; 6] = [
+    "discord.exe", "discordptb.exe", "discordcanary.exe", "vesktop.exe", "ts3client_win64.exe", "mumble.exe",
+]
+
+priv fn is_voice_app(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    for app in VOICE_APPS { if low == app { return true } }
+    false
+}
+
+/// The root process ID of a running voice chat app (e.g. Discord), or 0 when none is running.
+/// Picks the root process whose parent is not the same app so `INCLUDE_TARGET_PROCESS_TREE`
+/// covers all audio helper child processes.
+pub fn voice_app_pid() -> u32 needs { Os, std.Unsafe } {
+    // TH32CS_SNAPPROCESS
+    let snap = Api.snapshot(2, 0)
+    if snap == 0 || snap == 0xffff_ffff_ffff_ffffu64 { return 0 }
+    defer { let _ = Api.close(snap) }
+    // sizeof(PROCESSENTRY32W) == 568 on x64; pid at 8, parent pid at 32, szExeFile at 44.
+    let entry = zalloc(568)
+    defer Api.mem_free(entry)
+    wr32(entry, 0, 568)
+    let found: Vec<(u32, u32)> = []
+    if Api.proc_first(snap, entry) != 0 {
+        loop {
+            let name = narrow_at(entry + 44)
+            if is_voice_app(name) { found.push((rd32(entry, 8), rd32(entry, 32))) }
+            wr32(entry, 0, 568)
+            if Api.proc_next(snap, entry) == 0 { break }
+        }
+    }
+    for f in found {
+        if !found.any({ other => other.0 == f.1 }) { return f.0 }
+    }
+    if found.len() > 0 { found[0].0 } else { 0 }
+}
