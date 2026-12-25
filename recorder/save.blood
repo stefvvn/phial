@@ -7,7 +7,7 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
     // Behind the recording, and level with other programs.
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
-    // Tracks auto clips saved in the current game session so Best-N replacement can recycle weaker ones.
+    // The auto clips of this game, as a better one can take the place of the weakest.
     let auto_game: u32 = 0
     let auto_paths: Vec<(u64, str)> = []
     while !quitting(s) {
@@ -131,7 +131,7 @@ priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_
 
 priv fn write_clip(s: Shared, movie: clip.Movie) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
     if movie.to <= movie.from || movie.streams[0].chunks.len() == 0 || movie.streams[0].config.len() == 0 { fail SaveError { why: "Nothing has been recorded yet" } }
-    // Drop empty audio tracks; only keep separate Game/Voice tracks if there is anything in them.
+    // An empty track would be of no use, nor tracks apart when one of them is silent.
     let m = movie.clone()
     if m.streams.len() > 1 { if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) } }
     m.drop_quiet()
