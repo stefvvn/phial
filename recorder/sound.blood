@@ -69,6 +69,9 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
     let mic_16k: Vec<f32> = []
     let tap_mic = false
     let separate = false
+    // How loud the microphone is, and is to become. Auto Clips hears it as it comes in.
+    let mic_loud: Option<f32> = .None
+    let mic_wanted: f32 = 1.0
     // What Vial plays itself, which does not belong in clips.
     let own: Option<win.Listener> = .None
     let echo = win.Echo {}
@@ -88,11 +91,12 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             let now = win.now()
             if now - checked >= 2 * clip.SECOND {
                 checked = now
-                let (sound, mic, sep, device, av, stop) = s.control.with { mut c =>
-                    (c.settings.sound, c.settings.microphone, c.settings.separate_audio, c.settings.microphone_id.clone(), c.settings.auto_clip && c.settings.auto_voice && c.game != 0, c.quit)
+                let (sound, mic, sep, device, percent, av, stop) = s.control.with { mut c =>
+                    (c.settings.sound, c.settings.microphone, c.settings.separate_audio, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.settings.auto_clip && c.settings.auto_voice && c.game != 0, c.quit)
                 }
                 if stop { break }
                 tap_mic = av && mic
+                mic_wanted = percent.to_f32() / 100.0
                 if !tap_mic { mic_16k.clear() }
                 let want_sep = sound && mic && sep
                 if want_sep && game_enc.is_none() {
@@ -131,6 +135,8 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             while game_mix.take_f32(now, SLACK) is .Some(g_ready) {
                 let (index, g_pcm) = g_ready
                 let m_pcm = if mic_mix.take_f32(now, SLACK) is .Some(m_ready) { m_ready.1 } else { Vec.filled(win.AAC_FRAME * 2, 0.0f32) }
+                win.turn(mut m_pcm, mic_loud ?? mic_wanted, mic_wanted)
+                mic_loud = .Some(mic_wanted)
                 let at = win.sample_time(index)
                 for p in move encoder.encode(at, win.pcm16_sum(g_pcm, m_pcm))? { done_mix.push(move p) }
                 if separate {

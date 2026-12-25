@@ -17,6 +17,8 @@ pub struct Settings {
     pub separate_audio: bool = true
     /// Which microphone, as Windows identifies it; empty is Windows' default.
     pub microphone_id: str = ""
+    /// How loud the microphone is in clips and recordings, in percent of how it comes in. Up to 200.
+    pub microphone_volume: u32 = 100
     /// 0 follows the active window; otherwise a display, counting from 1.
     pub display: u32 = 0
     /// Where clips go; empty is `Videos\Vial`.
@@ -109,6 +111,7 @@ pub fn Settings.read(text: str) -> Settings {
     s.clip_volume = std.num.min(s.clip_volume, 100)
     s.screenshot_volume = std.num.min(s.screenshot_volume, 100)
     s.player_volume = std.num.min(s.player_volume, 100)
+    s.microphone_volume = std.num.min(s.microphone_volume, 200)
     if s.auto_limit > 20 { s.auto_limit = 20 }
     if s.auto_sensitivity > 2 { s.auto_sensitivity = 1 }
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
@@ -175,6 +178,14 @@ test "sounds that were off stay off" {
     s.clip_sound = true
     let again = Settings.read(std.json.encode(s))
     assert again.clip_sound && !again.screenshot_sound
+}
+
+test "the microphone is as loud as it comes in until it is turned up or down" {
+    assert Settings.read("{\"microphone\":true}").microphone_volume == 100
+    let s = Settings.read("{\"microphone_volume\":900}")
+    assert s.microphone_volume == 200
+    s.microphone_volume = 0
+    assert Settings.read(std.json.encode(s)).microphone_volume == 0
 }
 
 test "sizes keep the display's shape" {
