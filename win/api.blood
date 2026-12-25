@@ -59,6 +59,7 @@ pub shareable extern service Api {
     fn dispatch_message(msg: u64) -> u64 = "DispatchMessageW";
     fn post_message(hwnd: u64, msg: u32, w: u64, l: u64) -> i32 = "PostMessageW";
     fn find_window(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW";
+    fn next_window(parent: u64, after: u64, class: u64, title: u64) -> u64 = "FindWindowExW";
     fn register_message(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW";
     fn register_hotkey(hwnd: u64, id: i32, with: u32, key: u32) -> i32 = "RegisterHotKey";
     fn unregister_hotkey(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey";

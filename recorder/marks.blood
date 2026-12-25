@@ -10,7 +10,7 @@ priv const REQUEST: str = "gamestate_integration_phial.cfg"
 pub fn marks_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
     let _ = win.Api.thread_priority(win.Api.current_thread(), -1)
     while !quitting(s) {
-        let on = s.control.with { mut c => c.settings.marks }
+        let on = s.control.with { mut c => c.settings.marks || c.settings.auto_record }
         if ask_games(on) && on {
             // False when another program has the port.
             if try { hear_games(s)?; true } catch { std.sys.IoError { .. } => false } { continue }
@@ -60,13 +60,14 @@ priv fn hear_games(s: Shared) needs { win.Os, std.sys.Net } fails { std.sys.IoEr
         let caller = std.sys.Net.accept_nonblocking(door)?
         let at = win.now()
         defer close(move caller)
-        if s.control.with({ mut c => c.quit || !c.settings.marks }) { return }
+        if s.control.with({ mut c => c.quit || !(c.settings.marks || c.settings.auto_record) }) { return }
         let .Some(text) = report(caller) else { continue }
         let news = game.hear(text, at)
         let auto_on = s.control.with { mut c =>
             c.place = game.place.clone()
             c.heard = at
-            for m in news { clip.add_mark(mut c.marks, m) }
+            c.match_phase = game.phase
+            if c.settings.marks { for m in news { clip.add_mark(mut c.marks, m) } }
             c.settings.auto_clip && (c.settings.auto_events || c.settings.auto_voice)
         }
         if auto_on && news.len() > 0 {

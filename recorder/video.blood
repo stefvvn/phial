@@ -23,7 +23,7 @@ pub fn video_task(s: Shared) needs { win.Os, std.Unsafe } {
 }
 
 /// A source and the scaler that fits it.
-priv struct Input { source: win.Source, scaler: Option<win.Scaler> = .None, targets: Vec<u64> = [], opened: i64, pictures: u64 = 0 }
+priv struct Input { source: win.Source, scaler: Option<win.Scaler> = .None, targets: Vec<u64> = [], opened: i64, blank_since: i64 = 0, pictures: u64 = 0 }
 
 priv fn Input.drop_scaler(mut i: Input) needs { win.Os, std.Unsafe } {
     for t in i.targets { win.release(t) }
@@ -64,6 +64,8 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     let looked: i64 = 0
     let seen = win.Seen { hwnd: 0, monitor: 0 }
     let examined: i64 = 0
+    let bg_scan: i64 = 0
+    let games = win.GameList {}
     let drawn = false
     let last: Option<u64> = .None
     let sent: i64 = 0
@@ -90,10 +92,34 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                 if again || stop { break }
                 let front = win.Api.foreground_window()
                 // Windows change size and title, so look again now and then even at the same one.
-                if front != 0 && (front != seen.hwnd || at - examined > 2 * clip.SECOND) { seen = win.look_at(front); examined = at }
-                let there = if chooser.game is .Some(g) { win.Api.is_window(g.hwnd) != 0 && win.Api.is_iconic(g.hwnd) == 0 } else { false }
+                if front != 0 && (front != seen.hwnd || at - examined > 2 * clip.SECOND) { seen = win.look_at_cached(front, mut games, at); examined = at }
+                let there = if chooser.game is .Some(g) { win.Api.is_window(g.hwnd) != 0 && win.Api.is_visible(g.hwnd) != 0 && win.Api.is_iconic(g.hwnd) == 0 } else { false }
                 let fixed = if settings.display == 0 { 0 } else { win.monitor_number(gpu, settings.display) }
+                // If the game recreated its window (splash -> main or mode switch), re-attach before dropping to Desktop.
+                if !there {
+                    let lost_pid: u32 = if chooser.game is .Some(g) { g.pid } else { 0 }
+                    if lost_pid != 0 && win.runs(lost_pid) {
+                        if win.find_game_window(mut games, at, lost_pid) is .Some(re) {
+                            chooser.update(at, re, true, fixed)
+                            there = true
+                        }
+                    }
+                }
                 if front != 0 { chooser.update(at, seen, there, fixed) }
+                // Catch a game that launched or sits visible while another window has focus.
+                if chooser.game.is_none() && at - bg_scan >= 2 * clip.SECOND {
+                    bg_scan = at
+                    if win.find_game_window(mut games, at, 0) is .Some(bg) {
+                        chooser.update(at, bg, true, fixed)
+                    }
+                }
+                if chooser.game is .Some(g) {
+                    if g.pid == 0 {
+                        let pid: u32 = 0
+                        let _ = win.Api.window_process(g.hwnd, mut pid)
+                        chooser.game = .Some(Game { hwnd: g.hwnd, monitor: g.monitor, name: g.name.clone(), path: g.path.clone(), pid })
+                    }
+                }
                 let want = chooser.target()
                 if chooser.game is .Some(g) { if g.hwnd == blank { want = .Display(g.monitor) } }
                 if current != .Some(want) || input.is_none() {
@@ -101,12 +127,16 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     current = .Some(want)
                     let name = if chooser.game is .Some(g) { g.name.clone() } else { "Desktop" }
                     let path = if chooser.game is .Some(g) { g.path.clone() } else { "" }
+                    let pid: u32 = if chooser.game is .Some(g) { g.pid } else { 0 }
                     s.page.set_text(.Source, name)
                     s.page.set(.Game, if chooser.game.is_some() { 1 } else { 0 })
-                    let pid: u32 = 0
-                    if chooser.game is .Some(g) { let _ = win.Api.window_process(g.hwnd, mut pid) }
                     s.control.with { mut c =>
                         if c.source != name { c.place = "" }
+                        if c.game != pid {
+                            let exe = clip.program(std.text.ascii_lower_str(path))
+                            let match_aware = (c.settings.marks || c.settings.auto_record) && (clip.is_wow(path) || (c.hearing && (exe == "cs2" || exe == "csgo")))
+                            c.match_phase = if match_aware { .Idle } else { .Unknown }
+                        }
                         c.target = want
                         c.source = name.clone()
                         c.game = pid
@@ -149,8 +179,17 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     } catch { win.Error { .. } => true }
                     f.close()
                     if trouble && gpu.lost() { i.close(); fail win.Error { what: "keep using the graphics card, which was reset", hr: 0x887a_0005u32 } }
-                } else if i.pictures == 0 && at - i.opened > 2 * clip.SECOND {
-                    if current is .Some(.Window(hwnd)) { blank = hwnd; current = .None }
+                } else if i.pictures == 0 {
+                    // Only fall back to Display capture if the game stays blank for 6 s while foreground
+                    // (avoids permanently blacklisting windows that are still loading or unfocused).
+                    if current is .Some(.Window(hwnd)) {
+                        if win.Api.foreground_window() == hwnd {
+                            if i.blank_since == 0 { i.blank_since = at }
+                            else if at - i.blank_since >= 6 * clip.SECOND { blank = hwnd; current = .None }
+                        } else {
+                            i.blank_since = 0
+                        }
+                    }
                 }
                 input = .Some(move i)
             }

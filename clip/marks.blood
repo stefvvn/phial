@@ -110,8 +110,8 @@ pub fn deaths(marks: [Mark]) -> u64 {
 
 @derive(std.Json) priv struct Heard { provider: Provider = Provider {}, map: Map_ = Map_ {}, player: Player = Player {} }
 @derive(std.Json) priv struct Provider { steamid: str = "" }
-@derive(std.Json) priv struct Map_ { name: str = "" }
-@derive(std.Json) priv struct Player { steamid: str = "", match_stats: Stats = Stats {}, state: Now = Now {} }
+@derive(std.Json) priv struct Map_ { name: str = "", phase: str = "" }
+@derive(std.Json) priv struct Player { steamid: str = "", activity: str = "", match_stats: Stats = Stats {}, state: Now = Now {} }
 @derive(std.Json, Copy) priv struct Stats { kills: i64 = 0, assists: i64 = 0, deaths: i64 = 0 }
 @derive(std.Json, Copy) priv struct Now { health: i64 = -1, round_killhs: i64 = 0 }
 
@@ -119,6 +119,8 @@ pub fn deaths(marks: [Mark]) -> u64 {
 pub struct Match {
     /// The map, as people say it, or empty between matches.
     pub place: str = ""
+    /// Current match lifecycle for match-aware auto-recording.
+    pub phase: MatchPhase = .Idle
     map: str = ""
     known: bool = false
     kills: i64 = 0
@@ -134,7 +136,17 @@ pub struct Match {
 pub fn Match.hear(mut m: Match, text: str, now: i64) -> Vec<Mark> {
     let out: Vec<Mark> = []
     let h = try { std.json.decode<Heard>(text)? } catch { std.json.Bad { .. } => return out }
-    if h.map.name != m.map { m = Match { map: h.map.name.clone(), place: place_name(h.map.name) } }
+    let prev_phase = m.phase
+    if h.map.name != m.map { m = Match { map: h.map.name.clone(), place: place_name(h.map.name), phase: prev_phase } }
+    if h.map.name.len() == 0 || h.player.activity == "menu" || h.map.phase == "warmup" {
+        m.phase = .Idle
+    } else if h.map.phase == "gameover" {
+        if !(m.phase is .Ending { .. }) {
+            m.phase = if m.phase is .Active { .. } { MatchPhase.Ending { at: now } } else { MatchPhase.Idle }
+        }
+    } else {
+        if !(m.phase is .Active { .. }) { m.phase = .Active { since: now } }
+    }
     // While the player watches somebody else, the report is about them.
     if h.map.name.len() == 0 || h.player.steamid.len() == 0 || h.player.steamid != h.provider.steamid { return out }
     let s = h.player.match_stats
@@ -187,6 +199,23 @@ pub const REPORT_PORT: u16 = 47_625
 /// The file that asks the game for reports.
 pub fn report_config() -> str {
     "\"Phial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.0\"\n\t\"throttle\" \"0.0\"\n\t\"heartbeat\" \"30.0\"\n\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player_id\" \"1\"\n\t\t\"player_state\" \"1\"\n\t\t\"player_match_stats\" \"1\"\n\t}\n}\n"
+}
+
+test "CS2 GSI tracks menu, warmup, live, and gameover match phases" {
+    let m = Match {}
+    let _ = m.hear("{\"provider\":{\"steamid\":\"1\"},\"player\":{\"steamid\":\"1\",\"activity\":\"menu\"}}", 10 * SECOND)
+    assert m.phase == .Idle
+    let _ = m.hear("{\"provider\":{\"steamid\":\"1\"},\"map\":{\"name\":\"de_mirage\",\"phase\":\"warmup\"},\"player\":{\"steamid\":\"1\",\"activity\":\"playing\"}}", 20 * SECOND)
+    assert m.phase == .Idle
+    let _ = m.hear("{\"provider\":{\"steamid\":\"1\"},\"map\":{\"name\":\"de_mirage\",\"phase\":\"live\"},\"player\":{\"steamid\":\"1\",\"activity\":\"playing\"}}", 30 * SECOND)
+    assert m.phase == .Active { since: 30 * SECOND }
+    let _ = m.hear("{\"provider\":{\"steamid\":\"1\"},\"map\":{\"name\":\"de_mirage\",\"phase\":\"gameover\"},\"player\":{\"steamid\":\"1\",\"activity\":\"playing\"}}", 90 * SECOND)
+    assert m.phase == .Ending { at: 90 * SECOND }
+    // Subsequent gameover heartbeats keep the original end timestamp.
+    let _ = m.hear("{\"provider\":{\"steamid\":\"1\"},\"map\":{\"name\":\"de_mirage\",\"phase\":\"gameover\"},\"player\":{\"steamid\":\"1\",\"activity\":\"playing\"}}", 95 * SECOND)
+    assert m.phase == .Ending { at: 90 * SECOND }
+    let _ = m.hear("{\"provider\":{\"steamid\":\"1\"},\"player\":{\"steamid\":\"1\",\"activity\":\"menu\"}}", 100 * SECOND)
+    assert m.phase == .Idle
 }
 
 /// The folders Steam keeps games in, from its `libraryfolders.vdf`.

@@ -148,12 +148,16 @@ pub struct WowMatch {
     pub place: str = ""
     /// Current boss encounter name during a pull, or empty.
     pub boss: str = ""
+    /// Current match/encounter lifecycle for match-aware auto-recording.
+    pub phase: MatchPhase = .Idle
     /// Encounter / Mythic+ / Arena summary updated as events arrive.
     pub summary: Option<WowSummary> = .None
     /// Named notes emitted by the latest `hear` call.
     notes: Vec<MarkNote> = []
     pull_start: i64 = 0
     run_start: i64 = 0
+    in_run: bool = false
+    in_pull: bool = false
     last_boss: str = ""
     pulls: u32 = 0
     deaths: u32 = 0
@@ -217,6 +221,9 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
             m.my_guid = ""
             m.my_team = .None
             m.boss = ""
+            m.in_run = false
+            m.in_pull = false
+            m.phase = .Idle
             m.combatants.clear()
             m.pvp_kills.clear()
             m.pvp_best = 0
@@ -254,6 +261,8 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
             let diff = wow_difficulty(diff_id)
             m.boss = boss.clone()
             m.pull_start = now
+            m.in_pull = true
+            if !m.in_run { m.phase = .Active { since: now } }
             if boss.len() > 0 {
                 if boss == m.last_boss { m.pulls += 1 } else { m.last_boss = boss.clone(); m.pulls = 1 }
                 let s = m.ensure_summary()
@@ -279,6 +288,8 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
             let dur: u32 = if m.pull_start > 0 && now >= m.pull_start { ((now - m.pull_start) / SECOND).to_u32() } else { 0 }
             m.boss = ""
             m.pull_start = 0
+            m.in_pull = false
+            if !m.in_run { m.phase = .Ending { at: now } }
             if f.len() >= 6 {
                 let s = m.ensure_summary()
                 if s.kind != "Mythic+" { s.kind = "Raid" }
@@ -308,6 +319,8 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
             if f.len() >= 2 && f[1].len() > 0 { m.place = f[1].clone() }
             let key = if f.len() >= 5 { std.num.parse_u32(f[4]) ?? 0 } else { 0 }
             m.run_start = now
+            m.in_run = true
+            m.phase = .Active { since: now }
             m.deaths = 0
             m.summary = .Some(WowSummary { kind: "Mythic+", zone: m.place.clone(), difficulty: "Mythic+", key_level: key })
         }
@@ -327,6 +340,9 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
                 s.duration = dur
                 s.deaths = m.deaths
                 m.run_start = 0
+                m.in_run = false
+                m.in_pull = false
+                m.phase = .Ending { at: now }
                 let label_head = if s.key_level > 0 && s.zone.len() > 0 { "+${s.key_level} ${s.zone}" }
                     else if s.zone.len() > 0 { s.zone.clone() }
                     else if s.key_level > 0 { "+${s.key_level}" }
@@ -351,6 +367,8 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
             m.pvp_kills.clear()
             m.pvp_best = 0
             m.run_start = now
+            m.in_run = true
+            m.phase = .Active { since: now }
             m.deaths = 0
             m.summary = .Some(WowSummary { kind: "Arena", zone: m.place.clone() })
         }
@@ -363,6 +381,9 @@ priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks:
                 if d > 3600 { (d / 1000).to_u32() } else { d.to_u32() }
             } else if m.run_start > 0 && now >= m.run_start { ((now - m.run_start) / SECOND).to_u32() } else { 0 }
             m.run_start = 0
+            m.in_run = false
+            m.in_pull = false
+            m.phase = .Ending { at: now }
             if f.len() >= 2 && f[1].len() > 0 {
                 if m.my_team is .Some(team) {
                     let s = m.ensure_summary()
@@ -620,4 +641,31 @@ test "WowSummary maps difficulties, tracks pulls, and round-trips through wows b
     let .Some(ms) = mm.summary else { assert false; return }
     assert ms.kind == "Mythic+" && ms.outcome() == "Timed" && ms.key_level == 12 && ms.duration == 1500
     assert ms.headline() == "Ara-Kara" && ms.subtitle() == "Mythic+12"
+}
+
+test "WoW match phase tracks raid pulls, nested M+ bosses, and Arena" {
+    let m = WowMatch {}
+    assert m.phase == .Idle
+    let _ = m.hear("12/25/2026 20:00:05.000  ENCOUNTER_START,2922,\"Queen Ansurek\",16,20\n", 10 * SECOND)
+    assert m.phase == .Active { since: 10 * SECOND }
+    let _ = m.hear("12/25/2026 20:02:00.000  ENCOUNTER_END,2922,\"Queen Ansurek\",16,20,0\n", 125 * SECOND)
+    assert m.phase == .Ending { at: 125 * SECOND }
+
+    // Inside Mythic+, a boss ENCOUNTER_END must not terminate the M+ run early.
+    let mm = WowMatch {}
+    let _ = mm.hear("12/25/2026 21:00:00.000  CHALLENGE_MODE_START,\"Ara-Kara\",2660,503,12,[9,10]\n", 10 * SECOND)
+    assert mm.phase == .Active { since: 10 * SECOND }
+    let _ = mm.hear("12/25/2026 21:05:00.000  ENCOUNTER_START,2926,\"Avanoxx\",8,5\n", 310 * SECOND)
+    assert mm.phase == .Active { since: 10 * SECOND }
+    let _ = mm.hear("12/25/2026 21:07:00.000  ENCOUNTER_END,2926,\"Avanoxx\",8,5,1\n", 430 * SECOND)
+    assert mm.phase == .Active { since: 10 * SECOND }
+    let _ = mm.hear("12/25/2026 21:25:00.000  CHALLENGE_MODE_END,2660,1,12,1500000\n", 1510 * SECOND)
+    assert mm.phase == .Ending { at: 1510 * SECOND }
+
+    // Arena match lifecycle.
+    let ma = WowMatch {}
+    let _ = ma.hear("12/25/2026 22:00:00.000  ARENA_MATCH_START,1504,40,3v3,1\n", 50 * SECOND)
+    assert ma.phase == .Active { since: 50 * SECOND }
+    let _ = ma.hear("12/25/2026 22:03:00.000  ARENA_MATCH_END,0,180,1900,1920\n", 230 * SECOND)
+    assert ma.phase == .Ending { at: 230 * SECOND }
 }

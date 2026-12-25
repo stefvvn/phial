@@ -7,9 +7,10 @@ pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe } {
     let game = clip.LolMatch {}
     let http: Option<win.LocalHttp> = .None
     while !quitting(s) {
-        let (on, source, auto_on, voice_on) = s.control.with { mut c =>
-            (c.settings.marks, c.source.clone(), c.settings.auto_clip && c.settings.auto_events, c.settings.auto_clip && c.settings.auto_voice)
+        let (marks_on, auto_rec, source, auto_on, voice_on) = s.control.with { mut c =>
+            (c.settings.marks, c.settings.auto_record, c.source.clone(), c.settings.auto_clip && c.settings.auto_events, c.settings.auto_clip && c.settings.auto_voice)
         }
+        let on = marks_on || auto_rec
         if !on || !clip.is_lol(source) {
             if std.mem.take(mut http) is .Some(h) { h.close() }
             game = clip.LolMatch {}
@@ -25,7 +26,7 @@ pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe } {
                     if game.place.len() > 0 { c.place = game.place.clone() }
                     c.heard = at
                     if game.summary is .Some(g) { c.summary = .Some(g.clone()); c.summed = at }
-                    for m in news { clip.add_mark(mut c.marks, m) }
+                    if marks_on { for m in news { clip.add_mark(mut c.marks, m) } }
                 }
                 if (auto_on || voice_on) && highs.len() > 0 || voice_on && news.len() > 0 {
                     let _ = s.auto.try_with { mut f =>

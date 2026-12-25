@@ -536,6 +536,8 @@ pub fn filled(mut v: ui.View<Msg>, w: f32, flow: f32) needs { Skin } {
 
 /// Dual-channel audio waveform rendered inside the timeline bar with `canvas_static`.
 /// `from_x`, `to_x`, and `at_x` are in local coordinates spanning `0..span_w`.
+/// Game and Voice draw into separate `canvas_static` layers so each stays within Blood UI's
+/// 256-stroke-per-canvas cap (`bins <= 220`).
 pub fn waveform(mut v: ui.View<Msg>, w: clip.Wave, span_w: f32, from_x: f32, to_x: f32, at_x: f32, keep_game: bool, keep_voice: bool) needs { Skin } {
     if w.is_empty() || span_w <= 2.0 { return }
     let bins = std.num.clamp((span_w / 4.0).to_u64(), 48, 220)
@@ -543,29 +545,41 @@ pub fn waveform(mut v: ui.View<Msg>, w: clip.Wave, span_w: f32, from_x: f32, to_
     if samples.len() == 0 { return }
     let classic = Skin.classic()
     let has_voice = w.has_voice
-    v.canvas_static("bars", ui.Size { w: span_w, h: TUBE_H }) { mut c =>
-        let mid = TUBE_H / 2.0
-        let max_half = TUBE_H / 2.0 - 5.0
-        let step = span_w / samples.len().to_f32()
-        let stroke_w = std.num.clamp(step * 0.55, 1.5, 2.5)
-        for i in 0..samples.len() {
-            let x = (i.to_f32() + 0.5) * step
-            let inside = x >= from_x && x <= to_x
-            let behind = inside && x <= at_x
-            let (g, m) = samples[i]
-            let g_norm = g.to_f32() / 255.0
-            if g_norm > 0.02 {
-                let h = std.num.max(g_norm * max_half, 1.5)
-                let a: f32 = if !keep_game { 0.12 } else if behind { 0.62 } else if inside { 0.42 } else { 0.16 }
-                let ink = if classic { rgb(0xffe6e0, a) } else { rgb(0xcee8ff, a) }
-                c.line(ui.canvas.Pt { x, y: mid - h }, ui.canvas.Pt { x, y: mid + h }, ui.canvas.StrokeStyle { ink, width: stroke_w })
+    let mid = TUBE_H / 2.0
+    let max_half = TUBE_H / 2.0 - 5.0
+    let step = span_w / samples.len().to_f32()
+    let stroke_w = std.num.clamp(step * 0.55, 1.5, 2.5)
+    v.stack("bars", ui.Box { w: .Fixed(span_w), h: .Fixed(TUBE_H) }) { mut v =>
+        v.canvas_static("game", ui.Size { w: span_w, h: TUBE_H }) { mut c =>
+            for i in 0..samples.len() {
+                let x = (i.to_f32() + 0.5) * step
+                let inside = x >= from_x && x <= to_x
+                let behind = inside && x <= at_x
+                let (g, _) = samples[i]
+                let g_norm = g.to_f32() / 255.0
+                if g_norm > 0.02 {
+                    let h = std.num.max(g_norm * max_half, 1.5)
+                    let a: f32 = if !keep_game { 0.12 } else if behind { 0.62 } else if inside { 0.42 } else { 0.16 }
+                    let ink = if classic { rgb(0xffe6e0, a) } else { rgb(0xcee8ff, a) }
+                    c.line(ui.canvas.Pt { x, y: mid - h }, ui.canvas.Pt { x, y: mid + h }, ui.canvas.StrokeStyle { ink, width: stroke_w })
+                }
             }
-            if has_voice && m > 6 {
-                let m_norm = m.to_f32() / 255.0
-                let h = std.num.max(m_norm * max_half * 0.85, 1.5)
-                let va: f32 = if !keep_voice { 0.14 } else if behind { 0.90 } else if inside { 0.82 } else { 0.24 }
-                let v_ink = if classic { rgb(0xffe0a0, va) } else { rgb(0xf4ce86, va) }
-                c.line(ui.canvas.Pt { x, y: mid - h }, ui.canvas.Pt { x, y: mid + h }, ui.canvas.StrokeStyle { ink: v_ink, width: stroke_w })
+        }
+        if has_voice {
+            v.canvas_static("voice", ui.Size { w: span_w, h: TUBE_H }) { mut c =>
+                for i in 0..samples.len() {
+                    let x = (i.to_f32() + 0.5) * step
+                    let inside = x >= from_x && x <= to_x
+                    let behind = inside && x <= at_x
+                    let (_, m) = samples[i]
+                    if m > 6 {
+                        let m_norm = m.to_f32() / 255.0
+                        let h = std.num.max(m_norm * max_half * 0.85, 1.5)
+                        let va: f32 = if !keep_voice { 0.14 } else if behind { 0.90 } else if inside { 0.82 } else { 0.24 }
+                        let v_ink = if classic { rgb(0xffe0a0, va) } else { rgb(0xf4ce86, va) }
+                        c.line(ui.canvas.Pt { x, y: mid - h }, ui.canvas.Pt { x, y: mid + h }, ui.canvas.StrokeStyle { ink: v_ink, width: stroke_w })
+                    }
+                }
             }
         }
     }

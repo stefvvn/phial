@@ -3,19 +3,24 @@
 namespace clip
 
 /// Folders stores install games to; the folder after one of these names the game.
-priv const LIBRARIES: [str; 9] = [
+priv const LIBRARIES: [str; 16] = [
     "\\steamapps\\common\\", "\\epic games\\", "\\xboxgames\\", "\\riot games\\", "\\gog galaxy\\games\\",
     "\\gog games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\", "\\origin games\\",
+    "\\battle.net\\", "\\blizzard\\", "\\battlestate games\\", "\\grinding gear games\\",
+    "\\mihoyo\\", "\\hoyogame\\", "\\wargaming.net\\",
 ]
 
 /// Programs in those folders, or full screen, that are not games.
-priv const NEVER: [str; 47] = [
+priv const NEVER: [str; 61] = [
     "explorer", "dwm", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "lockapp", "textinputhost",
-    "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "discord", "slack", "teams", "zoom",
-    "obs64", "vlc", "mpv", "mpc-hc64", "spotify", "plex", "netflix", "code", "devenv", "windowsterminal", "powershell",
-    "steam", "steamwebhelper", "epicgameslauncher", "riotclientservices", "riotclientux", "leagueclientux", "galaxyclient",
+    "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "discord", "discordptb", "discordcanary",
+    "vesktop", "ts3client_win64", "slack", "teams", "zoom",
+    "obs64", "obs", "vlc", "mpv", "mpc-hc64", "spotify", "plex", "netflix", "code", "devenv", "windowsterminal", "powershell",
+    "steam", "steamwebhelper", "epicgameslauncher", "riotclientservices", "riotclientux", "riotclientcrashhandler",
+    "leagueclientux", "galaxyclient", "battlenet", "battle.net", "blizzarderror", "agent",
+    "overwolf", "overwolfbrowser", "streamdeck",
     "wallpaper32", "wallpaper64", "wallpaperui32", "vrserver", "vrmonitor", "unitycrashhandler64", "vial", "viallibrary",
-    "phial", "phiallibrary", "applicationframehost",
+    "phial", "phiallibrary", "phialdeck", "applicationframehost",
 ]
 
 /// `C:\Games\Foo.exe` to `foo`.
@@ -37,11 +42,14 @@ pub fn game_name(path: str, title: str, listed: bool, fills: bool) -> Option<str
     let low = std.text.ascii_lower_str(path)
     let exe = program(low)
     for n in NEVER { if n == exe { return .None } }
+    if exe.starts_with("leagueclient") || exe.starts_with("riotclient") || exe.starts_with("leaguecrashhandler") { return .None }
     for lib in LIBRARIES {
         let at = try { low.find(lib)? } catch { std.NotFound {} => continue }
         let rest: view str = path[at + lib.len()..path.len()]
         let end = try { rest.find("\\")? } catch { std.NotFound {} => continue }
-        return .Some(rest[0..end].clone())
+        let folder = rest[0..end].clone()
+        if std.text.ascii_lower_str(folder) == "riot client" { return .None }
+        return .Some(folder)
     }
     if is_wow_install(low, exe) { return .Some("World of Warcraft") }
     if !listed && !fills { return .None }
@@ -80,6 +88,14 @@ test "games are recognised by where they live" {
     assert game_name("D:\\WoW\\_retail_\\WoW.exe", "", false, false) == .Some("World of Warcraft")
     assert game_name("C:\\Program Files (x86)\\Steam\\steam.exe", "Steam", false, true) == .None
     assert game_name("S:\\SteamLibrary\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe", "", false, true) == .None
+    assert game_name("C:\\Riot Games\\League of Legends\\Game\\League of Legends.exe", "League of Legends (TM) Client", false, false) == .Some("League of Legends")
+    assert game_name("C:\\Riot Games\\League of Legends\\LeagueClient.exe", "League of Legends", true, true) == .None
+    assert game_name("C:\\Riot Games\\League of Legends\\LeagueClientUx.exe", "League of Legends", true, true) == .None
+    assert game_name("C:\\Riot Games\\League of Legends\\LeagueClientUxRender.exe", "", true, true) == .None
+    assert game_name("C:\\Riot Games\\League of Legends\\LeagueCrashHandler64.exe", "", true, true) == .None
+    assert game_name("C:\\Riot Games\\Riot Client\\RiotClientServices.exe", "Riot Client", true, true) == .None
+    assert game_name("C:\\Riot Games\\Riot Client\\RiotClientUx.exe", "Riot Client", true, true) == .None
+    assert game_name("C:\\Riot Games\\Riot Client\\SomeHelper.exe", "Riot Client", true, true) == .None
 }
 
 test "other programs need Windows' word or a full display" {

@@ -28,9 +28,10 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let saw_log_write = false
 
     while !quitting(s) {
-        let (on, pid, path, auto_on, voice_on) = s.control.with { mut c =>
-            (c.settings.marks, c.game, c.game_path.clone(), c.settings.auto_clip && c.settings.auto_events, c.settings.auto_clip && c.settings.auto_voice)
+        let (marks_on, auto_rec, pid, path, auto_on, voice_on) = s.control.with { mut c =>
+            (c.settings.marks, c.settings.auto_record, c.game, c.game_path.clone(), c.settings.auto_clip && c.settings.auto_events, c.settings.auto_clip && c.settings.auto_voice)
         }
+        let on = marks_on || auto_rec
         if !on || !clip.is_wow(path) {
             game.reset()
             active_pid = 0
@@ -44,6 +45,8 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             let _ = win.Api.wait(s.wow_wake, FOREVER)
             continue
         }
+        // WoW auto-record waits for combat-log encounters/M+/Arena; users can still record manually anytime.
+        s.control.with { mut c => c.match_phase = game.phase }
 
         let dir = clip.wow_logs_dir(path)
         if dir.len() == 0 {
@@ -86,15 +89,20 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                 let at = now
                 if t.bytes.len() > 0 {
                     saw_log_write = true
+                    let prev_phase = game.phase
                     let text = std.text.from_utf8_lossy(t.bytes.view_of())
                     let (news, highs) = game.hear(text, at)
                     let notes = game.take_notes()
                     s.control.with { mut c =>
                         if game.place.len() > 0 { c.place = game.place.clone() }
                         c.heard = at
+                        c.match_phase = game.phase
+                        if game.phase != prev_phase && game.phase is .Active { .. } { c.wow_summary = .None; c.wow_summed = 0 }
                         if game.summary is .Some(ws) { c.wow_summary = .Some(ws.clone()); c.wow_summed = at }
-                        for m in news { clip.add_mark(mut c.marks, m) }
-                        for n in notes { clip.add_mark_note(mut c.notes, n) }
+                        if marks_on {
+                            for m in news { clip.add_mark(mut c.marks, m) }
+                            for n in notes { clip.add_mark_note(mut c.notes, n) }
+                        }
                     }
                     if (auto_on || voice_on) && highs.len() > 0 || voice_on && news.len() > 0 {
                         let _ = s.auto.try_with { mut f =>

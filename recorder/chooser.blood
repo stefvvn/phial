@@ -1,35 +1,30 @@
-/// Decides what to record. A game wins for as long as it can be seen; otherwise it is the display
-/// in use. Nobody has to switch modes.
+/// Decides what to record. A game wins for as long as its window is open and not minimized — even
+/// when covered by another window on the same display; otherwise it is the display in use.
 namespace recorder
 
-/// How long something else must cover a game before the desktop is recorded instead.
-priv const AWAY: i64 = 15 * clip.SECOND
 /// How long another display must be in use before recording moves to it.
 priv const SETTLE: i64 = 2 * clip.SECOND
 
-pub struct Game { pub hwnd: u64, pub monitor: u64, pub name: str, pub path: str = "" }
+pub struct Game { pub hwnd: u64, pub monitor: u64, pub name: str, pub path: str = "", pub pid: u32 = 0 }
 
 pub struct Chooser {
     pub game: Option<Game> = .None
-    /// When something else came in front of the game, or 0.
-    away: i64 = 0
     pub display: u64
     other: u64 = 0
     since: i64 = 0
 }
 
-/// Takes note of the window in use. `game_there` is whether the current game's window still exists
-/// and is not minimized. `fixed` is the display chosen in the settings, or 0.
+/// Takes note of the window in use. `game_there` is whether the current game's window still exists,
+/// is visible, and is not minimized. `fixed` is the display chosen in the settings, or 0.
 pub fn Chooser.update(mut c: Chooser, now: i64, seen: win.Seen, game_there: bool, fixed: u64) {
     if seen.game is .Some(name) {
-        c.game = .Some(Game { hwnd: seen.hwnd, monitor: seen.monitor, name: name.clone(), path: seen.path.clone() })
-        c.away = 0
+        let same = if c.game is .Some(g) { g.hwnd == seen.hwnd } else { false }
+        let prev_pid = if same { if c.game is .Some(g) { g.pid } else { 0 } } else { 0 }
+        c.game = .Some(Game { hwnd: seen.hwnd, monitor: seen.monitor, name: name.clone(), path: seen.path.clone(), pid: prev_pid })
         c.settle(now, seen.monitor, fixed)
         return
     }
-    if !game_there { c.game = .None; c.away = 0 }
-    let covered = if c.game is .Some(g) { seen.monitor == g.monitor && seen.hwnd != g.hwnd } else { false }
-    if !covered { c.away = 0 } else if c.away == 0 { c.away = now } else if now - c.away >= AWAY { c.game = .None; c.away = 0 }
+    if !game_there { c.game = .None }
     c.settle(now, seen.monitor, fixed)
 }
 
@@ -46,31 +41,32 @@ pub fn Chooser.target(c: Chooser) -> win.Target {
 
 priv fn window(hwnd: u64, monitor: u64) -> win.Seen { win.Seen { hwnd, monitor } }
 
-test "a game takes over at once and survives a glance at another display" {
+test "a game takes over at once and sticks across alt-tab on any display" {
     let c = Chooser { display: 1 }
     c.update(0, window(10, 1), true, 0)
     assert c.target() == .Display(1)
     c.update(1, win.Seen { hwnd: 20, monitor: 1, game: .Some("DOOM") }, true, 0)
     assert c.target() == .Window(20)
-    // Typing in a chat on the second display for minutes changes nothing.
+    // Typing on another display or alt-tabbing on the same display keeps the game locked.
     c.update(2, window(30, 2), true, 0)
     c.update(300 * clip.SECOND, window(30, 2), true, 0)
     assert c.target() == .Window(20)
+    c.update(301 * clip.SECOND, window(10, 1), true, 0)
+    c.update(600 * clip.SECOND, window(10, 1), true, 0)
+    assert c.target() == .Window(20)
 }
 
-test "the desktop comes back when the game is covered for a while, minimized or closed" {
+test "the desktop comes back only when the game is minimized or closed" {
     let c = Chooser { display: 1 }
     let doom = win.Seen { hwnd: 20, monitor: 1, game: .Some("DOOM") }
     c.update(1, doom, true, 0)
     c.update(2, window(10, 1), true, 0)
-    c.update(10 * clip.SECOND, window(10, 1), true, 0)
+    c.update(60 * clip.SECOND, window(10, 1), true, 0)
     assert c.target() == .Window(20)
-    c.update(16 * clip.SECOND, window(10, 1), true, 0)
+    c.update(61 * clip.SECOND, window(10, 1), false, 0)
     assert c.target() == .Display(1)
-    c.update(17 * clip.SECOND, doom, true, 0)
+    c.update(62 * clip.SECOND, doom, true, 0)
     assert c.target() == .Window(20)
-    c.update(18 * clip.SECOND, window(10, 1), false, 0)
-    assert c.target() == .Display(1)
 }
 
 test "the desktop follows the display in use unless one is chosen" {
