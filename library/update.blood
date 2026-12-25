@@ -6,6 +6,9 @@ priv const HOST: str = "github.com"
 priv const RELEASES: str = "/bentsignal/vial/releases"
 /// Lists the packages of the newest release. Prereleases do not count.
 pub const FEED: str = "/latest/download/releases.win.json"
+/// Release tag and asset name of the on-demand voice reaction model (`tools/yamnet.py`).
+pub const MODEL_TAG: str = "yamnet-v1"
+pub const MODEL_FILE: str = "yamnet.bin"
 
 pub struct Release {
     pub version: str, pub file: str, pub sha256: str, pub bytes: u64
@@ -116,6 +119,48 @@ priv fn hex(bytes: [u8]) -> str {
     let s = ""
     for b in bytes { s.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
     s
+}
+
+/// Whether the on-demand voice model is already downloaded and whole.
+pub fn model_exists() -> bool needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let stat = try { std.sys.Fs.stat(win.model_path())? } catch { std.sys.IoError { .. } => return false }
+    stat.len == clip.YAMNET_BYTES
+}
+
+/// Downloads the voice reaction model (`yamnet.bin`), verifies its size and SHA-256, and writes it
+/// atomically to `%LOCALAPPDATA%\Vial\yamnet.bin`.
+pub fn fetch_model(progress: |u64| -> bool) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { win.Error, std.sys.IoError } {
+    let path = win.model_path()
+    std.sys.Fs.make_dir_all(win.folder_of(path))?
+    let d = win.Download.open(HOST, "${RELEASES}/download/${MODEL_TAG}/${MODEL_FILE}")?
+    defer d.close()
+    let all: Vec<u8> = Vec.with_capacity(clip.YAMNET_BYTES)
+    let part = Vec.zeroed_u8(65_536)
+    loop {
+        let n = d.read(mut part)?
+        if n == 0 { break }
+        all.push_bytes(part[0..n])
+        if all.len() > clip.YAMNET_BYTES || !progress(all.len()) { break }
+    }
+    if all.len() != clip.YAMNET_BYTES || hex(std.crypto.sha256(all.view_of())) != clip.YAMNET_SHA256 {
+        fail win.Error { what: "download the voice model whole", hr: 0 }
+    }
+    let tmp = "${path}.part"
+    let failed = try { std.sys.Fs.write(tmp, all)?; false } catch { std.sys.IoError { .. } => true }
+    if failed {
+        let _ = try { std.sys.Fs.remove(tmp)?; true } catch { std.sys.IoError { .. } => false }
+        fail std.sys.io_of(5, tmp)
+    }
+    std.sys.Fs.rename(tmp, path)?
+    path
+}
+
+/// Removes the downloaded voice model from disk. True when it is gone.
+pub fn delete_model() -> bool needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let path = win.model_path()
+    let _ = try { std.sys.Fs.remove("${path}.part")?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    !model_exists()
 }
 
 /// Hands over to `Update.exe`, which waits for this program to end, installs, and starts Vial.

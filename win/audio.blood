@@ -215,18 +215,23 @@ priv fn Surround.ways(s: Surround) -> Vec<(f32, f32)> {
 
 /// Records only what this program itself plays.
 pub fn Listener.open_own() -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
+    Listener.open_process(Api.process_id())?
+}
+
+/// Records only what `pid` (and its child process tree) plays, via WASAPI process loopback.
+pub fn Listener.open_process(pid: u32) -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
     // Never freed, because Windows may still be holding it.
     let handler = listening_object(Opened.done().raw())
-    // A PROPVARIANT with a VT_BLOB: process loopback, this process, include it.
+    // A PROPVARIANT with a VT_BLOB: process loopback, `pid`, include its tree.
     let params = zalloc(48)
     defer Api.mem_free(params)
     wr32(params, 0, 65)
     wr32(params, 8, 12)
     wr64(params, 16, params + 24)
     wr32(params, 24, 1)
-    wr32(params, 28, Api.process_id())
+    wr32(params, 28, pid)
     let operation: u64 = 0
-    ok(Api.activate_audio(wide("VAD\\Process_Loopback"), [IID_IAudioClient], params, handler, mut operation), "listen to Vial's own sounds")?
+    ok(Api.activate_audio(wide("VAD\\Process_Loopback"), [IID_IAudioClient], params, handler, mut operation), "listen to a program's audio")?
     defer release(operation)
     let client: u64 = 0
     for _ in 0..100 {
@@ -236,7 +241,7 @@ pub fn Listener.open_own() -> Listener needs { Os, Opened, std.Unsafe } fails { 
         if client != 0 { break }
         Api.sleep(10)
     }
-    listen_to(some(client, "listen to Vial's own sounds")?, "", true, Surround {})?
+    listen_to(some(client, "listen to a program's audio")?, "", true, Surround {})?
 }
 
 /// Starts recording. `loopback` is what an output plays.
@@ -329,6 +334,40 @@ pub fn Listener.drain(mut l: Listener, mut mix: Mix) needs { Os, std.Unsafe } fa
         l.follow(p.at)
         if !p.silent { mix.add(l.next, l.heard(p, std.f32.min(make_up(from), make_up(l.level)), make_up(l.level))) }
         l.next += p.frames.to_i64()
+        l.done(p)?
+    }
+}
+
+/// Adds what the device recorded to `mix` and simultaneously feeds 16 kHz mono samples into `out`
+/// for local voice excitement detection.
+pub fn Listener.drain_tap(mut l: Listener, mut mix: Mix, mut decim: clip.Decimator, mut out: Vec<f32>) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        let drift = p.at - l.next
+        if l.next < 0 || drift > RATE / 25 || drift < 0 - RATE / 25 { l.next = p.at }
+        let from = l.level
+        l.follow(p.at)
+        if !p.silent {
+            let pcm = l.heard(p, std.f32.min(make_up(from), make_up(l.level)), make_up(l.level))
+            decim.push_stereo(pcm, mut out)
+            mix.add(l.next, pcm)
+        } else {
+            decim.push_silence(p.frames, mut out)
+        }
+        l.next += p.frames.to_i64()
+        l.done(p)?
+    }
+}
+
+/// Drains a voice-only listener (such as Discord process loopback or an unrecorded mic) directly
+/// into 16 kHz mono samples without adding it to the clip's audio mix.
+pub fn Listener.drain_voice(mut l: Listener, mut decim: clip.Decimator, mut out: Vec<f32>) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        if !p.silent {
+            let pcm = l.heard(p, 1.0, 1.0)
+            decim.push_stereo(pcm, mut out)
+        } else {
+            decim.push_silence(p.frames, mut out)
+        }
         l.done(p)?
     }
 }

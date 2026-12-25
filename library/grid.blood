@@ -164,6 +164,7 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool {
             if item.video {
                 let kills = clip.kills(item.marks)
                 v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
+                    if item.auto.len() > 0 { tag(mut v, "auto", "Auto") }
                     let own = clip.own_marks(item.marks)
                     if own > 0 { tag(mut v, "own", counted(own, "marker")) }
                     if kills > 0 { tag(mut v, "kills", counted(kills, "kill")) }
