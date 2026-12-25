@@ -386,6 +386,14 @@ priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) needs { Skin } {
         v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: v.style(stained(TUBE_R)) }) }
         // It runs as the clip plays.
         v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); filled(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), (o.at * 14.0).to_f32()) }
+        if o.wave is .Some(wave) {
+            let span_w = std.num.max(w - GRIP_W * 2.0, 0.0)
+            v.row("wave", ui.Box { h: .Fill }) { mut v =>
+                v.decorative()
+                v.spacer("before", .Fixed(GRIP_W), .Fill)
+                waveform(mut v, wave, span_w, bar.x(o.from) - GRIP_W, bar.x(o.to) + NEEDLE_W - GRIP_W, at + NEEDLE_W / 2.0 - GRIP_W, o.keep_game, o.keep_voice)
+            }
+        }
         v.row("head", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(at), .Fill); needle(mut v) }
         v.row("left", ui.Box { h: .Fill }) { mut v =>
             v.spacer("before", .Fixed(from), .Fill)
