@@ -3,7 +3,7 @@ namespace library
 
 priv const EVENT: f32 = 22.0
 
-priv fn mark_ink(what: clip.What) -> ui.Color {
+priv fn mark_ink(what: clip.What) -> ui.Color needs { Skin } {
     let t = look()
     match what {
         .Kill | .Headshot => t.accent
@@ -116,7 +116,7 @@ priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
 }
 
 /// What happened, above the moment it did. Pointing at a sign says what it is.
-pub fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) {
+pub fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) needs { Skin } {
     let all = signs(o, settings, w)
     v.stack("events", ui.Box { h: .Fixed(EVENT) }) { mut v =>
         let told = all.len()
@@ -125,7 +125,7 @@ pub fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) {
                 v.spacer("before", .Fixed(all[i].x), .Fill)
                 v.stack("mark", ui.Box { w: .Fixed(EVENT), h: .Fill }) { mut v =>
                     if v.hover_within(v.scope_id()) { told = i }
-                    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x47292e, 1.0)) })
+                    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
                     v.button_box("hit", all[i].label, .Fill, .Fill, hit, all[i].press.clone())
                     v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
@@ -140,21 +140,21 @@ pub fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) {
 }
 
 /// How many marks share a sign, in its corner.
-priv fn count_badge(mut v: ui.View<Msg>, n: u64) {
+priv fn count_badge(mut v: ui.View<Msg>, n: u64) needs { Skin } {
     v.col("many", ui.Box { h: .Fill, align: .End }) { mut v =>
         v.decorative()
-        let style = v.style(ui.Style { pad: ui.Insets.xy(3.0, 0.0), radius: 5.0, bg: .Some(rgb(0x22161a, 1.0)) })
+        let style = v.style(ui.Style { pad: ui.Insets.xy(3.0, 0.0), radius: 5.0, bg: .Some(badge_bg()) })
         v.row("badge", ui.Box { w: .Hug, style }) { mut v => v.text("n", "${n}", v.style(text_style(9.0, ui.FACE_SEMIBOLD, look().text))) }
     }
 }
 
 /// Says what the sign at `x` is, on the side of it that has room.
-priv fn told_label(mut v: ui.View<Msg>, w: f32, x: f32, text: str) {
+priv fn told_label(mut v: ui.View<Msg>, w: f32, x: f32, text: str) needs { Skin } {
     let left = x > w / 2.0
     v.row("told", ui.Box { h: .Fill, align: .Center }) { mut v =>
         v.decorative()
         if left { v.space() } else { v.spacer("before", .Fixed(x + EVENT + 4.0), .Fill) }
-        let style = v.style(ui.Style { pad: ui.Insets.xy(8.0, 2.5), radius: 6.0, border_w: 1.0, border: .Some(rgb(0x523439, 1.0)), bg: .Some(rgb(0x22161a, 1.0)) })
+        let style = v.style(ui.Style { pad: ui.Insets.xy(8.0, 2.5), radius: 6.0, border_w: 1.0, border: .Some(badge_border()), bg: .Some(badge_bg()) })
         v.row("label", ui.Box { w: .Hug, style }) { mut v => v.text("text", text, v.style(text_style(11.5, ui.FACE_SEMIBOLD, look().text))) }
         if left { v.spacer("after", .Fixed(w - x + 4.0), .Fill) }
     }

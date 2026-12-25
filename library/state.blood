@@ -9,7 +9,7 @@ namespace library
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
-    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds,
+    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, VialStyle { v: bool },
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -482,7 +482,7 @@ fn State.pause(mut s: State) needs { win.Os, std.Unsafe } {
 }
 
 /// Changes a setting and saves it.
-priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.Unsafe, std.sys.Fs } {
+priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     match change {
         .Quality(v) => {
             s.custom = v > 2
@@ -512,6 +512,13 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .ScreenshotVolume(v) => { s.settings.screenshot_volume = v; s.settle_soon(.Some(1)); return }
         .Autostart => s.settings.autostart = !s.settings.autostart
         .Builds => { s.settings.builds = !s.settings.builds; if s.settings.builds { s.look_for_builds(d) } }
+        .VialStyle(v) => {
+            if s.settings.vial_style != v {
+                s.settings.vial_style = v
+                if s.host != 0 { load_fill(s.host, v) }
+                if s.window != 0 { win.set_title_colour(s.window, top_ink(v)) }
+            }
+        }
         .Display(v) => s.settings.display = v
         .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
             let h = s.settings.hotkeys[index]
