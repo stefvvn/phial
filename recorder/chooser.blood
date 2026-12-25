@@ -7,7 +7,7 @@ priv const AWAY: i64 = 15 * clip.SECOND
 /// How long another display must be in use before recording moves to it.
 priv const SETTLE: i64 = 2 * clip.SECOND
 
-pub struct Game { pub hwnd: u64, pub monitor: u64, pub name: str }
+pub struct Game { pub hwnd: u64, pub monitor: u64, pub name: str, pub path: str = "" }
 
 pub struct Chooser {
     pub game: Option<Game> = .None
@@ -22,7 +22,7 @@ pub struct Chooser {
 /// and is not minimized. `fixed` is the display chosen in the settings, or 0.
 pub fn Chooser.update(mut c: Chooser, now: i64, seen: win.Seen, game_there: bool, fixed: u64) {
     if seen.game is .Some(name) {
-        c.game = .Some(Game { hwnd: seen.hwnd, monitor: seen.monitor, name: name.clone() })
+        c.game = .Some(Game { hwnd: seen.hwnd, monitor: seen.monitor, name: name.clone(), path: seen.path.clone() })
         c.away = 0
         c.settle(now, seen.monitor, fixed)
         return

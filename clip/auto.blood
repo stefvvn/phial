@@ -269,6 +269,18 @@ pub fn AutoClips.on_lol_highlight(mut a: AutoClips, h: LolHighlight) {
     }
 }
 
+/// Something big in World of Warcraft.
+pub fn AutoClips.on_wow_highlight(mut a: AutoClips, h: WowHighlight) {
+    match h {
+        .BossKill { at } => { let _ = a.trigger(at, 86, "Boss kill", false) }
+        .KeyTimed { at } => { let _ = a.trigger(at, 84, "Keystone timed", false) }
+        .PvpStreak { at, kills } => {
+            let (score, reason) = if kills >= 3 { (88u32, "PvP streak") } else { (72u32, "Double kill") }
+            let _ = a.trigger(at, score, reason, false)
+        }
+    }
+}
+
 /// Begins a clip, or makes the one that is not over yet longer. False when there is to be none.
 priv fn AutoClips.trigger(mut a: AutoClips, at: i64, score: u32, reason: str, voice: bool) -> bool {
     if !a.can_save(score) { return false }
@@ -468,4 +480,20 @@ test "a clip of the user's own takes the place of one that is not over" {
     a.manual_clip(70 * SECOND, 102 * SECOND)
     assert a.hold_from().is_none()
     assert a.poll(120 * SECOND).is_none()
+}
+
+test "World of Warcraft boss kills, timed keys and PvP streaks trigger auto clips" {
+    let a = AutoClips {}
+    a.session(11)
+    a.on_wow_highlight(.BossKill { at: 100 * SECOND })
+    let .Some(boss) = a.poll(108 * SECOND) else { assert false; return }
+    assert boss.reason == "Boss kill" && boss.score == 86
+
+    a.on_wow_highlight(.KeyTimed { at: 200 * SECOND })
+    let .Some(key) = a.poll(208 * SECOND) else { assert false; return }
+    assert key.reason == "Keystone timed" && key.score == 84
+
+    a.on_wow_highlight(.PvpStreak { at: 300 * SECOND, kills: 3 })
+    let .Some(pvp) = a.poll(308 * SECOND) else { assert false; return }
+    assert pvp.reason == "PvP streak" && pvp.score == 88
 }

@@ -22,6 +22,8 @@ pub struct AutoFeed {
     pub cs_marks: Vec<clip.Mark> = []
     pub lol_marks: Vec<clip.Mark> = []
     pub lol_highs: Vec<clip.LolHighlight> = []
+    pub wow_marks: Vec<clip.Mark> = []
+    pub wow_highs: Vec<clip.WowHighlight> = []
     /// From when to when the user saved clips.
     pub own: Vec<(i64, i64)> = []
 }
@@ -41,6 +43,8 @@ pub struct Control {
     pub gpu: Option<win.Gpu> = .None
     /// The process of the game that is recorded, or 0.
     pub game: u32 = 0
+    /// Full path to the game's executable, or empty.
+    pub game_path: str = ""
     /// Whether the recording that is being made has the game and the microphone apart, so that both go on
     /// until it ends.
     pub split: bool = false
@@ -72,6 +76,8 @@ pub struct Shared {
     pub marks_wake: u64
     /// Set when the League of Legends task has to look at the game or the settings again.
     pub lol_wake: u64
+    /// Set when the World of Warcraft task has to look at the game or the settings again.
+    pub wow_wake: u64
     /// Set when a recording was started or stopped.
     pub tape_wake: u64
     /// Set just before Vial makes a sound.
