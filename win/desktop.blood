@@ -167,6 +167,42 @@ pub fn room(dir: str) -> u64 needs { Os } {
     if Api.disk_room(wide(dir).view_of(), mut free, 0, 0) == 0 { 0xffff_ffff_ffff } else { free }
 }
 
+/// Free space available to the caller and total size of the drive holding `dir`, in bytes.
+@derive(Copy, Eq) pub struct DiskSpace { pub free: u64, pub total: u64 }
+
+/// Queries the drive holding `dir` for free and total bytes. Walks up parent directories when
+/// `dir` does not exist yet so newly chosen or default folders still report their drive's space.
+pub fn disk_space(dir: str) -> Option<DiskSpace> needs { Api } {
+    let at = dir.clone()
+    loop {
+        if at.len() == 0 { return .None }
+        let free: u64 = 0
+        let total: u64 = 0
+        if Api.disk_free_space(wide(at).view_of(), mut free, mut total, 0) != 0 {
+            return if total > 0 { .Some(DiskSpace { free, total }) } else { .None }
+        }
+        let parent = folder_of(at)
+        if parent == at || parent.len() == 0 {
+            if at.len() == 2 && at.byte(1) == ':' {
+                let root = "${at}\\"
+                if Api.disk_free_space(wide(root).view_of(), mut free, mut total, 0) != 0 {
+                    return if total > 0 { .Some(DiskSpace { free, total }) } else { .None }
+                }
+            }
+            return .None
+        }
+        at = parent
+    }
+}
+
+test "disk_space reports free and total bytes for an existing folder" {
+    provide { win.Api } {
+        let space = disk_space(".")
+        assert space.is_some()
+        if space is .Some(s) { assert s.total > 0 && s.free <= s.total }
+    }
+}
+
 /// Waits until the screen has shown what was drawn. Windows' other waits end only 64 times a second, which is
 /// too seldom for what should move smoothly.
 pub fn next_refresh() needs { Os } { if Api.desktop_flush() < 0 { Api.sleep(5) } }
