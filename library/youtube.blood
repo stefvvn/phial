@@ -1,0 +1,810 @@
+/// Uploading clips to YouTube: a task that signs in with Google in the user's browser and sends one
+/// video at a time, and the little the window and it share. Nothing here is ever written to a log or
+/// shown: codes, tokens, the key and the address an upload goes to are all as good as passwords.
+namespace library
+
+/// Whether Vial can upload: it has no key from Google yet, has one but is not signed in, or is.
+@derive(Copy, Eq) pub enum Link { NoKey, SignedOut, SignedIn }
+@derive(Copy, Eq) pub enum Visibility { Unlisted, Private, Public }
+
+pub enum Ask {
+    /// Takes the key from the JSON file that Google offers for a desktop app, then signs in.
+    Key { path: str }
+    SignIn
+    /// Takes Vial's access back at Google, and forgets the sign-in. Keeps the key.
+    SignOut
+    /// Forgets the key too.
+    Forget
+    Upload { path: str, title: str, visibility: Visibility }
+}
+
+pub enum Told {
+    /// Where things stand; sent once at the start and after every change.
+    Link { link: Link }
+    /// The browser is open and Vial waits for the user there; false when that is over.
+    SigningIn { on: bool }
+    /// An upload began, or one that the last window left behind goes on.
+    Began { path: str, title: str }
+    Uploaded { path: str, title: str, url: str }
+    /// An upload ended without a video. `why` is a sentence to show; empty when the user stopped it.
+    Stopped { path: str, why: str }
+    /// Anything else that went wrong, as a sentence to show.
+    Trouble { why: str }
+}
+
+/// Why an upload is refused while another is going on.
+pub const BUSY: str = "Another upload is still going"
+
+/// What the task is at.
+@derive(Copy, Eq) priv enum Running { Idle, SignIn, Upload, Other }
+
+priv struct Shelf {
+    asks: Vec<Ask> = [], told: Vec<Told> = [], quit: bool = false
+    /// The user stops what is running.
+    halt: bool = false
+    running: Running = .Idle
+    /// An upload is running or waiting to.
+    uploading: bool = false
+    /// The request that is on its way, or 0. Whoever takes it from here closes it.
+    live: u64 = 0
+    sent: Option<(u64, u64)> = .None
+}
+
+/// What the window and the uploading task share.
+pub struct Tube { priv shelf: std.sync.Mutex<Shelf>, priv wake: u64 }
+
+pub fn Tube.open() -> Tube needs { win.Os } { Tube { shelf: std.sync.Mutex.new(Shelf {}), wake: win.Api.create_event(0, 0, 0, 0) } }
+
+pub fn Tube.ask(t: Tube, move ask: Ask) needs { win.Os } {
+    let slot = Option<Ask>.Some(move ask)
+    t.shelf.with { mut s => if std.mem.take(mut slot) is .Some(a) { s.admit(move a) } }
+    let _ = win.Api.set_event(t.wake)
+}
+
+/// Stops the sign-in or the upload that is going on, and forgets that upload.
+pub fn Tube.cancel(t: Tube) needs { win.Os } {
+    t.shelf.with { mut s =>
+        s.break_off()
+        s.unqueue()
+    }
+    let _ = win.Api.set_event(t.wake)
+}
+
+/// The window closes: the task ends soon. An unfinished upload is kept, and goes on the next time.
+pub fn Tube.quit(t: Tube) needs { win.Os } {
+    t.shelf.with { mut s =>
+        s.quit = true
+        s.stop_live()
+    }
+    let _ = win.Api.set_event(t.wake)
+}
+
+/// What was told since the last time.
+pub fn Tube.take(t: Tube) -> Vec<Told> { t.shelf.with { mut s => std.mem.take(mut s.told) } }
+
+/// Bytes sent and in all, while something is uploading.
+pub fn Tube.sent(t: Tube) -> Option<(u64, u64)> { t.shelf.with { mut s => s.sent } }
+
+/// Once the task has ended.
+pub fn Tube.close(move t: Tube) needs { win.Os } {
+    let Tube { shelf, wake } = move t
+    let _ = shelf.into_inner()
+    let _ = win.Api.close(wake)
+}
+
+priv fn Shelf.admit(mut s: Shelf, move ask: Ask) needs { win.Os } {
+    if s.quit { return }
+    if upload_asked(ask) is .Some(path) {
+        if s.uploading { s.told.push(.Stopped { path, why: BUSY }); return }
+        s.uploading = true
+    } else if ask is .SignIn {
+        // Asked again, perhaps because the browser's tab was closed: from the start.
+        if s.running == .SignIn { s.break_off() }
+    } else {
+        // Another key or none: what was going on was for the old one.
+        s.break_off()
+        s.unqueue()
+    }
+    s.asks.push(move ask)
+}
+
+priv fn upload_asked(ask: Ask) -> Option<str> {
+    if ask is .Upload { path, .. } { .Some(path.clone()) } else { .None }
+}
+
+priv fn Shelf.stop_live(mut s: Shelf) needs { win.Os } {
+    if s.live != 0 { win.stop_request(s.live); s.live = 0 }
+}
+
+priv fn Shelf.break_off(mut s: Shelf) needs { win.Os } {
+    if s.running == .SignIn || s.running == .Upload { s.halt = true; s.stop_live() }
+}
+
+/// Drops the uploads and sign-ins that have not started.
+priv fn Shelf.unqueue(mut s: Shelf) {
+    let keep: Vec<Ask> = []
+    for a in move std.mem.take(mut s.asks) {
+        if upload_asked(a) is .Some(path) {
+            s.told.push(.Stopped { path, why: "" })
+            s.uploading = false
+        } else if a is .SignOut | .Forget {
+            keep.push(move a)
+        }
+    }
+    s.asks = keep
+}
+
+/// Where Google is. Only test programs have other addresses than the real ones: nothing the
+/// shipped programs read can change them.
+pub struct Google {
+    /// HTTPS. Without it the servers are on this computer.
+    pub secure: bool
+    /// The page where the user signs in.
+    pub page: str
+    /// Where codes become tokens, and are taken back.
+    pub sign_host: str, pub sign_port: u32
+    /// Where videos go.
+    pub api_host: str, pub api_port: u32
+    /// Empty: the user's browser. Otherwise a file that the sign-in address is written to.
+    pub browser: str
+    /// Empty: beside the settings. Otherwise the folder of `youtube.bin`.
+    pub folder: str
+    /// How many milliseconds a second of waiting between tries takes.
+    pub second_ms: u64
+    /// How long the user has in the browser.
+    pub sign_in_ms: u64
+}
+
+priv fn real_google() -> Google {
+    Google {
+        secure: true, page: "https://accounts.google.com/o/oauth2/v2/auth", sign_host: "oauth2.googleapis.com", sign_port: 443
+        api_host: "www.googleapis.com", api_port: 443, browser: "", folder: "", second_ms: 1000, sign_in_ms: 300_000
+    }
+}
+
+/// The task's own things.
+priv struct Uploader {
+    g: Google
+    web: win.Web
+    /// `youtube.bin`.
+    file: str
+    kept: clip.Kept
+    /// The access token, only ever in memory, and when it runs out.
+    access: str = "", until: i64 = 0
+}
+
+/// The task. Runs until `quit`.
+pub fn tube(t: Tube) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net, std.sys.Clock } { tube_at(t, real_google()) }
+
+/// `tube`, with Google somewhere else.
+pub fn tube_at(t: Tube, move g: Google) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    let _ = win.Api.co_initialize(0, 2)
+    // The game comes first.
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
+    let folder = if g.folder.len() > 0 { g.folder.clone() } else { win.folder_of(win.settings_path()) }
+    let file = "${folder}\\youtube.bin"
+    let u = Uploader { web: win.Web.open(g.secure), g: move g, kept: read_kept(file), file: file.clone() }
+    t.tell_link(u)
+    t.resume(mut u)
+    loop {
+        let (next, quit) = t.shelf.with { mut s =>
+            let next = Option<Ask>.None
+            if !s.quit && s.asks.len() > 0 {
+                let all = std.mem.take(mut s.asks)
+                for a in move all {
+                    if next.is_none() { next = .Some(move a) } else { s.asks.push(move a) }
+                }
+                s.halt = false
+                s.running = if next is .Some(n) && n is .Upload { .. } { .Upload } else if next is .Some(n) && (n is .Key { .. } | .SignIn) { .SignIn } else { .Other }
+            }
+            (move next, s.quit)
+        }
+        if quit { break }
+        let .Some(ask) = next else { let _ = win.Api.wait(t.wake, 0xffff_ffff); continue }
+        t.handle(mut u, move ask)
+        t.shelf.with { mut s => s.running = .Idle }
+    }
+    // Asked just before the window closed: no time for Google, but it is forgotten here.
+    let left = t.shelf.with { mut s => std.mem.take(mut s.asks) }
+    for a in move left {
+        if a is .SignOut { u.kept.refresh_token = ""; u.kept.upload = .None; let _ = u.save() }
+        if a is .Forget { u.kept = clip.Kept {}; let _ = u.save() }
+    }
+    u.web.close()
+}
+
+priv fn Tube.handle(t: Tube, mut u: Uploader, move ask: Ask) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
+    match move ask {
+        .Key(path) => t.take_key(mut u, path)
+        .SignIn => t.sign_in(mut u)
+        .SignOut => { t.sign_out(mut u); t.tell_link(u) }
+        .Forget => {
+            t.sign_out(mut u)
+            u.kept = clip.Kept {}
+            if !u.save() { t.tell(.Trouble("Could not remove the key from this computer.")) }
+            t.tell_link(u)
+        }
+        .Upload { path, title, visibility } => t.new_upload(mut u, move path, title, visibility)
+    }
+}
+
+priv fn Tube.tell(t: Tube, move told: Told) {
+    let slot = Option<Told>.Some(move told)
+    t.shelf.with { mut s => if std.mem.take(mut slot) is .Some(x) { s.told.push(move x) } }
+}
+
+priv fn link_of(k: clip.Kept) -> Link {
+    if k.client_id.len() == 0 { .NoKey } else if k.refresh_token.len() == 0 { .SignedOut } else { .SignedIn }
+}
+
+priv fn Tube.tell_link(t: Tube, u: Uploader) { t.tell(.Link(link_of(u.kept))) }
+
+/// Whether to leave off: the user stops it, or the window closes.
+priv fn Tube.stopped(t: Tube) -> bool { t.shelf.with { mut s => s.quit || s.halt } }
+
+priv fn Tube.quitting(t: Tube) -> bool { t.shelf.with { mut s => s.quit } }
+
+/// Waits, unless stopped, which is also the answer then: false.
+priv fn Tube.pause(t: Tube, ms: u64) -> bool needs { win.Os } {
+    let until = win.now() + ms.to_i64() * 10_000
+    loop {
+        if t.stopped() { return false }
+        let left = (until - win.now()) / 10_000
+        if left <= 0 { return true }
+        let _ = win.Api.wait(t.wake, left.to_u64().to_u32())
+    }
+}
+
+// What is kept.
+
+/// Nothing that cannot be opened counts.
+priv fn read_kept(path: str) -> clip.Kept needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let sealed = try { std.sys.Fs.read_regular_bounded(path, 1_000_000)? } catch { std.sys.IoError { .. } => return clip.Kept {} }
+    let .Some(plain) = win.unseal(sealed.view_of()) else { return clip.Kept {} }
+    clip.Kept.read(std.text.from_utf8_lossy(plain.view_of())) ?? clip.Kept {}
+}
+
+/// Whole or not at all. Without a key there is no file.
+priv fn Uploader.save(u: Uploader) -> bool needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let part = "${u.file}.part"
+    try {
+        if u.kept.client_id.len() == 0 {
+            if std.sys.Fs.exists(u.file)? { std.sys.Fs.remove(u.file)? }
+            return true
+        }
+        let plain = std.bytes.of_str(u.kept.text())
+        let .Some(sealed) = win.seal(plain.view_of()) else { return false }
+        std.sys.Fs.make_dir_all(win.folder_of(u.file))?
+        std.sys.Fs.write(part, sealed)?
+        std.sys.Fs.rename(part, u.file)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn Tube.keep(t: Tube, u: Uploader) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if !u.save() { t.tell(.Trouble("Could not keep the YouTube sign-in on this computer.")) }
+}
+
+// Talking to Google.
+
+/// Notes the request that is on its way, so it can be broken off. False when it should not be sent,
+/// and then it is closed.
+priv fn Tube.hold(t: Tube, handle: u64) -> bool needs { win.Os } {
+    t.shelf.with { mut s =>
+        if s.quit || s.halt { win.stop_request(handle); false } else { s.live = handle; true }
+    }
+}
+
+/// Closes the request, unless whoever broke it off already has.
+priv fn Tube.let_go(t: Tube, handle: u64) needs { win.Os } {
+    t.shelf.with { mut s => if s.live == handle { s.stop_live() } }
+}
+
+/// One request and its answer. None when the connection failed or was broken off.
+priv fn Tube.exchange(t: Tube, u: Uploader, host: str, port: u32, verb: str, path: str, headers: str, body: [u8]) -> Option<win.Reply> needs { win.Os, std.Unsafe } {
+    let .Some(r) = u.web.request(verb, host, port, path) else { return .None }
+    defer r.done()
+    if !t.hold(r.handle) { return .None }
+    defer t.let_go(r.handle)
+    if r.send(headers, body.len()) && body.len() > 0 { let _ = r.write(body) }
+    r.reply()
+}
+
+priv fn Tube.post_form(t: Tube, u: Uploader, path: str, form: str) -> Option<win.Reply> needs { win.Os, std.Unsafe } {
+    let body = std.bytes.of_str(form)
+    t.exchange(u, u.g.sign_host, u.g.sign_port, "POST", path, "Content-Type: application/x-www-form-urlencoded\r\n", body.view_of())
+}
+
+priv fn Uploader.client_form(u: Uploader) -> str {
+    let form = ""
+    clip.push_pair(mut form, "client_id", u.kept.client_id)
+    if u.kept.client_secret.len() > 0 { clip.push_pair(mut form, "client_secret", u.kept.client_secret) }
+    form
+}
+
+priv fn Uploader.use_token(mut u: Uploader, token: clip.Token) needs { win.Os } {
+    u.access = token.access.clone()
+    // A minute early, so it does not run out on the way.
+    u.until = win.now() + (std.num.min(token.seconds, 86_400).to_i64() - 60) * clip.SECOND
+}
+
+/// How asking for a new access token went.
+priv enum Got {
+    Ready
+    /// The user or Google took the sign-in back.
+    SignedOut
+    BadKey
+    /// No answer to go by; worth trying again.
+    Later
+}
+
+priv fn Tube.access(t: Tube, mut u: Uploader) -> Got needs { win.Os, std.Unsafe } {
+    if u.access.len() > 0 && win.now() < u.until { return .Ready }
+    u.access = ""
+    let form = u.client_form()
+    clip.push_pair(mut form, "refresh_token", u.kept.refresh_token)
+    clip.push_pair(mut form, "grant_type", "refresh_token")
+    let .Some(reply) = t.post_form(u, "/token", form) else { return .Later }
+    if reply.status == 200 {
+        if clip.read_token(reply.body) is .Some(token) { u.use_token(token); return .Ready }
+        return .Later
+    }
+    let word = clip.error_word(reply.body)
+    if word == "invalid_grant" { .SignedOut } else if word == "invalid_client" || word == "unauthorized_client" { .BadKey } else { .Later }
+}
+
+// Signing in.
+
+priv fn Tube.take_key(t: Tube, mut u: Uploader, path: str) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
+    let text = try {
+        let bytes = std.sys.Fs.read_regular_bounded(path, 65_536)?
+        std.text.from_utf8_lossy(bytes.view_of())
+    } catch { std.sys.IoError { .. } => { t.tell(.Trouble("Could not read that file.")); return } }
+    // Some editors begin a file with a mark that is not part of the JSON.
+    if text.len() >= 3 && text.byte(0) == 0xef && text.byte(1) == 0xbb && text.byte(2) == 0xbf {
+        let rest: str = text[3..text.len()].clone()
+        text = rest
+    }
+    let key = try { clip.read_key(text)? } catch {
+        clip.KeyError.Web => { t.tell(.Trouble("That key is for a website. Make one for a desktop app in your Google project and choose its file.")); return }
+        clip.KeyError.NotAKey => { t.tell(.Trouble("That file is not a key from Google. Choose the JSON file of a desktop app key.")); return }
+    }
+    u.kept = clip.Kept { client_id: key.id.clone(), client_secret: key.secret.clone() }
+    u.access = ""
+    t.keep(u)
+    t.tell_link(u)
+    t.sign_in(mut u)
+}
+
+priv fn Tube.sign_in(t: Tube, mut u: Uploader) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
+    if u.kept.client_id.len() == 0 { t.tell(.Trouble("Choose your Google key first.")); return }
+    if t.stopped() { return }
+    let why = try { t.browse(mut u)? } catch { std.sys.IoError { .. } => "Could not wait for the browser on this computer." }
+    t.tell(.SigningIn(false))
+    // Stopped by the user or by closing: nothing to say.
+    if why.len() > 0 && !t.stopped() { t.tell(.Trouble(why)) }
+    t.tell_link(u)
+}
+
+/// Sends the user to Google and waits for the browser to come back. A sentence when it did not
+/// work out, else empty.
+priv fn Tube.browse(t: Tube, mut u: Uploader) -> str needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    let .Some(a) = win.random(32) else { return "Windows could not make a secret for signing in." }
+    let .Some(b) = win.random(24) else { return "Windows could not make a secret for signing in." }
+    let verifier = clip.base64url(a.view_of())
+    let state = clip.base64url(b.view_of())
+
+    // Only this computer can reach it, and on a port nobody else has.
+    let door = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port: 0 }, std.sys.ListenOptions { reuse_addr: false })?
+    defer close_socket(move door)
+    std.sys.Net.set_nonblocking(door, true)?
+    let redirect = "http://127.0.0.1:${std.sys.Net.local_port(door)?}"
+    let address = clip.sign_in_address(u.g.page, u.kept.client_id, redirect, clip.pkce_challenge(verifier), state)
+    t.tell(.SigningIn(true))
+    if u.g.browser.len() == 0 {
+        win.open_path(address, "")
+    } else {
+        std.sys.Fs.write("${u.g.browser}.part", std.bytes.of_str(address))?
+        std.sys.Fs.rename("${u.g.browser}.part", u.g.browser)?
+    }
+
+    let deadline = win.now() + u.g.sign_in_ms.to_i64() * 10_000
+    loop {
+        if t.stopped() { return "" }
+        if win.now() > deadline { return "Signing in took too long. Try again." }
+        let caller = try { Option<std.os.Fd>.Some(std.sys.Net.accept_nonblocking(door)?) } catch { std.sys.IoError { .. } => .None }
+        let .Some(fd) = move caller else { let _ = win.Api.wait(t.wake, 100); continue }
+        defer close_socket(move fd)
+        let .Some(line) = t.request_line(fd) else { continue }
+        match clip.returned(line, state) {
+            .Other => answer_browser(fd, "404 Not Found", "")
+            .Forged => answer_browser(fd, "400 Bad Request", NOT_CONNECTED)
+            .Refused(error) => {
+                answer_browser(fd, "200 OK", NOT_CONNECTED)
+                return if error == "access_denied" { "You did not let Vial upload, so it is not signed in." } else { "Google did not sign you in. Try again." }
+            }
+            .Code(code) => {
+                let why = t.redeem(mut u, code, verifier, redirect)
+                answer_browser(fd, "200 OK", if why.len() == 0 { CONNECTED } else { NOT_CONNECTED })
+                return why
+            }
+        }
+    }
+}
+
+/// Exchanges the code for the sign-in. A sentence when it did not work, else empty.
+priv fn Tube.redeem(t: Tube, mut u: Uploader, code: str, verifier: str, redirect: str) -> str needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let form = u.client_form()
+    clip.push_pair(mut form, "code", code)
+    clip.push_pair(mut form, "code_verifier", verifier)
+    clip.push_pair(mut form, "redirect_uri", redirect)
+    clip.push_pair(mut form, "grant_type", "authorization_code")
+    let .Some(reply) = t.post_form(u, "/token", form) else { return "Could not reach Google to finish signing in. Try again when you are online." }
+    if reply.status != 200 {
+        return if clip.error_word(reply.body) == "invalid_client" { "Google does not accept this key. Download its JSON file again and choose it." } else { "Google did not sign you in. Try again." }
+    }
+    let .Some(token) = clip.read_token(reply.body) else { return "Google did not sign you in. Try again." }
+    if !clip.may_upload(token.scope) { return "Vial was not given permission to upload. Sign in again and leave that box ticked." }
+    if token.refresh.len() == 0 { return "Google did not sign you in. Try again." }
+    u.use_token(token)
+    u.kept.refresh_token = token.refresh.clone()
+    u.kept.upload = .None
+    t.keep(u)
+    ""
+}
+
+priv const CONNECTED: str = "Vial is connected to YouTube. You can close this tab."
+priv const NOT_CONNECTED: str = "Vial was not connected to YouTube. Go back to Vial and try again."
+
+/// The first line of what a browser asks, once it has sent all of its headers, within 2 seconds.
+priv fn Tube.request_line(t: Tube, caller: std.os.Fd) -> Option<str> needs { win.Os, std.sys.Net } {
+    let _ = try { std.sys.Net.set_nonblocking(caller, true)?; true } catch { std.sys.IoError { .. } => false }
+    let got = std.bytes.Bytes.new()
+    let start = win.now()
+    loop {
+        let n = try { std.sys.Net.recv_upto(caller, mut got, 4096)? } catch { std.sys.IoError { kind, .. } => if kind == .WouldBlock { 0xffff_ffff } else { return .None } }
+        if n == 0 || got.len() > 16_384 || win.now() - start > 2 * clip.SECOND || t.stopped() { return .None }
+        if n == 0xffff_ffff { win.Api.sleep(5); continue }
+        let text = std.text.from_utf8_lossy(got.view_of())
+        if text.contains("\r\n\r\n") {
+            let lines = text.lines()
+            return if lines.len() == 0 { .None } else { .Some(lines[0].clone()) }
+        }
+    }
+}
+
+/// A small dark page, or nothing at all. Nothing in it comes from the request.
+priv fn answer_browser(caller: std.os.Fd, status: str, words: str) needs { std.sys.Net } {
+    let page = if words.len() == 0 { "" } else {
+        "<!doctype html><meta charset=utf-8><title>Vial</title><body style=\"margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0c0708;color:#eee;font:18px system-ui,sans-serif\"><p>${words}</p>"
+    }
+    let reply = std.bytes.of_str("HTTP/1.1 ${status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${page.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n${page}")
+    let _ = try { std.sys.Net.send(caller, reply.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn close_socket(move fd: std.os.Fd) needs { std.sys.Net } { let _ = try { std.sys.Net.close(move fd)?; true } catch { std.sys.IoError { .. } => false } }
+
+/// Takes the access back at Google and forgets the sign-in here, whether Google heard or not.
+priv fn Tube.sign_out(t: Tube, mut u: Uploader) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if u.kept.refresh_token.len() > 0 {
+        let form = ""
+        clip.push_pair(mut form, "token", u.kept.refresh_token)
+        // 400: Google no longer knows it, which is as good.
+        let told = if t.post_form(u, "/revoke", form) is .Some(reply) { reply.status == 200 || reply.status == 400 } else { false }
+        if !told { t.tell(.Trouble("Signed out here, but Google could not be told. You can remove Vial's access at myaccount.google.com/permissions.")) }
+    }
+    t.forget_sign_in(mut u)
+}
+
+priv fn Tube.forget_sign_in(t: Tube, mut u: Uploader) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    u.access = ""
+    u.kept.refresh_token = ""
+    u.kept.upload = .None
+    t.keep(u)
+}
+
+// Uploading.
+
+/// How an upload ended.
+priv enum End {
+    Up { url: str }
+    /// The user stopped it.
+    Halted
+    /// The window closes.
+    Quit
+    Failed { why: str }
+    /// It could not go on now; it is kept for the next start.
+    Later { why: str }
+    SignedOut
+}
+
+priv fn privacy_of(v: Visibility) -> str {
+    match v { .Unlisted => "unlisted", .Private => "private", .Public => "public" }
+}
+
+/// The size of a file and when it last changed.
+priv fn clip_shape(path: str) -> Option<(u64, i64)> needs { std.sys.Fs } {
+    try {
+        let s = std.sys.Fs.stat(path)?
+        .Some((s.len, s.modified.ns))
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Ends an upload that never began.
+priv fn Tube.refuse(t: Tube, move path: str, why: str) {
+    let slot = Option<Told>.Some(.Stopped { path, why: why.clone() })
+    t.shelf.with { mut s =>
+        s.uploading = false
+        if std.mem.take(mut slot) is .Some(x) { s.told.push(move x) }
+    }
+}
+
+priv fn Tube.new_upload(t: Tube, mut u: Uploader, move path: str, title: str, visibility: Visibility) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if u.kept.client_id.len() == 0 || u.kept.refresh_token.len() == 0 { t.refuse(move path, "Sign in to YouTube first."); return }
+    let .Some((size, modified)) = clip_shape(path) else { t.refuse(move path, "The clip could not be read."); return }
+    if size == 0 { t.refuse(move path, "The clip is empty."); return }
+    let p = clip.Unsent { path: path.clone(), title: clip.clean_title(title), privacy: privacy_of(visibility), size, modified }
+    // The same clip, asked for again after it could not go on: take it up where it was, so that it
+    // is never sent twice.
+    if u.kept.upload is .Some(old) && old.path == p.path && old.title == p.title && old.privacy == p.privacy && old.size == size && old.modified == modified {
+        p.session = old.session.clone()
+    }
+    t.send(mut u, move p)
+}
+
+/// Goes on with the upload that the last window left, when its file is as it was.
+priv fn Tube.resume(t: Tube, mut u: Uploader) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let .Some(old) = u.kept.upload else { return }
+    let p = old.clone()
+    let still = u.kept.refresh_token.len() > 0 && p.session.len() > 0 && p.size > 0 && (clip_shape(p.path) is .Some((size, modified)) && size == p.size && modified == p.modified)
+    if !still {
+        u.kept.upload = .None
+        t.keep(u)
+        return
+    }
+    let go = t.shelf.with { mut s =>
+        // Signing out or changing the key, asked already, goes first and forgets it.
+        let other = false
+        for a in s.asks { if a is .Key { .. } | .SignOut | .Forget { other = true } }
+        if !s.quit && !other {
+            s.running = .Upload
+            s.halt = false
+            // One asked for before this was known.
+            let rest: Vec<Ask> = []
+            for a in move std.mem.take(mut s.asks) {
+                if upload_asked(a) is .Some(path) { s.told.push(.Stopped { path, why: BUSY }) } else { rest.push(move a) }
+            }
+            s.asks = rest
+            s.uploading = true
+        }
+        !s.quit && !other
+    }
+    if !go { return }
+    t.send(mut u, move p)
+    t.shelf.with { mut s => s.running = .Idle }
+}
+
+/// Sends a video from where it stands to its end, and tells how it went.
+priv fn Tube.send(t: Tube, mut u: Uploader, move p: clip.Unsent) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    t.shelf.with { mut s =>
+        s.sent = .Some((0, p.size))
+        s.told.push(.Began { path: p.path.clone(), title: p.title.clone() })
+    }
+    let end = t.carry(mut u, mut p)
+    // Not finally ended, so kept: when the window closes, or when Google cannot be reached.
+    let done = !(end is .Quit | .Later { .. } | .SignedOut)
+    if done && u.kept.upload is .Some(old) && old.path == p.path {
+        u.kept.upload = .None
+        t.keep(u)
+    }
+    if end is .SignedOut { t.forget_sign_in(mut u) }
+    let out = end is .SignedOut
+    let link = link_of(u.kept)
+    let told = Option<Told>.None
+    match move end {
+        .Up(url) => told = .Some(.Uploaded { path: p.path.clone(), title: p.title.clone(), url })
+        .Halted => told = .Some(.Stopped { path: p.path.clone(), why: "" })
+        .Quit => {}
+        .Failed(why) => told = .Some(.Stopped { path: p.path.clone(), why })
+        .Later(why) => told = .Some(.Stopped { path: p.path.clone(), why })
+        .SignedOut => told = .Some(.Stopped { path: p.path.clone(), why: "You are no longer signed in to YouTube. Sign in again." })
+    }
+    // Together, so that the window can ask for the next one as soon as it hears.
+    t.shelf.with { mut s =>
+        s.uploading = false
+        s.sent = .None
+        if out { s.told.push(.Link(link)) }
+        if std.mem.take(mut told) is .Some(x) { s.told.push(move x) }
+    }
+}
+
+priv fn Tube.note_sent(t: Tube, sent: u64, size: u64) {
+    let now = (sent, size)
+    t.shelf.with { mut s => s.sent = .Some(now) }
+}
+
+priv fn Tube.stop_end(t: Tube) -> End { if t.quitting() { .Quit } else { .Halted } }
+
+/// Failures in a row, without YouTube getting further, before giving up.
+priv const TRIES: u64 = 10
+
+/// Counts a failure and waits before the next try. Something when the upload ends instead.
+priv fn Tube.again(t: Tube, u: Uploader, mut tries: u64, after: Option<u64>, session: str, reached: bool) -> Option<End> needs { win.Os } {
+    if t.stopped() { return .Some(t.stop_end()) }
+    tries += 1
+    if tries >= TRIES {
+        let what = if reached { "YouTube is having trouble." } else { "Could not reach Google." }
+        return .Some(if session.len() > 0 { .Later("${what} The upload goes on when you open Vial again.") } else { .Failed("${what} Try again later.") })
+    }
+    if t.pause((after ?? clip.backoff(tries)) * u.g.second_ms) { .None } else { .Some(t.stop_end()) }
+}
+
+priv fn wait_asked(reply: win.Reply) -> Option<u64> {
+    let .Some(value) = clip.header_value(reply.headers, "Retry-After") else { return .None }
+    clip.retry_after(value)
+}
+
+/// The host, port and path of an upload's address, if it is one the access token may go to.
+priv fn upload_target(g: Google, address: str) -> Option<(str, u32, str)> {
+    if g.secure {
+        let .Some((host, path)) = clip.session_target(address) else { return .None }
+        return .Some((host, 443, path))
+    }
+    let start = "http://${g.api_host}:${g.api_port}/"
+    if !address.starts_with(start) || !clip.header_safe(address) { return .None }
+    let path: str = address[start.len() - 1..address.len()].clone()
+    .Some((g.api_host.clone(), g.api_port, path))
+}
+
+priv fn Tube.carry(t: Tube, mut u: Uploader, mut p: clip.Unsent) -> End needs { win.Os, std.Unsafe, std.sys.Fs } {
+    // Others may read, rename and delete the clip meanwhile: GENERIC_READ, all sharing,
+    // OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN.
+    let file = win.Api.create_file(win.wide(p.path).view_of(), 0x8000_0000, 7, 0, 3, 0x0800_0000, 0)
+    if file == 0xffff_ffff_ffff_ffff { return .Failed("The clip could not be read.") }
+    defer { let _ = win.Api.close(file) }
+    let buf = Vec.zeroed_u8(524_288)
+    let tries: u64 = 0
+    // The most YouTube has said it has.
+    let most: u64 = 0
+    let from: u64 = 0
+    // Whether YouTube must be asked what it has before anything is sent.
+    let ask = p.session.len() > 0
+    let renewed = false
+    let restarts: u64 = 0
+    loop {
+        if t.stopped() { return t.stop_end() }
+        match t.access(mut u) {
+            .Ready => {}
+            .SignedOut => return .SignedOut
+            .BadKey => return .Failed("Google no longer accepts your key. Choose its file again.")
+            .Later => {
+                if t.again(u, mut tries, .None, p.session, false) is .Some(end) { return end }
+                continue
+            }
+        }
+        if p.session.len() == 0 {
+            let body = std.bytes.of_str(clip.video_json(p.title, p.privacy))
+            let headers = "Authorization: Bearer ${u.access}\r\nContent-Type: application/json; charset=UTF-8\r\nX-Upload-Content-Length: ${p.size}\r\nX-Upload-Content-Type: video/mp4\r\n"
+            let answer = t.exchange(u, u.g.api_host, u.g.api_port, "POST", "/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,paidProductPlacementDetails", headers, body.view_of())
+            let .Some(reply) = move answer else {
+                if t.again(u, mut tries, .None, p.session, false) is .Some(end) { return end }
+                continue
+            }
+            if reply.status == 200 {
+                let location = clip.header_value(reply.headers, "Location") ?? ""
+                if upload_target(u.g, location).is_none() { return .Failed("YouTube answered in a way Vial does not know.") }
+                p.session = location
+                u.kept.upload = .Some(p.clone())
+                t.keep(u)
+                from = 0
+                most = 0
+                ask = false
+                renewed = false
+            } else if reply.status == 401 && clip.error_reason(reply.body) != "youtubeSignupRequired" {
+                if renewed { return .Failed("YouTube did not accept the sign-in. Check that this Google account has a YouTube channel, then sign out and sign in again.") }
+                renewed = true
+                u.access = ""
+            } else if reply.status >= 500 {
+                if t.again(u, mut tries, wait_asked(reply), p.session, true) is .Some(end) { return end }
+            } else {
+                return .Failed(clip.refusal(reply.status, reply.body))
+            }
+            continue
+        }
+        let .Some((host, port, path)) = upload_target(u.g, p.session) else { return .Failed("The upload could not be taken up again.") }
+        let answer = Option<win.Reply>.None
+        let asked = ask
+        if asked {
+            answer = t.exchange(u, host, port, "PUT", path, "Authorization: Bearer ${u.access}\r\nContent-Range: bytes */${p.size}\r\n", [])
+        } else {
+            match t.stream(u, host, port, path, file, from, p.size, mut buf) {
+                .Answered(reply) => answer = .Some(move reply)
+                .Lost => {}
+                .Short => return .Failed("The clip changed while it was being uploaded.")
+            }
+        }
+        // Whatever goes wrong now, what arrived is not known.
+        ask = true
+        let .Some(reply) = move answer else {
+            if t.again(u, mut tries, .None, p.session, false) is .Some(end) { return end }
+            continue
+        }
+        if reply.status == 200 || reply.status == 201 {
+            let .Some(url) = clip.video_address(reply.body) else { return .Failed("YouTube did not say where the video is. Look for it on your channel.") }
+            return .Up(url)
+        } else if reply.status == 308 {
+            renewed = false
+            let have = clip.range_end(clip.header_value(reply.headers, "Range") ?? "") ?? 0
+            let further = have > most
+            if further { most = have; tries = 0 }
+            if have >= p.size || (!asked && !further) {
+                if t.again(u, mut tries, wait_asked(reply), p.session, true) is .Some(end) { return end }
+            } else {
+                from = have
+                ask = false
+                t.note_sent(have, p.size)
+            }
+        } else if reply.status == 404 || reply.status == 410 {
+            // YouTube no longer has this upload, so it starts over.
+            restarts += 1
+            if restarts > 3 { return .Failed("YouTube kept losing the upload. Try again later.") }
+            p.session = ""
+        } else if reply.status == 401 && clip.error_reason(reply.body) != "youtubeSignupRequired" {
+            if renewed { return .Failed("YouTube did not accept the sign-in. Check that this Google account has a YouTube channel, then sign out and sign in again.") }
+            renewed = true
+            u.access = ""
+        } else if reply.status >= 500 {
+            if t.again(u, mut tries, wait_asked(reply), p.session, true) is .Some(end) { return end }
+        } else {
+            return .Failed(clip.refusal(reply.status, reply.body))
+        }
+    }
+}
+
+/// How sending the file's bytes went.
+priv enum Streamed {
+    Answered { reply: win.Reply }
+    Lost
+    /// The file is no longer as long as it was.
+    Short
+}
+
+/// Sends the file from `from` to its end, in pieces, straight from the disk.
+priv fn Tube.stream(t: Tube, u: Uploader, host: str, port: u32, path: str, file: u64, from: u64, size: u64, mut buf: Vec<u8>) -> Streamed needs { win.Os, std.Unsafe } {
+    let at: i64 = 0
+    if win.Api.seek_file(file, from.to_i64(), mut at, 0) == 0 { return .Short }
+    let headers = "Authorization: Bearer ${u.access}\r\nContent-Type: video/mp4\r\n"
+    if from > 0 { headers.push("Content-Range: ${clip.content_range(from, size)}\r\n") }
+    let .Some(r) = u.web.request("PUT", host, port, path) else { return .Lost }
+    defer r.done()
+    if !t.hold(r.handle) { return .Lost }
+    defer t.let_go(r.handle)
+    if !r.send(headers, size - from) { return .Lost }
+    let done = from
+    while done < size {
+        if t.stopped() { return .Lost }
+        let want = std.num.min(size - done, buf.len()).to_u32()
+        let got: u32 = 0
+        if win.Api.read_file(file, mut buf.view_of_mut(), want, mut got, 0) == 0 || got == 0 { return .Short }
+        // A server that refuses may answer before it has everything.
+        if !r.write(buf[0..got.to_u64()]) { break }
+        done += got.to_u64()
+        t.note_sent(done, size)
+    }
+    if t.stopped() { return .Lost }
+    match r.reply() { .Some(reply) => .Answered(move reply), .None => .Lost }
+}
+
+test "an upload's address" {
+    let g = real_google()
+    let .Some((host, port, path)) = upload_target(g, "https://www.googleapis.com/upload/x?id=1") else { assert false; return }
+    assert host == "www.googleapis.com" && port == 443 && path == "/upload/x?id=1"
+    assert upload_target(g, "http://127.0.0.1:80/x").is_none() && upload_target(g, "https://example.com/x").is_none()
+}
+
+test "what is linked" {
+    assert link_of(clip.Kept {}) == .NoKey
+    assert link_of(clip.Kept { client_id: "i" }) == .SignedOut
+    assert link_of(clip.Kept { client_id: "i", refresh_token: "r" }) == .SignedIn
+    assert privacy_of(.Unlisted) == "unlisted" && privacy_of(.Private) == "private" && privacy_of(.Public) == "public"
+}

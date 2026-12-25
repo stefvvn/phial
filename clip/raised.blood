@@ -1,0 +1,222 @@
+/// Raised-voice detector: finds yelling and hyped or angry talking that the sound classifier only
+/// hears as "speech". It learns how loud and how high one voice source normally is, then measures
+/// how much of the last few seconds was clearly above both. It knows nothing about words or
+/// language, and cannot tell joy from rage.
+///
+/// `tools/raised_voice.py` is the reference implementation the constants were tuned with.
+namespace clip
+
+priv const RAISED_RATE: f32 = 16_000.0
+priv const RAISED_HOP: u64 = 320 // 20 ms at 16 kHz
+/// Frames between updates of the baseline and the share (0.5 s).
+priv const RAISED_BLOCK: u64 = 25
+/// Frames the share is measured over (5 s).
+priv const RAISED_WINDOW: u64 = 250
+/// Pitch search range as autocorrelation lags at 16 kHz: 615 Hz down to 75 Hz.
+priv const LAG_LO: u64 = 26
+priv const LAG_HI: u64 = 213
+/// The baseline is the median of this many voiced frames (one minute of actual talking).
+priv const BASE_FRAMES: u64 = 3_000
+/// Nothing counts as raised before this many voiced frames (5 s of talking) were heard.
+priv const BASE_NEEDED: u64 = 250
+/// 1-4 kHz level range that is tracked, in half-decibel steps from `LEVEL_FLOOR`.
+priv const LEVEL_FLOOR: f32 = -15.0
+priv const LEVEL_BINS: u64 = 200
+/// A raised frame is this many decibels above the usual level...
+priv const RAISED_DB: f32 = 2.0
+/// ...and this much above the usual pitch, within limits that suit both low and high voices.
+priv const RAISED_PITCH: f32 = 1.5
+priv const RAISED_HZ_MIN: f32 = 220.0
+priv const RAISED_HZ_MAX: f32 = 320.0
+
+/// Tracks one voice source (the microphone, or voice chat) so each keeps its own baseline.
+pub struct RaisedVoice {
+    fft: Fft
+    hann: Vec<f32>
+    /// Autocorrelation of the window itself, which every frame's is divided by.
+    hann_ac: Vec<f32>
+    pcm: Vec<f32> = []
+    odd: Option<f32> = .None
+    /// The last `BASE_FRAMES` voiced frames as `level bin * 256 + lag`, oldest at `next` once full.
+    base: Vec<u64> = []
+    next: u64 = 0
+    levels: Vec<u64>
+    lags: Vec<u64>
+    /// What a frame must exceed now, or `.None` while the voice is still being learned.
+    limits: Option<(f32, f32)> = .None
+    /// Raised frames in each recent block, newest last.
+    blocks: Vec<u64> = []
+    count: u64 = 0
+    frames: u64 = 0
+}
+
+pub fn RaisedVoice.new() -> RaisedVoice {
+    let hann: Vec<f32> = Vec.with_capacity(VOICE_FFT)
+    for n in 0..VOICE_FFT {
+        let (_, c) = std.f32.sin_cos(std.f32.TAU * n.to_f32() / (VOICE_FFT - 1).to_f32())
+        hann.push(0.5 - 0.5 * c)
+    }
+    let hann_ac: Vec<f32> = Vec.with_capacity(LAG_HI + 1)
+    for lag in 0..LAG_HI + 1 {
+        let sum: f32 = 0.0
+        for i in 0..VOICE_FFT { sum += hann[i] * hann[(i + lag) % VOICE_FFT] }
+        hann_ac.push(sum)
+    }
+    RaisedVoice { fft: Fft.new(), hann, hann_ac, levels: Vec.filled(LEVEL_BINS, 0u64), lags: Vec.filled(LAG_HI, 0u64) }
+}
+
+/// Forgets the last few seconds but keeps the learned baseline, for when a game ends.
+pub fn RaisedVoice.rest(mut r: RaisedVoice) {
+    r.pcm.clear()
+    r.odd = .None
+    r.blocks.clear()
+    r.count = 0
+    r.frames = 0
+}
+
+/// Feeds 32 kHz mono samples. Returns the highest share (0-1) of a 5 s window that was raised
+/// among the updates these samples completed, or `.None` if they completed none.
+pub fn RaisedVoice.push(mut r: RaisedVoice, samples: [f32]) -> Option<f32> {
+    // Averaging pairs is enough of a low-pass here: only 70-4000 Hz is looked at.
+    for x in samples {
+        if std.mem.take(mut r.odd) is .Some(first) { r.pcm.push((first + x) * 0.5) } else { r.odd = .Some(x) }
+    }
+    let best: Option<f32> = .None
+    let at: u64 = 0
+    while at + VOICE_FFT <= r.pcm.len() {
+        if r.frame(at) { r.count += 1 }
+        r.frames += 1
+        at += RAISED_HOP
+        if r.frames == RAISED_BLOCK {
+            r.blocks.push(r.count)
+            if r.blocks.len() > RAISED_WINDOW / RAISED_BLOCK { r.blocks.drop_front(1) }
+            r.count = 0
+            r.frames = 0
+            r.learn()
+            let sum: u64 = 0
+            for n in r.blocks { sum += n }
+            let share = sum.to_f32() / RAISED_WINDOW.to_f32()
+            best = .Some(if best is .Some(b) { std.f32.max(b, share) } else { share })
+        }
+    }
+    if at > 0 { r.pcm.drop_front(at) }
+    best
+}
+
+/// Updates the limits from the medians of the baseline frames.
+priv fn RaisedVoice.learn(mut r: RaisedVoice) {
+    if r.base.len() < BASE_NEEDED { return }
+    let level = LEVEL_FLOOR + (median(r.levels, r.base.len()).to_f32() + 0.5) * 0.5
+    let pitch = RAISED_RATE / median(r.lags, r.base.len()).to_f32()
+    r.limits = .Some((level + RAISED_DB, std.f32.clamp(pitch * RAISED_PITCH, RAISED_HZ_MIN, RAISED_HZ_MAX)))
+}
+
+/// The bin holding the middle one of `total` counted values.
+priv fn median(bins: [u64], total: u64) -> u64 {
+    let seen: u64 = 0
+    for i in 0..bins.len() {
+        seen += bins[i]
+        if seen * 2 >= total { return i }
+    }
+    0
+}
+
+/// Measures the frame at `at`, adds it to the baseline if it is voiced, and tells whether it is raised.
+priv fn RaisedVoice.frame(mut r: RaisedVoice, at: u64) -> bool {
+    let re = Vec.filled(VOICE_FFT, 0.0f32)
+    let im = Vec.filled(VOICE_FFT, 0.0f32)
+    for i in 0..VOICE_FFT { re[r.fft.rev[i]] = r.pcm[at + i] * r.hann[i] }
+    r.fft.run(mut re, mut im)
+
+    // 15.625 Hz per bin: 64..256 is 1-4 kHz, where raising the voice adds the most.
+    let sum: f32 = 0.0
+    for k in 64..256u64 { sum += re[k] * re[k] + im[k] * im[k] }
+    let level = 4.342_945 * std.f32.ln(sum + 0.000_000_001)
+    if level <= LEVEL_FLOOR { return false }
+
+    // Autocorrelation of the 78-1797 Hz part. Its power spectrum is real and even, so a second
+    // forward transform is the inverse one.
+    let ac = Vec.filled(VOICE_FFT, 0.0f32)
+    for k in 5..116u64 {
+        let p = re[k] * re[k] + im[k] * im[k]
+        ac[r.fft.rev[k]] = p
+        ac[r.fft.rev[VOICE_FFT - k]] = p
+    }
+    let zero = Vec.filled(VOICE_FFT, 0.0f32)
+    r.fft.run(mut ac, mut zero)
+    for lag in 0..LAG_HI + 1 { ac[lag] /= r.hann_ac[lag] }
+    let peak: f32 = 0.0
+    for lag in LAG_LO..LAG_HI { peak = std.f32.max(peak, ac[lag]) }
+    if peak <= 0.0 { return false }
+    // The shortest lag close to the peak, so a pitch is not mistaken for the octave below.
+    let lag = LAG_LO
+    while lag < LAG_HI && !(ac[lag] >= 0.9 * peak && ac[lag] >= ac[lag - 1] && ac[lag] >= ac[lag + 1]) { lag += 1 }
+    if lag == LAG_HI || ac[lag] <= 0.5 * ac[0] { return false }
+
+    let raised = if r.limits is .Some(l) { level > l.0 && RAISED_RATE / lag.to_f32() > l.1 } else { false }
+    let bin = std.num.min(((level - LEVEL_FLOOR) * 2.0).to_u64(), LEVEL_BINS - 1)
+    let entry = bin * 256 + lag
+    if r.base.len() < BASE_FRAMES { r.base.push(entry) } else {
+        let old = r.base[r.next]
+        r.levels[old / 256] -= 1
+        r.lags[old % 256] -= 1
+        r.base[r.next] = entry
+        r.next = (r.next + 1) % BASE_FRAMES
+    }
+    r.levels[bin] += 1
+    r.lags[lag] += 1
+    raised
+}
+
+/// A buzzy, voice-like tone with syllable-length gaps.
+priv fn fake_voice(mut out: Vec<f32>, seconds: u64, hz: f32, gain: f32) {
+    for i in 0..seconds * VOICE_RATE {
+        let t = i.to_f32() / VOICE_RATE.to_f32()
+        let sum: f32 = 0.0
+        if i % 9_600 < 6_400 {
+            for h in 1..13u64 { sum += std.f32.sin(std.f32.TAU * hz * h.to_f32() * t) / h.to_f32() }
+        }
+        out.push(sum * gain)
+    }
+}
+
+test "raised voice needs to be both louder and higher than that voice's normal" {
+    let r = RaisedVoice.new()
+    let calm: Vec<f32> = []
+    fake_voice(mut calm, 12, 120.0, 0.02)
+    assert r.push(calm) == .Some(0.0f32)
+
+    // Louder alone (leaning into the mic) and higher alone (a quiet squeak) are both ignored.
+    let loud: Vec<f32> = []
+    fake_voice(mut loud, 3, 120.0, 0.1)
+    assert r.push(loud) == .Some(0.0f32)
+    let high: Vec<f32> = []
+    fake_voice(mut high, 3, 300.0, 0.004)
+    assert r.push(high) == .Some(0.0f32)
+
+    let yell: Vec<f32> = []
+    fake_voice(mut yell, 3, 300.0, 0.1)
+    let .Some(share) = r.push(yell) else { assert false; return }
+    assert share > 0.3 && share <= 1.0
+
+    // After a rest the yell is forgotten but the baseline is not.
+    r.rest()
+    assert r.push(calm) == .Some(0.0f32)
+    let .Some(again) = r.push(yell) else { assert false; return }
+    assert again > 0.3
+}
+
+test "a naturally high voice is not raised, and nothing is before the voice is known" {
+    let r = RaisedVoice.new()
+    let yell: Vec<f32> = []
+    fake_voice(mut yell, 3, 300.0, 0.1)
+    assert r.push(yell) == .Some(0.0f32)
+
+    let child = RaisedVoice.new()
+    let talk: Vec<f32> = []
+    fake_voice(mut talk, 12, 230.0, 0.02)
+    let _ = child.push(talk)
+    let lively: Vec<f32> = []
+    fake_voice(mut lively, 3, 260.0, 0.06)
+    assert child.push(lively) == .Some(0.0f32)
+}

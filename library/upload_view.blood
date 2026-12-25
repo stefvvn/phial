@@ -1,0 +1,219 @@
+/// How the uploader looks: the question before an upload, the strip at the bottom, and its part of
+/// the settings.
+namespace library
+
+/// How much room the strip takes at the bottom, which lists leave so their end can be seen above it.
+pub const STRIP_ROOM: f32 = 92.0
+priv const STRIP_W: f32 = 640.0
+/// Text and bar inside the strip end where its button begins.
+priv const STRIP_PAD: f32 = 14.0
+
+priv const WHO: [Visibility; 3] = [.Unlisted, .Private, .Public]
+
+/// Asks what the upload is called and who can see it. Says where the title is typed.
+pub fn ask_upload(a: Asking, mut v: ui.View<Msg>) -> ui.Id {
+    let at = ui.Id.none()
+    question(mut v, "Upload to YouTube", .CloseUpload) { mut v => at = upload_form(a, mut v) }
+    at
+}
+
+/// What is in that question. Says where the title is typed.
+priv fn upload_form(a: Asking, mut v: ui.View<Msg>) -> ui.Id {
+    let who = a.visibility
+    let titled = a.title.value.trim().len() > 0
+    typing(mut v, "called", "Title", a.title, .Fill, 36.0, { move c => .TypeTitle(move c) })
+    let at = v.scope_id().child("called").child("text")
+    v.col("who", ui.Box { gap: 6.0 }) { mut v =>
+        v.row("choice", ui.Box { align: .Center, h: .Fixed(32.0) }) { mut v =>
+            v.text("label", "Who can see it", v.style(text_style(13.5, ui.FACE_REGULAR, look().text)))
+            v.space()
+            let labels: Vec<str> = ["Unlisted", "Private", "Public"]
+            let pick: u64 = match who { .Unlisted => 0, .Private => 1, .Public => 2 }
+            chips(mut v, labels, pick, { i => .Who(WHO[i]) })
+        }
+        let means = match who { .Unlisted => "Anyone with the link", .Private => "Only you", .Public => "Everyone, and it shows on your channel" }
+        v.row("means", ui.Box { h: .Fixed(18.0), justify: .End }) { mut v => v.space(); v.text("text", means, v.style(text_style(12.5, ui.FACE_REGULAR, look().muted))) }
+    }
+    v.text("size", "${clock(a.seconds)} long, ${size_name(a.bytes)}", v.style(text_style(13.0, ui.FACE_REGULAR, look().muted)))
+    if a.trimmed {
+        said(mut v, "trimmed", "The whole clip is uploaded.", "Trim it first to upload only the part you picked.")
+    }
+    if a.seconds > LONG_UPLOAD {
+        said(mut v, "long", "YouTube only takes videos over 15 minutes from", "accounts with a verified phone number.")
+    }
+    v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.space()
+        button(mut v, "keep", "Cancel", .Glass, .CloseUpload)
+        if titled { button(mut v, "upload", "Upload", .Blood, .StartUpload) }
+        else { v.stack("off", ui.Box { w: .Hug, style: v.style(ui.Style { opacity: 0.4 }) }) { mut v => button(mut v, "upload", "Upload", .Glass, .StartUpload) } }
+    }
+    v.key(.Enter, ui.Mods {}, .StartUpload)
+    at
+}
+
+/// Two lines that warn of something.
+priv fn said(mut v: ui.View<Msg>, key: str, first: str, second: str) {
+    v.col(key, ui.Box { gap: 3.0 }) { mut v =>
+        let ink = gold()
+        v.text("first", first, v.style(text_style(12.5, ui.FACE_REGULAR, ink)))
+        v.text("second", second, v.style(text_style(12.5, ui.FACE_REGULAR, ink)))
+    }
+}
+
+/// Asks before an upload that is well under way is thrown away.
+pub fn ask_stop(mut v: ui.View<Msg>) {
+    question(mut v, "Stop this upload?", .KeepUploading) { mut v =>
+        v.text("what", "What was sent is thrown away.", v.style(text_style(13.0, ui.FACE_REGULAR, look().muted)))
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "keep", "Keep uploading", .Glass, .KeepUploading)
+            button(mut v, "stop", "Stop upload", .Danger, .StopNow)
+        }
+    }
+}
+
+pub fn ask_sign_out(mut v: ui.View<Msg>) {
+    question(mut v, "Sign out of YouTube?", .StaySignedIn) { mut v =>
+        v.text("what", "Vial gives up its access. The key stays.", v.style(text_style(13.0, ui.FACE_REGULAR, look().muted)))
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "keep", "Cancel", .Glass, .StaySignedIn)
+            button(mut v, "out", "Sign out", .Blood, .SignOutNow)
+        }
+        v.key(.Enter, ui.Mods {}, .SignOutNow)
+    }
+}
+
+/// The upload, along the bottom and `lift` above it. It lies over the page, which stays where it is.
+pub fn strip(u: Upload, lift: f32, mut v: ui.View<Msg>) {
+    let w = std.num.min(v.width() - EDGE * 2.0, STRIP_W)
+    let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: lift } })
+    v.col("upload", ui.Box { h: .Fill, align: .Center, justify: .End, style: area }) { mut v =>
+        let panel = v.style(ui.Style { pad: ui.Insets.all(STRIP_PAD), ..sheet(12.0) })
+        v.col("panel", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, style: panel }) { mut v =>
+            edge(mut v, w)
+            let inside = w - STRIP_PAD * 2.0
+            match u.phase {
+                .Sending => sending(u, inside, mut v)
+                .Done { url, copied } => done(u, url, copied, inside, mut v)
+                .Failed(why) => failed(u, why, inside, mut v)
+            }
+        }
+    }
+}
+
+priv fn button_w(mut v: ui.View<Msg>, label: str) -> f32 { v.measure_text(label, ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)) + 28.0 }
+
+priv fn name_line(mut v: ui.View<Msg>, title: str, w: f32) {
+    v.text("title", fitted(mut v, title, 13.5, ui.FACE_SEMIBOLD, w), v.style(text_style(13.5, ui.FACE_SEMIBOLD, look().text)))
+}
+
+/// A number in a place of its own, so that nothing moves as it changes.
+priv fn figure(mut v: ui.View<Msg>, key: str, text: str, w: f32, ink: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed(w) }) { mut v => v.text("text", text, v.style(text_style(12.5, ui.FACE_REGULAR, ink))) }
+}
+
+priv fn sending(u: Upload, w: f32, mut v: ui.View<Msg>) {
+    let t = look()
+    let words = w - button_w(mut v, "Cancel") - 12.0
+    v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(words), gap: 5.0 }) { mut v =>
+            name_line(mut v, u.title, words)
+            v.row("figures", ui.Box { gap: 10.0 }) { mut v =>
+                figure(mut v, "percent", "${percent(u.sent, u.total)}%", 36.0, t.text)
+                figure(mut v, "amount", amount_words(u.sent, u.total), 132.0, t.muted)
+                figure(mut v, "left", if u.stopping > 0 { "Stopping" } else { left_words(u.left) }, 150.0, t.muted)
+            }
+        }
+        button(mut v, "stop", "Cancel", .Glass, .StopUpload)
+    }
+    v.stack("bar", ui.Box { h: .Fixed(6.0), style: v.style(groove(3.0)) }) { mut v =>
+        let part = if u.total == 0 { 0.0 } else { std.num.min(u.sent, u.total).to_f64() / u.total.to_f64() }
+        blood(mut v, "blood", part.to_f32() * w, 6.0, 3.0, 40.0)
+    }
+}
+
+priv fn done(u: Upload, url: str, copied: bool, w: f32, mut v: ui.View<Msg>) {
+    let t = look()
+    let open = opens(url)
+    let words = w - button_w(mut v, "Copy link") - BUTTON_H - 24.0 - if open { button_w(mut v, "Open") + 8.0 } else { 0.0 }
+    v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(words), gap: 5.0 }) { mut v =>
+            name_line(mut v, u.title, words)
+            v.text("what", if copied { "On YouTube. The link is copied." } else { "It is on YouTube." }, v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+        }
+        v.space()
+        button(mut v, "copy", "Copy link", .Blood, .CopyLink)
+        if open { button(mut v, "open", "Open", .Glass, .OpenLink) }
+        close_button(mut v)
+    }
+}
+
+priv fn close_button(mut v: ui.View<Msg>) {
+    face_button(mut v, "close", "Close", .CloseStrip) { mut v => v.text("glyph", "\u{e711}", v.style(text_style(12.0, ICONS, look().text))) }
+}
+
+priv fn failed(u: Upload, why: str, w: f32, mut v: ui.View<Msg>) {
+    let words = w - button_w(mut v, "Try again") - BUTTON_H - 24.0
+    v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(words), gap: 4.0 }) { mut v =>
+            name_line(mut v, u.title, words)
+            let lines = wrapped(mut v, why, 12.5, words)
+            for i in 0..lines.len() {
+                v.row_ix(i, ui.Box {}) { mut v => v.text("why", lines[i], v.style(text_style(12.5, ui.FACE_REGULAR, warning()))) }
+            }
+        }
+        v.space()
+        button(mut v, "again", "Try again", .Blood, .Retry)
+        close_button(mut v)
+    }
+}
+
+/// `text` in lines that are at most `w` wide.
+pub fn wrapped(mut v: ui.View<Msg>, text: str, size: f32, w: f32) -> Vec<str> {
+    let font = ui.Font.sized(size, ui.FACE_REGULAR)
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        let more = if line.len() == 0 { word.clone() } else { "${line} ${word}" }
+        if line.len() > 0 && v.measure_text(more, font) > w { out.push(line.clone()); line = word.clone() }
+        else { line = more }
+    }
+    if line.len() > 0 { out.push(line) }
+    out
+}
+
+/// The settings' part about YouTube.
+pub fn youtube_section(s: State, mut v: ui.View<Msg>) {
+    section(mut v, "youtube", "YouTube", "Vial can only upload. It cannot see or change your other videos.") { mut v => youtube_rows(s, mut v) }
+}
+
+priv fn youtube_rows(s: State, mut v: ui.View<Msg>) {
+    let link = s.link
+    if s.signing {
+        v.row("waiting", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
+            v.text("title", "Waiting for you in the browser", v.style(text_style(13.5, ui.FACE_REGULAR, look().text)))
+            v.space()
+            button(mut v, "stop", "Cancel", .Glass, .StopSignIn)
+        }
+    } else if link is .NoKey {
+        v.col("how", ui.Box { gap: 4.0, pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 4.0 } }) { mut v =>
+            let lines = ["To upload, Vial needs a key of your own from Google.", "It is free: a client of the kind Desktop app, downloaded as a JSON file.", "Vial's README says where to get it."]
+            for i in 0..lines.len() {
+                v.row_ix(i, ui.Box {}) { mut v => v.text("line", lines[i], v.style(text_style(13.0, ui.FACE_REGULAR, look().muted))) }
+            }
+        }
+        v.row("key", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v => button(mut v, "key", "Choose key file", .Blood, .PickKey) }
+    } else {
+        let connected = link is .SignedIn
+        v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
+            v.text("title", if connected { "Connected" } else { "Not signed in" }, v.style(text_style(13.5, ui.FACE_REGULAR, look().text)))
+            v.space()
+            if connected { button(mut v, "out", "Sign out", .Glass, .SignOut) }
+            else {
+                button(mut v, "forget", "Forget key", .Glass, .ForgetKey)
+                button(mut v, "in", "Sign in", .Blood, .SignIn)
+            }
+        }
+    }
+}

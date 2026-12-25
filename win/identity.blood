@@ -39,6 +39,30 @@ priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
 }
 
+priv fn stars_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\stars.json" }
+
+/// The keys of what the user gave a star (`clip.star_key`). Nothing when they are there but cannot be read.
+pub fn load_stars() -> Option<Vec<str>> needs { Os, std.Unsafe, std.sys.Fs } {
+    let path = stars_path()
+    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => return .None }
+    if !there { return .Some([]) }
+    let .Some(text) = text_of(path) else { return .None }
+    clip.read_stars(text)
+}
+
+/// Whole or not at all, so a crash cannot lose them. False when it did not work.
+pub fn save_stars(all: Vec<str>) -> bool needs { Os, std.Unsafe, std.sys.Fs } {
+    let path = stars_path()
+    let bytes: Vec<u8> = []
+    bytes.push_str(clip.stars_text(all))
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.write("${path}.part", bytes)?
+        std.sys.Fs.rename("${path}.part", path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
 /// Before the released Vial gives way to a dev build: that starts with the settings as they are now,
 /// not as they were the last time. Its clips stay.
 pub fn forget_dev_settings() needs { Os, std.Unsafe, std.sys.Fs } {
@@ -47,6 +71,9 @@ pub fn forget_dev_settings() needs { Os, std.Unsafe, std.sys.Fs } {
 
 /// Where clips go when the user picked no folder.
 pub fn clips_folder() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_VIDEOS)}\\${if is_dev() { "Vial Dev" } else { "Vial" }}" }
+
+/// Where the on-demand voice reaction model (`voice.bin`) is cached locally.
+pub fn model_path() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_LOCAL)}\\${if is_dev() { "Vial Dev" } else { "Vial" }}\\voice.bin" }
 
 test "a program's folder" {
     assert folder_of("C:\\a\\b.exe") == "C:\\a" && folder_of("b.exe") == ""
