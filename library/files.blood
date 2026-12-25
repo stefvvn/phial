@@ -15,6 +15,10 @@ pub struct Item {
     pub place: str
     pub auto: str
     pub focus: Option<(f64, f64)>
+    /// What the user called it, or empty.
+    pub name: str = ""
+    /// Whether it is a recording from start to stop, and not a clip.
+    pub taped: bool = false
 }
 
 /// Everything in Vial's folder, newest first. Folders are one level deep, as Vial makes them. Files
@@ -32,7 +36,7 @@ pub fn scan(folder: str, known: Vec<Item>) -> Vec<Item> needs { std.sys.Fs } {
             let path = "${folder}\\${d.name}\\${f.name}"
             let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
             if before.get_cloned(path) is .Some(i) { if known[i].bytes == stat.len && known[i].saved == stat.modified.ns { out.push(known[i].clone()); continue } }
-            let item = Item { path, source: d.name.clone(), video, bytes: stat.len, saved: stat.modified.ns, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+            let item = Item { path, source: d.name.clone(), video, bytes: stat.len, saved: stat.modified.ns, seconds: 0.0, marks: [], place: "", auto: "", focus: .None, name: clip.own_name(d.name, clip.stem_of(f.name)) }
             if video { measure(mut item) }
             out.push(move item)
         }
@@ -54,12 +58,13 @@ priv fn read_part(fd: std.os.Fd, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs 
 }
 
 /// The `moov` box: where it is and what `box_at` says of it. It is second in clips, and last in
-/// recordings, after all the frames.
-priv fn find_moov(fd: std.os.Fd) -> Option<(u64, (str, u64, u64))> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// recordings, after all the frames. Then `taped` is true.
+priv fn find_moov(fd: std.os.Fd, mut taped: bool) -> Option<(u64, (str, u64, u64))> needs { std.sys.Fs } fails { std.sys.IoError } {
     let at: u64 = 0
     for _ in 0..8 {
         let .Some(b) = clip.box_at(read_part(fd, at, 16)?, 0) else { return .None }
         if b.0 == "moov" { return .Some((at, b)) }
+        if b.0 == "mdat" { taped = true }
         at += b.2
     }
     .None
@@ -67,10 +72,11 @@ priv fn find_moov(fd: std.os.Fd) -> Option<(u64, (str, u64, u64))> needs { std.s
 
 /// Finds a video's length in seconds and what happened in it. Both are near the start of `moov`.
 priv fn measure(mut item: Item) needs { std.sys.Fs } {
+    let taped = false
     let head = try {
         let fd = std.sys.Fs.open(item.path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
-        let .Some(moov) = find_moov(fd)? else { return }
+        let .Some(moov) = find_moov(fd, mut taped)? else { return }
         read_part(fd, moov.0, MOST_NOTES)?
     } catch { std.sys.IoError { .. } => return }
     let at: u64 = 8
@@ -80,6 +86,7 @@ priv fn measure(mut item: Item) needs { std.sys.Fs } {
     if rate > 0 { item.seconds = be32(head, at + 24).to_f64() / rate.to_f64() }
     let (marks, place) = clip.read_notes(head[at..head.len()])
     item.marks = marks
+    item.taped = taped
     item.place = place
     item.auto = clip.read_auto(head[at..head.len()])
     if clip.read_focus(head[at..head.len()]) is .Some((a, b)) {
@@ -106,7 +113,8 @@ pub fn about(path: str) -> About needs { std.sys.Fs } {
 
 /// The body of a clip's `moov` box, which describes all of it.
 priv fn read_moov(file: std.os.Fd) -> Vec<u8> needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
-    let .Some((at, moov)) = find_moov(file)? else { fail clip.BadMovie { why: "it was not saved by Vial" } }
+    let taped = false
+    let .Some((at, moov)) = find_moov(file, mut taped)? else { fail clip.BadMovie { why: "it was not saved by Vial" } }
     if moov.2 > 256_000_000 { fail clip.BadMovie { why: "it was not saved by Vial" } }
     read_part(file, at + moov.1, moov.2 - moov.1)?
 }

@@ -150,7 +150,7 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) {
             font: button_font(), color: .Some(if kind == .Danger { warning() } else { look().text }), hover_color: .Some(rgb(0xffffff, 1.0))
             ..if kind == .Blood { over_blood(8.0) } else { key_glass(8.0) }
         })
-        v.button_box("hit", label, .Fill, .Fill, hit, msg)
+        v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
     }
 }
 
@@ -163,7 +163,7 @@ pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) {
     let w = v.measure_text(label, button_font()) + 46.0
     v.stack("record", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
-        v.button_box("hit", label, .Fill, .Fill, hit, msg)
+        v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
             v.decorative()
             v.stack("bead", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0) }) { mut v =>
@@ -178,7 +178,7 @@ pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) {
 pub fn face_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg, face: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
         let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
-        v.button_box("hit", label, .Fill, .Fill, hit, msg)
+        v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); face(mut v) }
     }
 }
@@ -214,7 +214,7 @@ pub fn switch(mut v: ui.View<Msg>, key: str, label: str, on: bool, msg: Msg) {
     let step = ui.Transition.Curve(ui.motion.SNAP.enter)
     v.stack(key, ui.Box { h: .Fixed(42.0) }) { mut v =>
         let hit = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(look().text), bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 16.0, top: 12.0, right: SWITCH_W + 32.0, bottom: 12.0 } })
-        v.button_box("action", label, .Fill, .Fill, hit, msg)
+        v.button_box("action", label, .Fill, .Fill, hit, msg.clone())
         v.describe_switch(on)
         v.row("overlay", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
             v.decorative()
@@ -267,7 +267,17 @@ pub fn keycap(mut v: ui.View<Msg>, label: str, waiting: bool, msg: Msg) {
         // Its side, which is seen below its top.
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 4.0, w, 30.0), radius: 8.0, fill: rgb(0x090506, 1.0), border_w: 1.0, border_color: rgb(0x4a3034, 1.0) })
         let hit = v.style(ui.Style { font, color: .Some(if waiting { look().muted } else { look().text }), border: .Some(if waiting { red_light() } else { rgb(0xffd8d2, 0.34) }), ..key_glass(8.0) })
-        v.button_box("hit", label, .Fill, .Fixed(30.0), hit, msg)
+        v.button_box("hit", label, .Fill, .Fixed(30.0), hit, msg.clone())
+    }
+}
+
+/// A line to type in, `w` wide, which says `hint` while it is empty.
+pub fn typing(mut v: ui.View<Msg>, key: str, hint: str, text: ui.TextField, w: ui.Sizing, h: f32, send: |move ui.FieldChange| -> Msg) {
+    let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+    v.stack(key, ui.Box { w, h: .Fixed(h), style: v.style(groove(8.0)) }) { mut v =>
+        let ink = if text.value.len() == 0 { look().subtle } else { look().text }
+        let style = v.style(ui.Style { font, color: .Some(ink), radius: 8.0, bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(11.0, (h - 18.0) / 2.0) })
+        v.text_field("text", hint, text, ui.FieldSpec { h: .Fixed(h), font: .Some(font), style }, { move c => send(move c) })
     }
 }
 
@@ -293,13 +303,13 @@ priv const QUESTION_W: f32 = 420.0
 pub fn question(mut v: ui.View<Msg>, title: str, no: Msg, body: |mut ui.View<Msg>| -> ()) {
     v.stack("question", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x050102, 0.72)) }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
-        v.on_click(no)
+        v.on_click(no.clone())
         v.decorative()
         v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.col("panel", ui.Box { w: .Fixed(QUESTION_W), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
                 v.describe_dialog()
                 edge(mut v, QUESTION_W)
-                v.key(.Escape, ui.Mods {}, no)
+                v.key(.Escape, ui.Mods {}, no.clone())
                 v.text("title", title, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(look().text) }))
                 body(mut v)
             }

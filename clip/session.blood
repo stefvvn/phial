@@ -1,0 +1,70 @@
+/// The names and stars that say what the user wants to keep.
+namespace clip
+
+/// What comes after `source` and the time in the name Vial gave a file, or nothing if it has another.
+priv fn after_stamp(source: str, stem: str) -> Option<str> {
+    let at = source.len() + 1
+    if !stem.starts_with("${source} ") || stem.len() < at + 19 { return .None }
+    // 2026-12-22 21.03.11
+    for i in 0..19u64 {
+        let b = stem.byte(at + i)
+        let fits = match i { 4 | 7 => b == '-', 10 => b == ' ', 13 | 16 => b == '.', _ => b >= '0' && b <= '9' }
+        if !fits { return .None }
+    }
+    .Some(stem[at + 19..stem.len()].clone())
+}
+
+/// ` (2)`, for the second file of one second.
+priv fn is_count(s: str) -> bool {
+    if s.len() < 4 || !s.starts_with(" (") || !s.ends_with(")") { return false }
+    for i in 2..s.len() - 1 { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+/// Whether a file still has exactly the name it was saved under. `stem` is without the ending.
+pub fn as_saved(source: str, stem: str) -> bool { if after_stamp(source, stem) is .Some(rest) { rest.len() == 0 || is_count(rest) } else { false } }
+
+/// The name the user gave a file, or empty while it has Vial's.
+pub fn own_name(source: str, stem: str) -> str {
+    let .Some(rest) = after_stamp(source, stem) else { return stem.clone() }
+    if rest.len() == 0 || is_count(rest) || rest.starts_with(" trim") { "" } else { stem.clone() }
+}
+
+/// `D:\Clips\DOOM\a.mp4` to `D:\Clips\DOOM\a`.
+pub fn stem_of(path: str) -> str {
+    let name = path[after_last(path, '\\')..path.len()].clone()
+    let dot = after_last(name, '.')
+    if dot == 0 { name } else { name[0..dot - 1].clone() }
+}
+
+/// What a star is kept under: the file and its folder, so that it stays when all clips move elsewhere.
+pub fn star_key(path: str) -> str {
+    let from: u64 = 0
+    let last: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '\\' { from = last; last = i + 1 } }
+    std.text.ascii_lower_str(path[from..path.len()].clone())
+}
+
+@derive(std.Json) priv struct Stars { stars: Vec<str> = [] }
+
+pub fn stars_text(all: Vec<str>) -> str { std.json.encode(Stars { stars: all.clone() }) }
+
+/// Nothing when it cannot be read: then nobody knows what has a star.
+pub fn read_stars(text: str) -> Option<Vec<str>> { try { .Some(std.json.decode<Stars>(text)?.stars) } catch { std.json.Bad { .. } => .None } }
+
+test "a name the user gave is told from Vial's own" {
+    let saved = "League of Legends 2026-12-25 13.39.11"
+    assert as_saved("League of Legends", saved) && as_saved("League of Legends", "${saved} (2)")
+    assert !as_saved("League of Legends", "${saved} trim") && !as_saved("League of Legends", "Baron steal") && !as_saved("DOOM", saved)
+    assert own_name("League of Legends", saved) == "" && own_name("League of Legends", "${saved} trim 2") == ""
+    assert own_name("League of Legends", "Baron steal") == "Baron steal"
+    assert own_name("League of Legends", "${saved} pentakill") == "${saved} pentakill"
+    assert own_name("DOOM", "DOOM é 2026-12-25") == "DOOM é 2026-12-25"
+    assert stem_of("D:\\Clips\\v1.2\\a.b.mp4") == "a.b" && stem_of("D:\\x\\none") == "none"
+}
+
+test "a star stays with its clip when the folder moves" {
+    assert star_key("D:\\Clips\\DOOM\\One.mp4") == "doom\\one.mp4" && star_key("E:\\a\\b\\DOOM\\One.mp4") == "doom\\one.mp4"
+    assert read_stars(stars_text(["doom\\one.mp4"])) == .Some(["doom\\one.mp4"])
+    assert read_stars("{\"stars\":[\"a").is_none()
+}
