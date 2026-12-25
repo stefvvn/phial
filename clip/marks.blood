@@ -100,6 +100,12 @@ pub fn kills(marks: [Mark]) -> u64 {
     n
 }
 
+pub fn headshots(marks: [Mark]) -> u64 {
+    let n: u64 = 0
+    for m in marks { if m.what == .Headshot { n += 1 } }
+    n
+}
+
 pub fn deaths(marks: [Mark]) -> u64 {
     let n: u64 = 0
     for m in marks { if m.what == .Death { n += 1 } }

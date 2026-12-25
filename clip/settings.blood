@@ -53,6 +53,8 @@ pub struct Settings {
     pub open_after: bool = false
     /// Use the original crimson Vial color theme instead of Astral.
     pub vial_style: bool = false
+    /// How marks above the timeline are drawn: 0 Constellation, 1 Notches, 2 Ribbons, 3 Skyline.
+    pub mark_style: u32 = 0
     /// How loud the library plays clips, in percent.
     pub player_volume: u32 = 100
     /// Size limit in MB for "Copy for Discord" exports (10, 50, or 100).
@@ -120,6 +122,7 @@ pub fn Settings.read(text: str) -> Settings {
     s.microphone_volume = std.num.min(s.microphone_volume, 200)
     if s.auto_limit > 20 { s.auto_limit = 20 }
     if s.auto_sensitivity > 2 { s.auto_sensitivity = 1 }
+    if s.mark_style > 3 { s.mark_style = 0 }
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
     move s
 }
@@ -215,7 +218,10 @@ test "sizes keep the display's shape" {
 
 test "Astral is the default color theme and Vial style persists" {
     let s = Settings.read("{}")
-    assert !s.vial_style
+    assert !s.vial_style && s.mark_style == 0
     s.vial_style = true
-    assert Settings.read(std.json.encode(s)).vial_style
+    s.mark_style = 2
+    let again = Settings.read(std.json.encode(s))
+    assert again.vial_style && again.mark_style == 2
+    assert Settings.read("{\"mark_style\":99}").mark_style == 0
 }
