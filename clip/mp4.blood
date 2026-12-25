@@ -593,6 +593,11 @@ pub fn Movie.has_separate_audio(m: Movie) -> bool {
         && m.streams[3].media == .Audio && m.streams[3].name == "Voice"
 }
 
+/// Drops the game's and the microphone's own tracks when there is nothing but filled in silence in them.
+pub fn Movie.drop_quiet(mut m: Movie) {
+    if m.streams.len() > 2 { if !m.streams[2..m.streams.len()].any({ s => s.chunks.any({ c => !c.silent }) }) { m.streams.truncate(2) } }
+}
+
 /// Selects which audio tracks to keep when exporting/trimming a clip.
 /// For a 4-track movie `[Video, Mixed, Game, Voice]`: keeping both preserves all tracks; keeping
 /// only one exports a clean single-audio-track MP4 with that track; keeping neither strips audio.
@@ -644,16 +649,29 @@ priv fn Movie.align(mut m: Movie) {
             // At the start the picture must not be first; later, whatever is nearest.
             let missing = std.num.max((at - clock + if begun { 512 } else { 1023 }) / 1024, 0)
             if !begun { clock = at - missing * 1024; begun = true }
-            while missing > 0 {
-                let n = std.num.min(missing, QUIET.to_i64())
-                let samples = [Sample { at: (clock + i * 1024) * TICKS / rate, size: 6 } for i in 0..n]
-                m.streams[si].chunks.push(Chunk { start: samples[0].at, samples, bytes: n.to_u64() * 6, silent: true })
-                clock += n * 1024
-                missing -= n
-            }
+            m.streams[si].quiet(mut clock, missing)
             clock += c.samples.len().to_i64() * 1024
             m.streams[si].chunks.push(move c)
         }
+        // The game's and the microphone's own tracks last as long as the clip, also when the microphone was
+        // turned off on the way.
+        if si >= 2 {
+            let missing = std.num.max((scale(m.to, rate) - clock + 1023) / 1024, 0)
+            m.streams[si].quiet(mut clock, missing)
+        }
+    }
+}
+
+/// Adds `missing` silent frames from `clock` on, which is in the stream's own samples.
+priv fn Stream.quiet(mut s: Stream, mut clock: i64, missing: i64) {
+    let rate = s.rate.to_i64()
+    let left = missing
+    while left > 0 {
+        let n = std.num.min(left, QUIET.to_i64())
+        let samples = [Sample { at: (clock + i * 1024) * TICKS / rate, size: 6 } for i in 0..n]
+        s.chunks.push(Chunk { start: samples[0].at, samples, bytes: n.to_u64() * 6, silent: true })
+        clock += n * 1024
+        left -= n
     }
 }
 

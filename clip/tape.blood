@@ -23,13 +23,22 @@ pub struct Tape {
     pub session: bool = false
 }
 
-/// The bytes a recording starts with. `sound` is AAC's AudioSpecificConfig.
-pub fn tape_head(f: Format, sound: [u8], from: i64, session: bool) -> Vec<u8> {
+/// What a piece of a recording is of: the picture, all sound mixed, the game's alone, or the microphone's.
+@derive(Copy, Eq) pub enum Part { Picture, Mix, Game, Voice }
+
+priv fn Part.kind(p: Part) -> str { match p { .Picture => "vide", .Mix => "soun", .Game => "game", .Voice => "mike" } }
+
+/// Which stream of the film a piece belongs to.
+priv fn stream_of(kind: str) -> Option<u64> { match kind { "vide" => .Some(0), "soun" => .Some(1), "game" => .Some(2), "mike" => .Some(3), _ => .None } }
+
+/// The bytes a recording starts with. `sound` is AAC's AudioSpecificConfig. With `split` the game and the
+/// microphone have tracks of their own beside the mixed one.
+pub fn tape_head(f: Format, sound: [u8], from: i64, session: bool, split: bool) -> Vec<u8> {
     let o: Vec<u8> = []
     file_type(mut o)
     let b = open_box(mut o, "free")
     o.push_str(MAGIC)
-    o.push_u32_be(if session { 2 } else { 1 })
+    o.push_u32_be(1 + if session { 1 } else { 0 } + if split { 2 } else { 0 })
     o.push_u64_be(from.to_u64())
     o.push_u32_be(f.width)
     o.push_u32_be(f.height)
@@ -47,8 +56,8 @@ pub fn tape_head(f: Format, sound: [u8], from: i64, session: bool) -> Vec<u8> {
 }
 
 /// A block of the ring, as it goes into the file.
-pub fn tape_piece(media: Media, b: Block, mut o: Vec<u8>) {
-    let at = open_box(mut o, if media == .Video { "vide" } else { "soun" })
+pub fn tape_piece(part: Part, b: Block, mut o: Vec<u8>) {
+    let at = open_box(mut o, part.kind())
     o.push_u32_be(b.samples.len().to_u32())
     for s in b.samples { o.push_u64_be(s.at.to_u64()); o.push_u32_be(s.size) }
     o.push_bytes(b.data)
@@ -80,8 +89,15 @@ pub fn Tape.open(head: [u8]) -> Option<Tape> {
     let data = first.2 + about.2
     let v = Stream { media: .Video, width: be32(head, at + 20), height: be32(head, at + 24), hevc: be32(head, at + 28) == 1, config: head[at + 40..at + 40 + video].to_vec() }
     let a = Stream { media: .Audio, config: head[at + 40 + video..at + 40 + video + sound].to_vec() }
-    .Some(Tape { movie: Movie { from: be64(head, at + 12).to_i64(), streams: [v, a] }, size: data + 16, data, session: be32(head, at + 8) == 2 })
+    if be32(head, at + 8) == 0 { return .None }
+    let about = be32(head, at + 8) - 1
+    let streams: Vec<Stream> = [v, a.clone()]
+    if about & 2 != 0 { for name in ["Game", "Voice"] { let one = a.clone(); one.name = name.clone(); streams.push(move one) } }
+    .Some(Tape { movie: Movie { from: be64(head, at + 12).to_i64(), streams }, size: data + 16, data, session: about & 1 != 0 })
 }
+
+/// Whether the game and the microphone have tracks of their own in it.
+pub fn Tape.split(t: Tape) -> bool { t.movie.streams.len() > 2 }
 
 /// How much of a piece must be read to know what is in it, and how long all of it is, from its first
 /// 12 bytes. Nothing after the last piece.
@@ -90,7 +106,7 @@ pub fn tape_next(d: [u8]) -> Option<(u64, u64)> {
     let (kind, head, whole) = b
     if head != 8 || d.len() < 12 { return .None }
     if kind == "note" { return .Some((whole, whole)) }
-    if kind != "vide" && kind != "soun" { return .None }
+    if stream_of(kind).is_none() { return .None }
     let index = 12 + be32(d, 8).to_u64() * 12
     if index > whole { .None } else { .Some((index, whole)) }
 }
@@ -99,9 +115,9 @@ pub fn tape_next(d: [u8]) -> Option<(u64, u64)> {
 pub fn Tape.take(mut t: Tape, d: [u8]) {
     let .Some(next) = tape_next(d) else { return }
     if d.len() < next.0 { return }
-    let kind = d[4]
+    let kind = std.text.from_utf8_lossy(d[4..8])
     let n = be32(d, 8).to_u64()
-    if kind == 'n' {
+    if kind == "note" {
         let at: u64 = 12
         for _ in 0..n {
             if what_of(be32(d, at + 8)) is .Some(what) { t.movie.marks.push(Mark { at: be64(d, at).to_i64(), what }) }
@@ -116,8 +132,7 @@ pub fn Tape.take(mut t: Tape, d: [u8]) {
     } else if n > 0 {
         let c = Chunk { start: be64(d, 12).to_i64(), samples: Vec.with_capacity(n), bytes: next.1 - next.0, offset: t.size + next.0 }
         for i in 0..n { c.samples.push(Sample { at: be64(d, 12 + i * 12).to_i64(), size: be32(d, 20 + i * 12) }) }
-        let which: u64 = if kind == 'v' { 0 } else { 1 }
-        t.movie.streams[which].chunks.push(move c)
+        if stream_of(kind) is .Some(which) { if which < t.movie.streams.len() { t.movie.streams[which].chunks.push(move c) } }
     }
     t.size += next.1
 }
@@ -153,6 +168,7 @@ pub fn Tape.finish(move t: Tape, to: i64) -> Option<Ending> {
     m.session = session
     if m.streams[0].chunks.len() == 0 { return .None }
     if m.streams.len() > 1 { if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) } }
+    m.drop_quiet()
     // All silence is the same second of it, behind the last piece.
     let offsets: Vec<Vec<u64>> = [[if c.silent { size } else { c.offset } for c in s.chunks] for s in m.streams]
     let moov = silence(QUIET)
@@ -163,9 +179,10 @@ pub fn Tape.finish(move t: Tape, to: i64) -> Option<Ending> {
     .Some(Ending { moov, at: data + 8, length })
 }
 
-/// `without` leaves out the second that starts then, as when the desktop was shown.
-priv fn sample_tape(session: bool, without: i64) -> (Vec<u8>, Tape) fails { BadMovie } {
-    let file = tape_head(Format { width: 1920, height: 1080, params: [b"\x67\x64\x00\x29sps".to_vec(), b"\x68pps".to_vec()] }, b"\x11\x90", 5 * SECOND / 2, session)
+/// `without` leaves out the second that starts then, as when the desktop was shown. `voice_to` is when the
+/// microphone's own track ends, if there is one.
+priv fn sample_tape(session: bool, without: i64, voice_to: Option<i64>) -> (Vec<u8>, Tape) fails { BadMovie } {
+    let file = tape_head(Format { width: 1920, height: 1080, params: [b"\x67\x64\x00\x29sps".to_vec(), b"\x68pps".to_vec()] }, b"\x11\x90", 5 * SECOND / 2, session, voice_to.is_some())
     let .Some(t) = Tape.open(file) else { fail BadMovie { why: "no tape" } }
     let pieces: Vec<Vec<u8>> = []
     for i in 2..6i64 {
@@ -176,11 +193,20 @@ priv fn sample_tape(session: bool, without: i64) -> (Vec<u8>, Tape) fails { BadM
         let a = Block { start }
         for k in 0..47i64 { a.samples.push(Sample { at: start + k * 1024 * SECOND / 48_000, size: 1 }); a.data.push(k.to_u8()) }
         let piece: Vec<u8> = []
-        tape_piece(.Video, v, mut piece)
+        tape_piece(.Picture, v, mut piece)
         pieces.push(piece)
         let piece: Vec<u8> = []
-        tape_piece(.Audio, a, mut piece)
+        tape_piece(.Mix, a, mut piece)
         pieces.push(piece)
+        if voice_to is .Some(to) {
+            for (part, mark) in [(Part.Game, 100u8), (Part.Voice, 200u8)] {
+                if part == .Voice && start >= to { continue }
+                let own = Block { start, samples: a.samples.clone(), data: [mark + k.to_u8() for k in 0..47u64] }
+                let piece: Vec<u8> = []
+                tape_piece(part, own, mut piece)
+                pieces.push(piece)
+            }
+        }
         if i == 3 { pieces.push(tape_note("Counter-Strike 2", "Mirage", [Mark { at: 3 * SECOND, what: .Kill }])) }
         if i == 4 { pieces.push(tape_note("Counter-Strike 2", "", [Mark { at: 9 * SECOND / 2, what: .Death }])) }
     }
@@ -208,8 +234,8 @@ priv fn finished(move file: Vec<u8>, move t: Tape, to: i64) -> Vec<u8> {
 }
 
 test "a finished recording is an ordinary film" {
-    let (file, t) = sample_tape(false, 0)?
-    assert file.len() == t.size && t.source == "Counter-Strike 2" && 6 * SECOND - t.end() < 10
+    let (file, t) = sample_tape(false, 0, .None)?
+    assert file.len() == t.size && !t.split() && t.source == "Counter-Strike 2" && 6 * SECOND - t.end() < 10
     let file = finished(file, t, 11 * SECOND / 2)
     let m = reread(file)?
     assert m.to == 3 * SECOND && m.streams.len() == 2 && m.place == "Mirage" && !m.session
@@ -221,7 +247,7 @@ test "a finished recording is an ordinary film" {
 }
 
 test "what is left out of a recording leaves its time, and nothing else" {
-    let (file, t) = sample_tape(true, 3)?
+    let (file, t) = sample_tape(true, 3, .None)?
     let end = t.end()
     let m = reread(finished(file, t, end))?
     assert m.session && !m.clone().cut(0, SECOND).session
@@ -235,8 +261,35 @@ test "what is left out of a recording leaves its time, and nothing else" {
     assert last.samples[last.samples.len() - 1].at > 3 * SECOND
 }
 
+test "a recording can have the game and the microphone apart as well" {
+    let (file, t) = sample_tape(true, 3, .Some(5 * SECOND))?
+    assert t.split() && t.session
+    let end = t.end()
+    let file = finished(file, t, end)
+    let m = reread(file)?
+    assert m.has_separate_audio() && m.session
+    // Each has its own sound, which starts together with the mixed one.
+    let first = [s.chunks[0].clone() for s in m.streams[1..4]]
+    assert file[first[0].offset] == 0 && file[first[1].offset] == 100 && file[first[2].offset] == 200
+    assert first[1].start == first[0].start && first[2].start == first[0].start
+    // The microphone was turned off after a while: there is silence to the end, so that any part of the
+    // recording still has both.
+    for s in m.streams[1..4] {
+        let last = s.chunks[s.chunks.len() - 1]
+        assert last.samples[last.samples.len() - 1].at > m.to - SECOND / 20
+    }
+    let part = m.clone().cut(5 * SECOND / 2, 3 * SECOND)
+    assert part.has_separate_audio() && part.streams[3].chunks.len() > 0
+    // Nothing was ever said or played.
+    let (file, t) = sample_tape(false, 0, .Some(0))?
+    for c in 0..t.movie.streams[2].chunks.len() { t.movie.streams[2].chunks[c].samples.clear() }
+    t.movie.streams[2].chunks.clear()
+    let end = t.end()
+    assert reread(finished(file, t, end))?.streams.len() == 2
+}
+
 test "a recording that was cut off is finished with what there is" {
-    let (whole, _) = sample_tape(false, 0)?
+    let (whole, _) = sample_tape(false, 0, .None)?
     for lost in [0u64, 1, 700, 1500] {
         let file = whole[0..whole.len() - lost].to_vec()
         let .Some(t) = Tape.open(file[0..200]) else { assert false; return }
