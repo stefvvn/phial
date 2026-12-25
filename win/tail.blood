@@ -1,0 +1,87 @@
+/// Reads bytes appended to a log file while another program still writes, renames or deletes it.
+namespace win
+
+/// What was read from a growing file since the last offset.
+pub struct Tail {
+    pub bytes: Vec<u8>
+    pub offset: u64
+    /// True when the file was shorter than the previous offset (truncated or replaced).
+    pub reset: bool
+}
+
+/// The current size of `path` without holding a lock on it, or nothing when it cannot be opened.
+pub fn file_size(path: str) -> Option<u64> needs { Api } {
+    // GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
+    let file = Api.create_file(wide(path).view_of(), 0x8000_0000, 7, 0, 3, 0x80, 0)
+    if file == 0xffff_ffff_ffff_ffffu64 { return .None }
+    defer { let _ = Api.close(file) }
+    // FILE_END = 2
+    let end: i64 = 0
+    if Api.seek_file(file, 0, mut end, 2) == 0 || end < 0 { return .None }
+    .Some(end.to_u64())
+}
+
+/// Reads at most `limit` bytes appended to `path` after `offset`. If the file shrank below `offset`,
+/// reads from 0 and sets `reset`. Nothing when the file cannot be opened.
+pub fn read_tail(path: str, offset: u64, limit: u64) -> Option<Tail> needs { Api } {
+    let file = Api.create_file(wide(path).view_of(), 0x8000_0000, 7, 0, 3, 0x80, 0)
+    if file == 0xffff_ffff_ffff_ffffu64 { return .None }
+    defer { let _ = Api.close(file) }
+
+    // FILE_END = 2
+    let end: i64 = 0
+    if Api.seek_file(file, 0, mut end, 2) == 0 || end < 0 { return .None }
+    let size = end.to_u64()
+    let reset = size < offset
+    let from = if reset { 0u64 } else { offset }
+    if size <= from { return .Some(Tail { bytes: [], offset: from, reset }) }
+
+    // FILE_BEGIN = 0
+    let moved: i64 = 0
+    if Api.seek_file(file, from.to_i64(), mut moved, 0) == 0 { return .None }
+
+    let want = std.num.min(size - from, limit)
+    let out: Vec<u8> = Vec.with_capacity(want)
+    let buf = Vec.zeroed_u8(std.num.min(want, 65_536))
+    let left = want
+    while left > 0 {
+        let ask = std.num.min(left, buf.len()).to_u32()
+        let got: u32 = 0
+        if Api.read_file(file, mut buf.view_of_mut(), ask, mut got, 0) == 0 || got == 0 { break }
+        out.push_bytes(buf[0..got.to_u64()])
+        left -= got.to_u64()
+    }
+    let next = from + out.len()
+    .Some(Tail { bytes: move out, offset: next, reset })
+}
+
+test "read_tail reads appended bytes and resets on truncation" {
+    provide { win.Api, std.sys.Host } {
+        let path = "out\\vial_tail_test_${Api.process_id()}.tmp"
+        let _ = try { std.sys.Fs.make_dir_all("out")?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false } }
+
+        let a: Vec<u8> = []
+        a.push_str("first\n")
+        let _ = try { std.sys.Fs.write(path, a)?; true } catch { std.sys.IoError { .. } => { assert false; return } }
+        assert file_size(path) == .Some(6)
+
+        // Starting at EOF reads nothing.
+        let .Some(t0) = read_tail(path, 6, 1024) else { assert false; return }
+        assert t0.bytes.len() == 0 && t0.offset == 6 && !t0.reset
+
+        // Appending reads only the new bytes.
+        let b: Vec<u8> = []
+        b.push_str("first\nsecond\n")
+        let _ = try { std.sys.Fs.write(path, b)?; true } catch { std.sys.IoError { .. } => { assert false; return } }
+        let .Some(t1) = read_tail(path, 6, 1024) else { assert false; return }
+        assert std.text.from_utf8_lossy(t1.bytes.view_of()) == "second\n" && t1.offset == 13 && !t1.reset
+
+        // Truncating resets to 0.
+        let c: Vec<u8> = []
+        c.push_str("new\n")
+        let _ = try { std.sys.Fs.write(path, c)?; true } catch { std.sys.IoError { .. } => { assert false; return } }
+        let .Some(t2) = read_tail(path, 13, 1024) else { assert false; return }
+        assert std.text.from_utf8_lossy(t2.bytes.view_of()) == "new\n" && t2.offset == 4 && t2.reset
+    }
+}
