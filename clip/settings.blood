@@ -13,6 +13,8 @@ pub struct Settings {
     pub hevc: bool = false
     pub sound: bool = true
     pub microphone: bool = false
+    /// Keep game audio and microphone on separate tracks in MP4 clips so either can be muted later.
+    pub separate_audio: bool = true
     /// Which microphone, as Windows identifies it; empty is Windows' default.
     pub microphone_id: str = ""
     /// 0 follows the active window; otherwise a display, counting from 1.

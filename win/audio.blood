@@ -589,19 +589,44 @@ priv fn soft(x: f32) -> f32 {
     if x < 0.0 { 0.0 - y } else { y }
 }
 
-/// Takes the next AAC frame's worth once the clock is past it by `slack` samples, silence and all.
-pub fn Mix.take(mut m: Mix, now: i64, slack: i64) -> Option<(i64, Vec<u8>)> {
-    if sample_index(now) - slack < m.start + AAC_FRAME.to_i64() { return .None }
-    let pcm: Vec<u8> = Vec.with_capacity(AAC_FRAME * 4)
-    let have = std.num.min(m.samples.len(), AAC_FRAME * 2)
-    for i in 0..AAC_FRAME * 2 {
-        let v = if i < have { std.f32.round(soft(m.samples[i]) * 32767.0).to_i32() } else { 0 }
+/// Converts stereo float samples to 16-bit LE PCM with soft limiting.
+pub fn pcm16(samples: [f32]) -> Vec<u8> {
+    let pcm: Vec<u8> = Vec.with_capacity(samples.len() * 2)
+    for x in samples {
+        let v = std.f32.round(soft(x) * 32767.0).to_i32()
         pcm.push_u16_le((v & 0xffff).to_u16())
     }
+    pcm
+}
+
+/// Sums two equal-length stereo float buffers with soft limiting into 16-bit LE PCM.
+pub fn pcm16_sum(a: [f32], b: [f32]) -> Vec<u8> {
+    let n = std.num.max(a.len(), b.len())
+    let pcm: Vec<u8> = Vec.with_capacity(n * 2)
+    for i in 0..n {
+        let x: f32 = (if i < a.len() { a[i] } else { 0.0 }) + (if i < b.len() { b[i] } else { 0.0 })
+        let v = std.f32.round(soft(x) * 32767.0).to_i32()
+        pcm.push_u16_le((v & 0xffff).to_u16())
+    }
+    pcm
+}
+
+/// Takes the next AAC frame's worth of float stereo samples once the clock is past it by `slack`.
+pub fn Mix.take_f32(mut m: Mix, now: i64, slack: i64) -> Option<(i64, Vec<f32>)> {
+    if sample_index(now) - slack < m.start + AAC_FRAME.to_i64() { return .None }
+    let out: Vec<f32> = Vec.with_capacity(AAC_FRAME * 2)
+    let have = std.num.min(m.samples.len(), AAC_FRAME * 2)
+    for i in 0..AAC_FRAME * 2 { out.push(if i < have { m.samples[i] } else { 0.0 }) }
     m.samples.drop_front(have)
     let at = m.start
     m.start += AAC_FRAME.to_i64()
-    .Some((at, pcm))
+    .Some((at, out))
+}
+
+/// Takes the next AAC frame's worth once the clock is past it by `slack` samples, silence and all.
+pub fn Mix.take(mut m: Mix, now: i64, slack: i64) -> Option<(i64, Vec<u8>)> {
+    let .Some((at, samples)) = m.take_f32(now, slack) else { return .None }
+    .Some((at, pcm16(samples)))
 }
 
 /// A sample index as a time in 100 ns units.

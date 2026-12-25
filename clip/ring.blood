@@ -57,6 +57,9 @@ pub const NO_HOLD: i64 = 0x7fff_ffff_ffff_ffffi64
 pub struct Ring {
     pub video: Track = Track {}
     pub audio: Track = Track {}
+    /// Optional separate game-only and microphone-only AAC tracks for multi-track MP4s.
+    pub game_audio: Track = Track {}
+    pub mic_audio: Track = Track {}
     pub format: Format = Format {}
     /// 100 ns units of history to keep.
     pub window: i64 = 0
@@ -82,6 +85,8 @@ pub fn Ring.reset(mut r: Ring, move format: Format, window: i64) {
     // The numbering continues, so a clip being written notices its blocks are gone.
     r.video = Track { first: r.video.next() }
     r.audio = Track { first: r.audio.next() }
+    r.game_audio = Track { first: r.game_audio.next() }
+    r.mic_audio = Track { first: r.mic_audio.next() }
     r.format = move format
     r.window = window
     r.starts += 1
@@ -96,13 +101,32 @@ pub fn Ring.push_video(mut r: Ring, at: i64, key: bool, bytes: [u8]) {
 
 /// Every AAC frame decodes on its own, so audio blocks are cut each second.
 pub fn Ring.push_audio(mut r: Ring, at: i64, bytes: [u8]) {
-    // Within a block nothing is missing.
-    let cut = if r.audio.blocks.back() is .Some(b) { at - b.start >= SECOND || at - r.audio.newest() > SECOND / 20 } else { true }
-    r.audio.push(at, cut, bytes)
+    let oldest = r.audio_oldest(at)
+    push_sound(mut r.audio, at, bytes, oldest)
+}
+
+pub fn Ring.push_game_audio(mut r: Ring, at: i64, bytes: [u8]) {
+    let oldest = r.audio_oldest(at)
+    push_sound(mut r.game_audio, at, bytes, oldest)
+}
+
+pub fn Ring.push_mic_audio(mut r: Ring, at: i64, bytes: [u8]) {
+    let oldest = r.audio_oldest(at)
+    push_sound(mut r.mic_audio, at, bytes, oldest)
+}
+
+priv fn Ring.audio_oldest(r: Ring, at: i64) -> i64 {
     // As far back as the picture, which starts at the keyframe before the window. If there are no new
     // pictures, a minute more at most.
     let picture = if r.video.blocks.front() is .Some(b) { std.num.max(b.start, at - r.window - 60 * SECOND) } else { at }
-    r.audio.expire(std.num.min(std.num.min(at - r.window, picture), std.num.min(r.hold, r.tape)))
+    std.num.min(std.num.min(at - r.window, picture), std.num.min(r.hold, r.tape))
+}
+
+priv fn push_sound(mut t: Track, at: i64, bytes: [u8], oldest: i64) {
+    // Within a block nothing is missing.
+    let cut = if t.blocks.back() is .Some(b) { at - b.start >= SECOND || at - t.newest() > SECOND / 20 } else { true }
+    t.push(at, cut, bytes)
+    t.expire(oldest)
 }
 
 pub const SECOND: i64 = 10_000_000
@@ -140,6 +164,16 @@ pub fn Ring.covering(r: Ring, from: i64) -> (u64, u64) {
     let start = if r.video.blocks.get(video - r.video.first) is .Some(b) { std.num.min(b.start, from) } else { from }
     let (audio, _) = r.audio.covering(start)
     (video, audio)
+}
+
+/// Same as `covering`, including the separate game-only and microphone-only audio tracks.
+pub fn Ring.covering_all(r: Ring, from: i64) -> (u64, u64, u64, u64) {
+    let (video, _) = r.video.covering(from)
+    let start = if r.video.blocks.get(video - r.video.first) is .Some(b) { std.num.min(b.start, from) } else { from }
+    let (audio, _) = r.audio.covering(start)
+    let (game, _) = r.game_audio.covering(start)
+    let (mic, _) = r.mic_audio.covering(start)
+    (video, audio, game, mic)
 }
 
 test "sound reaches back to the keyframe a clip starts at" {
