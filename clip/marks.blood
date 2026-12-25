@@ -10,7 +10,7 @@ namespace clip
     Own
     /// Major in-game objective (e.g. Baron, Elder Dragon, or stolen objective in League of Legends).
     Objective
-    /// Voice reaction detected locally by YAMNet.
+    /// Voice reaction detected locally by the voice model.
     Laugh, Shout
 }
 

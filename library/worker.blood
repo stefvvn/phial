@@ -9,7 +9,7 @@ pub enum Job {
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
     Fetch { release: Release }
-    /// Download the on-demand voice reaction model (`yamnet.bin`).
+    /// Download the on-demand voice reaction model (`voice.bin`).
     FetchModel
     /// See which builds one can change to.
     Builds
