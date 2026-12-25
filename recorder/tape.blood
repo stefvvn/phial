@@ -149,6 +149,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
     // How the match went when that was last written down, and when.
     let went = Option<clip.Summary>.None
     let wrote: i64 = 0
+    let wave_at = from / clip.WAVE_BUCKET_TICKS
     let tidied = win.now()
     let tidied_at: u64 = 0
     loop {
@@ -199,6 +200,17 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
                 t.take(piece)
                 wrote = win.now()
                 went = .Some(new.clone())
+            }
+        }
+
+        let wave_before = (if to is .Some(end) { end } else { win.now() }) / clip.WAVE_BUCKET_TICKS
+        if wave_before > wave_at {
+            let (tw, next_w) = s.wave.with { mut w => w.take_since(wave_at, wave_before) }
+            if !tw.is_empty() {
+                let piece = clip.tape_wave(tw)
+                put(file, t.size, piece)?
+                t.take(piece)
+                wave_at = next_w
             }
         }
 

@@ -1,0 +1,298 @@
+/// Dual-channel audio peak envelope stored in `moov/udta/wave` and used to draw the
+/// clip timeline waveform without decoding audio on open.
+namespace clip
+
+/// Buckets per second (250 ms each).
+pub const WAVE_HZ: u32 = 4
+/// MP4 box type under `moov/udta`.
+pub const WAVE_BOX: str = "wave"
+/// Length of one bucket in 100 ns units.
+pub const WAVE_BUCKET_TICKS: i64 = SECOND / WAVE_HZ.to_i64()
+/// Maximum buckets kept in the recorder's wave ring (~15 minutes at 4 Hz = ~7.2 KB).
+pub const WAVE_RING_MAX: u64 = 15 * 60 * WAVE_HZ.to_u64()
+
+@derive(Eq) pub struct Wave {
+    pub hz: u8 = 4
+    pub has_voice: bool = false
+    pub game: Vec<u8> = []
+    pub voice: Vec<u8> = []
+}
+
+/// Maps normalized peak amplitude `[0.0, 1.0]` to `0..255` using a square-root perceptual curve
+/// so quiet speech remains legible alongside loud game sounds.
+pub fn scale_peak(peak: f32) -> u8 {
+    let clamped = if peak <= 0.0 { 0.0f32 } else if peak >= 1.0 { 1.0f32 } else { peak }
+    let curved = std.f32.sqrt(clamped)
+    std.num.clamp(std.f32.round(curved * 255.0).to_i32(), 0, 255).to_u8()
+}
+
+pub fn Wave.is_empty(w: Wave) -> bool { w.game.len() == 0 && w.voice.len() == 0 }
+
+pub fn Wave.len(w: Wave) -> u64 { std.num.max(w.game.len(), w.voice.len()) }
+
+/// Appends one `(game, voice)` bucket.
+pub fn Wave.push(mut w: Wave, g: u8, v: u8) {
+    w.game.push(g)
+    w.voice.push(v)
+}
+
+/// Writes the `wave` box payload: version (1), hz, has_voice (0/1), reserved (0), then `(game, voice)` pairs.
+pub fn wave_box_body(w: Wave, mut o: Vec<u8>) {
+    let n = w.len()
+    o.push(1u8)
+    o.push(if w.hz == 0 { WAVE_HZ.to_u8() } else { w.hz })
+    o.push(if w.has_voice { 1u8 } else { 0u8 })
+    o.push(0u8)
+    for i in 0..n {
+        o.push(if i < w.game.len() { w.game[i] } else { 0u8 })
+        o.push(if i < w.voice.len() { w.voice[i] } else { 0u8 })
+    }
+}
+
+/// Writes the complete `wave` MP4 box into `o`.
+pub fn wave_box(w: Wave, mut o: Vec<u8>) {
+    let at = open_box(mut o, WAVE_BOX)
+    wave_box_body(w, mut o)
+    close_box(mut o, at)
+}
+
+/// Reads the body of a `wave` box. Returns `None` if malformed, empty, or unsupported version.
+pub fn read_wave(body: [u8]) -> Option<Wave> {
+    if body.len() < 6 { return .None }
+    if body[0] != 1 { return .None }
+    let hz = body[1]
+    if hz == 0 || hz > 100 { return .None }
+    let has_voice = body[2] != 0
+    let data = body.len() - 4
+    if data % 2 != 0 { return .None }
+    let n = data / 2
+    if n == 0 || n > 1_000_000 { return .None }
+    let game: Vec<u8> = Vec.with_capacity(n)
+    let voice: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n {
+        game.push(body[4 + i * 2])
+        voice.push(body[4 + i * 2 + 1])
+    }
+    .Some(Wave { hz, has_voice, game, voice })
+}
+
+/// Extracts the waveform covering `[from_sec, to_sec]` seconds (for preserving waveforms on trim).
+pub fn Wave.slice(w: Wave, from_sec: f64, to_sec: f64) -> Wave {
+    let n = w.len()
+    let hz = w.hz
+    if n == 0 || hz == 0 || to_sec <= from_sec {
+        return Wave { hz, has_voice: w.has_voice }
+    }
+    let rate = hz.to_f64()
+    let a = std.num.clamp(std.f64.floor(std.num.max(from_sec, 0.0) * rate).to_u64(), 0, n)
+    let b = std.num.clamp(std.f64.ceil(std.num.max(to_sec, 0.0) * rate).to_u64(), a, n)
+    if b <= a { return Wave { hz, has_voice: w.has_voice } }
+    let game: Vec<u8> = Vec.with_capacity(b - a)
+    let voice: Vec<u8> = Vec.with_capacity(b - a)
+    for i in a..b {
+        game.push(if i < w.game.len() { w.game[i] } else { 0u8 })
+        voice.push(if i < w.voice.len() { w.voice[i] } else { 0u8 })
+    }
+    Wave { hz, has_voice: w.has_voice, game, voice }
+}
+
+/// Resamples the waveform to `bins` buckets: max-pooling when downsampling, linear interpolation when upsampling.
+pub fn Wave.resample(w: Wave, bins: u64) -> Vec<(u8, u8)> {
+    let n = w.len()
+    if bins == 0 || n == 0 { return [] }
+    let out: Vec<(u8, u8)> = Vec.with_capacity(bins)
+    if n == bins {
+        for i in 0..n {
+            let g = if i < w.game.len() { w.game[i] } else { 0u8 }
+            let v = if i < w.voice.len() { w.voice[i] } else { 0u8 }
+            out.push((g, v))
+        }
+        return out
+    }
+    if n > bins {
+        for i in 0..bins {
+            let start = i * n / bins
+            let end = std.num.max((i + 1) * n / bins, start + 1)
+            let end = std.num.min(end, n)
+            let mg: u8 = 0
+            let mv: u8 = 0
+            for j in start..end {
+                let g = if j < w.game.len() { w.game[j] } else { 0u8 }
+                let v = if j < w.voice.len() { w.voice[j] } else { 0u8 }
+                if g > mg { mg = g }
+                if v > mv { mv = v }
+            }
+            out.push((mg, mv))
+        }
+        return out
+    }
+    // Upsample with linear interpolation.
+    if n == 1 {
+        let g = if w.game.len() > 0 { w.game[0] } else { 0u8 }
+        let v = if w.voice.len() > 0 { w.voice[0] } else { 0u8 }
+        for _ in 0..bins { out.push((g, v)) }
+        return out
+    }
+    let last = (n - 1).to_f64()
+    let denom = (bins - 1).to_f64()
+    for i in 0..bins {
+        let pos = if bins <= 1 { 0.0 } else { i.to_f64() * last / denom }
+        let lo = std.num.min(std.f64.floor(pos).to_u64(), n - 1)
+        let hi = std.num.min(lo + 1, n - 1)
+        let t = (pos - lo.to_f64()).to_f32()
+        let g0 = if lo < w.game.len() { w.game[lo].to_f32() } else { 0.0 }
+        let g1 = if hi < w.game.len() { w.game[hi].to_f32() } else { 0.0 }
+        let v0 = if lo < w.voice.len() { w.voice[lo].to_f32() } else { 0.0 }
+        let v1 = if hi < w.voice.len() { w.voice[hi].to_f32() } else { 0.0 }
+        let g = std.num.clamp(std.f32.round(g0 + (g1 - g0) * t).to_i32(), 0, 255).to_u8()
+        let v = std.num.clamp(std.f32.round(v0 + (v1 - v0) * t).to_i32(), 0, 255).to_u8()
+        out.push((g, v))
+    }
+    out
+}
+
+test "scale_peak maps amplitudes perceptually and clamps" {
+    assert scale_peak(-0.5) == 0
+    assert scale_peak(0.0) == 0
+    assert scale_peak(0.25) == 128
+    assert scale_peak(1.0) == 255
+    assert scale_peak(2.5) == 255
+    assert scale_peak(0.04) > 40
+}
+
+test "wave box round-trips and refuses damaged boxes" {
+    let w = Wave {
+        hz: 4, has_voice: true
+        game: [10u8, 80, 200, 50]
+        voice: [0u8, 120, 40, 255]
+    }
+    let o: Vec<u8> = []
+    wave_box(w.clone(), mut o)
+    let .Some(b) = box_at(o, 0) else { assert false; return }
+    assert b.0 == "wave" && b.2 == o.len()
+    let body = o[b.1..b.2]
+    assert read_wave(body) == .Some(w)
+
+    // Truncated boxes
+    for n in 0..body.len() {
+        if n < 6 || (n - 4) % 2 != 0 { assert read_wave(body[0..n]).is_none() }
+    }
+    // Bad version
+    let bad_v = body.to_vec()
+    bad_v[0] = 2
+    assert read_wave(bad_v).is_none()
+    // Zero hz
+    let bad_hz = body.to_vec()
+    bad_hz[1] = 0
+    assert read_wave(bad_hz).is_none()
+    // Odd payload length
+    let odd = body.to_vec()
+    odd.push(0u8)
+    assert read_wave(odd).is_none()
+}
+
+test "wave slice preserves range and handles edges" {
+    let w = Wave { hz: 4, has_voice: true, game: [10u8, 20, 30, 40, 50, 60, 70, 80], voice: [1u8, 2, 3, 4, 5, 6, 7, 8] }
+    let s = w.slice(0.5, 1.5)
+    assert s.hz == 4 && s.has_voice && s.game == [30u8, 40, 50, 60] && s.voice == [3u8, 4, 5, 6]
+    assert w.slice(2.0, 2.0).is_empty()
+    assert w.slice(3.0, 1.0).is_empty()
+    assert w.slice(-1.0, 10.0) == w
+}
+
+test "wave resample max-pools down and linearly interpolates up" {
+    let w = Wave { hz: 4, has_voice: false, game: [10u8, 200, 30, 40, 250, 20], voice: [0u8, 10, 0, 50, 0, 100] }
+    let down = w.resample(3)
+    assert down == [(200u8, 10u8), (40u8, 50u8), (250u8, 100u8)]
+
+    let short = Wave { hz: 4, has_voice: true, game: [0u8, 100], voice: [50u8, 150] }
+    let up = short.resample(5)
+    assert up == [(0u8, 50u8), (25u8, 75u8), (50u8, 100u8), (75u8, 125u8), (100u8, 150u8)]
+
+    assert w.resample(0).len() == 0
+    assert (Wave {}).resample(10).len() == 0
+}
+
+/// Bounded ring of per-250ms dual-channel peak buckets indexed by capture bucket (`at / WAVE_BUCKET_TICKS`).
+pub struct WaveRing {
+    pub has_voice: bool = false
+    pub buckets: std.VecDeque<(i64, u8, u8)> = std.VecDeque.new()
+    pub cap: u64 = WAVE_RING_MAX
+}
+
+/// Records one `(game, voice)` peak bucket. Merges when `bucket` matches the newest entry.
+pub fn WaveRing.push(mut r: WaveRing, bucket: i64, game: u8, voice: u8, has_voice: bool) {
+    if has_voice { r.has_voice = true }
+    let prev = if r.buckets.back() is .Some(last) { Option<(i64, u8, u8)>.Some((last.0, last.1, last.2)) } else { Option<(i64, u8, u8)>.None }
+    if prev is .Some((pb, pg, pv)) {
+        if pb == bucket {
+            let _ = r.buckets.pop_back()
+            let mg = if game > pg { game } else { pg }
+            let mv = if voice > pv { voice } else { pv }
+            r.buckets.push_back((bucket, mg, mv))
+            return
+        }
+        if bucket < pb {
+            // Clock jumped backwards; reset to avoid unsorted buckets.
+            r.buckets.clear()
+        }
+    }
+    r.buckets.push_back((bucket, game, voice))
+    while r.buckets.len() > r.cap { let _ = r.buckets.pop_front() }
+}
+
+/// Extracts a dense `Wave` covering `[from, to]` in 100 ns units.
+pub fn WaveRing.slice(r: WaveRing, from: i64, to: i64) -> Wave {
+    if to <= from || r.buckets.is_empty() { return Wave { hz: WAVE_HZ.to_u8(), has_voice: r.has_voice } }
+    let b_from = from / WAVE_BUCKET_TICKS
+    let b_to = (to + WAVE_BUCKET_TICKS - 1) / WAVE_BUCKET_TICKS
+    if b_to <= b_from { return Wave { hz: WAVE_HZ.to_u8(), has_voice: r.has_voice } }
+    let count = std.num.min((b_to - b_from).to_u64(), 100_000)
+    let game: Vec<u8> = Vec.zeroed_u8(count)
+    let voice: Vec<u8> = Vec.zeroed_u8(count)
+    let any_hit = false
+    for i in 0..r.buckets.len() {
+        if r.buckets.get(i) is .Some(entry) {
+            if entry.0 >= b_from && entry.0 < b_from + count.to_i64() {
+                let idx = (entry.0 - b_from).to_u64()
+                game[idx] = entry.1
+                voice[idx] = entry.2
+                any_hit = true
+            }
+        }
+    }
+    if !any_hit { return Wave { hz: WAVE_HZ.to_u8(), has_voice: r.has_voice } }
+    Wave { hz: WAVE_HZ.to_u8(), has_voice: r.has_voice, game, voice }
+}
+
+/// Collects completed buckets in `[since_bucket, before_bucket)` and returns `(wave, next_bucket)`.
+pub fn WaveRing.take_since(r: WaveRing, since_bucket: i64, before_bucket: i64) -> (Wave, i64) {
+    let w = Wave { hz: WAVE_HZ.to_u8(), has_voice: r.has_voice }
+    let next = since_bucket
+    for i in 0..r.buckets.len() {
+        if r.buckets.get(i) is .Some(entry) {
+            if entry.0 >= since_bucket && entry.0 < before_bucket {
+                w.push(entry.1, entry.2)
+                next = entry.0 + 1
+            }
+        }
+    }
+    (w, next)
+}
+
+test "WaveRing merges same bucket, bounds memory, and slices by time" {
+    let r = WaveRing { cap: 4 }
+    r.push(0, 10, 5, false)
+    r.push(0, 50, 2, true)
+    assert r.buckets.len() == 1 && r.has_voice
+    r.push(1, 20, 30, true)
+    r.push(2, 40, 60, true)
+    r.push(3, 80, 90, true)
+    r.push(4, 100, 110, true)
+    assert r.buckets.len() == 4
+    let w = r.slice(1 * WAVE_BUCKET_TICKS, 4 * WAVE_BUCKET_TICKS)
+    assert w.has_voice && w.game == [20u8, 40, 80] && w.voice == [30u8, 60, 90]
+    let (tw, next) = r.take_since(2, 4)
+    assert next == 4 && tw.game == [40u8, 80] && tw.voice == [60u8, 90]
+}
+
