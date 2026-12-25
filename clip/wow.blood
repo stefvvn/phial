@@ -1,0 +1,352 @@
+/// Reads what World of Warcraft writes to its local combat log (`WoWCombatLog*.txt`) in Retail format:
+/// boss kills and wipes, Mythic+ completions, Arena outcomes, player deaths and PvP kills.
+namespace clip
+
+/// What happened in World of Warcraft that may deserve an automatic clip.
+@derive(Copy, Eq) pub enum WowHighlight {
+    BossKill { at: i64 }
+    KeyTimed { at: i64 }
+    PvpStreak { at: i64, kills: u64 }
+}
+
+/// Kills of enemy players this close together count as one PvP streak.
+priv const WOW_PVP_GAP: i64 = 15 * SECOND
+/// Drop runaway partial lines from damaged files.
+priv const MAX_CARRY: u64 = 65_536
+
+/// Whether `path` is any World of Warcraft client executable (`_forever_`, `_retail_`, `_classic_`, etc.).
+pub fn is_wow(path: str) -> bool {
+    if path.len() == 0 { return false }
+    let exe = program(std.text.ascii_lower_str(path))
+    exe == "wow" || exe == "wowclassic" || exe == "wowt" || exe == "wowb"
+}
+
+/// Whether `name` is a WoW combat log file (`WoWCombatLog.txt` or `WoWCombatLog-MMDDYY_HHMMSS.txt`).
+pub fn is_wow_log(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    low.starts_with("wowcombatlog") && low.ends_with(".txt")
+}
+
+/// `<folder of WoW.exe>\Logs`, or empty when `exe_path` has no folder.
+pub fn wow_logs_dir(exe_path: str) -> str {
+    let end: u64 = 0
+    for i in 0..exe_path.len() { if exe_path.byte(i) == '\\' { end = i } }
+    if end == 0 { "" } else { "${exe_path[0..end]}\\Logs" }
+}
+
+/// One World of Warcraft session, from one appended chunk of the combat log to the next.
+pub struct WowMatch {
+    /// Current zone or instance name, or empty.
+    pub place: str = ""
+    /// Current boss encounter name during a pull, or empty.
+    pub boss: str = ""
+    my_guid: str = ""
+    my_team: Option<str> = .None
+    /// `(playerGUID, faction)` seen in `COMBATANT_INFO` for the current match/pull.
+    combatants: Vec<(str, str)> = []
+    pvp_kills: Vec<i64> = []
+    pvp_best: u64 = 0
+    /// Trailing incomplete line carried across chunk reads.
+    carry: str = ""
+}
+
+pub fn WowMatch.reset(mut m: WowMatch) { m = WowMatch {} }
+
+/// Parses newly appended text that arrived at `now`, returning new marks and highlights.
+pub fn WowMatch.hear(mut m: WowMatch, chunk: str, now: i64) -> (Vec<Mark>, Vec<WowHighlight>) {
+    let marks: Vec<Mark> = []
+    let highs: Vec<WowHighlight> = []
+    if chunk.len() == 0 { return (marks, highs) }
+    if m.carry.len() + chunk.len() > MAX_CARRY && !chunk.contains("\n") {
+        m.carry = ""
+        return (marks, highs)
+    }
+    let data = if m.carry.len() > 0 { "${m.carry}${chunk}" } else { chunk.clone() }
+    let start: u64 = 0
+    for i in 0..data.len() {
+        if data.byte(i) == '\n' {
+            let end = if i > start && data.byte(i - 1) == '\r' { i - 1 } else { i }
+            if end > start { m.hear_line(data[start..end], now, mut marks, mut highs) }
+            start = i + 1
+        }
+    }
+    m.carry = if start < data.len() && data.len() - start <= MAX_CARRY { data[start..data.len()].clone() } else { "" }
+    (marks, highs)
+}
+
+priv fn WowMatch.hear_line(mut m: WowMatch, line: view str, now: i64, mut marks: Vec<Mark>, mut highs: Vec<WowHighlight>) {
+    // Retail format: `M/D/YYYY HH:MM:SS.mmm-TZ  EVENT,arg1,...` (older: `M/D HH:MM:SS.mmm  EVENT,...`).
+    let sep = try { line.find("  ")? } catch { std.NotFound {} => return }
+    let body: view str = line[sep + 2..line.len()]
+    if body.len() == 0 { return }
+
+    let comma = try { body.find(",")? } catch { std.NotFound {} => body.len() }
+    let event: view str = body[0..comma]
+
+    match event {
+        "COMBAT_LOG_VERSION" => {
+            m.my_guid = ""
+            m.my_team = .None
+            m.boss = ""
+            m.combatants.clear()
+            m.pvp_kills.clear()
+            m.pvp_best = 0
+        }
+        "ZONE_CHANGE" => {
+            // ZONE_CHANGE,instanceID,"Zone Name",difficultyID
+            let f = split_fields(body, 3)
+            if f.len() >= 3 && f[2].len() > 0 { m.place = f[2].clone() }
+        }
+        "COMBATANT_INFO" => {
+            // COMBATANT_INFO,playerGUID,faction,... (huge line; only read the first 3 fields)
+            let f = split_fields(body, 3)
+            if f.len() >= 3 && f[1].starts_with("Player-") && f[2].len() > 0 {
+                if m.combatants.len() < 48 { m.combatants.push((f[1].clone(), f[2].clone())) }
+                if m.my_guid.len() > 0 && f[1] == m.my_guid { m.my_team = .Some(f[2].clone()) }
+            }
+        }
+        "ENCOUNTER_START" => {
+            // ENCOUNTER_START,encounterID,"Boss Name",difficultyID,groupSize
+            let f = split_fields(body, 3)
+            if f.len() >= 3 { m.boss = f[2].clone() }
+            m.combatants.clear()
+        }
+        "ENCOUNTER_END" => {
+            // ENCOUNTER_END,encounterID,"Boss Name",difficultyID,groupSize,success
+            let f = split_fields(body, 6)
+            m.boss = ""
+            if f.len() >= 6 {
+                if f[5] == "1" {
+                    marks.push(Mark { at: now, what: .Victory })
+                    highs.push(WowHighlight.BossKill { at: now })
+                } else if f[5] == "0" {
+                    marks.push(Mark { at: now, what: .Defeat })
+                }
+            }
+        }
+        "CHALLENGE_MODE_START" => {
+            // CHALLENGE_MODE_START,"Zone Name",instanceID,challengeModeID,keystoneLevel,...
+            let f = split_fields(body, 2)
+            if f.len() >= 2 && f[1].len() > 0 { m.place = f[1].clone() }
+        }
+        "CHALLENGE_MODE_END" => {
+            // CHALLENGE_MODE_END,instanceID,success,keystoneLevel,totalTime
+            let f = split_fields(body, 3)
+            if f.len() >= 3 {
+                if f[2] == "1" {
+                    marks.push(Mark { at: now, what: .Victory })
+                    highs.push(WowHighlight.KeyTimed { at: now })
+                } else if f[2] == "0" {
+                    marks.push(Mark { at: now, what: .Defeat })
+                }
+            }
+        }
+        "ARENA_MATCH_START" => {
+            m.combatants.clear()
+            m.my_team = .None
+            m.pvp_kills.clear()
+            m.pvp_best = 0
+        }
+        "ARENA_MATCH_END" => {
+            // ARENA_MATCH_END,winningTeamID,duration,...
+            let f = split_fields(body, 2)
+            m.resolve_team()
+            if f.len() >= 2 && f[1].len() > 0 {
+                if m.my_team is .Some(team) {
+                    if f[1] == team { marks.push(Mark { at: now, what: .Victory }) }
+                    else { marks.push(Mark { at: now, what: .Defeat }) }
+                }
+            }
+            m.combatants.clear()
+            m.my_team = .None
+        }
+        "UNIT_DIED" => {
+            // UNIT_DIED,srcGUID,srcName,srcFlags,srcRaidFlags,dstGUID,dstName,dstFlags,dstRaidFlags[,unconsciousOnDeath]
+            let f = split_fields(body, 10)
+            if f.len() < 8 { return }
+            m.learn_self(f)
+            // Hunter Feign Death logs UNIT_DIED with unconsciousOnDeath = 1.
+            if f.len() >= 10 && f[9] == "1" { return }
+            if (m.my_guid.len() > 0 && f[5] == m.my_guid) || is_mine_player(f[5], f[7]) {
+                marks.push(Mark { at: now, what: .Death })
+                m.pvp_kills.clear()
+                m.pvp_best = 0
+            }
+        }
+        "PARTY_KILL" => {
+            // PARTY_KILL,srcGUID,srcName,srcFlags,srcRaidFlags,dstGUID,dstName,dstFlags,dstRaidFlags
+            let f = split_fields(body, 8)
+            if f.len() < 8 { return }
+            m.learn_self(f)
+            let src_flags = parse_hex(f[3])
+            let dst_flags = parse_hex(f[7])
+            // Mine (player, pet, totem or guardian) killed an enemy player. Skip PvE trash mobs.
+            let killer_mine = (src_flags & 0x0001) != 0 || (m.my_guid.len() > 0 && f[1] == m.my_guid)
+            let victim_enemy_player = f[5].starts_with("Player-") && (dst_flags & 0x0440) == 0x0440 && (dst_flags & 0x0001) == 0
+            if killer_mine && victim_enemy_player {
+                marks.push(Mark { at: now, what: .Kill })
+                m.pvp_kills.retain({ t => now - t <= WOW_PVP_GAP })
+                m.pvp_kills.push(now)
+                let n = m.pvp_kills.len()
+                if n >= 2 && n > m.pvp_best {
+                    m.pvp_best = n
+                    highs.push(WowHighlight.PvpStreak { at: now, kills: n })
+                }
+            }
+        }
+        _ => {
+            // Fast path: once we know who the user is, skip all damage/heal/aura spam without tokenizing.
+            if m.my_guid.len() > 0 { return }
+            let f = split_fields(body, 8)
+            if f.len() >= 8 { m.learn_self(f) }
+        }
+    }
+}
+
+/// Learns `my_guid` from standard combat-log actor fields (`sourceFlags` or `destFlags`).
+priv fn WowMatch.learn_self(mut m: WowMatch, f: Vec<str>) {
+    if m.my_guid.len() > 0 || f.len() < 8 { return }
+    if is_mine_player(f[1], f[3]) { m.my_guid = f[1].clone(); m.resolve_team() }
+    else if is_mine_player(f[5], f[7]) { m.my_guid = f[5].clone(); m.resolve_team() }
+}
+
+priv fn WowMatch.resolve_team(mut m: WowMatch) {
+    if m.my_team.is_some() || m.my_guid.len() == 0 { return }
+    for c in m.combatants { if c.0 == m.my_guid { m.my_team = .Some(c.1.clone()); return } }
+}
+
+/// `COMBATLOG_OBJECT_AFFILIATION_MINE` (0x1) | `COMBATLOG_OBJECT_TYPE_PLAYER` (0x400).
+priv fn is_mine_player(guid: str, flags: str) -> bool {
+    guid.starts_with("Player-") && (parse_hex(flags) & 0x0401) == 0x0401
+}
+
+/// Parses a `0x...` hex flag string, or 0 when malformed.
+priv fn parse_hex(s: str) -> u64 {
+    let i: u64 = 0
+    if s.len() >= 2 && s.byte(0) == '0' && (s.byte(1) == 'x' || s.byte(1) == 'X') { i = 2 }
+    if i == s.len() { return 0 }
+    let out: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let d: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() }
+            else if b >= 'a' && b <= 'f' { (b - 'a' + 10).to_u64() }
+            else if b >= 'A' && b <= 'F' { (b - 'A' + 10).to_u64() }
+            else { return 0 }
+        out = out * 16 + d
+        i += 1
+    }
+    out
+}
+
+/// Splits up to `limit` comma-separated fields from `body`, unquoting `"..."` values.
+priv fn split_fields(body: view str, limit: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: Vec<u8> = []
+    let quoted = false
+    let i: u64 = 0
+    let n = body.len()
+    while i < n && out.len() < limit {
+        let b = body.byte(i)
+        if quoted {
+            if b == '\\' && i + 1 < n {
+                cur.push(body.byte(i + 1))
+                i += 2
+                continue
+            }
+            if b == '"' {
+                if i + 1 < n && body.byte(i + 1) == '"' { cur.push('"'); i += 2; continue }
+                quoted = false
+                i += 1
+                continue
+            }
+            cur.push(b)
+            i += 1
+        } else if b == '"' && cur.len() == 0 {
+            quoted = true
+            i += 1
+        } else if b == ',' {
+            out.push(std.text.from_utf8_lossy(cur.view_of()))
+            cur.clear()
+            i += 1
+        } else {
+            cur.push(b)
+            i += 1
+        }
+    }
+    if out.len() < limit { out.push(std.text.from_utf8_lossy(cur.view_of())) }
+    out
+}
+
+test "recognises all World of Warcraft flavors and log file names" {
+    assert is_wow("C:\\Program Files (x86)\\World of Warcraft\\_forever_\\WoW.exe")
+    assert is_wow("D:\\Games\\World of Warcraft\\_retail_\\WoW.exe")
+    assert is_wow("D:\\Games\\World of Warcraft\\_classic_era_\\WowClassic.exe")
+    assert is_wow("C:\\WoW\\_ptr_\\WoWT.exe")
+    assert !is_wow("C:\\Riot Games\\League of Legends\\Game\\League of Legends.exe")
+    assert is_wow_log("WoWCombatLog.txt")
+    assert is_wow_log("WoWCombatLog-122526_173000.txt")
+    assert !is_wow_log("WoWChatLog.txt") && !is_wow_log("WoWCombatLog.zip")
+    assert wow_logs_dir("C:\\Games\\WoW\\_forever_\\WoW.exe") == "C:\\Games\\WoW\\_forever_\\Logs"
+}
+
+priv fn join_lines(lines: [str]) -> str {
+    let out = ""
+    for l in lines { out.push(l); out.push("\r\n") }
+    out
+}
+
+test "Retail WoW boss kill, wipe, Mythic+, deaths and Feign Death" {
+    let m = WowMatch {}
+    let log = join_lines([
+        "12/25/2026 17:30:00.123-5  COMBAT_LOG_VERSION,20,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.0.0,PROJECT_ID,1",
+        "12/25/2026 17:30:01.000-5  ZONE_CHANGE,2657,\"Nerub-ar Palace, Inner Sanctum\",15",
+        "12/25/2026 17:30:05.000-5  ENCOUNTER_START,2902,\"Ulgrax the Devourer\",15,20",
+        "12/25/2026 17:30:10.000-5  SPELL_DAMAGE,Player-1100-0000AAAA,\"Me-Area52\",0x511,0x0,Creature-0-1-2-3-4-5,\"Ulgrax\",0x10a48,0x0,123,456",
+        "12/25/2026 17:30:20.000-5  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Player-1100-0000AAAA,\"Me-Area52\",0x511,0x0,1",
+        "12/25/2026 17:30:30.000-5  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Player-1100-0000AAAA,\"Me-Area52\",0x511,0x0,0",
+        "12/25/2026 17:30:40.000-5  ENCOUNTER_END,2902,\"Ulgrax the Devourer\",15,20,0",
+        "12/25/2026 17:35:00.000-5  ENCOUNTER_END,2902,\"Ulgrax the Devourer\",15,20,1",
+    ])
+    let (marks, highs) = m.hear(log, 100 * SECOND)
+    // Quoted comma in zone name is preserved; Feign Death (1) is skipped; real death, wipe, then boss kill are marked.
+    assert m.place == "Nerub-ar Palace, Inner Sanctum" && m.boss == ""
+    assert marks.len() == 3
+    assert marks[0].what == .Death && marks[1].what == .Defeat && marks[2].what == .Victory
+    assert highs == [WowHighlight.BossKill { at: 100 * SECOND }]
+
+    let (m2, h2) = m.hear("12/25/2026 18:00:00.000  CHALLENGE_MODE_START,\"The Stonevault\",2652,501,12,[9,10]\n12/25/2026 18:25:00.000  CHALLENGE_MODE_END,2652,1,12,1500000\n", 200 * SECOND)
+    assert m.place == "The Stonevault" && m2.len() == 1 && m2[0].what == .Victory
+    assert h2 == [WowHighlight.KeyTimed { at: 200 * SECOND }]
+}
+
+test "PvP kills mark and streak, trash kills do not, and Arena matches resolve win or loss" {
+    let m = WowMatch {}
+    // Arena match starts with COMBATANT_INFO before any spell cast teaches my_guid.
+    let setup = join_lines([
+        "12/25/2026 19:00:00.000-5  ARENA_MATCH_START,2373,31,2v2,1",
+        "12/25/2026 19:00:00.100-5  COMBATANT_INFO,Player-1100-0000AAAA,1,100,200,300",
+        "12/25/2026 19:00:00.200-5  COMBATANT_INFO,Player-1100-0000BBBB,0,100,200,300",
+        "12/25/2026 19:00:05.000-5  PARTY_KILL,Player-1100-0000AAAA,\"Me\",0x511,0x0,Creature-0-1,\"Trash\",0x10a48,0x0",
+        "12/25/2026 19:00:10.000-5  PARTY_KILL,Player-1100-0000AAAA,\"Me\",0x511,0x0,Player-1100-0000BBBB,\"Foe1\",0x548,0x0",
+    ])
+    let (m1, h1) = m.hear(setup, 50 * SECOND)
+    // Trash kill ignored; first PvP kill marked but no streak yet.
+    assert m1.len() == 1 && m1[0].what == .Kill && h1.len() == 0
+
+    // Pet kill (AFFILIATION_MINE = 0x1111) counts for a PvP streak, followed by Arena win for team 1.
+    let end = join_lines([
+        "12/25/2026 19:00:15.000-5  PARTY_KILL,Pet-0-1,\"Wolf\",0x1111,0x0,Player-1100-0000CCCC,\"Foe2\",0x548,0x0",
+        "12/25/2026 19:00:16.000-5  ARENA_MATCH_END,1,16000,1800,1820",
+    ])
+    let (m2, h2) = m.hear(end, 55 * SECOND)
+    assert m2.len() == 2 && m2[0].what == .Kill && m2[1].what == .Victory
+    assert h2 == [WowHighlight.PvpStreak { at: 55 * SECOND, kills: 2 }]
+}
+
+test "partial lines carry cleanly across chunk boundaries" {
+    let m = WowMatch {}
+    let (m1, h1) = m.hear("12/25/2026 20:00:00.000  ENCOUNTER_END,1,\"Ragn", 10 * SECOND)
+    assert m1.len() == 0 && h1.len() == 0
+    let (m2, h2) = m.hear("aros\",14,40,1\n", 11 * SECOND)
+    assert m2.len() == 1 && m2[0].what == .Victory && h2 == [WowHighlight.BossKill { at: 11 * SECOND }]
+}
