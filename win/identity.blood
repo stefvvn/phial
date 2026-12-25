@@ -72,7 +72,7 @@ pub fn forget_dev_settings() needs { Os, std.Unsafe, std.sys.Fs } {
 /// Where clips go when the user picked no folder.
 pub fn clips_folder() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_VIDEOS)}\\${if is_dev() { "Vial Dev" } else { "Vial" }}" }
 
-/// Where the on-demand voice reaction model (`voice.bin`) is cached locally.
+/// Where `voice.bin` is kept once it was downloaded.
 pub fn model_path() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_LOCAL)}\\${if is_dev() { "Vial Dev" } else { "Vial" }}\\voice.bin" }
 
 /// Where pictures of champions are kept once they were fetched.

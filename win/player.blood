@@ -126,8 +126,7 @@ pub fn Player.ended(p: Player) -> bool needs { Os, std.Unsafe } { Call.i0(method
 /// From 0 to 1.
 pub fn Player.volume(p: Player, v: f64) needs { Os, std.Unsafe } { let _ = Call.seek(method(p.engine, IMFMediaEngine_SetVolume), p.engine, v) }
 
-/// Switches which audio stream plays in a multi-track MP4 (`1` = Mixed, `2` = Game, `3` = Voice,
-/// `.None` = muted). Keeps stream `0` (video) selected.
+/// Which track is heard: 1 is everything, 2 the game and 3 the microphone. None is silence.
 pub fn Player.select_audio(p: Player, audio_stream: Option<u32>, vol: f64) needs { Os, std.Unsafe } {
     let ex = query(p.engine, IID_IMFMediaEngineEx)
     if ex != 0 {

@@ -40,7 +40,7 @@ pub struct Stream {
 }
 
 /// A clip from `from` to `to` over streams that may start earlier, with what happened in the game,
-/// where that was, and (when auto-clipped) why it was saved plus optional suggested trim handles.
+/// where that was, and for an auto clip why it was saved and the moment itself.
 pub struct Movie {
     pub streams: Vec<Stream> = []
     pub from: i64 = 0, pub to: i64 = 0
@@ -194,7 +194,7 @@ pub fn read_session(moov: [u8]) -> bool {
 /// How the match went that this is from.
 pub fn read_match(moov: [u8]) -> Option<Summary> { read_summary(child(child(moov, "udta"), SUMMARY)) }
 
-/// Why Vial auto-clipped this file, or empty for manual clips.
+/// Why Vial saved this clip on its own, or empty.
 pub fn read_auto(moov: [u8]) -> str {
     let d = child(child(moov, "udta"), "auto")
     if d.len() >= 10 && d[0] == 2 { return std.text.from_utf8_lossy(d[9..d.len()]) }
@@ -202,7 +202,7 @@ pub fn read_auto(moov: [u8]) -> str {
     ""
 }
 
-/// Pre-placed trim handles for an auto clip (in 100 ns ticks from clip start), if any.
+/// From when to when the moment itself is, in a clip that Vial saved on its own.
 pub fn read_focus(moov: [u8]) -> Option<(i64, i64)> {
     let d = child(child(moov, "udta"), "auto")
     if d.len() < 10 || d[0] != 2 { return .None }
@@ -563,7 +563,7 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
 
 /// Keeps only the blocks that hold the time from `from` to `to`, and the frames before `to`.
 pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
-    // Keep pre-placed focus handles on initial clip save; clear them once the user trims to a new file.
+    // A trimmed clip is all moment.
     let same = from == m.from && to == m.to
     let out = Movie {
         from, to, marks: m.marks.clone(), place: m.place.clone(), auto: m.auto.clone(), summary: m.summary.clone()
@@ -752,7 +752,7 @@ test "what happened in the game goes with the clip and its trims" {
     assert read_match(h[f.2 + v.1..600]) == .Some(went)
 }
 
-test "auto clip label and pre-placed trim handles survive writing and clear on trim" {
+test "why a clip was saved and its moment are kept, the latter until it is trimmed" {
     let m = sample_movie()
     m.auto = "Laughter"
     m.focus_from = TICKS

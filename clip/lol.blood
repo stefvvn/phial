@@ -1,6 +1,5 @@
-/// League of Legends Live Client Data API (`https://127.0.0.1:2999/liveclientdata/allgamedata`).
-/// Parses kills, assists, deaths, multikills and major objectives into Vial marks and auto-clip
-/// highlights, keeping exact in-game event timing.
+/// Reads what League of Legends tells of a match while it is played (its Live Client Data API): what happened,
+/// when, and how it goes for the user.
 namespace clip
 
 pub const LOL_PORT: u32 = 2999
@@ -70,9 +69,9 @@ pub const LOL_PATH: str = "/liveclientdata/allgamedata"
     Objective { at: i64, stolen: bool }
 }
 
-/// Tracks one League of Legends match across Live Client Data polls.
+/// One match, from one answer of the game to the next.
 pub struct LolMatch {
-    /// Human-readable map name (e.g. `Summoner's Rift`, `Howling Abyss`), or empty.
+    /// The map, or empty.
     pub place: str = ""
     /// How it goes for the user, once that is known.
     pub summary: Option<Summary> = .None
@@ -81,7 +80,7 @@ pub struct LolMatch {
     last_time: f64 = 0.0
 }
 
-/// Whether `who` refers to the local player (handles Riot ID `Name#TAG`, `riotIdGameName` and legacy `summonerName`).
+/// Whether `who` is the user. The game uses `Name#TAG`, the name alone, and the older summoner's name.
 priv fn is_player(who: str, p: LolActive) -> bool {
     if who.len() == 0 { return false }
     let w = std.text.ascii_lower_str(who)
@@ -101,7 +100,7 @@ priv fn before_hash(s: str) -> str {
     s.clone()
 }
 
-/// Translates Riot's internal map ID into the map name players use.
+/// The map as players call it.
 pub fn lol_place(map: str, mode: str) -> str {
     match map {
         "Map11" => "Summoner's Rift"
@@ -120,8 +119,7 @@ pub fn lol_place(map: str, mode: str) -> str {
     }
 }
 
-/// Quotes unquoted JSON booleans after `"Stolen":` so both Riot's legacy `"True"`/`"False"`
-/// strings and newer `true`/`false` booleans decode cleanly into `LolEvent.Stolen`.
+/// The game says `"Stolen": "True"`, and in newer versions `"Stolen": true`. This makes the first of both.
 priv fn normalize_stolen(text: str) -> str {
     if !text.contains("\"Stolen\"") { return text.clone() }
     let out: Vec<u8> = Vec.with_capacity(text.len() + 16)
@@ -176,8 +174,8 @@ priv fn summary_of(text: str) -> Option<Summary> {
     })
 }
 
-/// Processes one `allgamedata` JSON payload captured at `now`. Returns newly observed marks and
-/// highlight triggers (empty on the very first poll so pre-existing match events are not replayed).
+/// Takes an answer that came at `now`, and gives what is new since the last one. The first gives nothing: what
+/// happened before Vial listened is over.
 pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<LolHighlight>) {
     let marks: Vec<Mark> = []
     let highs: Vec<LolHighlight> = []
@@ -186,7 +184,7 @@ pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<Lo
     let me = d.activePlayer
     if me.riotId.len() == 0 && me.riotIdGameName.len() == 0 && me.summonerName.len() == 0 { return (marks, highs) }
 
-    // A new match started when the game clock resets backwards.
+    // The clock went back, so this is another match.
     if m.known && d.gameData.gameTime + 2.0 < m.last_time {
         m = LolMatch {}
     }
@@ -202,7 +200,6 @@ pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<Lo
     let max_id = m.last_id
     for e in d.events.Events { if e.EventID > max_id { max_id = e.EventID } }
 
-    // Joined mid-match: remember where we are without retroactively marking older events.
     if !m.known {
         m.known = true
         m.last_id = max_id
@@ -227,7 +224,7 @@ pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<Lo
                 }
             }
             "BaronKill" | "DragonKill" | "HeraldKill" | "AtakhanKill" | "HordeKill" => {
-                // Either team's are landmarks in a recording; only the player's own big ones are highlights.
+                // Either team's are marked, and the user's own big ones may be worth a clip.
                 marks.push(Mark { at, what: match e.EventName { "BaronKill" => .Baron, "DragonKill" => .Dragon, _ => .Objective } })
                 let stolen = std.text.ascii_lower_str(e.Stolen) == "true"
                 let big = stolen || e.EventName == "BaronKill" || e.DragonType == "Elder"
@@ -245,7 +242,7 @@ pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<Lo
     (marks, highs)
 }
 
-/// Whether `source` (Vial's active game name) is League of Legends.
+/// Whether that is what the game is called.
 pub fn is_lol(source: str) -> bool {
     let low = std.text.ascii_lower_str(source)
     low == "league of legends" || low.contains("league of legends")
@@ -257,7 +254,7 @@ priv fn lol_payload(time: f64, events: str) -> str {
 
 test "League of Legends kills, assists, deaths, multikills and objectives are tracked" {
     let m = LolMatch {}
-    // Joining mid-match skips historical events.
+    // What happened before is not told.
     let e0 = "{\"EventID\":1,\"EventName\":\"ChampionKill\",\"EventTime\":100.0,\"KillerName\":\"Faker\",\"VictimName\":\"Caps\",\"Assisters\":[]}"
     let (m0, h0) = m.hear(lol_payload(120.0, e0), 500 * SECOND)
     assert m0.len() == 0 && h0.len() == 0 && m.place == "Summoner's Rift"
@@ -269,7 +266,7 @@ test "League of Legends kills, assists, deaths, multikills and objectives are tr
     assert m1[0].what == .Kill && m1[1].what == .Assist && m1[2].what == .Death && m1[3].what == .Baron
     assert h1 == [LolHighlight.Multikill { at: 504 * SECOND, streak: 3 }, LolHighlight.Objective { at: 505 * SECOND - SECOND / 2, stolen: true }]
 
-    // Polling the same state again emits nothing.
+    // The same again is nothing new.
     let (m2, h2) = m.hear(lol_payload(125.0, e1), 506 * SECOND)
     assert m2.len() == 0 && h2.len() == 0
 
