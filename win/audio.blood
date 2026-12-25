@@ -599,6 +599,28 @@ pub fn pcm16(samples: [f32]) -> Vec<u8> {
     pcm
 }
 
+/// Makes stereo `samples` louder or quieter, going evenly from one factor to the other so that a change
+/// does not click.
+pub fn turn(mut samples: Vec<f32>, from: f32, to: f32) {
+    if from == 1.0 && to == 1.0 { return }
+    let frames = samples.len() / 2
+    for i in 0..frames {
+        let k = from + (to - from) * (i + 1).to_f32() / frames.to_f32()
+        samples[i * 2] *= k
+        samples[i * 2 + 1] *= k
+    }
+}
+
+test "a new volume is reached by the end of the samples, without a jump" {
+    let s: Vec<f32> = Vec.filled(8, 0.5f32)
+    turn(mut s, 1.0, 1.0)
+    assert s[0] == 0.5 && s[7] == 0.5
+    turn(mut s, 1.0, 2.0)
+    assert s == [0.625f32, 0.625, 0.75, 0.75, 0.875, 0.875, 1.0, 1.0]
+    turn(mut s, 0.0, 0.0)
+    assert s[0] == 0.0 && s[7] == 0.0
+}
+
 /// Sums two equal-length stereo float buffers with soft limiting into 16-bit LE PCM.
 pub fn pcm16_sum(a: [f32], b: [f32]) -> Vec<u8> {
     let n = std.num.max(a.len(), b.len())
