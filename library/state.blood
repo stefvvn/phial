@@ -14,7 +14,6 @@ namespace library
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
 
-@derive(Copy, Eq)
 pub enum Msg {
     Go { page: Page }
     Open { index: u64 }
@@ -54,6 +53,18 @@ pub enum Msg {
     Trim
     Copy
     Reveal
+    /// Gives a star, or takes it away when all have one.
+    Star
+    /// The same for one clip in the list.
+    StarOne { index: u64 }
+    /// Asks for a new name, takes what is typed, and then uses it or not.
+    Rename
+    TypeName { change: ui.FieldChange }
+    /// Puts the caret in the new name, or in what is looked for.
+    ToName
+    ToSearch
+    Name
+    Unname
     /// Asks first.
     Delete
     DeleteNow
@@ -74,8 +85,13 @@ pub enum Msg {
     /// Download or delete the on-demand voice reaction model.
     FetchModel
     DeleteModel
-    /// Switches the clip list between all clips and auto clips only.
-    AutoFilter { on: bool }
+    /// Looks for words, for a kind of clip, for a game, or for everything again.
+    Search { change: ui.FieldChange }
+    Kind { sort: Sort }
+    /// Opens the list of games, or closes it.
+    Games
+    PickGame { index: Option<u64> }
+    Everything
     /// Changes to the dev build of this pull request, or to the released Vial.
     Try { pr: Option<u64> }
     Start
@@ -119,6 +135,8 @@ pub struct Opened {
 /// The menu of a clip that was right-clicked.
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 
+pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
+
 /// The recorder, as its status page shows it.
 @derive(Eq) pub struct Recorder {
     pub running: bool = false, pub failed: bool = false, pub text: str = ""
@@ -135,9 +153,15 @@ pub struct State {
     pub page: Page = .Clips
     /// Every scanned clip on disk, newest first.
     pub all_items: Vec<Item> = []
-    /// The clips currently shown in the grid (all, or auto clips only).
+    /// The clips currently shown in the grid.
     pub items: Vec<Item> = []
-    pub auto_only: bool = false
+    pub narrow: Narrow = Narrow {}
+    /// Whether the list of games is open.
+    pub choosing_game: bool = false
+    /// The keys of what has a star.
+    pub stars: Vec<str> = []
+    /// The clip that is getting a name, and the name so far.
+    pub naming: Option<Naming> = .None
     pub scanned: bool = false
     /// How far down the list of clips is.
     pub scroll: f32 = 0.0
@@ -250,7 +274,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.page != .Clips || s.doomed.len() > 0 { return }
+    if was_open || s.page != .Clips || s.doomed.len() > 0 || s.naming.is_some() || s.choosing_game { return }
     if pointed is .Some(index) { if index < s.items.len() { s.menu = .Some(Menu { index, x, y }) } }
 }
 
@@ -325,6 +349,21 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.say(if win.copy_files(targets, png) { copied } else { "Windows would not let the clipboard go. Try again." })
         }
         .Reveal => if targets.len() > 0 { win.reveal(targets[0]) }
+        .Star => s.star(targets)
+        .StarOne(index) => if index < s.items.len() { let path = s.items[index].path.clone(); s.star([path]) }
+        .Rename => if targets.len() == 1 {
+            let n = Naming { path: targets[0].clone() }
+            for i in s.all_items { if i.path == n.path { n.name.set(i.name) } }
+            s.naming = .Some(move n)
+        }
+        .TypeName(change) => if std.mem.take(mut s.naming) is .Some(open) {
+            let n = move open
+            let _ = n.name.apply_change(change)
+            s.naming = .Some(move n)
+        }
+        .Unname => s.naming = .None
+        .ToName | .ToSearch => {}
+        .Name => if std.mem.take(mut s.naming) is .Some(n) { s.rename(d, n.path, n.name.value) }
         .Delete => {
             s.doomed = targets
             s.with_open { mut o => o.playing = false; if o.player is .Some(p) { p.play(false) } }
@@ -337,6 +376,8 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
             s.close_clip()
             for p in doomed { note_cut(mut s.cuts, p, 0.0, 0.0, 0.0) }
             save_cuts(s.cuts)
+            let keys: Vec<str> = [clip.star_key(p) for p in doomed]
+            if s.stars.any({ k => keys.any({ g => g == k }) }) { s.stars = [k.clone() for k in s.stars if !keys.any({ g => g == k })]; let _ = win.save_stars(s.stars) }
             s.page = .Clips
             s.selected = []
             let gone = if doomed.len() == 1 { "Moved to the recycle bin" } else { "Moved ${doomed.len()} files to the recycle bin" }
@@ -425,13 +466,21 @@ pub fn State.on(mut s: State, d: Desk, msg: Msg) needs { win.Os, win.Notify, std
                 s.say("Deleted the voice model")
             } else { s.say("Could not delete the voice model") }
         }
-        .AutoFilter(on) => if s.auto_only != on {
-            s.auto_only = on
-            s.apply_filter()
-            s.scroll = 0.0
-            s.selected = []
-            s.asked = .None
+        .Search(change) => {
+            let before = s.narrow.words.value.clone()
+            let _ = s.narrow.words.apply_change(change)
+            // Moving the caret looks for nothing new.
+            if s.narrow.words.value != before { s.look_again() }
         }
+        .Kind(sort) => { s.narrow.sort = sort; s.look_again() }
+        .Games => s.choosing_game = !s.choosing_game
+        .PickGame(index) => {
+            let games = games_of(s.all_items)
+            s.choosing_game = false
+            s.narrow.game = if index is .Some(i) { if i < games.len() { games[i].0.clone() } else { "" } } else { "" }
+            s.look_again()
+        }
+        .Everything => { s.narrow.words.set(""); s.narrow.game = ""; s.narrow.sort = .All; s.look_again() }
         .Try(pr) => if !s.updating {
             if s.version.len() == 0 { s.say("This copy was not installed, so it cannot change to another build"); return }
             let new = if pr is .Some(n) {
@@ -558,12 +607,80 @@ priv fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs
 
 priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
 
-/// Whether the clip library currently contains any auto-clipped files.
-pub fn State.has_auto(s: State) -> bool { s.all_items.any({ i => i.auto.len() > 0 }) }
+pub fn State.starred(s: State, path: str) -> bool {
+    let key = clip.star_key(path)
+    s.stars.any({ k => k == key })
+}
 
 priv fn State.apply_filter(mut s: State) {
-    if s.auto_only && !s.has_auto() { s.auto_only = false }
-    s.items = if s.auto_only { [i.clone() for i in s.all_items if i.auto.len() > 0] } else { s.all_items.clone() }
+    // The last clip of the game may be gone.
+    if s.narrow.game.len() > 0 && !s.all_items.any({ i => i.source == s.narrow.game }) { s.narrow.game = "" }
+    let kept: Vec<Item> = []
+    for i in s.all_items { if s.narrow.keeps(i, s.starred(i.path)) { kept.push(i.clone()) } }
+    s.items = kept
+}
+
+/// Shows what the list is narrowed down to now, from the top.
+priv fn State.look_again(mut s: State) {
+    s.apply_filter()
+    s.scroll = 0.0
+    s.selected = []
+    s.asked = .None
+}
+
+/// Gives these a star, or takes it from them when all have one.
+priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if paths.len() == 0 { return }
+    let all = true
+    for p in paths { if !s.starred(p) { all = false } }
+    let before = s.stars.clone()
+    let keys: Vec<str> = [clip.star_key(p) for p in paths]
+    let left: Vec<str> = [k.clone() for k in s.stars if !keys.any({ g => g == k })]
+    if !all { for k in keys { left.push(k.clone()) } }
+    s.stars = left
+    // The recorder deletes what has no star.
+    if !win.save_stars(s.stars) { s.stars = before; s.say("Could not save the star"); return }
+    if s.narrow.sort == .Starred { s.apply_filter(); s.asked = .None; s.selected = [p.clone() for p in s.selected if s.items.any({ i => i.path == p })] }
+}
+
+/// Gives a file another name in its folder.
+priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    if wanted.trim().len() == 0 { return }
+    let name = clip.file_name(wanted)
+    let ending = path[path.len() - 4..path.len()].clone()
+    let new = "${win.folder_of(path)}\\${name}${ending}"
+    if new == path { return }
+    let taken = try { std.sys.Fs.exists(new)? } catch { std.sys.IoError { .. } => true }
+    if taken && std.text.ascii_lower_str(new) != std.text.ascii_lower_str(path) { s.say("There is already a file called ${name}"); return }
+    // The player holds the file open.
+    let was_open = if s.open is .Some(o) { o.item.path == path } else { false }
+    if was_open { s.close_clip() }
+    let starred = s.starred(path)
+    // The star is there before the file is, so the recorder never finds one without the other.
+    if starred { s.stars.push(clip.star_key(new)); let _ = win.save_stars(s.stars) }
+    let done = try { std.sys.Fs.rename(path, new)?; true } catch { std.sys.IoError { .. } => false }
+    let now = if done { new.clone() } else { path.clone() }
+    if starred {
+        let gone = clip.star_key(if done { path } else { new })
+        // Only its case may have changed.
+        if gone != clip.star_key(now) { s.stars = [k.clone() for k in s.stars if k != gone]; let _ = win.save_stars(s.stars) }
+    }
+    if done {
+        for i in 0..s.all_items.len() {
+            if s.all_items[i].path == path { s.all_items[i].path = new.clone(); s.all_items[i].name = clip.own_name(s.all_items[i].source, clip.stem_of(new)) }
+        }
+        for i in 0..s.thumbs.len() { if s.thumbs[i].path == path { s.thumbs[i].path = new.clone() } }
+        for i in 0..s.cuts.len() { if s.cuts[i].path == path { s.cuts[i].path = new.clone(); s.cut_changed = true } }
+        for i in 0..s.selected.len() { if s.selected[i] == path { s.selected[i] = new.clone() } }
+        s.apply_filter()
+        s.rescan(d)
+    } else { s.say("Could not rename it. Another program may have it open.") }
+    if was_open {
+        // It may no longer be among those that are shown.
+        let item = Option<Item>.None
+        for i in s.all_items { if i.path == now { item = .Some(i.clone()) } }
+        if item is .Some(i) { s.open_item(d, i) } else { s.page = .Clips }
+    }
 }
 
 /// Downloads the voice reaction model if it is not already on disk.
@@ -775,8 +892,12 @@ priv fn State.want_thumbs(mut s: State, d: Desk) needs { win.Os, ui.WindowHost }
 }
 
 priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    s.close_clip()
     let item = s.items[index].clone()
+    s.open_item(d, item)
+}
+
+priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    s.close_clip()
     let o = Opened { to: item.seconds, item: item.clone() }
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
     else if item.focus is .Some((a, b)) {
@@ -818,6 +939,7 @@ pub fn State.keep_cuts(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.filtering = false
+    s.choosing_game = false
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         if o.player is .Some(p) { p.close() }
