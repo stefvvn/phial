@@ -5,7 +5,7 @@
 <h1 align="center">Phial</h1>
 
 <p align="center">
-  <a href="https://github.com/stefvvn/vial/releases/latest/download/Phial-Setup.exe">
+  <a href="https://github.com/stefvvn/phial/releases/latest/download/Phial-Setup.exe">
     <img src="assets/download.svg" alt="Download for Windows" height="54">
   </a>
 </p>

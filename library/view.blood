@@ -498,9 +498,9 @@ priv fn microphones(s: State, mut v: ui.View<Msg>) needs { Skin } {
         if s.microphones.len() == 0 {
             v.text("none", "No microphone is connected", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
         } else {
-            ui.kit.radio_row(mut v, "default", "The one Windows uses", chosen.len() == 0, .PickMicrophone(.None), .Dark)
+            radio_row(mut v, "default", "The one Windows uses", chosen.len() == 0, .PickMicrophone(.None))
             for i in 0..s.microphones.len() {
-                v.row_ix(i, ui.Box {}) { mut v => ui.kit.radio_row(mut v, "one", s.microphones[i].name, at == .Some(i), .PickMicrophone(.Some(i)), .Dark) }
+                v.row_ix(i, ui.Box {}) { mut v => radio_row(mut v, "one", s.microphones[i].name, at == .Some(i), .PickMicrophone(.Some(i))) }
             }
         }
         if chosen.len() > 0 && at.is_none() { v.text("gone", "The microphone you picked is not connected, so Phial uses the one Windows uses until it is back.", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))) }
