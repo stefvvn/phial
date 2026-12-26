@@ -287,7 +287,8 @@ priv struct Played { game: u32 = 0, before: u64 = 0 }
 
 /// Whether the game was just closed, something was saved while it ran, and the user wants to see it.
 priv fn Played.over(mut p: Played, s: Shared) -> bool needs { win.Os, std.Unsafe } {
-    let (game, wanted) = s.control.with { mut c => (c.game, c.settings.open_after) }
+    let (game, wanted, refused) = s.control.with { mut c => (c.game, c.settings.open_after, c.refused) }
+    if refused != 0 && p.game == refused { p.game = 0 }
     let saved = s.page.get(.Saved)
     let over = p.game != 0 && !win.runs(p.game)
     let show = over && wanted && saved > p.before
@@ -318,7 +319,9 @@ priv fn roll(s: Shared, what: u64) -> Option<bool> needs { win.Os, std.Unsafe } 
 /// Records the game (or match/encounter when the game reports match state), if the user wants
 /// automatic recordings. Makes no sound, and leaves a manual recording alone.
 priv fn follow_game(s: Shared, mut f: clip.Follow) needs { win.Os, std.Unsafe } {
-    let (on, game, phase) = s.control.with { mut c => (c.settings.auto_record, c.game, c.match_phase) }
+    let (on, game, phase, refused) = s.control.with { mut c => (c.settings.auto_record, c.game, c.match_phase, c.refused) }
+    // It goes on, but is no game any more.
+    if refused != 0 && f.whom() == refused { on = false }
     // The video task may still name a game that is gone.
     let order = f.look_match(win.now(), on, game, game != 0 && win.runs(game), f.whom() != 0 && win.runs(f.whom()), phase)
     if order == .Nothing { return }

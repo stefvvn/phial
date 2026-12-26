@@ -88,8 +88,15 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
 
             if at - looked >= LOOK {
                 looked = at
-                let (again, stop) = s.control.with { mut c => (c.version != version, c.quit) }
+                let (again, stop, refused) = s.control.with { mut c => (c.version != version, c.quit, c.settings.not_games.clone()) }
                 if again || stop { break }
+                if refused != games.refused {
+                    games.refused = refused
+                    // Looked at again, as what is in front may be a game now, or none.
+                    seen = win.Seen { hwnd: 0, monitor: 0 }
+                    let gone = if chooser.game is .Some(g) { if clip.is_refused(games.refused, g.path, g.name) { Option<u32>.Some(g.pid) } else { Option<u32>.None } } else { Option<u32>.None }
+                    if gone is .Some(pid) { chooser.game = .None; s.control.with { mut c => c.refused = pid } }
+                }
                 let front = win.Api.foreground_window()
                 // Windows change size and title, so look again now and then even at the same one.
                 if front != 0 && (front != seen.hwnd || at - examined > 2 * clip.SECOND) { seen = win.look_at_cached(front, mut games, at); examined = at }
@@ -140,6 +147,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                         c.target = want
                         c.source = name.clone()
                         c.game = pid
+                        if pid != 0 { c.refused = 0 }
                         c.game_path = path.clone()
                         clip.add_turn(mut c.turns, at, chooser.game.is_some())
                     }

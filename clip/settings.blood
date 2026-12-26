@@ -49,6 +49,8 @@ pub struct Settings {
     pub auto_record: bool = false
     /// How much room those recordings may take, in gigabytes, before the oldest are deleted; 0 is no limit, `RECORD_SPACE_AUTO` is automatic.
     pub record_space: u32 = 100
+    /// What the user said is no game: a program such as `player.exe`, or the name clips of it have.
+    pub not_games: Vec<str> = []
     /// Show the clips when a game is closed that some were saved from.
     pub open_after: bool = false
     /// Use the original crimson Vial color theme instead of Astral.
@@ -174,6 +176,13 @@ test "games are recorded only when the user asks for it, and with a limit" {
     s.record_space = RECORD_SPACE_AUTO
     let auto = Settings.read(std.json.encode(s))
     assert auto.auto_record && auto.record_space == RECORD_SPACE_AUTO
+}
+
+test "what is no game is remembered" {
+    let s = Settings.read("{}")
+    assert s.not_games.len() == 0
+    s.not_games = ["player.exe", "Some \"film\""]
+    assert Settings.read(std.json.encode(s)) == s
 }
 
 test "a clip's size follows the settings" {
