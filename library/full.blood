@@ -66,10 +66,16 @@ pub fn State.set_full(mut s: State, on: bool) needs { win.Os, std.Unsafe, ui.Win
         if win.Api.remove_prop(s.window, FULL) == 2 { let _ = win.Api.set_cursor(win.Api.load_cursor(0, 32512)) }
     }
     if s.full.framed && bare != on { let _ = ui.WindowHost.toggle_fullscreen(s.host) }
+    s.with_open({ mut o => o.details = false })
+    s.fit_picture()
+}
+
+/// Has the player make pictures as large as they are shown.
+pub fn State.fit_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHost } {
+    let on = s.full.on
     let size = [0i32, 0, 0, 0]
     let _ = win.Api.client_rect(s.window, mut size)
     s.with_open { mut o =>
-        o.details = false
         let (most_w, most_h) = if on { (std.num.min(size[2].to_u32(), MOST_W), std.num.min(size[3].to_u32(), MOST_H)) } else { (PREVIEW_W, PREVIEW_H) }
         let (w, h) = sharp(o.whole, most_w, most_h)
         if std.mem.take(mut o.player) is .Some(p_) { let p = move p_; p.resize(w, h); o.player = .Some(move p) }
@@ -121,12 +127,10 @@ pub fn full(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let (room_w, room_h) = (v.width(), v.height())
     let marked = o.item.marks.len() > 0
     v.stack("full", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)) }) }) { mut v =>
-        v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.stack("stage", ui.Box { h: .Fill }) { mut v =>
             v.on_click(.Press)
-            if !o.image.is_none() {
-                let (w, h) = contain(o.w, o.h, room_w, room_h)
-                v.image("picture", ui.Size { w, h }, o.image)
-            }
+            still(s, o, room_w, room_h, mut v)
+            if s.full.shown { turners(s, o, mut v) }
         }
         if s.full.shown {
             v.col("over", ui.Box { h: .Fill, justify: .End }) { mut v =>
