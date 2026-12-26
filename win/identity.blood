@@ -88,3 +88,6 @@ pub fn discord_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_pat
 test "a program's folder" {
     assert folder_of("C:\\a\\b.exe") == "C:\\a" && folder_of("b.exe") == ""
 }
+
+/// Only local post-game totals, separate for dev installs.
+pub fn match_path(id: u64) -> str needs { Os, std.Unsafe } { "${folder_of(model_path())}\\matches\\${id}.json" }
