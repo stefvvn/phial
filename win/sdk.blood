@@ -121,6 +121,7 @@ pub const IMFMediaEngine_GetCurrentTime: u64 = 16
 pub const IMFMediaEngine_SetCurrentTime: u64 = 17
 pub const IMFMediaEngine_GetDuration: u64 = 19
 pub const IMFMediaEngine_GetReadyState: u64 = 14
+pub const IMFMediaEngine_IsSeeking: u64 = 15
 pub const IMFMediaEngine_GetError: u64 = 3
 pub const IMFMediaEngine_GetNativeVideoSize: u64 = 40
 pub const IMFMediaEngine_SetVolume: u64 = 37

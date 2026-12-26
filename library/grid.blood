@@ -218,10 +218,12 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
     let under = false
     v.col_ix(k, ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
         under = v.hover_within(v.scope_id())
+        let skims = under && s.skimmed.spot.path == item.path
         v.on_click(if selecting { .Toggle(k) } else { .Open(k) })
         v.stack("picture", ui.Box { h: .Fixed(h) }) { mut v =>
             if chosen { halo(mut v, w, h, CARD_R) } else { shade(mut v, CARD_R) }
             v.stack("frame", ui.Box { h: .Fill, style: frame }) { mut v =>
+                if skims { skim_face(s.skimmed, item.seconds, w, h, mut v); return }
                 for th in s.thumbs {
                     if th.path != shown || th.image.is_none() { continue }
                     let (iw, ih) = contain(th.w, th.h, w, h)
@@ -234,7 +236,9 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
             }
             v.rect("slide", ui.Box { h: .Fill, style: v.style(slide(CARD_R, chosen, under)) })
             v.decorative()
-            if item.video {
+            if skims {
+                v.row("corner", ui.Box { h: .Fill, align: .End, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v => v.space(); tag(mut v, "length", "${clock(s.skimmed.spot.at)} / ${clock(item.seconds)}") }
+            } else if item.video {
                 v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
                     if played is .Some(m) { verdict(mut v, m); v.space(); tag(mut v, "length", clock(item.seconds)); return }
                     if wow_played is .Some(wm) { wow_verdict(mut v, wm); v.space(); tag(mut v, "length", clock(item.seconds)); return }
@@ -268,12 +272,26 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
             v.text("when", when, v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
         }
     }
+    let video = item.video
     v.on_input({ move e => match e.kind {
         .Wheel { dy, .. } => .Send(.Scroll(dy))
+        .Move => if video { .Send(.Skim { index: k, part: if e.y <= h { Option<f32>.Some(ui.clamp01(e.x / w)) } else { Option<f32>.None } }) } else { .Pass }
+        .Leave => if video { .Send(.Skim { index: k, part: .None }) } else { .Pass }
         .Down { button, .. } => if button != .Left { .Pass } else if e.mods.shift { .Send(.SelectTo(k)) } else if e.mods.cmd || e.mods.ctrl { .Send(.Toggle(k)) } else { .Pass }
         _ => .Pass
     } })
     under
+}
+
+/// A clip's picture at the place that is pointed at, over a line that says where that is.
+priv fn skim_face(k: Skimmed, length: f64, w: f32, h: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let (iw, ih) = contain(k.spot.w, k.spot.h, w, h)
+    v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("image", ui.Size { w: iw, h: ih }, k.image) }
+    v.col("where", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        v.stack("line", ui.Box { h: .Fixed(3.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.55)) }) }) { mut v =>
+            v.rect("part", ui.Box { w: .Fixed(w * ui.clamp01((k.spot.at / std.num.max(length, 0.1)).to_f32())), h: .Fill, style: v.style(ui.Style { bg: .Some(look().accent) }) })
+        }
+    }
 }
 
 priv const CARD_R: f32 = 12.0
