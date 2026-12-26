@@ -34,6 +34,9 @@ pub enum Msg {
     MatchDetails
     Play
     Seek { at: f32 }
+    /// It is dragged here, or let go. Only a new place is gone to: going again to where the needle was put
+    /// would take it back by as long as the button was held.
+    Scrub { at: f32 }
     /// Plays from this second.
     Jump { at: f32 }
     /// Keeps the part of a recording around the moment between these seconds, and plays it.
@@ -188,6 +191,8 @@ pub struct Opened {
     pub hevc: bool = false
     /// Where the pointer currently hovers along the timeline (`0.0..=1.0`), or None.
     pub hover_at: Option<f32> = .None
+    /// Where on the bar it was last pressed or dragged to.
+    pub sought: f32 = -1.0
     /// Dual-channel audio peak envelope for timeline rendering.
     pub wave: Option<clip.Wave> = .None
 }
@@ -450,7 +455,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .ToggleGame => s.toggle_track(true)
         .ToggleVoice => s.toggle_track(false)
         .MatchDetails => s.with_open({ mut o => o.details = !o.details })
-        .Play | .Seek { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .StepMoment(forward) => s.step_moment(forward)
         .SettingsTab(tab) => { s.connect = false; s.settings_tab = std.num.min(tab, 4) }
         .Trim => {
@@ -774,7 +779,8 @@ priv fn State.apply_filter(mut s: State) {
     // The last clip of the game may be gone.
     if s.narrow.game.len() > 0 && !s.all_items.any({ i => i.source == s.narrow.game }) { s.narrow.game = "" }
     let kept: Vec<Item> = []
-    for i in s.all_items { if s.narrow.keeps(i, s.starred(i.path)) { kept.push(i.clone()) } }
+    let look = Look.new(s.narrow.words.value, s.zone, day_of(s.today, s.zone))
+    for i in s.all_items { if s.narrow.keeps(i, s.starred(i.path), look) { kept.push(i.clone()) } }
     s.items = kept
 }
 
@@ -1240,7 +1246,8 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
                 o.playing = !o.playing
                 if o.playing && o.at >= o.to - 0.02 { goto = .Some(o.from) }
             }
-            .Seek(at) => goto = .Some(at.to_f64() * length)
+            .Seek(at) => { o.sought = at; goto = .Some(at.to_f64() * length) }
+            .Scrub(at) => { if at == o.sought { return }; o.sought = at; goto = .Some(at.to_f64() * length) }
             .Jump(at) => { goto = .Some(std.num.clamp(at.to_f64(), o.from, o.to)); o.playing = true }
             .Around { from, to } => {
                 let (a, b) = clip.around((from.to_f64(), to.to_f64()), length)

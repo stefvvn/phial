@@ -588,7 +588,7 @@ priv fn timeline(o: Opened, w: f32, mist: [ui.ImageId], mut v: ui.View<Msg>) nee
     let held = o.held
     v.stack("timeline", ui.Box { h: .Fixed(TUBE_H) }) { mut v =>
         v.rect("track", ui.Box { h: .Fill, style: v.style(groove(TUBE_R)) })
-        v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.Seek(ui.clamp01(bar.part(e.x - EDGE)))) } })
+        v.on_drag({ e => let at = ui.clamp01(bar.part(e.x - EDGE)); match e.kind { .Start => .Some(.Seek(at)), .Cancel => .None, _ => .Some(.Scrub(at)) } })
         v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: v.style(stained(TUBE_R)) }) }
         // It runs as the clip plays.
         v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); filled(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), o.at, mist) }
