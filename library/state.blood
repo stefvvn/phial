@@ -19,6 +19,8 @@ pub enum Msg {
     /// One of the window's own keys.
     Top { key: TopKey }
     Open { index: u64 }
+    /// Opens the clip after the open one in the list, or the one before it.
+    Turn { forward: bool }
     /// Selects a clip, or stops selecting it.
     Toggle { index: u64 }
     /// Selects everything from the last selected clip to this one.
@@ -273,6 +275,8 @@ pub struct State {
     pub asked: Option<(u64, u64)> = .None
     pub thumbs: Vec<Thumb> = []
     pub open: Option<Opened> = .None
+    /// The clip that was opened from the list.
+    pub opened: str = ""
     /// The paths of the selected clips, in the order they were picked.
     pub selected: Vec<str> = []
     pub menu: Option<Menu> = .None
@@ -454,7 +458,10 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
+            let last = if s.open is .Some(o) { o.item.path.clone() } else { "" }
             s.close_clip()
+            // Another one was opened from there.
+            if page == .Clips && last.len() > 0 && last != s.opened { s.bring(last) }
             s.selected = []
             s.page = page
             s.connect = false
@@ -467,7 +474,10 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .SelectAll => { s.selected = []; for i in s.items { s.selected.push(i.path.clone()) } }
         .SelectNone => s.selected = []
         .CloseMenu => {}
-        .Open(index) => if index < s.items.len() { s.open_clip(d, index) }
+        .Open(index) => if index < s.items.len() { s.open_clip(d, index); s.opened = s.items[index].path.clone() }
+        .Turn(forward) => if s.open is .Some(o) {
+            if beside(s.items, o.item, forward, s.full.on) is .Some(k) { let item = s.items[k].clone(); s.open_item(d, item, true) }
+        }
         .Scroll(by) => s.scroll = std.num.clamp(s.scroll + by, 0.0, s.seen.most)
         .Grab(y) => {
             let (from, to) = s.seen.grip(s.scroll)
@@ -691,16 +701,25 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
 priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let doomed = std.mem.take(mut s.doomed)
     if doomed.len() == 0 { return }
+    // The clip after an open one takes its place, or the one before it.
+    let next = Option<Item>.None
+    let here = Option<Item>.None
+    if s.page == .Clip { if s.open is .Some(o) {
+        here = .Some(o.item.clone())
+        for forward in [true, false] { if next.is_none() { if beside(s.items, o.item, forward, s.full.on) is .Some(k) { next = .Some(s.items[k].clone()) } } }
+    } }
     // The player holds the file open.
-    s.close_clip()
+    if next.is_some() { s.shut_clip() } else { s.close_clip() }
     for p in doomed { note_cut(mut s.cuts, p, 0.0, 0.0, 0.0) }
     save_cuts(s.cuts)
     let keys: Vec<str> = [clip.star_key(p) for p in doomed]
     if s.stars.any({ k => keys.any({ g => g == k }) }) { s.stars = [k.clone() for k in s.stars if !keys.any({ g => g == k })]; let _ = win.save_stars(s.stars) }
-    s.page = .Clips
+    if next.is_none() { s.page = .Clips }
     s.selected = []
     let gone = if doomed.len() == 1 { "Moved to the recycle bin" } else { "Moved ${doomed.len()} files to the recycle bin" }
-    s.say(if win.recycle(doomed) { gone } else if doomed.len() == 1 { "Could not delete it" } else { "Could not delete all of them" })
+    let went = win.recycle(doomed)
+    s.say(if went { gone } else if doomed.len() == 1 { "Could not delete it" } else { "Could not delete all of them" })
+    if (if went { next } else if next.is_some() { here } else { Option<Item>.None }) is .Some(i) { s.open_item(d, i, true) }
     s.rescan(d)
 }
 
@@ -892,7 +911,7 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
         // It may no longer be among those that are shown.
         let item = Option<Item>.None
         for i in s.all_items { if i.path == now { item = .Some(i.clone()) } }
-        if item is .Some(i) { s.open_item(d, i) } else { s.page = .Clips }
+        if item is .Some(i) { s.open_item(d, i, false) } else { s.page = .Clips }
     }
 }
 
@@ -1151,11 +1170,12 @@ priv fn State.request_pictures(mut s: State, d: Desk, near: Vec<str>) needs { wi
 
 priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let item = s.items[index].clone()
-    s.open_item(d, item)
+    s.open_item(d, item, false)
 }
 
-priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    s.close_clip()
+/// Opens a clip on its page, or with `stay` where the one before it was: it may fill the screen.
+priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    if stay { s.shut_clip() } else { s.close_clip() }
     let o = Opened { to: item.seconds, item: item.clone() }
     if item.taped && item.summary is .Some(live) { o.item.summary = .Some(enriched_summary(live)) }
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
@@ -1187,17 +1207,32 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.N
         o.player = try { .Some(win.Player.open(item.path, w, h)?) } catch { win.Error { .. } => .None }
         if o.player is .Some(p) { p.volume(loudness(s.settings.player_volume)); p.seek(o.from + o.lead); p.play(true); o.playing = true } else { o.broken = true }
     } else { d.add(.View { path: item.path.clone() }); s.waiting += 1 }
+    // Shown until its own picture is there, also for the ones beside it.
+    let near: Vec<str> = [item.path.clone()]
+    for forward in [true, false] { if beside(s.items, item, forward, false) is .Some(k) { near.push(s.items[k].path.clone()) } }
     if o.item.played() is .Some(m) {
-        let near = o.item.pictures(s.thumbs)
+        for p in o.item.pictures(s.thumbs) { if !near.any({ n => n == p }) { near.push(p.clone()) } }
         for slot in equipment(m) {
             let key = item_art(slot.0)
             if !near.any({ n => n == key }) { near.push(key) }
         }
-        s.request_pictures(d, near)
-        s.asked = .None
     }
+    s.request_pictures(d, near)
+    s.asked = .None
     s.open = .Some(move o)
     s.page = .Clip
+    if s.full.on { if s.can_fill() { s.fit_picture() } else { s.set_full(false) } }
+}
+
+/// Scrolls the list to where this clip is on show.
+priv fn State.bring(mut s: State, path: str) needs { win.Os } {
+    let (w, h) = points(s.window)
+    let days: Vec<i64> = [day_of(i.saved, s.zone) for i in s.items]
+    for i in 0..s.items.len() { if s.items[i].path == path {
+        let (across, card) = columns(w)
+        s.scroll = scroll_to(lines(days, across, card * 9.0 / 16.0 + WORDS_H), i, s.scroll, std.num.max(h - TOP - FIND_H, 1.0))
+        return
+    } }
 }
 
 /// `w` by `h` scaled to fit, in even numbers.
@@ -1216,6 +1251,11 @@ pub fn State.keep_cuts(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.set_full(false)
+    s.shut_clip()
+}
+
+/// The same, but what comes next may fill the screen too.
+priv fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.filtering = false
     s.choosing_game = false
     s.keep_cuts()

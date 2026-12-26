@@ -75,7 +75,7 @@ pub fn let_drag(move t: Turn) -> Turn needs { win.Os, std.Unsafe } {
 }
 
 /// How large the inside of the window is, as the toolkit counts it.
-priv fn points(hwnd: u64) -> (f32, f32) needs { win.Api } {
+pub fn points(hwnd: u64) -> (f32, f32) needs { win.Api } {
     let size = [0i32, 0, 0, 0]
     let _ = win.Api.client_rect(hwnd, mut size)
     let scale = scale_of(hwnd)

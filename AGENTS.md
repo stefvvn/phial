@@ -36,6 +36,8 @@ This repository is public. Keep names, machine paths and keys out of it.
 - In full screen (`library/full.blood`) the toolkit takes the window's frame off, also for F11 on the list. While it
   is off (`is_bare`) `library/top.blood` leaves the window's edges and header alone. Pictures are made at most
   2560 x 1440 for it: larger ones take too long to copy.
+- The clip beside the open one is the next of those the list shows (`beside` in `library/grid.blood`), and going there
+  does not leave full screen: `open_item` with `stay`.
 - A clip plays on while the window is dragged, resized or its menu is open. Windows runs a loop of its own for that,
   so it is started between two turns of the window's loop, and `library/drag.blood` draws from its timer.
 - The toolkit also calls `draw` only to look what is under the pointer, and passes over most of it. Whatever `draw`

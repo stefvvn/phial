@@ -521,14 +521,15 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
             if o.item.summary is .Some(m) { band(s, o, m, room_w, mut v) }
             else if o.item.wow_summary is .Some(wm) { wow_band(wm, room_w, mut v) }
         }
-        v.col("stage", ui.Box { h: .Fixed(room_h), align: .Center, justify: .Center, style: stage }) { mut v =>
+        v.stack("stage", ui.Box { h: .Fixed(room_h), style: stage }) { mut v =>
+            let under = v.hover_within(v.scope_id())
             if o.item.video && !o.broken { v.on_click(.Press) }
             if o.broken {
-                v.text("broken", "Windows cannot play this clip here. HEVC clips need the HEVC Video Extensions from the Microsoft Store.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
-            } else if !o.image.is_none() {
-                let (w, h) = contain(o.w, o.h, room_w, room_h)
-                v.image("picture", ui.Size { w, h }, o.image)
-            }
+                v.col("why", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text("broken", "Windows cannot play this clip here. HEVC clips need the HEVC Video Extensions from the Microsoft Store.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+                }
+            } else { still(s, o, room_w, room_h, mut v) }
+            if under { turners(s, o, mut v) }
         }
         if o.item.video {
             v.col("times", ui.Box { gap: 0.0 }) { mut v =>
@@ -569,11 +570,44 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     clip_keys(o, mut v)
 }
 
+/// The open clip's picture, or its small one until that is there.
+pub fn still(s: State, o: Opened, room_w: f32, room_h: f32, mut v: ui.View<Msg>) {
+    let image = if o.image.is_none() { s.art(o.item.path) } else { o.image }
+    if image.is_none() { return }
+    let (w, h) = contain(o.w, o.h, room_w, room_h)
+    v.col("still", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("picture", ui.Size { w, h }, image) }
+}
+
+/// At the sides of the picture: to the clips beside this one in the list.
+pub fn turners(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
+    let (before, after) = (beside(s.items, o.item, false, s.full.on).is_some(), beside(s.items, o.item, true, s.full.on).is_some())
+    v.row("turners", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        if before { turner("before", "Previous clip", "\u{e76b}", .Turn(false), mut v) }
+        v.space()
+        if after { turner("after", "Next clip", "\u{e76c}", .Turn(true), mut v) }
+    }
+}
+
+priv fn turner(key: str, label: str, glyph: str, msg: Msg, mut v: ui.View<Msg>) needs { Skin } {
+    v.stack(key, ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut v =>
+        let back = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), corners: .Circle, border_w: 1.0, border: .Some(badge_border()), bg: .Some(ui.Color.from_rgb(0x000000, 0.5)), hover_bg: .Some(ui.Color.from_rgb(0x000000, 0.8)) })
+        v.button_box("hit", label, .Fill, .Fill, back, msg.clone())
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.text("glyph", glyph, v.style(text_style(15.0, ICONS, look().text)))
+        }
+    }
+}
+
 /// The keys for an open clip, also while it fills the screen.
 pub fn clip_keys(o: Opened, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     v.key(.Delete, none, .Delete)
     v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
+    v.key(.PageUp, none, .Turn(false))
+    v.key(.PageDown, none, .Turn(true))
+    v.key(.Left, ui.Mods { cmd: true }, .Turn(false))
+    v.key(.Right, ui.Mods { cmd: true }, .Turn(true))
     if o.item.video {
         v.key(.Space, none, .Play)
         v.key(ui.KeyIn.Char { ch: 'f' }, none, .Full)
