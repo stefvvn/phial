@@ -16,6 +16,8 @@ namespace library
 
 pub enum Msg {
     Go { page: Page }
+    /// One of the window's own keys.
+    Top { key: TopKey }
     Open { index: u64 }
     /// Selects a clip, or stops selecting it.
     Toggle { index: u64 }
@@ -226,6 +228,12 @@ pub struct State {
     /// Uploaded once, on the first Astral video. The window owns the images.
     pub mist: Vec<ui.ImageId> = []
     pub host: u64
+    /// The bottle in the header, of Astral and of the classic look.
+    pub crests: [ui.ImageId; 2] = [ui.ImageId.none(), ui.ImageId.none()]
+    /// One of the screen's pixels, or two of a fine one's, in points.
+    pub hair: f32 = 1.0
+    /// Whether the window fills the screen.
+    pub whole_screen: bool = false
     pub page: Page = .Clips
     /// Every clip there is, newest first.
     pub all_items: Vec<Item> = []
@@ -411,6 +419,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
     s.menu = .None
     if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
     match msg {
+        .Top(key) => press_top(s.window, key)
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
@@ -887,6 +896,8 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, w
     // While a clip plays, once for every picture the screen shows, so that the needle runs evenly.
     if s.open is .Some(o) { if o.playing { win.next_refresh() } }
     s.now = win.now()
+    let whole_screen = win.Api.is_zoomed(s.window) != 0
+    if whole_screen != s.whole_screen { s.whole_screen = whole_screen; s.dirty = true }
     if s.now > s.settle { s.settle_now() }
     s.choose()
     s.hear(t)
