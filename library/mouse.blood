@@ -1,7 +1,7 @@
 /// What the toolkit lacks of the mouse and keyboard. It moves 24 points for a notch of the wheel where
 /// Windows programs move about 100, does not hear the right button, and knows only some keys. This
 /// sits in front of its window, hands it bigger turns, remembers where the right button was pressed,
-/// and keeps the keys to itself while a hotkey is being chosen.
+/// keeps the keys to itself while a hotkey is being chosen, and hands on what is about the window's top.
 namespace library
 
 priv const WHEEL: u32 = 0x20a
@@ -21,7 +21,11 @@ priv const GAVE_UP: u64 = 1 << 33
 pub fn wheel_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api } {
     let old = win.Api.get_prop(hwnd, PROPERTY)
     // The bit above the position tells a click in the corner from none.
-    if msg == RIGHT_UP { let _ = win.Api.set_prop(hwnd, MENU, l & 0xffff_ffff | 1 << 32) }
+    if msg == RIGHT_UP {
+        let _ = win.Api.set_prop(hwnd, MENU, l & 0xffff_ffff | 1 << 32)
+        // The toolkit does not wake for this button, but for a pointer that moved.
+        let _ = win.Api.call_window_proc(old, hwnd, 0x200, 0, l)
+    }
     if win.Api.get_prop(hwnd, CHOOSING) != 0 {
         // Another window was picked.
         if msg == 0x8 { let _ = win.Api.set_prop(hwnd, CHOSEN, GAVE_UP) }
@@ -37,6 +41,7 @@ pub fn wheel_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api } 
             return 0
         }
     }
+    if top_proc(old, hwnd, msg, w, l) is .Some(answer) { return answer }
     win.Api.call_window_proc(old, hwnd, msg, if msg == WHEEL { faster(w) } else { w }, l)
 }
 

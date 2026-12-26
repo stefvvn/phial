@@ -275,7 +275,7 @@ pub const BUTTON_H: f32 = 32.0
 priv fn button_font() -> ui.Font { ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) }
 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) needs { Skin } {
-    let w = v.measure_text(label, button_font()) + 28.0
+    let w = button_width(mut v, label)
     let astral_fill = kind == .Blood && !Skin.classic()
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         if kind == .Blood { halo(mut v, w, BUTTON_H, 8.0); blood_under_text(mut v, "blood", w, BUTTON_H, 8.0, 0.0) }
@@ -302,11 +302,14 @@ priv fn over_blood(radius: f32) -> ui.Style needs { Skin } {
     }
 }
 
+pub fn button_width(mut v: ui.View<Msg>, label: str) -> f32 { v.measure_text(label, button_font()) + 28.0 }
+pub fn record_width(mut v: ui.View<Msg>, label: str, on: bool) -> f32 { button_width(mut v, label) + if on { 0.0 } else { 18.0 } }
+
 /// The button that records: with a glowing bead, or filled while it does.
 pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) needs { Skin } {
     if on { button(mut v, "record", label, .Blood, msg); return }
     let classic = Skin.classic()
-    let w = v.measure_text(label, button_font()) + 46.0
+    let w = record_width(mut v, label, on)
     v.stack("record", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
         v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())

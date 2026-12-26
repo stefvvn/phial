@@ -237,9 +237,26 @@ write_icons("recorder/icons.blood", "recorder", [
     ("VIAL_ICON_RECORDING", vial_recording()),
 ])
 
+def crest(cutout, height):
+    """The bottle beside the name at the top of the window, 14 by 36 points. Its glass is dark, and small
+    it would be lost on the window, so its shadows are lifted more than its lights."""
+    l, t, r, b = cutout.getchannel("A").point(lambda a: 255 if a > 24 else 0).getbbox()
+    width = round(height * 14 / 36)
+    k = min(width / (r - l), height / (b - t))
+    size = (round((r - l) * k), round((b - t) * k))
+    im = cutout.crop((l, t, r, b)).resize(size, Image.LANCZOS)
+    red, green, blue, alpha = im.split()
+    lift = lambda p: min(255, round(275 * (p / 255) ** 0.68))
+    im = Image.merge("RGBA", (red.point(lift), green.point(lift), blue.point(lift), alpha))
+    out = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    out.paste(im, ((width - size[0]) // 2, (height - size[1]) // 2))
+    return out
+
 write_icons("library/icons.blood", "library", [
     ("WIN_BIG", astral_icon(64)),
     ("WIN_SMALL", astral_icon(32)),
     ("VIAL_WIN_BIG", vial_icon(64)),
     ("VIAL_WIN_SMALL", vial_icon(32)),
+    *((f"CREST_{h}", crest(ASTRAL_CUTOUT, h)) for h in (36, 54, 72)),
+    *((f"VIAL_CREST_{h}", crest(CUTOUT, h)) for h in (36, 54, 72)),
 ])

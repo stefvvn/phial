@@ -73,6 +73,13 @@ pub shareable extern service Api {
     fn is_window(hwnd: u64) -> i32 = "IsWindow";
     fn is_iconic(hwnd: u64) -> i32 = "IsIconic";
     fn is_visible(hwnd: u64) -> i32 = "IsWindowVisible";
+    fn is_zoomed(hwnd: u64) -> i32 = "IsZoomed";
+    fn client_rect(hwnd: u64, @ptr mut rect: [i32]) -> i32 = "GetClientRect";
+    fn to_client(hwnd: u64, @ptr mut point: [i32]) -> i32 = "ScreenToClient";
+    fn metric_for_dpi(index: i32, dpi: u32) -> i32 = "GetSystemMetricsForDpi";
+    fn track_mouse(@ptr mut event: [u64]) -> i32 = "TrackMouseEvent";
+    fn rect_from(@ptr mut out: [i32], rect: u64, bytes: u64) -> u64 = "memmove";
+    fn rect_to(rect: u64, @ptr from: [i32], bytes: u64) -> u64 = "memmove";
     fn window_rect(hwnd: u64, @ptr mut rect: [i32]) -> i32 = "GetWindowRect";
     fn window_long(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW";
     fn monitor_from_window(hwnd: u64, flags: u32) -> u64 = "MonitorFromWindow";

@@ -17,13 +17,16 @@ namespace library
     pub tall: f32 = 1.0
     /// Where the list starts, and where words to look for and a new name are typed.
     pub top: f32 = 0.0
+    /// Where the header has nothing to press: from the first to the second, and the third to the fourth.
+    /// None when the header was passed over, as when the toolkit only looks what is under the pointer.
+    pub free: Option<[f32; 4]> = .None
     pub search: ui.Id = ui.Id.none()
     pub name: ui.Id = ui.Id.none()
     pub title: ui.Id = ui.Id.none()
 }
 
 /// The header above the list. The search is under it.
-priv const TOP: f32 = 60.0
+priv const TOP: f32 = HEAD_H
 priv const NAME_H: f32 = 40.0
 /// What is under a picture: a gap, a line of words, and the gap to the next row.
 priv const WORDS_H: f32 = 41.0
