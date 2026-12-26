@@ -88,6 +88,13 @@ pub fn Follow.look_match(mut f: Follow, now: i64, on: bool, game: u32, here: boo
     }
 }
 
+/// Since when a game is followed that has not run for long enough yet, or 0. It is recorded from then on
+/// unless it is closed first, so that is what to say already.
+pub fn Follow.soon(f: Follow, phase: MatchPhase) -> i64 { if f.game != 0 && !f.begun && phase == .Unknown { f.since } else { 0 } }
+
+/// The user does not want this one recorded: nothing is until another game starts.
+pub fn Follow.pass(mut f: Follow) { if f.game != 0 { f.begun = true } }
+
 /// The process that is followed, or 0.
 pub fn Follow.whom(f: Follow) -> u32 { f.game }
 
@@ -275,6 +282,29 @@ test "a splash is not recorded, and turning it off ends the recording" {
     assert f.look(16 * s, true, 8, true, true) == .Start(6 * s)
     assert f.look(18 * s, false, 8, true, true) == .Stop(18 * s)
     assert f.look(20 * s, false, 8, true, true) == .Nothing && f.whom() == 0
+}
+
+test "a game that will be recorded is known at once, and can be passed over" {
+    let f = Follow {}
+    let s = SECOND
+    let _ = f.look(2 * s, true, 0, false, false)
+    assert f.soon(.Unknown) == 0
+    let _ = f.look(4 * s, true, 7, true, false)
+    // Where the game says when a match is on, nothing is until then.
+    assert f.soon(.Unknown) == 4 * s && f.soon(.Idle) == 0
+    assert f.look(14 * s, true, 7, true, true) == .Start(4 * s) && f.soon(.Unknown) == 0
+    let _ = f.look(16 * s, true, 0, false, false)
+    // A splash.
+    let _ = f.look(20 * s, true, 8, true, false)
+    assert f.soon(.Unknown) == 20 * s
+    let _ = f.look(22 * s, true, 0, false, false)
+    assert f.soon(.Unknown) == 0
+    let _ = f.look(30 * s, true, 9, true, false)
+    f.pass()
+    assert f.soon(.Unknown) == 0 && f.look(60 * s, true, 9, true, true) == .Nothing
+    let _ = f.look(62 * s, true, 0, false, false)
+    let _ = f.look(64 * s, true, 9, true, false)
+    assert f.soon(.Unknown) == 64 * s
 }
 
 test "match-aware auto-record skips lobbies, pre-rolls match starts, and tails match ends" {
