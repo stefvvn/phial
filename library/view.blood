@@ -417,7 +417,7 @@ priv fn trim_controls(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
-priv fn live_discord_estimate(s: State, o: Opened) -> clip.DiscordEstimate {
+pub fn live_discord_estimate(s: State, o: Opened) -> clip.DiscordEstimate {
     let total = std.num.max(o.item.seconds, 0.2)
     let dur = std.num.max(o.to - o.from, 0.2)
     let trimmed = o.from > 0.05 || o.to + 0.05 < total

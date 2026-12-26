@@ -370,34 +370,43 @@ pub fn moment_stepper(mut v: ui.View<Msg>, current: u64, total: u64) needs { Ski
 
 /// The Discord export button rendered as a living glass vessel whose interior fills proportionally
 /// to the Discord size cap: warm gold glaze for instant lossless copy, real Astral/Vial texture for
-/// GPU compression, and dimmed coral-rimmed glass when the clip exceeds the limit.
+/// GPU compression, and an actionable obsidian glass `Discord | Frame 30 s` button when the current
+/// selection is too long for Discord.
 pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEstimate, busy: bool, compact: bool, msg: Msg) needs { Skin } {
     if busy { button(mut v, key, "Exporting…", .Blood, msg); return }
     let sub = match est.kind {
         .Instant => if compact { "Instant" } else if est.est_bytes > 0 { "${size_name(est.est_bytes)} · Instant" } else { "Instant" }
         .Distill => if compact { "~${size_name(est.est_bytes)}" } else { "~${size_name(est.est_bytes)} · ${est.height}p${est.fps}" }
-        .Overflow => "Trim shorter"
+        .Overflow => if compact { "30 s" } else { "Frame 30 s" }
     }
-    let main_font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
-    let sub_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
-    let w = v.measure_text("Discord", main_font) + v.measure_text(sub, sub_font) + 32.0
+    let main_font = ui.Font.sized(12.5, if est.kind == .Overflow { ui.FACE_MEDIUM } else { ui.FACE_SEMIBOLD })
+    let sub_font = ui.Font.sized(11.0, if est.kind == .Overflow { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+    let lbl_w = v.measure_text("Discord", main_font) + 4.0
+    let sub_w = v.measure_text(sub, sub_font) + 4.0
+    let sep_w: f32 = if est.kind == .Overflow { 1.0 } else { 0.0 }
+    let gap: f32 = if est.kind == .Overflow { 8.0 } else { 9.0 }
+    let w = lbl_w + sub_w + sep_w + gap * (if est.kind == .Overflow { 2.0 } else { 1.0 }) + 24.0
     let fill_w = std.num.clamp(est.fill, 0.0, 1.0) * w
-    let border_c = match est.kind {
-        .Instant => rgb(0xe0c284, 0.42)
-        .Distill => if Skin.classic() { rgb(0xff9c94, 0.48) } else { rgb(0x9ec4ff, 0.48) }
-        .Overflow => rgb(0xff8078, 0.44)
-    }
     let sub_c = match est.kind {
         .Instant => rgb(0xf5d896, 1.0)
         .Distill => if Skin.classic() { rgb(0xffe0dc, 1.0) } else { rgb(0xd6e6ff, 1.0) }
-        .Overflow => warning()
+        .Overflow => rgb(0xf0cd86, 1.0)
     }
-    let outer_bg = if Skin.classic() { rgb(0x160c0e, 1.0) } else { rgb(0x0a1020, 1.0) }
-    let frame = v.style(ui.Style {
-        radius: 8.0, clip_children: true, bg: .Some(outer_bg), border_w: 1.0, border: .Some(border_c)
-        opacity: if est.kind == .Overflow { 0.68 } else { 1.0 }
-        glass: .Surface, glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 7.0, glow: 0.02, sheen: 0.4, corner: 0.35, wash: 0.04 })
-    })
+    let frame = if est.kind == .Overflow {
+        v.style(ui.Style { clip_children: true, ..key_glass(8.0) })
+    } else {
+        let border_c = match est.kind {
+            .Instant => rgb(0xe0c284, 0.42)
+            _ => if Skin.classic() { rgb(0xff9c94, 0.48) } else { rgb(0x9ec4ff, 0.48) }
+        }
+        let outer_bg = if Skin.classic() { rgb(0x160c0e, 1.0) } else { rgb(0x0a1020, 1.0) }
+        v.style(ui.Style {
+            radius: 8.0, clip_children: true, bg: .Some(outer_bg), border_w: 1.0, border: .Some(border_c)
+            glass: .Surface, glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 7.0, glow: 0.02, sheen: 0.4, corner: 0.35, wash: 0.04 })
+        })
+    }
+    let sep_c = if Skin.classic() { rgb(0xffc4bc, 0.22) } else { rgb(0xe0c284, 0.24) }
+    let tip = if est.kind == .Overflow { "Frame 30 seconds around the playhead for Discord" } else { "Copy for Discord (${sub})" }
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         if est.kind == .Distill { halo(mut v, w, BUTTON_H, 8.0) }
         v.stack("vessel", ui.Box { h: .Fill, style: frame }) { mut v =>
@@ -417,20 +426,21 @@ pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEst
                         blood_under_text(mut v, "elixir", fill_w, BUTTON_H, 8.0, 0.0)
                     }
                 }
-                .Overflow => {
-                    v.rect("warn", ui.Box { h: .Fill, style: v.style(ui.Style {
-                        gradient: .Some(ui.Gradient { from: rgb(0xff8078, 0.16), to: rgb(0x78181e, 0.24), vertical: true })
-                    }) })
-                    v.decorative()
-                }
+                .Overflow => {}
             }
             let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..over_blood(8.0) })
-            v.button_box("hit", "Copy for Discord (${sub})", .Fill, .Fill, hit, msg.clone())
-            v.row("words", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+            v.button_box("hit", tip, .Fill, .Fill, hit, msg.clone())
+            v.row("words", ui.Box { h: .Fill, align: .Center, gap, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                 v.decorative()
-                v.text("lbl", "Discord", v.style(ui.Style { font: main_font, color: .Some(rgb(0xffffff, 1.0)) }))
-                v.space()
-                v.text("sub", sub, v.style(ui.Style { font: sub_font, color: .Some(sub_c) }))
+                v.row("lbl_box", ui.Box { w: .Fixed(lbl_w), align: .Center }) { mut v =>
+                    v.text("lbl", "Discord", v.style(ui.Style { font: main_font, color: .Some(if est.kind == .Overflow { look().text } else { rgb(0xffffff, 1.0) }) }))
+                }
+                if est.kind == .Overflow {
+                    v.rect("sep", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(sep_c) }) })
+                }
+                v.row("sub_box", ui.Box { w: .Fixed(sub_w), align: .Center }) { mut v =>
+                    v.text("sub", sub, v.style(ui.Style { font: sub_font, color: .Some(sub_c) }))
+                }
             }
         }
     }

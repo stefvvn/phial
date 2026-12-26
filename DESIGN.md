@@ -55,7 +55,7 @@ Preserves the original dark crimson glass aesthetic (`Skin.Vial` in `library/ski
 - **Nocturnal Dusk Cards with Texture Shimmer (`library/match.blood`, `library/grid.blood`)**: Match and highlight cards fade smoothly into `#050812` with a faint whisper of the `ASTRAL` texture tucked inside the shadow and a 2 px tapered sapphire or starlight-gold edge line—zero extra decorative icons.
 - **Tiered Timeline Marks (`library/signs.blood`)**: Visual weight matches moment importance (**Major** multikills/objectives/bookmarks/bosses > **Notable** kills/reactions > **Minor** routine assists/deaths/towers), across four user-selectable styles (`Constellation`, `Notches`, `Ribbons`, `Skyline`).
 - **Shadowed Labels over Elixir**: White labels over bright Astral fills (`shadowed_label()`) carry a dark `#02040d` scrim and 1 px drop shadow so text stays readable over any part of the swirling texture.
-- **The Control Is the Vessel**: Capacity and export states (like Discord's 10/50/100 MB cap) fill the **button's own glass interior** proportionally—warm champagne-gold glaze for instant lossless copy, real swirling `ASTRAL` texture for GPU compression, dimmed frosted glass with a coral-rose rim when overflowing—communicating state purely through glass, texture, and color without extra icons.
+- **The Control Is the Vessel**: Capacity and export states (like Discord's 10/50/100 MB cap) fill the **button's own glass interior** proportionally—warm champagne-gold glaze for instant lossless copy, real swirling `ASTRAL` texture for GPU compression, and calm gold-rimmed obsidian glass (`Discord | Frame 30 s`) that frames 30 seconds around the playhead when a recording is too long—keeping `Delete` as the only red control in the bar.
 
 ---
 
