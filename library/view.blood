@@ -34,6 +34,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         }
         if s.uploading is .Some(u) { strip(u, lift(s, v.width()), mut v) }
         if s.discord is .Some(dw) { discord_strip(dw, lift(s, v.width()) + if s.uploading.is_some() { STRIP_ROOM } else { 0.0 }, mut v) }
+        if s.open is .Some(o) { if o.details { if o.item.summary is .Some(m) { match_details(m, mut v) } } }
         if s.menu is .Some(m) { menu(s, m, mut v) }
         if s.filtering { filter(s, mut v) }
         if s.choosing_game { games(s, mut v) }
@@ -454,12 +455,12 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let marked = o.item.marks.len() > 0
     let two_rows = actions_two_rows(o.item.video, marked, o.multi_audio, room_w)
     let banded = has_band(o.item, v.width(), v.height())
-    let room_h = std.num.max(v.height() - 60.0 - under_stage(o.item, two_rows) - if banded { BAND_H + 14.0 } else { 0.0 }, 120.0)
+    let room_h = std.num.max(v.height() - 60.0 - under_stage(o.item, two_rows) - if banded { band_height(o.item) + 14.0 } else { 0.0 }, 120.0)
     let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } })
     let stage = v.style(ui.Style { bg: .Some(stage_bg()), clip_children: true, radius: 12.0, border_w: 1.0, border: .Some(t.border) })
     v.col("clip", ui.Box { h: .Fill, gap: 14.0, style: pad }) { mut v =>
         if banded {
-            if o.item.summary is .Some(m) { band(m, room_w, mut v) }
+            if o.item.summary is .Some(m) { band(s, o, m, room_w, mut v) }
             else if o.item.wow_summary is .Some(wm) { wow_band(wm, room_w, mut v) }
         }
         v.col("stage", ui.Box { h: .Fixed(room_h), align: .Center, justify: .Center, style: stage }) { mut v =>
@@ -504,7 +505,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     }
     let none = ui.Mods {}
     // They belong to the name or title while one is typed, and to what is asked.
-    if s.naming.is_some() || s.upload_asks() { return }
+    if o.details || s.naming.is_some() || s.upload_asks() { return }
     v.key(.Escape, none, .Go(.Clips))
     v.key(.Delete, none, .Delete)
     v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)

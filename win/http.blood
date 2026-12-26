@@ -56,6 +56,10 @@ pub fn LocalHttp.open(port: u32) -> Option<LocalHttp> needs { Os, std.Unsafe } {
 }
 
 pub fn LocalHttp.get(h: LocalHttp, path: str) -> Option<str> needs { Os, std.Unsafe } {
+    local_get(h, path, "", 0)
+}
+
+fn local_get(h: LocalHttp, path: str, auth: str, deadline: i64) -> Option<str> needs { Os, std.Unsafe } {
     // WINHTTP_FLAG_SECURE
     let request = Api.http_request(h.connect, wide("GET").view_of(), wide(path).view_of(), 0, 0, 0, 0x80_0000)
     if request == 0 { return .None }
@@ -64,7 +68,14 @@ pub fn LocalHttp.get(h: LocalHttp, path: str) -> Option<str> needs { Os, std.Uns
     let flags = zalloc(4)
     defer Api.mem_free(flags)
     wr32(flags, 0, 0x3300)
-    let _ = Api.http_option(request, 31, flags, 4)
+    if Api.http_option(request, 31, flags, 4) == 0 { return .None }
+    if auth.len() > 0 {
+        if Api.http_timeouts(request, 1000, 1000, 1000, 1000) == 0 { return .None }
+        // Disable cookies, redirects and automatic authentication before adding the credential.
+        wr32(flags, 0, 7)
+        if Api.http_option(request, 63, flags, 4) == 0 { return .None }
+        if Api.http_add_headers(request, wide(auth).view_of(), 0xffff_ffff, 0xa000_0000) == 0 { return .None }
+    }
     if Api.http_send(request, 0, 0, 0, 0, 0, 0) == 0 || Api.http_receive(request, 0) == 0 { return .None }
     let status: u32 = 0
     let bytes: u32 = 4
@@ -73,6 +84,7 @@ pub fn LocalHttp.get(h: LocalHttp, path: str) -> Option<str> needs { Os, std.Uns
     let out: Vec<u8> = []
     let buf = Vec.filled(16_384, 0u8)
     loop {
+        if deadline != 0 && now() >= deadline { return .None }
         let got: u32 = 0
         if Api.http_read(request, mut buf.view_of_mut(), 16_384, mut got) == 0 { return .None }
         if got == 0 { break }

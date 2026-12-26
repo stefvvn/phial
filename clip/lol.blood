@@ -43,12 +43,18 @@ pub const LOL_PATH: str = "/liveclientdata/allgamedata"
 
 /// Everyone in the match. Read apart from the rest, so that marks do not depend on it.
 @derive(std.Json) priv struct LolTeams {
-    activePlayer: LolActive = LolActive {}
+    activePlayer: LolBuild = LolBuild {}
     allPlayers: Vec<LolPlayer> = []
     gameData: LolGame = LolGame {}
 }
 
+@derive(std.Json) priv struct LolBuild { fullRunes: LolRunes = LolRunes {} }
+@derive(std.Json) priv struct LolRunes { generalRunes: Vec<LolRune> = [] }
+@derive(std.Json) priv struct LolRune { id: u32 = 0 }
+@derive(std.Json) priv struct LolItem { itemID: u32 = 0, consumable: bool = false }
+
 @derive(std.Json) priv struct LolPlayer {
+    items: Option<Vec<LolItem>> = .None
     championName: str = ""
     rawChampionName: str = ""
     skinID: i64 = 0
@@ -145,10 +151,29 @@ priv fn normalize_stolen(text: str) -> str {
 
 priv fn count(n: i64) -> u32 { std.num.clamp(n, 0, 1_000_000).to_u32() }
 
+/// Match copies individually so moving a sword between slots is free and buying a second one counts.
+priv fn inventory(mut s: Summary, items: [LolItem], first: bool) {
+    let old = s.items.clone()
+    s.items.clear()
+    for item in items {
+        let id = item.itemID
+        if id == 0 { continue }
+        if s.items.len() == 7 { break }
+        s.items.push(id)
+        let held = false
+        for i in 0..old.len() {
+            if old[i] == id { old[i] = 0; held = true; break }
+        }
+        // A late first look tells us nothing about when these were bought.
+        if held || (first && s.length > 90) || item.consumable || id == 3340 || id == 3363 || id == 3364 { continue }
+        if s.buys.len() == 64 { let _ = s.buys.remove(0) ?? Purchase { id: 0, second: 0 } }
+        s.buys.push(Purchase { id: id, second: s.length })
+    }
+}
+
 /// Reads how the match goes for the user. `game_character_displayname_FiddleSticks` names the champion's files.
-priv fn summary_of(text: str) -> Option<Summary> {
+priv fn summary_of(text: str, me: LolActive, previous: Option<Summary>) -> Option<Summary> {
     let d = try { std.json.decode<LolTeams>(text)? } catch { std.json.Bad { .. } => return .None }
-    let me = d.activePlayer
     let at = Option<u64>.None
     // Two players can have the same name with another tag.
     for i in 0..d.allPlayers.len() { if me.riotId.len() > 0 && d.allPlayers[i].riotId == me.riotId { at = .Some(i); break } }
@@ -167,11 +192,25 @@ priv fn summary_of(text: str) -> Option<Summary> {
     let raw = p.rawChampionName
     let from: u64 = 0
     for i in 0..raw.len() { if raw.byte(i) == '_' { from = i + 1 } }
-    .Some(Summary {
+    let s = Summary {
         champion: p.championName.clone(), id: raw[from..raw.len()].clone(), skin: count(p.skinID), position: p.position.clone(), level: count(p.level)
         kills: count(p.scores.kills), deaths: count(p.scores.deaths), assists: count(p.scores.assists), cs: count(p.scores.creepScore)
         team_kills: count(team), length: count(d.gameData.gameTime.to_i64())
-    })
+    }
+    if previous is .Some(old) {
+        s.game_id = old.game_id
+        s.items = old.items.clone()
+        s.buys = old.buys.clone()
+        s.runes = old.runes.clone()
+        s.result = old.result.clone()
+    }
+    if p.items is .Some(items) { inventory(mut s, items, previous.is_none()) }
+    let runes = d.activePlayer.fullRunes.generalRunes
+    if runes.len() > 0 {
+        s.runes.clear()
+        for rune in runes { if rune.id > 0 && s.runes.len() < 6 { s.runes.push(rune.id) } }
+    }
+    .Some(s)
 }
 
 /// Takes an answer that came at `now`, and gives what is new since the last one. The first gives nothing: what
@@ -190,7 +229,7 @@ pub fn LolMatch.hear(mut m: LolMatch, text: str, now: i64) -> (Vec<Mark>, Vec<Lo
     }
     m.place = lol_place(d.gameData.mapName, d.gameData.gameMode)
     m.last_time = d.gameData.gameTime
-    if summary_of(clean) is .Some(new) {
+    if summary_of(clean, me, m.summary) is .Some(new) {
         let s = new
         // How it ended is known from any time on.
         for e in d.events.Events { if e.EventName == "GameEnd" { s.result = e.Result.clone() } }
@@ -299,7 +338,7 @@ test "the user's own numbers are found among all players" {
     let all = "${lol_player("Faker", "EUW", "Zed", "CHAOS", 9, 9, 9)},${lol_player("Faker", "KR1", "FiddleSticks", "ORDER", 4, 2, 6)},${lol_player("Gumayusi", "KR1", "Jinx", "ORDER", 8, 1, 3)}"
     let m = LolMatch {}
     let _ = m.hear(with_players(all, ""), 0)
-    let want = Summary { champion: "FiddleSticks", id: "FiddleSticks", skin: 4, position: "BOTTOM", level: 11, kills: 4, deaths: 2, assists: 6, cs: 131, team_kills: 12, length: 1200 }
+    let want = Summary { champion: "FiddleSticks", id: "FiddleSticks", skin: 4, position: "BOTTOM", level: 11, kills: 4, deaths: 2, assists: 6, cs: 131, team_kills: 12, length: 1200, items: [1001] }
     assert m.summary == .Some(want.clone())
     // The end is noticed also by who only came to see it.
     let late = LolMatch {}
@@ -329,4 +368,29 @@ test "League of Legends map names" {
     assert lol_place("Map12", "ARAM") == "Howling Abyss"
     assert lol_place("Map30", "CHERRY") == "Arena"
     assert is_lol("League of Legends") && !is_lol("Counter-Strike Global Offensive")
+}
+
+test "live runes and purchases follow game time, ignoring slot moves and consumables" {
+    let m = LolMatch {}
+    let start = "{\"activePlayer\":{\"riotId\":\"A#1\",\"fullRunes\":{\"generalRunes\":[{\"id\":8005},{\"id\":9111}]}},\"allPlayers\":[{\"riotId\":\"A#1\",\"championName\":\"Jinx\",\"items\":[{\"itemID\":1001},{\"itemID\":3340}]}],\"gameData\":{\"gameTime\":30.5}}"
+    let _ = m.hear(start, 0)
+    let .Some(a) = m.summary.clone() else { assert false; return }
+    assert a.runes.len() == 2 && a.runes[0] == 8005 && a.buys.len() == 1 && a.buys[0].second == 30
+    let next = "{\"activePlayer\":{\"riotId\":\"A#1\"},\"allPlayers\":[{\"riotId\":\"A#1\",\"championName\":\"Jinx\",\"items\":[{\"itemID\":3340},{\"itemID\":1001},{\"itemID\":1001},{\"itemID\":2003,\"consumable\":true}]}],\"gameData\":{\"gameTime\":315.2}}"
+    let _ = m.hear(next, 1)
+    let _ = m.hear(next, 2)
+    let .Some(b) = m.summary else { assert false; return }
+    assert b.news(a) && b.runes == a.runes && b.items.len() == 4 && b.buys.len() == 2
+    assert b.buys[1].second == 315 && b.buys[1].id == 1001
+}
+
+test "even a long shopping history fits a match box" {
+    let s = Summary { champion: "Jinx", id: "Jinx" }
+    for i in 0..100 {
+        s.length = i.to_u32()
+        inventory(mut s, [LolItem { itemID: 4000000000 + s.length }], false)
+    }
+    assert s.buys.len() == 64 && s.buys[0].second == 36
+    let o = tape_summary(s)
+    assert o.len() > 8 && o.len() <= 4104 && read_summary(o[8..o.len()]) == .Some(s)
 }
