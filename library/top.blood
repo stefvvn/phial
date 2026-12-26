@@ -84,7 +84,10 @@ priv fn part_and_place(hwnd: u64, at: [i32; 2]) -> (u64, u64) needs { win.Api } 
     let size = [0i32, 0, 0, 0]
     let _ = win.Api.client_rect(hwnd, mut size)
     let w = size[2].to_f32() / scale
-    let part = part_at(at[0].to_f32() / scale, at[1].to_f32() / scale, w, win.Api.is_zoomed(hwnd) != 0, unpacked(win.Api.get_prop(hwnd, TOP_PROPERTY)))
+    // Without its frame the window fills the screen, and there is nowhere to drag it.
+    let bare = is_bare(hwnd)
+    let free = if bare { Option<[f32; 4]>.None } else { unpacked(win.Api.get_prop(hwnd, TOP_PROPERTY)) }
+    let part = if is_full(hwnd) { INSIDE } else { part_at(at[0].to_f32() / scale, at[1].to_f32() / scale, w, bare || win.Api.is_zoomed(hwnd) != 0, free) }
     if !is_key(part) { return (part, joined(at[0], at[1])) }
     let (x, y) = middle(part, w)
     (part, joined((x * scale).to_i32(), (y * scale).to_i32()))
@@ -97,6 +100,7 @@ pub fn top_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> Option<u64> ne
         // WM_NCCALCSIZE: what is left of the window for what is drawn. All of it, to the top.
         0x83 => {
             if w == 0 { return .None }
+            if is_bare(hwnd) { return .Some(0) }
             let r = [0i32, 0, 0, 0]
             let _ = win.Api.rect_from(mut r, l, 16)
             let top = r[1]
@@ -114,7 +118,7 @@ pub fn top_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> Option<u64> ne
             let at = both(l)
             let _ = win.Api.to_client(hwnd, mut at)
             let edge = border(hwnd)
-            if win.Api.is_zoomed(hwnd) == 0 && at[1] < edge {
+            if win.Api.is_zoomed(hwnd) == 0 && !is_bare(hwnd) && at[1] < edge {
                 let size = [0i32, 0, 0, 0]
                 let _ = win.Api.client_rect(hwnd, mut size)
                 return .Some(if at[0] < edge * 2 { UPPER_LEFT } else if at[0] >= size[2] - edge * 2 { UPPER_RIGHT } else { UPPER })
