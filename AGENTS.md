@@ -33,6 +33,8 @@ This repository is public. Keep names, machine paths and keys out of it.
 - A recording the user did not start shows the game only: what is on the desktop meanwhile stays out of the file.
 - The window has no title bar of Windows: `library/top.blood` tells Windows where the header can be dragged and where
   the keys are. A new button in the header must be in that sum (`headline`, `selection`), or a press on it drags.
+- A clip plays on while the window is dragged, resized or its menu is open. Windows runs a loop of its own for that,
+  so it is started between two turns of the window's loop, and `library/drag.blood` draws from its timer.
 - The toolkit also calls `draw` only to look what is under the pointer, and passes over most of it. Whatever `draw`
   reports counts only when the header was drawn (`Seen.free`).
 - The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.

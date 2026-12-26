@@ -1,0 +1,132 @@
+/// While the window is moved or resized, or its menu is open, Windows runs a loop of its own and only returns
+/// when that has ended. Started from inside the toolkit, nothing would be drawn meanwhile: a clip would be heard
+/// but stand still, and its player falls so far behind that it skips from key frame to key frame afterwards. So
+/// what starts such a loop waits until the toolkit is done, and is then handed to Windows from here, with all
+/// there is to draw put where the window's procedure can get at it.
+namespace library
+
+/// "PhialWait": what waits. "PhialTurn": where everything is while Windows' loop runs.
+priv const WAITS: [u16; 10] = [80, 104, 105, 97, 108, 87, 97, 105, 116, 0]
+priv const TURN: [u16; 10] = [80, 104, 105, 97, 108, 84, 117, 114, 110, 0]
+priv const CLOCK: u64 = 0x5068
+priv const TIMER: u32 = 0x113
+
+/// All that a turn of the window needs.
+pub struct Turn { pub r: ui.app.Runner<ui.app.Main, Msg>, pub s: State, pub seen: Seen, w: f32 = 0.0, h: f32 = 0.0 }
+
+/// Whether Windows answers this with a loop of its own: the handle or an edge was pressed, or the window's menu
+/// or one of its commands was asked for.
+priv fn has_loop(msg: u32, w: u64) -> bool {
+    match msg {
+        0xa1 => w == HANDLE || w >= 10 && w <= 17
+        // SC_SIZE, SC_MOVE, SC_MOUSEMENU, SC_KEYMENU, below which Windows keeps bits for itself.
+        0x112 => { let what = w & 0xfff0; what == 0xf000 || what == 0xf010 || what == 0xf090 || what == 0xf100 && w >> 16 == 0 }
+        _ => false
+    }
+}
+
+/// Keeps what would start a loop for later, and draws while one runs. True when nothing else is to be done.
+pub fn drag_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> bool needs { win.Os, std.Unsafe, ui.WindowHost } {
+    let turn = win.Api.get_prop(hwnd, TURN)
+    if turn == 0 {
+        if !has_loop(msg, w) { return false }
+        let _ = win.Api.set_prop(hwnd, WAITS, msg.to_u64() | (w & 0xffff) << 16 | (l & 0xffff_ffff) << 32)
+        return true
+    }
+    if msg != TIMER || w != CLOCK { return false }
+    std.hot.with_box_mut<Turn, ()>(turn) { mut t => t.draw_again() }
+    true
+}
+
+/// Draws the window as `s` is, and keeps what it shows.
+pub fn show(s: State, mut seen: Seen, mut v: ui.View<Msg>) needs { win.Os } {
+    let now = draw(s, mut v)
+    // The toolkit also draws only to look what is under the pointer, and passes over most of it.
+    let .Some(free) = now.free else { return }
+    seen = now
+    if s.window != 0 { set_top(s.window, free, s.menu.is_none() && !s.filtering && !s.choosing_game) }
+}
+
+pub fn drag_waits(hwnd: u64) -> bool needs { win.Os } { win.Api.get_prop(hwnd, WAITS) != 0 }
+
+/// Hands Windows what waits, and comes back when its loop has ended.
+pub fn let_drag(move t: Turn) -> Turn needs { win.Os, std.Unsafe } {
+    let hwnd = t.s.window
+    let what = win.Api.remove_prop(hwnd, WAITS)
+    let (msg, w, l) = ((what & 0xffff).to_u32(), what >> 16 & 0xffff, what >> 32)
+    // The button may be up again already, and then Windows would wait for it forever.
+    if msg == 0xa1 && win.Api.key_state(1) >= 0 { return t }
+    let (width, height) = points(hwnd)
+    t.w = width
+    t.h = height
+    let turn = std.hot.box_new(move t)
+    let _ = win.Api.set_prop(hwnd, TURN, turn)
+    let _ = win.Api.set_window_timer(hwnd, CLOCK, 10, 0)
+    // Windows waits half a second for the pointer to move before its loop starts, and hears nothing else until then.
+    if msg == 0xa1 {
+        let at = both(l)
+        let _ = win.Api.to_client(hwnd, mut at)
+        let _ = win.Api.post_message(hwnd, MOVED, 1, joined(at[0], at[1]))
+    }
+    let _ = win.Api.call_window_proc(win.Api.window_long(hwnd, -4), hwnd, msg, w, l)
+    let _ = win.Api.kill_window_timer(hwnd, CLOCK)
+    let _ = win.Api.remove_prop(hwnd, TURN)
+    std.hot.box_into_inner<Turn>(turn)
+}
+
+/// How large the inside of the window is, as the toolkit counts it.
+priv fn points(hwnd: u64) -> (f32, f32) needs { win.Api } {
+    let size = [0i32, 0, 0, 0]
+    let _ = win.Api.client_rect(hwnd, mut size)
+    let scale = scale_of(hwnd)
+    (std.f32.round(size[2].to_f32() / scale), std.f32.round(size[3].to_f32() / scale))
+}
+
+/// A turn of the window that asks Windows for no input: that belongs to its own loop now.
+priv fn Turn.draw_again(mut t: Turn) needs { win.Os, std.Unsafe, ui.WindowHost } {
+    // Windows' timer comes only some 60 times a second, so a picture cannot take two turns.
+    t.s.play_on(true)
+    let (w, h) = points(t.s.window)
+    if (w != t.w || h != t.h) && w >= 1.0 && h >= 1.0 {
+        t.w = w
+        t.h = h
+        t.resize()
+        t.s.dirty = true
+    }
+    if !t.s.dirty { return }
+    t.s.dirty = false
+    t.r.invalidate(ui.app.MAIN)
+    let next = t.r.begin_step()
+    while next is .Draw(slot) {
+        if t.r.take_slot(slot) is .Some(slot_) {
+            let one = move slot_
+            show(t.s, mut t.seen, mut one.session.scene.draft)
+            t.r.restore_slot(slot, move one)
+        }
+        next = t.r.after_step_draw()
+    }
+}
+
+/// Tells the toolkit of the window's new size, which it would hear of only afterwards.
+priv fn Turn.resize(mut t: Turn) needs { win.Os, ui.WindowHost } {
+    let .Some(slot) = t.r.take_slot(0) else { return }
+    let one = move slot
+    let size = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: (t.w * 16.0).to_i32(), b: (t.h * 16.0).to_i32(), t_ns: ui.WindowHost.now_ns() }
+    let (way, next) = ui.engine.RouteDriver.begin_step(mut one.sh, size, mut one.session.scene)
+    while next is .Draw {
+        show(t.s, mut t.seen, mut one.session.scene.draft)
+        let (on, then) = ui.engine.RouteDriver.after_step_draw(move way, mut one.sh, mut one.session.scene)
+        way = move on
+        next = move then
+    }
+    t.r.restore_slot(0, move one)
+}
+
+test "only what Windows answers with a loop of its own has to wait" {
+    // The handle and an edge, but not the window's keys.
+    assert has_loop(0xa1, HANDLE) && has_loop(0xa1, UPPER) && has_loop(0xa1, UPPER_RIGHT)
+    assert !has_loop(0xa1, MINIMIZE) && !has_loop(0xa1, MAXIMIZE) && !has_loop(0xa1, CLOSE) && !has_loop(0xa1, INSIDE)
+    // Pressed twice it maximizes, at once.
+    assert !has_loop(0xa3, HANDLE)
+    assert has_loop(0x112, 0xf012) && has_loop(0x112, 0xf001) && has_loop(0x112, 0xf100) && !has_loop(0x112, 0xf030) && !has_loop(0x112, 0xf060)
+}
