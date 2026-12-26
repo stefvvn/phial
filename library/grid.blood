@@ -240,7 +240,8 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
                     if wow_played is .Some(wm) { wow_verdict(mut v, wm); v.space(); tag(mut v, "length", clock(item.seconds)); return }
                     if cs_card { cs_verdict(mut v, item.place, kills, hs); v.space(); tag(mut v, "length", clock(item.seconds)); return }
                     if auto_card {
-                        gold_tag(mut v, "auto", "Auto · ${item.auto}")
+                        // Without a name, the heading says why.
+                        gold_tag(mut v, "auto", if item.name.len() > 0 { "Auto · ${item.auto}" } else { "Auto" })
                         v.space()
                         tag(mut v, "length", clock(item.seconds))
                         return

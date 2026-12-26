@@ -29,6 +29,7 @@
 - **Automatic game recording**: follow the League game window, live Counter-Strike matches, WoW encounters, Mythic+ and Arena, or other games from launch to close with a disk-aware space cap (`Auto` mode, protected free-space floor, and Settings headroom meter)
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume
 - **Not a game**: right-click a clip of a player or another program that Phial took for a game, and it is recorded as the desktop from then on. Settings lists what you picked.
+- **Clips that say what they are**: until you name one, it is headed with what happened and where, such as *Triple kill · Mirage* or *Dragon steal · Ahri*. The files keep their names.
 - **Search, stars, and renaming** in the clip library: find clips by name, game (`cs2`, `lol`), day (`dec 24`, `yesterday`), or what happened
 - **YouTube uploads**: direct uploads using your own Google OAuth Desktop key
 - **Fork builds & updates**: standalone installer (`Phial-Setup.exe`, unsigned) and updates from this repository

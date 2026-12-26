@@ -1,0 +1,109 @@
+/// What a clip is headed with. Until the user names it, that is what happened in it and where, from what Phial
+/// noted in the file. The file keeps its name.
+namespace library
+
+/// How long after a kill the next still belongs to the same streak: as the auto clips count, and as League does.
+priv const STREAK: i64 = 15 * clip.SECOND
+priv const LOL_STREAK: i64 = 10 * clip.SECOND
+
+/// What the card and the page of a clip are headed with: its name, or `Triple kill · Mirage`, or for a whole
+/// match who or where it was, or else the game.
+pub fn Item.heading(i: Item) -> str {
+    if i.name.len() > 0 { return i.name.clone() }
+    if i.played() is .Some(s) { return s.champion.clone() }
+    if i.wow_played() is .Some(w) { let h = w.headline(); if h.len() > 0 { return h } }
+    let did = if i.taped { "" } else { i.deed() }
+    let place = i.setting()
+    if did.len() == 0 { return if place.len() > 0 { "${place} · ${i.source}" } else { i.source.clone() } }
+    "${did} · ${if place.len() > 0 { place } else { i.source.clone() }}"
+}
+
+/// Who was played, or where, when that says more than the game does.
+priv fn Item.setting(i: Item) -> str {
+    if i.summary is .Some(s) { return s.champion.clone() }
+    if i.wow_summary is .Some(w) { return w.headline() }
+    // All of League is played in one place.
+    if clip.is_lol(i.source) { "" } else { i.place.clone() }
+}
+
+/// The best that happened in a clip, or empty.
+priv fn Item.deed(i: Item) -> str {
+    let lol = clip.is_lol(i.source)
+    match i.auto {
+        "" => {}
+        "3K" => return "Triple kill"
+        "4K" => return "Quad kill"
+        "Objective" => return i.took()
+        "Objective steal" => return "${i.took()} steal"
+        _ => return i.auto.clone()
+    }
+    let most = streak(i.marks, if lol { LOL_STREAK } else { STREAK })
+    let kills = clip.kills(i.marks)
+    if kills > most && kills > 2 { return counted(kills, "kill") }
+    match most {
+        0 | 1 => {}
+        2 => return "Double kill"
+        3 => return "Triple kill"
+        4 => return if lol { "Quadra kill" } else { "Quad kill" }
+        5 => return if lol { "Pentakill" } else { "5 kills" }
+        _ => return counted(most, "kill")
+    }
+    for what in [clip.What.Victory, clip.What.Defeat, clip.What.Baron, clip.What.Dragon] { if i.marks.any({ m => m.what == what }) { return mark_name(what, 1) } }
+    if kills > 0 { return counted(kills, "kill") }
+    for what in [clip.What.Laugh, clip.What.Shout] { if i.marks.any({ m => m.what == what }) { return mark_name(what, 1) } }
+    ""
+}
+
+/// The last big thing that was taken in the clip, which is what it was saved for.
+priv fn Item.took(i: Item) -> str {
+    let k = i.marks.len()
+    while k > 0 { k -= 1; if i.marks[k].what == .Baron || i.marks[k].what == .Dragon { return mark_name(i.marks[k].what, 1) } }
+    "Objective"
+}
+
+/// The most kills in one go, without dying.
+priv fn streak(marks: [clip.Mark], gap: i64) -> u64 {
+    let most: u64 = 0
+    let n: u64 = 0
+    let last: i64 = 0
+    for m in marks {
+        if m.what == .Death { n = 0 }
+        if m.what != .Kill && m.what != .Headshot { continue }
+        n = if n > 0 && m.at - last <= gap { n + 1 } else { 1 }
+        last = m.at
+        most = std.num.max(most, n)
+    }
+    most
+}
+
+priv fn saved_of(source: str, place: str, auto: str, marks: [(i64, clip.What)]) -> Item {
+    Item { path: "", source: source.clone(), video: true, bytes: 1, saved: 0, seconds: 30.0, marks: [clip.Mark { at: m.0 * clip.SECOND, what: m.1 } for m in marks], place: place.clone(), auto: auto.clone(), focus: .None }
+}
+
+test "a clip is headed with what happened and where" {
+    let cs = "Counter-Strike 2"
+    assert saved_of(cs, "Mirage", "", [(1, .Kill), (4, .Headshot), (9, .Kill)]).heading() == "Triple kill · Mirage"
+    assert saved_of(cs, "Mirage", "4K", []).heading() == "Quad kill · Mirage" && saved_of(cs, "Nuke", "Ace", []).heading() == "Ace · Nuke"
+    // Not in one go: too far apart, and with a death between.
+    assert saved_of(cs, "Mirage", "", [(1, .Kill), (4, .Kill), (28, .Kill)]).heading() == "3 kills · Mirage"
+    assert saved_of(cs, "Mirage", "", [(1, .Kill), (4, .Death), (6, .Kill)]).heading() == "2 kills · Mirage"
+    assert saved_of(cs, "", "", [(1, .Kill)]).heading() == "1 kill · Counter-Strike 2" && saved_of(cs, "Mirage", "", []).heading() == "Mirage · Counter-Strike 2"
+    assert saved_of("DOOM", "", "", [(1, .Own)]).heading() == "DOOM" && saved_of("DOOM", "", "Laughter", []).heading() == "Laughter · DOOM"
+}
+
+test "a League clip is headed with the champion, and says what was stolen" {
+    let i = saved_of("League of Legends", "Summoner's Rift", "Objective steal", [(1, .Baron), (5, .Dragon), (6, .Tower)])
+    assert i.heading() == "Dragon steal · League of Legends"
+    i.summary = .Some(clip.Summary { champion: "Ahri" })
+    assert i.heading() == "Dragon steal · Ahri"
+    i.auto = ""
+    assert i.heading() == "Baron · Ahri"
+    i.marks = []
+    assert i.heading() == "Ahri · League of Legends"
+    i.name = "The good one"
+    assert i.heading() == "The good one"
+    // A whole match is told by its card.
+    let match_ = saved_of("Counter-Strike 2", "Anubis", "", [(1, .Kill), (2, .Kill)])
+    match_.taped = true
+    assert match_.heading() == "Anubis · Counter-Strike 2"
+}

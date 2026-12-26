@@ -363,7 +363,7 @@ priv fn headline(s: State, from: f32, end: f32, mut v: ui.View<Msg>) -> [f32; 4]
     if played is .Some(m) { if s.open is .Some(o) { match_header(s, o.item, m, room, mut v) } }
     else if wow_played is .Some(wm) { if s.open is .Some(o) { wow_header(s, o.item, wm, room, mut v) } }
     else {
-        let title = if s.open is .Some(o) { fitted(mut v, o.item.title(), 15.0, ui.FACE_SEMIBOLD, if room < 260.0 { room } else { room * 0.6 }) } else if s.page == .Builds { "Builds" } else { "Settings" }
+        let title = if s.open is .Some(o) { fitted(mut v, o.item.heading(), 15.0, ui.FACE_SEMIBOLD, if room < 260.0 { room } else { room * 0.6 }) } else if s.page == .Builds { "Builds" } else { "Settings" }
         let used = v.measure_text(title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)) + 12.0
         v.text("title", title, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
         if s.open is .Some(o) { if room - used >= 80.0 { v.text("when", fitted(mut v, facts(o.item, s), 13.0, ui.FACE_REGULAR, room - used), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) } }
@@ -393,11 +393,12 @@ priv fn offer_builds(s: State, mut to: Vec<Offer>) {
     to.push(Offer { key: "update", label, kind: .Blood, msg: .Update })
 }
 
-/// `Today, 10:42 PM, 57 MB, Mirage, 3 kills and 1 death`
+/// `Counter-Strike 2, today, 10:42 PM, 57 MB, 3 kills and 1 death`, without what the heading says.
 priv fn facts(item: Item, s: State) -> str {
-    let out = "${if item.name.len() > 0 { "${item.source}, " } else { "" }}${when(item.saved, s)}, ${size_name(item.bytes)}"
-    if item.auto.len() > 0 { out = "${out}, Auto · ${item.auto}" }
-    if item.place.len() > 0 { out = "${out}, ${item.place}" }
+    let head = item.heading()
+    let out = "${if head.contains(item.source) { "" } else { "${item.source}, " }}${when(item.saved, s)}, ${size_name(item.bytes)}"
+    if item.auto.len() > 0 { out = if item.name.len() > 0 { "${out}, Auto · ${item.auto}" } else { "${out}, Auto clip" } }
+    if item.place.len() > 0 && !head.contains(item.place) { out = "${out}, ${item.place}" }
     let kills = clip.kills(item.marks)
     let deaths = clip.deaths(item.marks)
     if kills > 0 { out = "${out}, ${counted(kills, "kill")}" }
