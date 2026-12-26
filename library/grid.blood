@@ -26,10 +26,10 @@ namespace library
 }
 
 /// The header above the list. The search is under it.
-priv const TOP: f32 = HEAD_H
+pub const TOP: f32 = HEAD_H
 priv const NAME_H: f32 = 40.0
 /// What is under a picture: a gap, a line of words, and the gap to the next row.
-priv const WORDS_H: f32 = 41.0
+pub const WORDS_H: f32 = 41.0
 priv const BAR_W: f32 = 14.0
 
 /// Where every row goes. `days` has each clip's day, newest first.
@@ -69,6 +69,46 @@ pub fn Seen.scroll_at(seen: Seen, y: f32) -> f32 {
     if room <= 0.0 { 0.0 } else { std.num.clamp(y / room, 0.0, 1.0) * seen.most }
 }
 
+/// How many clips go beside each other in a window this wide, and how wide each is.
+pub fn columns(w: f32) -> (u64, f32) {
+    let room = w - EDGE * 2.0
+    let across = std.num.max(((room + GAP) / (250.0 + GAP)).to_u64(), 1)
+    (across, (room - GAP * (across - 1).to_f32()) / across.to_f32())
+}
+
+/// How far to scroll for clip `k` to be seen whole, from `scroll` in a list `tall` high: no further than it takes.
+pub fn scroll_to(all: [Line], k: u64, scroll: f32, tall: f32) -> f32 {
+    for i in 0..all.len() {
+        let l = all[i]
+        if l.names || k < l.first || k >= l.end { continue }
+        // With the day's name above it.
+        let top = if i > 0 { if all[i - 1].names { all[i - 1].top } else { l.top } } else { l.top }
+        if top < scroll { return top }
+        return std.num.max(scroll, l.top + l.h - tall)
+    }
+    scroll
+}
+
+/// The clip after `item` in the list, which has the newest first, or the one before it. `item` itself may not be
+/// in the list any more. With `video` screenshots are passed over.
+pub fn beside(items: [Item], item: Item, forward: bool, video: bool) -> Option<u64> {
+    let k: u64 = 0
+    while k < items.len() && items[k].saved > item.saved { k += 1 }
+    let here = Option<u64>.None
+    for i in k..items.len() {
+        if items[i].saved != item.saved { break }
+        if items[i].path == item.path { here = .Some(i) }
+    }
+    if forward {
+        let i = if here is .Some(h) { h + 1 } else { k }
+        while i < items.len() { if items[i].video || !video { return .Some(i) }; i += 1 }
+    } else {
+        let i = here ?? k
+        while i > 0 { i -= 1; if items[i].video || !video { return .Some(i) } }
+    }
+    .None
+}
+
 pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
     let t = look()
     if s.scanned && s.items.len() == 0 {
@@ -81,9 +121,7 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         find_keys(s, mut v)
         return Seen {}
     }
-    let room = v.width() - EDGE * 2.0
-    let across = std.num.max(((room + GAP) / (250.0 + GAP)).to_u64(), 1)
-    let w = (room - GAP * (across - 1).to_f32()) / across.to_f32()
+    let (across, w) = columns(v.width())
     let days: Vec<i64> = [day_of(i.saved, s.zone) for i in s.items]
     let all = lines(days, across, w * 9.0 / 16.0 + WORDS_H)
     let top = TOP + if s.has_find() { FIND_H } else { 0.0 }
@@ -302,4 +340,23 @@ test "the bar's grip and the list agree" {
     let back = seen.scroll_at(from)
     assert back > 749.0 && back < 751.0
     assert seen.scroll_at(-10.0) == 0.0 && seen.scroll_at(900.0) == 1500.0
+}
+
+test "the list is scrolled no further than to see a clip" {
+    let all = lines([5, 5, 5, 4, 4], 2, 100.0)
+    // It is on show already, below, and above with its day.
+    assert scroll_to(all, 0, 0.0, 300.0) == 0.0 && scroll_to(all, 2, 0.0, 300.0) == 0.0
+    assert scroll_to(all, 4, 0.0, 300.0) == all[4].top + 100.0 - 300.0
+    assert scroll_to(all, 3, 260.0, 300.0) == all[3].top && scroll_to(all, 9, 40.0, 300.0) == 40.0
+}
+
+priv fn one(path: str, saved: i64, video: bool) -> Item { Item { path: path.clone(), source: "DOOM", video, bytes: 1, saved, seconds: 1.0, marks: [], place: "", auto: "", focus: .None } }
+
+test "the clip beside another is the next that is shown" {
+    let all: Vec<Item> = [one("a", 9, true), one("b", 7, false), one("c", 7, true), one("d", 3, true)]
+    assert beside(all, all[0], true, false) == .Some(1) && beside(all, all[0], true, true) == .Some(2)
+    assert beside(all, all[2], false, false) == .Some(1) && beside(all, all[2], false, true) == .Some(0)
+    assert beside(all, all[0], false, false).is_none() && beside(all, all[3], true, false).is_none()
+    // One that is no longer shown, as after its star was taken away.
+    assert beside(all, one("x", 5, true), true, false) == .Some(3) && beside(all, one("x", 5, true), false, false) == .Some(2)
 }
