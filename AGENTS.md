@@ -67,11 +67,17 @@ tells of dragons, Baron, towers, inhibitors and the end. World of Warcraft is fo
 beside the running game (`recorder/wow.blood`) in Retail format, for boss kills and wipes, Mythic+, Arena, deaths and PvP kills. All of it is in the MP4 itself, in `moov/udta/vial`, with the
 marks the user makes and the reactions heard, also those no clip was saved of.
 
-How a match of League of Legends went (`clip/summary.blood`: champion, kills, deaths, assists, creeps, the result) is
+How a match of League of Legends went (`clip/summary.blood`: champion, kills, deaths, assists, creeps, the result, build and runes) is
 in `moov/udta/mtch` as JSON, in clips and recordings, and in a recording that grows as a piece of its own. The
-window shows it in `library/match.blood`. The pictures of champions are fetched from Riot's Data Dragon when they are
+window shows it in `library/match.blood`. Champion and item pictures are fetched from Riot's Data Dragon when they are
 first needed and kept in `%LOCALAPPDATA%\Phial\art`. They are Riot's: never put them in this repository. The
-result comes with the feed's last words and can be missed; then nothing is said of it.
+result may come from the live feed or the local match history. If neither reports it, leave it out.
+
+League results can arrive after the MP4 closes. `recorder/lol.blood` reads the local client session and current
+summoner, then checks that game's history for up to 90 seconds. Keep credentials and player identifiers out
+of files and logs. `library/enriched.blood` merges cached totals from `win.match_path` on open, outside
+the grid scan. `library/ribbon.blood` shows the build, augments and Details. Refresh English names with
+`py -3 tools/league_names.py` and check the item art patch in `library/match.blood`.
 
 Auto clips (`clip/auto.blood`, `recorder/auto.blood`) save a moment of a game without being asked, and without a
 sound: several kills in a row, a dragon or Baron, or a reaction in the microphone or in voice chat. Why a clip was
@@ -94,7 +100,7 @@ tracks of their own behind the mixed one, `Game` and `Voice`. Whether they do is
 that is turned on later is only in the mixed track, and one that is turned off leaves silence.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
-its start until it is closed (`clip/session.blood`, `follow_game` in `recorder/main.blood`). Stars are in
+its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`). Stars are in
 `stars.json` beside the settings, by folder and file name, so they survive a move of all clips. The name the user
 gives a clip is its file's name.
 
@@ -109,7 +115,7 @@ gives a clip is its file's name.
 
 ## Builds to try
 
-In Phial, "Offer builds that are not released yet" (Settings, About) shows the page Builds: the released Phial, one
+In Phial, "Offer builds that are not released yet" (Settings > Appearance > About) shows the page Builds: the released Phial, one
 build for each open pull request under its title, and `main`. Picking one swaps it in with Velopack, older or newer,
 so hotkeys and the Stream Deck go on working. `bash tools/dev.sh` publishes the branch that is checked out: the
 files are in one GitHub prerelease, `dev`, with the list `dev.json`, which keeps a copy that looks for updates from

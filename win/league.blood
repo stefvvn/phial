@@ -1,0 +1,99 @@
+/// The desktop League client has a different port and lifetime from the game.
+namespace win
+
+pub struct LeagueClient { priv process: u64, priv http: LocalHttp, priv auth: str }
+struct LeagueLock { pid: u32, port: u32, auth: str }
+
+fn league_root(exe: str) -> Option<str> {
+    let path = exe.replace("/", "\\")
+    let suffix = "\\game\\league of legends.exe"
+    let low = std.text.ascii_lower_str(path)
+    if !low.ends_with(suffix) || path.len() <= suffix.len() + 3 { return .None }
+    if low.byte(0) < 'a' || low.byte(0) > 'z' || low.byte(1) != ':' || low.byte(2) != '\\' { return .None }
+    .Some(path[0..path.len() - suffix.len()].clone())
+}
+
+fn league_digits(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+fn league_lock(line: str) -> Option<LeagueLock> {
+    let parts = line.trim().split(":")
+    if parts.len() != 5 || parts[0] != "LeagueClient" || parts[4] != "https" { return .None }
+    if !league_digits(parts[1]) || !league_digits(parts[2]) || parts[3].len() == 0 { return .None }
+    let pid = std.num.parse_u32(parts[1]) ?? 0
+    let port = std.num.parse_u32(parts[2]) ?? 0
+    if pid == 0 || port == 0 || port > 65535 { return .None }
+    for i in 0..parts[3].len() {
+        let b = parts[3].byte(i)
+        if b < 33 || b > 126 { return .None }
+    }
+    let bytes: Vec<u8> = []
+    bytes.push_str("riot:")
+    bytes.push_str(parts[3])
+    let token = std.enc.base64_str(bytes.view_of(), .Standard)
+    .Some(LeagueLock { pid, port, auth: "Authorization: Basic ${token}\r\n" })
+}
+
+fn league_path(path: str) -> bool {
+    if path == "/lol-gameflow/v1/session" || path == "/lol-summoner/v1/current-summoner" { return true }
+    let prefix = "/lol-match-history/v1/games/"
+    path.starts_with(prefix) && path.len() <= prefix.len() + 20 && league_digits(path[prefix.len()..path.len()])
+}
+
+pub fn LeagueClient.open(game_exe: str) -> Option<LeagueClient> needs { Os, std.Unsafe } {
+    let .Some(root) = league_root(game_exe) else { return .None }
+    let .Some(file) = read_tail("${root}\\lockfile", 0, 1025) else { return .None }
+    if file.bytes.len() > 1024 { return .None }
+    let .Some(lock) = league_lock(std.text.from_utf8_lossy(file.bytes.view_of())) else { return .None }
+    // Keep the process handle so a reused PID cannot revive a session.
+    let process = Api.open_process(0x10_1000, 0, lock.pid)
+    if process == 0 { return .None }
+    let name = Vec.filled(1024, 0u16)
+    let n: u32 = 1024
+    if Api.process_image_name(process, 0, mut name.view_of_mut(), mut n) == 0 ||
+        std.text.ascii_lower_str(narrow(name.view_of())) != std.text.ascii_lower_str("${root}\\LeagueClient.exe") ||
+        Api.wait(process, 0) != 258 {
+        let _ = Api.close(process)
+        return .None
+    }
+    let .Some(http) = LocalHttp.open(lock.port) else { let _ = Api.close(process); return .None }
+    .Some(LeagueClient { process, http, auth: lock.auth.clone() })
+}
+
+pub fn LeagueClient.get(h: LeagueClient, path: str) -> Option<str> needs { Os, std.Unsafe } {
+    if !league_path(path) || Api.wait(h.process, 0) != 258 { return .None }
+    local_get(h.http, path, h.auth, now() + 30_000_000)
+}
+
+pub fn LeagueClient.close(h: LeagueClient) needs { Os } {
+    h.http.close()
+    let _ = Api.close(h.process)
+}
+
+test "League uses only the game's installation and the allowed read endpoints" {
+    assert league_root("D:/Games/League/Game/League of Legends.exe") == .Some("D:\\Games\\League")
+    assert league_root("Game\\League of Legends.exe").is_none()
+    assert league_root("\\\\remote\\share\\Game\\League of Legends.exe").is_none()
+    assert league_root("D:\\Games\\League\\League of Legends.exe").is_none()
+    assert league_path("/lol-gameflow/v1/session")
+    assert league_path("/lol-summoner/v1/current-summoner")
+    assert !league_path("/lol-summoner/v1/current-summoner/extra")
+    assert league_path("/lol-match-history/v1/games/12345678901")
+    assert !league_path("/lol-match-history/v1/games/")
+    assert !league_path("/lol-match-history/v1/games/1?x")
+    assert !league_path("//other/lol-gameflow/v1/session")
+}
+
+test "League lockfile requires a client PID, HTTPS port and password" {
+    let .Some(lock) = league_lock("LeagueClient:42:54321:test:https\r\n") else { assert false; return }
+    assert lock.pid == 42 && lock.port == 54321
+    assert lock.auth == "Authorization: Basic cmlvdDp0ZXN0\r\n"
+    for bad in ["Other:42:80:test:https", "LeagueClient:0:80:test:https", "LeagueClient:42:0:test:https",
+        "LeagueClient:42:65536:test:https", "LeagueClient:42:80::https", "LeagueClient:42:80:test:http",
+        "LeagueClient:42:80:t\nest:https", "LeagueClient:42:80:test:https:more", "LeagueClient:42"] {
+        assert league_lock(bad).is_none()
+    }
+}

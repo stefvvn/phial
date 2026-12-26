@@ -29,6 +29,7 @@ pub enum Msg {
     /// The list's bar was pressed, and dragged, this far down.
     Grab { y: f32 }
     Drag { y: f32 }
+    MatchDetails
     Play
     Seek { at: f32 }
     /// Plays from this second.
@@ -151,6 +152,7 @@ pub struct Thumb { pub path: str, pub image: ui.ImageId = ui.ImageId.none(), pub
 
 /// The clip or screenshot that is open.
 pub struct Opened {
+    pub details: bool = false
     pub item: Item
     pub player: Option<win.Player> = .None
     pub image: ui.ImageId = ui.ImageId.none()
@@ -436,6 +438,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Mute => { let v = s.settings.player_volume; s.set_volume(if v > 0 { 0 } else { s.loud }); if v > 0 { s.loud = v } }
         .ToggleGame => s.toggle_track(true)
         .ToggleVoice => s.toggle_track(false)
+        .MatchDetails => s.with_open({ mut o => o.details = !o.details })
         .Play | .Seek { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .StepMoment(forward) => s.step_moment(forward)
         .SettingsTab(tab) => { s.connect = false; s.settings_tab = std.num.min(tab, 4) }
@@ -1062,6 +1065,10 @@ priv fn State.want_thumbs(mut s: State, d: Desk) needs { win.Os, ui.WindowHost }
     let order: Vec<u64> = [i for i in first..std.num.min(end + extra, s.items.len())]
     for i in from..first { order.push(first + from - 1 - i) }
     for i in order { for p in s.items[i].pictures(s.thumbs) { if near.len() < MOST_NEAR && !near.any({ n => n == p }) { near.push(p.clone()) } } }
+    s.request_pictures(d, near)
+}
+
+priv fn State.request_pictures(mut s: State, d: Desk, near: Vec<str>) needs { win.Os, ui.WindowHost } {
     let wanted: Vec<str> = []
     for p in near { if !s.thumbs.any({ t => t.path == p }) { wanted.push(p.clone()) } }
     if s.thumbs.len() + wanted.len() > KEPT {
@@ -1081,6 +1088,7 @@ priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.N
 priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.close_clip()
     let o = Opened { to: item.seconds, item: item.clone() }
+    if item.taped && item.summary is .Some(live) { o.item.summary = .Some(enriched_summary(live)) }
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
     else if item.focus is .Some((a, b)) {
         if a >= 0.0 && b > a + 0.5 && b <= item.seconds + 0.05 {
@@ -1108,6 +1116,15 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.N
         o.player = try { .Some(win.Player.open(item.path, w, h)?) } catch { win.Error { .. } => .None }
         if o.player is .Some(p) { p.volume(loudness(s.settings.player_volume)); p.seek(o.from + o.lead); p.play(true); o.playing = true } else { o.broken = true }
     } else { d.add(.View { path: item.path.clone() }); s.waiting += 1 }
+    if o.item.played() is .Some(m) {
+        let near = o.item.pictures(s.thumbs)
+        for slot in equipment(m) {
+            let key = item_art(slot.0)
+            if !near.any({ n => n == key }) { near.push(key) }
+        }
+        s.request_pictures(d, near)
+        s.asked = .None
+    }
     s.open = .Some(move o)
     s.page = .Clip
 }

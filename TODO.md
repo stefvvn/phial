@@ -8,6 +8,7 @@ Built and tested with made-up data, but not yet used as they are meant to be.
 
 - [ ] **A match of League of Legends** with "Record every game", auto clips and the microphone on. Look at:
   - the champion, the score, and above all the result: the game may stop answering before it tells who won
+  - normal and augment matches, purchase seeks, runes, cached damage totals and missing history
   - dragons, towers and the rest on the timeline
   - Game and Voice as tracks of their own in the recording
 - [ ] **Counter-Strike** with the same settings.
@@ -15,26 +16,21 @@ Built and tested with made-up data, but not yet used as they are meant to be.
   microphone was only tried with sound from the desktop.
 - [ ] **An upload to YouTube**: signing in, a short clip as unlisted, "Copy link" and "Open". Then one during a game.
 - [ ] **Fetching the voice model** from Settings, on a computer that does not have it.
-- [ ] **`python tools/smooth.py`**, with sound, and again with as many busy processes as the processor has cores. Only
-  the picture was measured, without load. It needs ffplay.
+- [ ] **`python tools/smooth.py`**, with sound, and again with as many busy processes as the processor has cores. Check for late frames and audio glitches under sustained load.
 
 ## Make better
 
 - [ ] **Fewer false "Excitement" clips.** `clip/raised.blood` was set by three examples only. Go through clips it
   saved, note which are plain talk, breathing or game sound, and set it again. Keep `tools/raised_voice.py` alike.
-- [ ] **Room for recordings.** "Record every game" keeps 100 GB at first, which can be more than a disk has free.
-  Think of a limit that looks at the disk.
-
 ## Before others use it
 
-- [ ] **Champion pictures.** Ask Riot whether Phial may show them, and register it if need be.
+- [ ] **Riot developer registration.** Confirm artwork terms and report local League client endpoints and usage in the Developer Portal.
 - [ ] **YouTube without a key of one's own.** Google would have to check the app: that takes a home page, a privacy
   policy and a short video. Until then 100 people can sign in with one key, and it uploads 100 videos a day.
 - [ ] **The old release `yamnet-v1`** can go when nobody runs a build that needs it.
 
 ## Ideas
 
-- [ ] **Export for Discord**: make a clip small enough to send, and copy it to paste. The most useful of these.
 - [ ] **Highlight reel**: the best moments of an evening in one video.
 - [ ] **Upright video**, 9:16, for TikTok and Shorts.
 - [ ] **Dota 2**: it tells what happens in much the same way as Counter-Strike.

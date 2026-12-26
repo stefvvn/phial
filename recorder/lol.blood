@@ -2,26 +2,109 @@
 /// Otherwise it sleeps.
 namespace recorder
 
-pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe } {
+@derive(std.Json) priv struct FlowGame { gameId: u64 = 0 }
+@derive(std.Json) priv struct Flow { phase: str = "", gameData: FlowGame = FlowGame {} }
+@derive(std.Json) priv struct LocalPlayer { summonerId: u64 = 0 }
+
+priv struct MatchKey { game: u64, player: u64 }
+
+priv fn match_key(flow: str, player: str) -> Option<MatchKey> {
+    let session = try { std.json.decode<Flow>(flow)? } catch { std.json.Bad { .. } => return .None }
+    let who = try { std.json.decode<LocalPlayer>(player)? } catch { std.json.Bad { .. } => return .None }
+    if session.phase != "InProgress" || session.gameData.gameId == 0 || who.summonerId == 0 { return .None }
+    .Some(MatchKey { game: session.gameData.gameId, player: who.summonerId })
+}
+
+priv fn identify(path: str) -> Option<MatchKey> needs { win.Os, std.Unsafe } {
+    let .Some(h) = win.LeagueClient.open(path) else { return .None }
+    defer h.close()
+    let .Some(flow) = h.get("/lol-gameflow/v1/session") else { return .None }
+    let .Some(player) = h.get("/lol-summoner/v1/current-summoner") else { return .None }
+    match_key(flow, player)
+}
+
+/// History often arrives after the MP4 closes. Keep the local player's numbers only.
+/// Never hold the recording open, rewrite it, or guess from the latest game in history.
+priv fn collect(path: str, key: MatchKey, live: clip.Summary) -> bool needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let .Some(h) = win.LeagueClient.open(path) else { return false }
+    defer h.close()
+    let .Some(body) = h.get("/lol-match-history/v1/games/${key.game}") else { return false }
+    let .Some(done) = clip.post_match(live, body, key.player) else { return false }
+    done.buys.clear()
+    done.items.clear()
+    done.runes.clear()
+    let file = win.match_path(key.game)
+    let bytes: Vec<u8> = []
+    bytes.push_str(std.json.encode(done))
+    try {
+        std.sys.Fs.make_dir_all(win.folder_of(file))?
+        std.sys.Fs.write("${file}.part", bytes)?
+        std.sys.Fs.rename("${file}.part", file)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+test "bind history only to an active match and an identified local player" {
+    let flow = "{\"phase\":\"InProgress\",\"gameData\":{\"gameId\":6000000001}}"
+    let player = "{\"summonerId\":1234}"
+    let .Some(key) = match_key(flow, player) else { assert false; return }
+    assert key.game == 6000000001 && key.player == 1234
+    assert match_key(flow, "{}").is_none() && match_key("{}", player).is_none()
+    assert match_key(flow.replace("InProgress", "Lobby"), player).is_none()
+}
+
+pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.thread_priority(win.Api.current_thread(), -1)
     let game = clip.LolMatch {}
     let http: Option<win.LocalHttp> = .None
+    let key: Option<MatchKey> = .None
+    let path = ""
+    let pid: u32 = 0
+    let retry: i64 = 0
+    let deadline: i64 = 0
     while !quitting(s) {
-        let (marks_on, auto_rec, source, auto_on, voice_on) = s.control.with { mut c =>
-            (c.settings.marks, c.settings.auto_record, c.source.clone(), c.settings.auto_clip && c.settings.auto_events, c.settings.auto_clip && c.settings.auto_voice)
+        let (marks_on, auto_rec, source, exe, current, auto_on, voice_on) = s.control.with { mut c =>
+            (c.settings.marks, c.settings.auto_record, c.source.clone(), c.game_path.clone(), c.game, c.settings.auto_clip && c.settings.auto_events, c.settings.auto_clip && c.settings.auto_voice)
         }
         let on = marks_on || auto_rec
-        if !on || !clip.is_lol(source) {
+        let active = on && clip.is_lol(source)
+        let now = win.now()
+        if !active || pid != current {
             if std.mem.take(mut http) is .Some(h) { h.close() }
+            // A brief loss of the captured window need not end this match.
+            if !active && on && now < deadline && key is .Some(k) && game.summary is .Some(last) {
+                if !collect(path, k, last) {
+                    let _ = win.Api.wait(s.lol_wake, 4000)
+                    continue
+                }
+            }
             game = clip.LolMatch {}
-            let _ = win.Api.wait(s.lol_wake, FOREVER)
-            continue
+            key = .None
+            retry = 0
+            pid = current
+            path = exe.clone()
+            if !active {
+                let _ = win.Api.wait(s.lol_wake, FOREVER)
+                continue
+            }
         }
         if http.is_none() { http = win.LocalHttp.open(clip.LOL_PORT) }
         if http is .Some(h) {
             if h.get(clip.LOL_PATH) is .Some(text) {
                 let at = win.now()
                 let (news, highs) = game.hear(text, at)
+                if game.summary.is_some() && key.is_none() && at >= retry {
+                    key = identify(path)
+                    retry = at + 30 * clip.SECOND
+                }
+                if key is .Some(k) && game.summary is .Some(last) {
+                    if last.game_id != k.game {
+                        let tagged = last.clone()
+                        tagged.game_id = k.game
+                        game.summary = .Some(move tagged)
+                    }
+                    deadline = at + 90 * clip.SECOND
+                }
                 s.control.with { mut c =>
                     if game.place.len() > 0 { c.place = game.place.clone() }
                     c.heard = at

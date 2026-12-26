@@ -1,0 +1,240 @@
+/// The League recap above an opened recording.
+namespace library
+
+pub fn item_art(id: u32) -> str { "art:item/${id}" }
+
+pub fn band_height(item: Item) -> f32 {
+    if item.summary is .Some(m) { if m.augments.len() > 0 { return 84.0 } }
+    BAND_H
+}
+
+/// Match each occupied slot to its most recent purchase, consuming duplicates once.
+pub fn equipment(m: clip.Summary) -> Vec<(u32, Option<u32>)> {
+    let slots: Vec<(u32, Option<u32>)> = []
+    let used: Vec<u64> = []
+    for id in m.items {
+        if id == 0 || id == 3340 || id == 3363 || id == 3364 { continue }
+        let at = Option<u32>.None
+        for i in 0..m.buys.len() {
+            let j = m.buys.len() - i - 1
+            if m.buys[j].id == id && !used.any({ k => k == j }) {
+                at = .Some(m.buys[j].second)
+                used.push(j)
+                break
+            }
+        }
+        slots.push((id, at))
+        if slots.len() == 6 { break }
+    }
+    slots.sort_by_key({ p => if p.1 is .Some(n) { n } else { 0xffff_ffffu32 } })
+    slots
+}
+
+/// The last game clock sample is the anchor for recordings begun mid-match.
+priv fn purchase_at(second: u32, length: u32, seconds: f64) -> f64 {
+    if length == 0 { return second.to_f64() }
+    seconds - length.to_f64() + second.to_f64()
+}
+
+priv fn build_icons(s: State, o: Opened, m: clip.Summary, slots: [(u32, Option<u32>)], size: f32, gap: f32, w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let timed = slots.any({ p => p.1.is_some() })
+    v.stack("build", ui.Box { w: .Fixed(w), h: .Fixed(size + if timed { 18.0 } else { 0.0 }) }) { mut v =>
+        v.col("link", ui.Box { pad: ui.Insets.xy(10.0, size * 0.5) }) { mut v =>
+            v.decorative()
+            v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: warn_gold(), to: look().accent }) }) })
+        }
+        v.row("items", ui.Box { gap }) { mut v =>
+            for i in 0..slots.len() {
+                let (id, time) = slots[i]
+                let image = s.art(item_art(id))
+                v.col_ix(i, ui.Box { w: .Fixed(34.0), align: .Center, gap: 2.0 }) { mut v =>
+                    let hot = false
+                    if time is .Some(n) {
+                        let at = purchase_at(n, m.length, o.item.seconds)
+                        if at >= o.from && at < o.to {
+                            hot = v.hover_within(v.scope_id())
+                            v.on_click(.Jump(at.to_f32()))
+                        }
+                    }
+                    v.stack("icon", ui.Box { w: .Fixed(size), h: .Fixed(size), style: v.style(ui.Style { radius: 7.0, clip_children: true, bg: .Some(card_bg()) }) }) { mut v =>
+                        if !image.is_none() { v.image("art", ui.Size { w: size, h: size }, image) }
+                        else {
+                            v.col("fallback", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.text("id", "${id}", v.style(text_style(9.0, ui.FACE_MEDIUM, look().muted)))
+                            }
+                        }
+                        v.rect("rim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, border_w: 1.0, border: .Some(if hot { look().text } else { warn_gold().with_alpha(0.75) }) }) })
+                    }
+                    if time is .Some(n) {
+                        v.text("when", clock(n.to_f64()), v.style(text_style(if n >= 3600 { 9.0 } else { 11.0 }, ui.FACE_MEDIUM, if hot { warn_gold() } else { look().muted })))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn compact_stat(n: u32) -> str { if n < 1000 { "${n}" } else { "${tenth(n / 100 + (n % 100 + 50) / 100)}k" } }
+
+priv fn stat(mut v: ui.View<Msg>, key: str, value: str, label: str, size: f32) needs { Skin } {
+    v.col(key, ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+        v.text("value", value, v.style(text_style(size, ui.FACE_SEMIBOLD, look().text)))
+        v.text("label", label, v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
+    }
+}
+
+priv fn traits(ids: [u32], augments: bool) -> str {
+    let out = ""
+    for id in ids {
+        let name = if augments { augment_name(id) } else { rune_name(id) }
+        out = if out.len() == 0 { name.clone() } else { "${out}   ·   ${name}" }
+    }
+    out
+}
+
+/// Reserve a share for every augment, returning spare space from short names.
+priv fn augment_line(ids: [u32], room: f32, size: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let font = ui.Font.sized(size, ui.FACE_MEDIUM)
+    let count = std.num.min(ids.len(), 6)
+    let budget = room - count.to_f32() * 22.0
+    let share = budget / count.to_f32()
+    let long = 0u64
+    for i in 0..count {
+        let width = v.measure_text(augment_name(ids[i]), font)
+        if width <= share { budget -= width } else { long += 1 }
+    }
+    let limit = budget / std.num.max(long, 1).to_f32()
+    v.row("augments", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+        for i in 0..count {
+            v.row_ix(i, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                let ink = if i % 2 == 0 { warn_gold() } else { look().muted }
+                v.text("gem", "◆", v.style(text_style(9.0, ui.FACE_REGULAR, ink)))
+                v.text("name", fitted(mut v, augment_name(ids[i]), size, ui.FACE_MEDIUM, std.num.max(limit, share)), v.style(text_style(size, ui.FACE_MEDIUM, look().text)))
+            }
+        }
+    }
+}
+
+priv fn cs_label(m: clip.Summary) -> str { if m.pace() is .Some(n) { "CS · ${tenth(n)}/min" } else { "CS" } }
+
+pub fn band(s: State, o: Opened, m: clip.Summary, w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let h = band_height(o.item)
+    let aug = m.augments.len() > 0
+    let small = w <= 920.0
+    let hero = std.num.min(if small { 132.0 } else if aug { w * 0.24 } else { w * 0.21 }, 310.0)
+    let size: f32 = if small { 15.0 } else { 19.0 }
+    let slots = equipment(m)
+    let gap = if small { 2.0 } else { std.num.min(w * 0.012, 26.0) }
+    let build_w = std.num.max((34.0 + gap) * slots.len().to_f32() - gap, 0.0)
+    let room = w - hero - build_w - 116.0
+    v.stack("band", ui.Box { h: .Fixed(h), style: v.style(ui.Style { clip_children: true, ..glass(11.0) }) }) { mut v =>
+        v.stack("elixir", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: 0.19 }) }) { mut v =>
+            v.decorative()
+            blood(mut v, "light", w, h, 11.0, 0.0)
+        }
+        v.rect("veil", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: card_bg(), to: card_bg().with_alpha(0.18) }) }) })
+        v.row("ribbon", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.stack("hero", ui.Box { w: .Fixed(hero), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                let image = s.art(face_art(m))
+                if !image.is_none() {
+                    let side = std.num.max(h, hero * 0.55)
+                    v.col("portrait", ui.Box { h: .Fill, justify: .Center }) { mut v => v.image("image", ui.Size { w: side, h: side }, image) }
+                    v.rect("shade", ui.Box { w: .Fixed(side), h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: card_bg().with_alpha(0.0), to: card_bg() }) }) })
+                }
+                v.row("identity", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                    v.space()
+                    v.col("hero_name", ui.Box { w: .Fixed(hero * 0.63), gap: 2.0 }) { mut v =>
+                        let title = if m.outcome().len() > 0 { m.outcome() } else { "League" }
+                        v.text("result", title, v.style(text_style(if small { 17.0 } else { 22.0 }, ui.FACE_SEMIBOLD, outcome_ink(m))))
+                        let level = if m.level > 0 { " · ${m.level}" } else { "" }
+                        let name = fitted(mut v, m.champion, 12.0, ui.FACE_MEDIUM, hero * 0.63 - 30.0)
+                        v.text("champion", "${name}${level}", v.style(text_style(12.0, ui.FACE_MEDIUM, look().text)))
+                    }
+                }
+            }
+            v.col("stats", ui.Box { w: .Fixed(room), gap: 7.0 }) { mut v =>
+                v.row("line", ui.Box { align: .Center }) { mut v =>
+                    stat(mut v, "kda", "${m.kills} / ${m.deaths} / ${m.assists}", "K / D / A", size)
+                    if m.share() is .Some(n) { v.space(); stat(mut v, "share", "${n}%", "Kill part.", size) }
+                    if m.final_stats {
+                        v.space()
+                        stat(mut v, "damage", compact_stat(m.damage), "Damage", size)
+                        if !small { v.space(); stat(mut v, "taken", compact_stat(m.taken), "Taken", size) }
+                    }
+                    if !m.final_stats || w > 1180.0 { v.space(); stat(mut v, "cs", "${m.cs}", cs_label(m), size) }
+                }
+                if aug {
+                    let font: f32 = if small { 11.0 } else { 13.0 }
+                    augment_line(m.augments, room, font, mut v)
+                }
+            }
+            v.space()
+            if slots.len() > 0 { build_icons(s, o, m, slots, if aug && !small { 34.0 } else { 30.0 }, gap, build_w, mut v) }
+            v.spacer("gap", .Fixed(12.0), .Fixed(1.0))
+            button(mut v, "details", "Details", .Glass, .MatchDetails)
+            v.spacer("right", .Fixed(12.0), .Fixed(1.0))
+        }
+    }
+}
+
+pub fn match_details(m: clip.Summary, mut v: ui.View<Msg>) needs { Skin } {
+    let w = std.num.min(v.width() - EDGE * 2.0, 820.0)
+    let top: f32 = if m.augments.len() > 0 { 152.0 } else { 132.0 }
+    v.stack("details", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.MatchDetails)
+        v.decorative()
+        v.col("place", ui.Box { align: .End, pad: ui.Insets { top, right: EDGE, left: EDGE, bottom: 0.0 } }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(w), gap: 12.0, style: v.style(ui.Style { pad: ui.Insets.all(16.0), ..sheet(12.0) }) }) { mut v =>
+                v.describe_dialog()
+                edge(mut v, w)
+                v.key(.Escape, ui.Mods {}, .MatchDetails)
+                v.row("header", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+                    v.text("title", m.champion, v.style(text_style(17.0, ui.FACE_SEMIBOLD, look().text)))
+                    if m.team_damage > 0 {
+                        let pct = (m.damage.to_u64() * 100 + m.team_damage / 2) / m.team_damage
+                        v.text("contribution", "${pct}% of team damage", v.style(text_style(13.0, ui.FACE_MEDIUM, warn_gold())))
+                    }
+                    if m.length > 0 { v.text("duration", clock(m.length.to_f64()), v.style(text_style(13.0, ui.FACE_MEDIUM, look().muted))) }
+                    v.space()
+                    button(mut v, "close", "Close", .Glass, .MatchDetails)
+                }
+                v.row("stats", ui.Box {}) { mut v =>
+                    if m.final_stats {
+                        stat(mut v, "damage", "${m.damage}", "Damage to champions", 17.0)
+                        v.space()
+                        stat(mut v, "taken", "${m.taken}", "Taken", 17.0)
+                        v.space()
+                        stat(mut v, "heal", "${m.healing}", "Healing", 17.0)
+                        v.space()
+                        stat(mut v, "mitigated", "${m.mitigated}", "Mitigated", 17.0)
+                        v.space()
+                        stat(mut v, "gold", "${m.gold}", "Gold", 17.0)
+                        v.space()
+                    }
+                    if m.share() is .Some(n) { stat(mut v, "share", "${n}%", "Kill participation", 17.0); v.space() }
+                    stat(mut v, "cs", "${m.cs}", cs_label(m), 17.0)
+                }
+                if m.augments.len() > 0 { v.text("augments", "Augments    ${traits(m.augments, true)}", v.style(text_style(13.0, ui.FACE_MEDIUM, warn_gold()))) }
+                if m.runes.len() > 0 { v.text("runes", "Runes    ${traits(m.runes, false)}", v.style(text_style(13.0, ui.FACE_REGULAR, look().muted))) }
+            }
+        }
+    }
+}
+
+test "equipment keeps current items in purchase order without reusing a buy" {
+    let m = clip.Summary { items: [0, 3340, 3083, 1001, 1001, 3020], buys: [clip.Purchase { id: 1001, second: 10 }, clip.Purchase { id: 3083, second: 240 }, clip.Purchase { id: 1001, second: 300 }] }
+    let slots = equipment(m)
+    assert slots.len() == 4 && slots[0].1 == .Some(10) && slots[1].0 == 3083 && slots[2].1 == .Some(300) && slots[3].1.is_none()
+    assert purchase_at(240, 600, 480.0) == 120.0 && purchase_at(10, 600, 480.0) < 0.0
+    assert compact_stat(48216) == "48.2k"
+}
+
+test "only augments add height to the League band at either player width" {
+    let item = Item { path: "", source: "", video: true, bytes: 1, saved: 0, seconds: 1.0, marks: [], place: "", auto: "", focus: .None, taped: true, summary: .Some(clip.Summary { champion: "Zac" }) }
+    assert has_band(item, 760.0, 540.0) && band_height(item) == 64.0
+    item.summary = .Some(clip.Summary { champion: "Zac", augments: [1, 2, 3] })
+    assert has_band(item, 1080.0, 760.0) && band_height(item) == 84.0
+    item.taped = false
+    assert !has_band(item, 1080.0, 760.0)
+}

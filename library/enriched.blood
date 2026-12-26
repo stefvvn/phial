@@ -1,0 +1,35 @@
+/// Late match results are optional. Keep the recording's inventory and clock, even
+/// for a manual recording stopped well before the match finished.
+namespace library
+
+priv fn with_totals(live: clip.Summary, done: clip.Summary) -> clip.Summary {
+    if !done.final_stats || live.game_id == 0 || live.game_id != done.game_id || live.id != done.id ||
+        live.champion != done.champion || live.skin != done.skin || done.augments.len() > 6 { return live.clone() }
+    let out = live.clone()
+    out.augments = done.augments.clone()
+    if out.result.len() == 0 { out.result = done.result.clone() }
+    out.team_damage = done.team_damage
+    out.damage = done.damage
+    out.taken = done.taken
+    out.healing = done.healing
+    out.mitigated = done.mitigated
+    out.gold = done.gold
+    out.final_stats = true
+    move out
+}
+
+pub fn enriched_summary(live: clip.Summary) -> clip.Summary needs { win.Os, std.Unsafe } {
+    if live.game_id == 0 || live.final_stats { return live.clone() }
+    let .Some(file) = win.read_tail(win.match_path(live.game_id), 0, 4097) else { return live.clone() }
+    let .Some(done) = clip.read_summary(file.bytes.view_of()) else { return live.clone() }
+    with_totals(live, done)
+}
+
+test "late League stats cannot replace the recording's build or cross games" {
+    let live = clip.Summary { game_id: 231, champion: "Zac", items: [3111], length: 570 }
+    let done = clip.Summary { game_id: 231, champion: "Zac", final_stats: true, damage: 48216, augments: [1041], length: 1334 }
+    let m = with_totals(live, done)
+    assert m.final_stats && m.damage == 48216 && m.augments == [1041] && m.items == live.items && m.length == 570
+    done.game_id = 232
+    assert with_totals(live, done) == live
+}

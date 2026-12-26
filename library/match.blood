@@ -37,23 +37,27 @@ priv fn first_look(name: str) -> str {
 pub fn paint_art(key: str) -> win.Picture needs { win.Os, std.Unsafe, std.sys.Fs } fails { win.Error, std.sys.IoError } {
     let (name, faded) = art_of(key)
     let dir = win.art_folder()
-    let path = "${dir}\\${name.replace("/", "_")}.jpg"
+    let item = name.starts_with("item/")
+    let ext = if item { "png" } else { "jpg" }
+    let path = "${dir}\\${name.replace("/", "_")}.${ext}"
     if !std.sys.Fs.exists(path)? {
         // Riot's server says 403 to what it does not have.
-        let bytes = try { fetch_art(name)? } catch { win.Error { what, hr } => if (hr == 403 || hr == 404) && first_look(name) != name { fetch_art(first_look(name))? } else { fail win.Error { what, hr } } }
+        let bytes = try { fetch_art(name)? } catch { win.Error { what, hr } => if !item && (hr == 403 || hr == 404) && first_look(name) != name { fetch_art(first_look(name))? } else { fail win.Error { what, hr } } }
         std.sys.Fs.make_dir_all(dir)?
         // The same file can be wanted for a match that was won and for one that was lost.
         let part = "${path}.${if faded { "faded" } else { "plain" }}.part"
         std.sys.Fs.write(part, bytes)?
         std.sys.Fs.rename(part, path)?
     }
-    let p = if name.starts_with("tiles/") { win.thumbnail(path, 128, 128)? } else { win.thumbnail(path, 640, 360)? }
+    let p = if item { win.thumbnail(path, 64, 64)? } else if name.starts_with("tiles/") { win.thumbnail(path, 128, 128)? } else { win.thumbnail(path, 640, 360)? }
     if faded { fade(mut p.rgba) }
     p
 }
 
 priv fn fetch_art(name: str) -> Vec<u8> needs { win.Os, std.Unsafe } fails { win.Error } {
-    let d = win.Download.open(ART_HOST, "/cdn/img/champion/${name}.jpg")?
+    let item = name.starts_with("item/")
+    let url = if item { "/cdn/16.24.1/img/${name}.png" } else { "/cdn/img/champion/${name}.jpg" }
+    let d = win.Download.open(ART_HOST, url)?
     defer d.close()
     let all: Vec<u8> = []
     let part = Vec.zeroed_u8(65_536)
@@ -63,7 +67,7 @@ priv fn fetch_art(name: str) -> Vec<u8> needs { win.Os, std.Unsafe } fails { win
         all.push_bytes(part[0..n])
         if all.len() > MOST_ART { break }
     }
-    if all.len() < 1000 || all.len() > MOST_ART || all[0] != 0xff || all[1] != 0xd8 { fail win.Error { what: "get a picture", hr: 0 } }
+    if all.len() < 1000 || all.len() > MOST_ART || (if item { all[0] != 0x89 || all[1] != 0x50 || all[2] != 0x4e || all[3] != 0x47 } else { all[0] != 0xff || all[1] != 0xd8 }) { fail win.Error { what: "get a picture", hr: 0 } }
     all
 }
 
@@ -131,14 +135,14 @@ priv fn setting(item: Item, s: clip.Summary) -> str {
 }
 
 /// `74` to `7.4`
-priv fn tenth(n: u32) -> str { "${n / 10}.${n % 10}" }
+pub fn tenth(n: u32) -> str { "${n / 10}.${n % 10}" }
 
 // ---- Looks ------------------------------------------------------------------------------------
 
 /// The light of a win.
 priv fn win_ink() -> ui.Color { rgb(0xf0cd86, 1.0) }
 priv fn loss_ink() -> ui.Color { rgb(0xc9bab6, 1.0) }
-priv fn outcome_ink(s: clip.Summary) -> ui.Color { if s.won() { win_ink() } else { loss_ink() } }
+pub fn outcome_ink(s: clip.Summary) -> ui.Color { if s.won() { win_ink() } else { loss_ink() } }
 
 /// `12 / 3 / 9`, with quiet strokes between.
 priv fn score(mut v: ui.View<Msg>, s: clip.Summary, size: f32) needs { Skin } {
@@ -198,13 +202,14 @@ pub fn face(s: State, m: clip.Summary, size: f32, radius: f32, ring: ui.Color, m
 pub const BAND_H: f32 = 64.0
 
 /// Whether the window has room for the band above an opened match. If not, the header says it.
-pub fn has_band(item: Item, w: f32, h: f32) -> bool { (item.played().is_some() || item.wow_played().is_some()) && h >= 640.0 && w >= 820.0 }
+pub fn has_band(item: Item, w: f32, h: f32) -> bool { item.taped && ((item.summary.is_some() && w >= 760.0 && h >= 540.0) || (item.wow_summary.is_some() && w >= 820.0 && h >= 640.0)) }
 
 /// The header of an opened match: who, and where and when. `room` is for the words.
 pub fn match_header(s: State, item: Item, m: clip.Summary, room: f32, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let shown = face(s, m, 40.0, 10.0, if m.won() { win_ink() } else { face_ring() }, mut v)
-    let left = if shown { room - 50.0 } else { room }
+    if !shown { v.spacer("portrait", .Fixed(40.0), .Fixed(40.0)) }
+    let left = room - 50.0
     let where = setting(item, m)
     let about = "${where}${if where.len() > 0 { " · " } else { "" }}${when(item.saved, s)}, ${size_name(item.bytes)}"
     if !has_band(item, v.width(), v.height()) {
@@ -222,24 +227,6 @@ priv fn number(mut v: ui.View<Msg>, key: str, n: str, what: str) needs { Skin } 
     v.col(key, ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
         v.text("n", n, v.style(text_style(19.0, ui.FACE_SEMIBOLD, look().text)))
         v.text("what", what, v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
-    }
-}
-
-/// The match in numbers, over the picture.
-pub fn band(m: clip.Summary, w: f32, mut v: ui.View<Msg>) needs { Skin } {
-    v.stack("band", ui.Box { h: .Fixed(BAND_H), style: v.style(ui.Style { clip_children: true, ..glass(12.0) }) }) { mut v =>
-        v.decorative()
-        if m.won() { v.rect("glow", ui.Box { w: .Fixed(w * 0.45), h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: win_ink().with_alpha(0.05), to: win_ink().with_alpha(0.0) }) }) }) }
-        v.row("numbers", ui.Box { h: .Fill, align: .Center, gap: 34.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-            if m.outcome().len() > 0 { v.text("outcome", m.outcome(), v.style(text_style(20.0, ui.FACE_SEMIBOLD, outcome_ink(m)))) }
-            v.col("kda", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
-                score(mut v, m, 19.0)
-                v.text("what", "Kills, deaths, assists", v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
-            }
-            if m.share() is .Some(n) { number(mut v, "share", "${n}%", "of the team's kills") }
-            number(mut v, "cs", "${m.cs}", if m.pace() is .Some(n) { "CS, ${tenth(n)} a minute" } else { "CS" })
-            if m.level > 0 { number(mut v, "level", "${m.level}", "Level") }
-        }
     }
 }
 

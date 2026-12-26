@@ -2,6 +2,11 @@
 /// file, so a recording still says it when the game is long gone.
 namespace clip
 
+@derive(Eq, std.Json) pub struct Purchase {
+    pub id: u32
+    pub second: u32
+}
+
 /// A match of League of Legends. Numbers are as they were last heard.
 @derive(Eq, std.Json) pub struct Summary {
     /// The champion as the user's game names it, and as Riot's files do.
@@ -21,6 +26,18 @@ namespace clip
     pub length: u32 = 0
     /// `Win`, `Lose`, or empty when the end was not heard.
     pub result: str = ""
+    pub items: Vec<u32> = []
+    pub buys: Vec<Purchase> = []
+    pub runes: Vec<u32> = []
+    pub augments: Vec<u32> = []
+    pub damage: u32 = 0
+    pub team_damage: u64 = 0
+    pub taken: u32 = 0
+    pub healing: u32 = 0
+    pub mitigated: u32 = 0
+    pub gold: u32 = 0
+    pub final_stats: bool = false
+    pub game_id: u64 = 0
 }
 
 pub fn Summary.won(s: Summary) -> bool { s.result == "Win" }
@@ -45,7 +62,10 @@ pub fn Summary.pace(s: Summary) -> Option<u32> { if s.length < 60 { .None } else
 
 /// Whether more happened than time passing: this is worth writing down at once.
 pub fn Summary.news(s: Summary, before: Summary) -> bool {
-    s.id != before.id || s.kills != before.kills || s.deaths != before.deaths || s.assists != before.assists || s.result != before.result
+    s.id != before.id || s.kills != before.kills || s.deaths != before.deaths || s.assists != before.assists || s.result != before.result ||
+        s.items != before.items || s.buys != before.buys || s.runes != before.runes || s.augments != before.augments ||
+        s.game_id != before.game_id || s.final_stats != before.final_stats || s.damage != before.damage || s.taken != before.taken ||
+        s.healing != before.healing || s.mitigated != before.mitigated || s.gold != before.gold
 }
 
 /// What a picture of the champion is called by Riot, or empty. It becomes part of an address and of a file's
@@ -63,8 +83,10 @@ const SUMMARY: str = "mtch"
 
 /// As a box of its own, which players skip.
 pub fn summary_box(s: Summary, mut o: Vec<u8>) {
+    let body = std.json.encode(s)
+    if body.len() > 4096 { return }
     let at = open_box(mut o, SUMMARY)
-    o.push_str(std.json.encode(s))
+    o.push_str(body)
     close_box(mut o, at)
 }
 
@@ -104,4 +126,90 @@ test "a match's summary is read back, and a damaged one is not" {
     let more: Vec<u8> = []
     more.push_str("{\"champion\":\"Jinx\",\"pentas\":3}")
     assert read_summary(more) == .Some(Summary { champion: "Jinx" })
+}
+
+/// Only the game and local participant selected by the client can supply the final totals.
+@derive(std.Json) priv struct HistoryGame {
+    gameId: u64 = 0
+    participantIdentities: Vec<HistoryIdentity> = []
+    participants: Vec<HistoryParticipant> = []
+}
+@derive(std.Json) priv struct HistoryIdentity { participantId: u32 = 0, player: HistoryPlayer = HistoryPlayer {} }
+@derive(std.Json) priv struct HistoryPlayer { summonerId: u64 = 0 }
+@derive(std.Json) priv struct HistoryParticipant { teamId: u32 = 0, participantId: u32 = 0, stats: Option<HistoryStats> = .None }
+@derive(std.Json) priv struct HistoryStats {
+    win: Option<bool> = .None
+    totalDamageDealtToChampions: u32
+    totalDamageTaken: u32
+    totalHeal: u32
+    damageSelfMitigated: u32
+    goldEarned: u32
+    playerAugment1: u32 = 0
+    playerAugment2: u32 = 0
+    playerAugment3: u32 = 0
+    playerAugment4: u32 = 0
+    playerAugment5: u32 = 0
+    playerAugment6: u32 = 0
+}
+
+pub fn post_match(s: Summary, text: str, summoner: u64) -> Option<Summary> {
+    if s.game_id == 0 || summoner == 0 { return .None }
+    let game = try { std.json.decode<HistoryGame>(text)? } catch { std.json.Bad { .. } => return .None }
+    if game.gameId != s.game_id { return .None }
+    let seat: u32 = 0
+    for who in game.participantIdentities {
+        if who.player.summonerId == summoner {
+            if seat != 0 || who.participantId == 0 { return .None }
+            seat = who.participantId
+        }
+    }
+    if seat == 0 { return .None }
+    for p in game.participants {
+        if p.participantId != seat { continue }
+        let .Some(stats) = p.stats else { return .None }
+        let out = s.clone()
+        if stats.win is .Some(won) && out.result.len() == 0 { out.result = if won { "Win" } else { "Lose" } }
+        out.damage = stats.totalDamageDealtToChampions
+        // Arena uses shared team IDs across distinct squads. Only compare two-team matches.
+        if p.teamId != 0 && game.participants.len() <= 10 && s.team_kills > 0 {
+            let total = 0u64
+            for mate in game.participants {
+                if mate.teamId != p.teamId { continue }
+                let .Some(info) = mate.stats else { total = 0; break }
+                total += info.totalDamageDealtToChampions.to_u64()
+            }
+            out.team_damage = total
+        }
+        out.taken = stats.totalDamageTaken
+        out.healing = stats.totalHeal
+        out.mitigated = stats.damageSelfMitigated
+        out.gold = stats.goldEarned
+        out.augments.clear()
+        for id in [stats.playerAugment1, stats.playerAugment2, stats.playerAugment3, stats.playerAugment4, stats.playerAugment5, stats.playerAugment6] {
+            if id != 0 { out.augments.push(id) }
+        }
+        out.final_stats = true
+        return .Some(out)
+    }
+    .None
+}
+
+test "match history follows the local summoner across participant lists in the same game only" {
+    let s = Summary { champion: "Jinx", game_id: 6000000001, items: [3031] }
+    let text = "{\"gameId\":6000000001,\"participantIdentities\":[{\"participantId\":2,\"player\":{\"summonerId\":123}}],\"participants\":[{\"participantId\":1},{\"participantId\":2,\"stats\":{\"totalDamageDealtToChampions\":9000,\"totalDamageTaken\":8000,\"totalHeal\":700,\"damageSelfMitigated\":6000,\"goldEarned\":11000,\"playerAugment1\":23,\"playerAugment6\":42}}]}"
+    let .Some(done) = post_match(s, text, 123) else { assert false; return }
+    assert done.final_stats && done.news(s) && done.damage == 9000 && done.taken == 8000
+    assert done.healing == 700 && done.mitigated == 6000 && done.gold == 11000
+    assert done.items == s.items && done.augments.len() == 2 && done.augments[1] == 42
+    assert post_match(s, text, 124).is_none() && post_match(s, text, 0).is_none()
+    assert post_match(s, "{", 123).is_none()
+    s.game_id += 1
+    assert post_match(s, text, 123).is_none()
+}
+
+test "team damage excludes opponents and late results fill missing outcomes" {
+    let stats = "{\"win\":true,\"totalDamageDealtToChampions\":4200,\"totalDamageTaken\":7000,\"totalHeal\":100,\"damageSelfMitigated\":20,\"goldEarned\":2000}"
+    let text = "{\"gameId\":2,\"participantIdentities\":[{\"participantId\":1,\"player\":{\"summonerId\":8}}],\"participants\":[{\"participantId\":1,\"teamId\":100,\"stats\":${stats}},{\"participantId\":2,\"teamId\":100,\"stats\":${stats}},{\"participantId\":3,\"teamId\":200,\"stats\":${stats}}]}"
+    let .Some(m) = post_match(Summary { game_id: 2, team_kills: 10 }, text, 8) else { assert false; return }
+    assert m.team_damage == 8400 && m.won()
 }
