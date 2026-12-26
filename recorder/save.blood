@@ -119,6 +119,7 @@ priv fn save_range(s: Shared, wanted_from: i64, at: i64, focus_from: i64, focus_
     movie.summary = move summary
     movie.wow_summary = move wow_summary
     movie.auto = auto.clone()
+    movie.program = s.control.with { mut c => clip.told_by(c.game_path) }
     let wave = s.wave.with { mut w => w.slice(movie.from, at) }
     if !wave.is_empty() { movie.wave = .Some(move wave) }
     if focus_to > focus_from {

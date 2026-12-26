@@ -56,6 +56,8 @@ pub struct Movie {
     pub wow_summary: Option<WowSummary> = .None
     /// Optional named labels attached to marks, stored in `moov/udta/note`.
     pub notes: Vec<MarkNote> = []
+    /// The program it is of (`moov/udta/prog`), when its name is not enough: see `told_by`.
+    pub program: str = ""
 }
 
 /// A chunk's place in the file: stream and chunk index.
@@ -158,9 +160,10 @@ priv fn notes(mut o: Vec<u8>, m: Movie) {
             mark_notes.push(MarkNote { at_ms: n.at_ms - from_ms, text: n.text.clone() })
         }
     }
-    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 && !m.session && m.summary.is_none() && m.wow_summary.is_none() && mark_notes.len() == 0 && m.wave.is_none() { return }
+    if marks.len() == 0 && m.place.len() == 0 && m.auto.len() == 0 && !m.session && m.summary.is_none() && m.wow_summary.is_none() && mark_notes.len() == 0 && m.wave.is_none() && m.program.len() == 0 { return }
     let udta = open_box(mut o, "udta")
     if m.session { let b = open_box(mut o, "sess"); o.push(1); close_box(mut o, b) }
+    if m.program.len() > 0 { let b = open_box(mut o, "prog"); o.push_str(m.program); close_box(mut o, b) }
     if m.summary is .Some(s) { summary_box(s, mut o) }
     if m.wow_summary is .Some(w) { wow_summary_box(w, mut o) }
     if marks.len() > 0 || m.place.len() > 0 {
@@ -207,6 +210,9 @@ pub fn read_session(moov: [u8]) -> bool {
     let d = child(child(moov, "udta"), "sess")
     d.len() > 0 && d[0] == 1
 }
+
+/// The program it is of, or empty.
+pub fn read_program(moov: [u8]) -> str { std.text.from_utf8_lossy(child(child(moov, "udta"), "prog")) }
 
 /// How the match went that this is from.
 pub fn read_match(moov: [u8]) -> Option<Summary> { read_summary(child(child(moov, "udta"), SUMMARY)) }
@@ -495,6 +501,7 @@ pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     m.place = place
     m.auto = read_auto(moov)
     m.session = read_session(moov)
+    m.program = read_program(moov)
     m.summary = read_match(moov)
     m.wave = read_wave_box(moov)
     m.wow_summary = read_wow(moov)
@@ -602,7 +609,7 @@ pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
     } else { Option<Wave>.None }
     let out = Movie {
         from, to, marks: m.marks.clone(), place: m.place.clone(), auto: m.auto.clone(), summary: m.summary.clone()
-        wave, wow_summary: m.wow_summary.clone(), notes: m.notes.clone()
+        wave, wow_summary: m.wow_summary.clone(), notes: m.notes.clone(), program: m.program.clone()
         focus_from: if same { m.focus_from } else { 0 }
         focus_to: if same { m.focus_to } else { 0 }
     }
@@ -830,6 +837,17 @@ test "why a clip was saved and its moment are kept, the latter until it is trimm
     let part = back.cut(TICKS, 4 * TICKS)
     let h2 = part.header(part.order())
     assert read_auto(h2[f.2 + v.1..400]) == "Laughter" && read_focus(h2[f.2 + v.1..400]).is_none()
+}
+
+test "a clip knows the program it is of, also after a cut" {
+    let m = sample_movie()
+    assert read_program([]) == ""
+    m.program = "player.exe"
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let back = parse(h[f.2 + v.1..f.2 + v.2])?
+    assert back.program == "player.exe" && back.cut(TICKS, 2 * TICKS).program == "player.exe"
 }
 
 test "multi-track MP4 preserves Game and Voice tracks and selects cleanly on export" {

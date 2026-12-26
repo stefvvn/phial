@@ -27,6 +27,7 @@
 - **Audio waveform on the timeline**: dual-channel Game + Voice/Mic peak waveform inside the trim bar (stored in `moov/udta/wave`, with background decoding for older clips)
 - **Automatic game recording**: follow the League game window, live Counter-Strike matches, WoW encounters, Mythic+ and Arena, or other games from launch to close with a disk-aware space cap (`Auto` mode, protected free-space floor, and Settings headroom meter)
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume
+- **Not a game**: right-click a clip of a player or another program that Phial took for a game, and it is recorded as the desktop from then on. Settings lists what you picked.
 - **Search, stars, and renaming** in the clip library: find clips by name, game (`cs2`, `lol`), day (`dec 24`, `yesterday`), or what happened
 - **YouTube uploads**: direct uploads using your own Google OAuth Desktop key
 - **Fork builds & updates**: standalone installer (`Phial-Setup.exe`, unsigned) and updates from this repository

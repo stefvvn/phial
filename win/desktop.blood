@@ -76,6 +76,8 @@ pub struct GameList {
     paths: Vec<str> = []
     loaded: bool = false
     last_refresh: i64 = 0
+    /// What the user said is no game.
+    pub refused: Vec<str> = []
 }
 
 priv const GAME_LIST_REFRESH: i64 = 60 * 10_000_000
@@ -140,6 +142,7 @@ pub fn look_at_cached(hwnd: u64, mut cache: GameList, now: i64) -> Seen needs { 
     let seen = Seen { hwnd, monitor, path: path.clone() }
     if path.len() == 0 { return move seen }
     seen.game = clip.game_name(path, window_title(hwnd), cache.has(path, now), fills_display(hwnd, monitor))
+    if seen.game is .Some(name) { if clip.is_refused(cache.refused, path, name) { seen.game = .None } }
     move seen
 }
 
