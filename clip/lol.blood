@@ -106,6 +106,32 @@ priv fn before_hash(s: str) -> str {
     s.clone()
 }
 
+/// What was queued for, as players call it. `said` is what the client calls it, for a queue that is new.
+pub fn lol_mode(queue: i64, said: str) -> str {
+    match queue {
+        400 => "Draft Pick"
+        420 => "Ranked Solo"
+        430 => "Blind Pick"
+        440 => "Ranked Flex"
+        450 => "ARAM"
+        480 => "Swiftplay"
+        490 => "Quickplay"
+        700 => "Clash"
+        720 => "ARAM Clash"
+        830 | 840 | 850 | 870 | 880 | 890 => "Co-op vs. AI"
+        900 | 1010 => "ARURF"
+        1020 => "One for All"
+        1400 => "Ultimate Spellbook"
+        1700 | 1710 | 1750 => "Arena"
+        1900 => "URF"
+        2300 => "Brawl"
+        2400 | 2401 | 2403 | 2405 | 2410 | 2450 | 3240 | 3270 | 3280 => "ARAM Mayhem"
+        0 | 3100 => "Custom"
+        3140 => "Practice Tool"
+        _ => { let name = said.trim(); if queue > 0 && name.len() <= 40 { name.clone() } else { "" } }
+    }
+}
+
 /// The map as players call it.
 pub fn lol_place(map: str, mode: str) -> str {
     match map {
@@ -366,6 +392,7 @@ test "a new League of Legends match resets event tracking" {
 test "League of Legends map names" {
     assert lol_place("Map11", "CLASSIC") == "Summoner's Rift"
     assert lol_place("Map12", "ARAM") == "Howling Abyss"
+    assert lol_mode(2400, "ARAM: Mayhem") == "ARAM Mayhem" && lol_mode(420, "") == "Ranked Solo" && lol_mode(99_999, " New one ") == "New one" && lol_mode(-1, "x") == ""
     assert lol_place("Map30", "CHERRY") == "Arena"
     assert is_lol("League of Legends") && !is_lol("Counter-Strike Global Offensive")
 }

@@ -18,6 +18,16 @@ def icons(rows):
     lines.extend(['        _ => ""', "    }", "}", ""])
     return "\n".join(lines)
 
+def rune_icons(rows):
+    """Where each rune's icon is under `perk-images/Styles`, without its ending."""
+    lines = ["/// Its icon, or empty when it is not known to have one.", "pub fn rune_icon(id: u32) -> str {", "    match id {"]
+    for key, path in sorted(rows):
+        found = re.fullmatch(r"perk-images/Styles/((?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+)\.png", path)
+        if found:
+            lines.append(f'        {int(key)} => "{found[1]}"')
+    lines.extend(['        _ => ""', "    }", "}", ""])
+    return "\n".join(lines)
+
 def labels(group, rows):
     lines = [f"pub fn {group.lower()}_name(id: u32) -> str {{", "    match id {"]
     for key, name in sorted(rows):
@@ -34,4 +44,5 @@ if __name__ == "__main__":
     output += labels("Augment", [(a["id"], a["nameTRA"]) for a in augments])
     output += "\n" + icons([(a["id"], a["augmentLargeIconPath"]) for a in augments])
     output += "\n" + labels("Rune", [(r["id"], r["name"]) for t in trees for s in t["slots"] for r in s["runes"]])
+    output += "\n" + rune_icons([(r["id"], r["icon"]) for t in trees for s in t["slots"] for r in s["runes"]])
     pathlib.Path("library/league_names.blood").write_text(output, encoding="utf-8", newline="\n")

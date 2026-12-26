@@ -98,7 +98,7 @@ pub fn State.point(mut s: State, index: u64, part: Option<f32>) needs { win.Os }
 /// The place in a clip that is pointed at now. True in place of it when that is not settled yet.
 priv fn State.spot(s: State) -> (Option<Spot>, bool) {
     if s.page == .Clip {
-        if s.open is .Some(o) { if o.hover_at is .Some(part) { if o.item.video && !o.broken && !o.details && s.doomed.len() == 0 && !s.filtering && s.naming.is_none() && !s.upload_asks() {
+        if s.open is .Some(o) { if o.hover_at is .Some(part) { if o.item.video && !o.broken && s.doomed.len() == 0 && !s.filtering && s.naming.is_none() && !s.upload_asks() {
             let (w, h) = fit(o.whole[0], o.whole[1], SKIM_W, SKIM_H)
             return (.Some(Spot { path: o.item.path.clone(), at: place_at(part, o.item.seconds) + o.lead, w, h }), false)
         } } }
@@ -158,7 +158,7 @@ pub fn peek(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let (w, h) = contain(k.spot.w, k.spot.h, PEEK_W, PEEK_H)
     let left = EDGE + std.num.clamp(bar.x(part.to_f64() * o.item.seconds) + NEEDLE_W / 2.0 - w / 2.0, 0.0, std.num.max(room - w, 0.0))
     let signs = if o.item.marks.len() > 0 { EVENT_H } else { PILL_H }
-    let bottom = if s.full.on { FULL_FOOT + BUTTON_H + 12.0 + TUBE_H + signs } else { under_stage(o.item, actions_two_rows(o.item.video, o.item.marks.len() > 0, o.multi_audio, room)) }
+    let bottom = if s.full.on { FULL_FOOT + BUTTON_H + 12.0 + TUBE_H + signs } else { under_stage(o.item, fit_of(s, o, room, mut v)) }
     let frame = v.style(ui.Style { radius: 8.0, clip_children: true, bg: .Some(stage_bg()), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
     v.col("peek", ui.Box { h: .Fill, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: bottom + 4.0 } }) { mut v =>
         v.decorative()

@@ -34,10 +34,10 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
                 .Builds => builds(s, mut v)
             }
         } }
-        if s.full.on {} else if s.uploading is .Some(u) { strip(u, lift(s, v.width()), mut v) }
-        if s.full.on {} else if s.discord is .Some(dw) { discord_strip(dw, lift(s, v.width()) + if s.uploading.is_some() { STRIP_ROOM } else { 0.0 }, mut v) }
+        let raised = if s.uploading.is_some() || s.discord.is_some() { lift(s, mut v) } else { 0.0 }
+        if s.full.on {} else if s.uploading is .Some(u) { strip(u, raised, mut v) }
+        if s.full.on {} else if s.discord is .Some(dw) { discord_strip(dw, raised + if s.uploading.is_some() { STRIP_ROOM } else { 0.0 }, mut v) }
         if s.open is .Some(o) { peek(s, o, mut v) }
-        if s.open is .Some(o) { if o.details { if o.item.summary is .Some(m) { match_details(s, m, mut v) } } }
         if s.menu is .Some(m) { menu(s, m, mut v) }
         if s.filtering { filter(s, mut v) }
         if s.choosing_game { games(s, mut v) }
@@ -47,47 +47,26 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if s.stop_asked { ask_stop(mut v) }
         if s.leave_asked { ask_sign_out(mut v) }
         // Above the strip, which is in the way of it.
-        let strip_lift: f32 = if s.uploading.is_some() && s.discord.is_some() { lift(s, v.width()) + STRIP_ROOM * 2.0 }
-            else if s.uploading.is_some() || s.discord.is_some() { lift(s, v.width()) + STRIP_ROOM }
+        let strip_lift: f32 = if s.uploading.is_some() && s.discord.is_some() { raised + STRIP_ROOM * 2.0 }
+            else if s.uploading.is_some() || s.discord.is_some() { raised + STRIP_ROOM }
             else { 0.0 }
         if s.full.on { strip_lift = if s.full.shown { FULL_BAR } else { 0.0 } }
         if s.notice.len() > 0 { notice(s.notice, strip_lift, mut v) }
         if !s.full.on { window_keys(s, mut v) }
+        tip_label(s, mut v)
     }
     seen.free = free
     seen
 }
 
-/// Height added when the player controls split into two rows on narrower windows.
-priv const EXTRA_ROW: f32 = BUTTON_H + 8.0
-
-/// Whether a video's playback and action controls need two rows so nothing wraps or clips
-/// (including when trim buttons appear, keeping the timeline from jumping on drag).
-pub fn actions_two_rows(video: bool, marked: bool, multi_audio: bool, room_w: f32) -> bool {
-    if !video { return false }
-    let need: f32 = 1300.0 + (if marked { 190.0 } else { 0.0 }) + (if multi_audio { 140.0 } else { 0.0 })
-    room_w < need
-}
-
 /// How far above the bottom of the window the upload's strip is: over an open clip, above the bar
 /// that trims it and the buttons that play it.
-priv fn lift(s: State, w: f32) -> f32 {
-    if s.page == .Clip {
-        if s.open is .Some(o) {
-            let two_rows = actions_two_rows(o.item.video, o.item.marks.len() > 0, o.multi_audio, w - EDGE * 2.0)
-            return under_stage(o.item, two_rows) + 8.0
-        }
-    }
+priv fn lift(s: State, mut v: ui.View<Msg>) -> f32 {
+    if s.page == .Clip { if s.open is .Some(o) { return under_stage(o.item, fit_of(s, o, v.width() - EDGE * 2.0, mut v)) + 8.0 } }
     14.0
 }
 
-/// How much of an open clip's page is not its picture.
-pub fn under_stage(item: Item, two_rows: bool) -> f32 {
-    let base: f32 = if !item.video { 78.0 } else if item.marks.len() > 0 { 170.0 } else { 158.0 }
-    base + if two_rows { EXTRA_ROW } else { 0.0 }
-}
-
-priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, msg: Msg) needs { Skin } {
+pub fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, msg: Msg) needs { Skin } {
     face_button(mut v, key, label, msg) { mut v => v.system_symbol("icon", symbol, 16.0, 14.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: look().text }) }
 }
 
@@ -181,12 +160,11 @@ priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger:
 }
 
 /// Where the button for the marks is: after the ones for playing and the volume.
-priv const FILTER_LEFT: f32 = EDGE + 32.0 * 2.0 + 100.0 + 8.0 * 3.0
+priv const FILTER_LEFT: f32 = EDGE + BUTTON_H * 2.0 + VOLUME_W + 8.0 * 3.0
 
 /// Which marks to show, above its button.
 priv fn filter(s: State, mut v: ui.View<Msg>) needs { Skin } {
-    let two_rows = if s.full.on { false } else if s.open is .Some(o) { actions_two_rows(o.item.video, o.item.marks.len() > 0, o.multi_audio, v.width() - EDGE * 2.0) } else { false }
-    let bottom: f32 = if two_rows { 62.0 + EXTRA_ROW } else { 62.0 }
+    let bottom = 6.0 + if s.full.on { FULL_FOOT + BUTTON_H } else if s.open is .Some(o) { keys_top(fit_of(s, o, v.width() - EDGE * 2.0, mut v)) } else { 0.0 }
     v.stack("filter", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.Filter)
@@ -435,87 +413,13 @@ pub fn contain(w: u32, h: u32, room_w: f32, room_h: f32) -> (f32, f32) {
 
 // ---- One clip ---------------------------------------------------------------------------------
 
-pub fn playback_controls(s: State, o: Opened, marked: bool, compact: bool, mut v: ui.View<Msg>) needs { Skin } {
-    if o.playing { icon_button(mut v, "play", "Pause", "pause.fill", .Play) } else { icon_button(mut v, "play", "Play", "play.fill", .Play) }
-    let volume = s.settings.player_volume
-    glyph_button(mut v, "mute", if volume > 0 { "Mute" } else { "Unmute" }, if volume == 0 { "\u{e74f}" } else if volume < 50 { "\u{e993}" } else { "\u{e767}" }, .Mute)
-    volume_bar(mut v, "volume", volume, 100.0, true, { n => .Volume(n) })
-    if marked {
-        if compact { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
-        else { button(mut v, "marks", "Markers", .Glass, .Filter) }
-        let ms = major_moments(o, s.settings)
-        if ms.len() > 0 { moment_stepper(mut v, active_moment(o.at, ms), ms.len()) }
-    }
-    button(mut v, "speed", speed_label(o.speed), if o.speed != 100 { .Blood } else { .Glass }, .Speed)
-    if compact {
-        glyph_button(mut v, "loop", if o.loop_trim { "Loop trim on" } else { "Loop trim off" }, "\u{e8ee}", .ToggleLoop)
-    } else {
-        button(mut v, "loop", "Loop", if o.loop_trim { .Blood } else { .Glass }, .ToggleLoop)
-    }
-    if o.multi_audio {
-        button(mut v, "game_audio", "Game", if o.keep_game { .Blood } else { .Glass }, .ToggleGame)
-        button(mut v, "voice_audio", "Voice", if o.keep_voice { .Blood } else { .Glass }, .ToggleVoice)
-    }
-}
-
-pub fn time_readout(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
-    let text = "${clock(o.at)} of ${clock(o.item.seconds)}"
-    let w = v.measure_text(text, ui.Font.sized(13.0, ui.FACE_REGULAR)) + 4.0
-    v.row("time_box", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
-        v.text("time", text, v.style(text_style(13.0, ui.FACE_REGULAR, look().muted)))
-    }
-}
-
-priv fn trim_controls(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
-    let trimmed = o.from > 0.0 || o.to < o.item.seconds
-    let remixed = o.multi_audio && (!o.keep_game || !o.keep_voice)
-    if trimmed || remixed {
-        button(mut v, "whole", if trimmed { "Undo trim" } else { "Reset audio" }, .Glass, .Whole)
-        let label = if o.trimming { "Saving" }
-            else if trimmed { "Save ${if o.to - o.from < 60.0 { "${tenths(o.to - o.from)} s" } else { clock(o.to - o.from) }} as a new clip" }
-            else { "Save audio mix as a new clip" }
-        button(mut v, "trim", label, .Blood, .Trim)
-    }
-}
-
-pub fn live_discord_estimate(s: State, o: Opened) -> clip.DiscordEstimate {
-    let total = std.num.max(o.item.seconds, 0.2)
-    let dur = std.num.max(o.to - o.from, 0.2)
-    let trimmed = o.from > 0.05 || o.to + 0.05 < total
-    let remixed = o.multi_audio && (!o.keep_game || !o.keep_voice)
-    let has_audio = !o.multi_audio || o.keep_game || o.keep_voice
-    let src_fps = if o.frame_sec > 0.001 { std.f64.round(1.0 / o.frame_sec).to_u32() } else { 60 }
-    let limit_mb = if s.settings.discord_mb > 0 { s.settings.discord_mb } else { 10 }
-    clip.discord_estimate(dur, total, o.w, o.h, src_fps, o.hevc, trimmed, remixed, o.item.bytes, limit_mb, has_audio)
-}
-
-priv fn file_actions(s: State, o: Opened, compact: bool, mut v: ui.View<Msg>) needs { Skin } {
-    if compact {
-        if o.item.video {
-            let est = live_discord_estimate(s, o)
-            discord_vessel_button(mut v, "discord", est, s.discord.is_some(), true, .CopyDiscord)
-        }
-        icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy)
-        icon_button(mut v, "show", "Show in folder", "folder", .Reveal)
-        icon_button(mut v, "delete", "Delete", "trash", .Delete)
-    } else {
-        if o.item.video {
-            let est = live_discord_estimate(s, o)
-            discord_vessel_button(mut v, "discord", est, s.discord.is_some(), false, .CopyDiscord)
-        }
-        button(mut v, "copy", "Copy", .Glass, .Copy)
-        button(mut v, "show", "Show in folder", .Glass, .Reveal)
-        button(mut v, "delete", "Delete", .Danger, .Delete)
-    }
-}
-
 priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let room_w = v.width() - EDGE * 2.0
     let marked = o.item.marks.len() > 0
-    let two_rows = actions_two_rows(o.item.video, marked, o.multi_audio, room_w)
+    let fit = fit_of(s, o, room_w, mut v)
     let banded = has_band(o.item, v.width(), v.height())
-    let room_h = std.num.max(v.height() - HEAD_H - under_stage(o.item, two_rows) - if banded { band_height(o.item) + 14.0 } else { 0.0 }, 120.0)
+    let room_h = std.num.max(v.height() - HEAD_H - under_stage(o.item, fit) - if banded { band_height(o) + 14.0 } else { 0.0 }, 120.0)
     let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } })
     let stage = v.style(ui.Style { bg: .Some(stage_bg()), clip_children: true, radius: 12.0, border_w: 1.0, border: .Some(t.border) })
     v.col("clip", ui.Box { h: .Fill, gap: 14.0, style: pad }) { mut v =>
@@ -539,36 +443,11 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                 timeline(o, room_w, s.mist, mut v)
             }
         }
-        if two_rows {
-            v.col("actions_stack", ui.Box { gap: 8.0 }) { mut v =>
-                v.row("playback", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    playback_controls(s, o, marked, room_w < 780.0, mut v)
-                    v.space()
-                    time_readout(o, mut v)
-                    fill_button(false, mut v)
-                }
-                v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    trim_controls(o, mut v)
-                    v.space()
-                    file_actions(s, o, room_w < 780.0, mut v)
-                }
-            }
-        } else {
-            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                if o.item.video {
-                    playback_controls(s, o, marked, false, mut v)
-                    time_readout(o, mut v)
-                    fill_button(false, mut v)
-                }
-                v.space()
-                trim_controls(o, mut v)
-                file_actions(s, o, false, mut v)
-            }
-        }
+        controls(s, o, fit, room_w, mut v)
     }
     // They belong to the name or title while one is typed, and to what is asked.
-    if o.details || s.naming.is_some() || s.upload_asks() { return }
-    v.key(.Escape, ui.Mods {}, .Go(.Clips))
+    if s.naming.is_some() || s.upload_asks() { return }
+    v.key(.Escape, ui.Mods {}, if o.details && banded && o.item.summary.is_some() { .MatchDetails } else { .Go(.Clips) })
     clip_keys(o, mut v)
 }
 
@@ -599,6 +478,7 @@ priv fn turner(key: str, label: str, glyph: str, msg: Msg, mut v: ui.View<Msg>) 
             v.text("glyph", glyph, v.style(text_style(15.0, ICONS, look().text)))
         }
     }
+    tell(mut v, label, msg)
 }
 
 /// The keys for an open clip, also while it fills the screen.
@@ -1141,7 +1021,7 @@ priv fn time_name(ns: i64, zone: i64) -> str {
 test "marks in one place are named together" {
     let kill = clip.Mark { at: 0, what: .Kill }
     assert group_name([clip.Mark { at: 0, what: .Dragon }]) == "Dragon"
-    assert group_name([kill, clip.Mark { at: 1, what: .Laugh }, kill]) == "2 kills, Laughter"
+    assert group_name([kill, clip.Mark { at: 1, what: .Laugh }, kill]) == "2 kills, laughter"
 }
 
 test "times and sizes read naturally" {
@@ -1149,15 +1029,4 @@ test "times and sizes read naturally" {
     assert size_name(34_200_000) == "34 MB" && size_name(1_260_000) == "1.3 MB" && size_name(900) == "1 KB" && size_name(6_730_000_000) == "6.7 GB"
     assert time_name(0, 0) == "12:00 AM" && time_name(13 * 3600 * 1_000_000_000, 60) == "1:01 PM"
     assert day_name(19_999, 20_000) == "Yesterday"
-}
-
-test "player controls split into two rows on narrow and vertical displays" {
-    // 1080px vertical display (room_w = 1032) always uses two rows for videos.
-    assert actions_two_rows(true, false, false, 1032.0)
-    assert actions_two_rows(true, true, true, 1032.0)
-    // Wide landscape display stays on one row.
-    assert !actions_two_rows(true, true, true, 1650.0)
-    assert !actions_two_rows(true, false, false, 1300.0)
-    // Screenshots only show file actions and stay on one row.
-    assert !actions_two_rows(false, false, false, 720.0)
 }

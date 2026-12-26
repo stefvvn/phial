@@ -2,10 +2,10 @@
 namespace library
 
 /// The window as a test has it, and what was asked of it.
-priv struct Drawn { s: State, said: Vec<Msg> = [] }
+priv struct Drawn { s: State, said: Vec<Msg> = [], tip: Option<Tip> = .None }
 
 priv fn show_drawn(d: Drawn, mut v: ui.View<Msg>) { let _ = draw(d.s, mut v) }
-priv fn hear_drawn(mut d: Drawn, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { d.said.push(m); c }
+priv fn hear_drawn(mut d: Drawn, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { if m is .Tell { tip } { d.tip = tip.clone() } else { d.said.push(m) }; c }
 
 priv fn drawn_at(d: Drawn, size: [f32; 2]) -> ui.Scene<Msg> {
     let scene = ui.Scene.open<Msg>(4096, size[0], size[1])
@@ -15,6 +15,7 @@ priv fn drawn_at(d: Drawn, size: [f32; 2]) -> ui.Scene<Msg> {
 }
 
 priv fn redraw(d: Drawn, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(d, mut sh, ui.OutlineText {}, show_drawn)
 }
@@ -163,21 +164,280 @@ test "augments fit into the banner with their icons, and without those that cann
     } } }
 }
 
-test "Details have every augment by name, on more lines where they need them" {
-    let ids: Vec<u32> = [1154, 1084, 1328, 2103, 1087, 1]
-    for size in [[1120.0f32, 790.0], [760.0, 540.0]] { for icons in [Icons.There, .Gone, .Some] {
-        let d = a_match(ids.clone(), icons, 6)
-        if std.mem.take(mut d.s.open) is .Some(o) { let o = move o; o.details = true; d.s.open = .Some(move o) }
-        let w = drawn_at(d, size)
-        let panel = ui.key("window").child("details").child("place").child("panel")
-        let .Some(p) = w.rect_of(panel) else { assert false; return }
-        assert p.y + p.h <= size[1]
-        let (names, shown) = (0u64, 0u64)
-        for k in 0..ids.len() { for i in 0..ids.len() {
-            let one = panel.child("augments").child("lines").index(k).index(i)
-            if w.rect_of(one.child("name")) is .Some(r) { names += 1; assert r.x + r.w <= p.x + p.w - 15.0 && r.y + r.h <= p.y + p.h }
-            if w.rect_of(one.child("icon")).is_some() { shown += 1 }
-        } }
-        assert names == ids.len() && shown == (match icons { .There => ids.len(), .Some => ids.len() - 1, _ => 0 })
+priv fn change(mut d: Drawn, f: |mut Opened| -> ()) { d.s.with_open(f) }
+
+/// Everything drawn in a row, from left to right. Nothing may be over something else or outside of `end`.
+priv fn in_order(w: ui.Scene<Msg>, row: ui.Id, keys: [str], end: f32) -> u64 {
+    let (at, n) = (0.0f32, 0u64)
+    for k in keys { if w.rect_of(row.child(k)) is .Some(r) {
+        if r.x < at - 0.6 || r.x + r.w > end + 0.6 || r.w < 1.0 { return 0 }
+        at = r.x + r.w
+        n += 1
     } }
+    n
+}
+
+priv const PLAYS: [str; 9] = ["play", "mute", "volume", "marks", "moment_stepper", "speed", "switches", "time_box", "fill"]
+priv const FILES: [str; 6] = ["whole", "trim", "discord", "copy", "show", "delete"]
+priv const TRIMS: [str; 3] = ["discord", "whole", "trim"]
+
+test "the keys under a clip fit at every width, and stay where they are while it is trimmed" {
+    let fits: Vec<Fit> = []
+    for wide in [760.0f32, 820.0, 900.0, 1000.0, 1122.0, 1200.0, 1300.0, 1450.0, 1600.0, 1900.0, 2560.0] { for marked in [false, true] { for both in [false, true] {
+        // Both looks have the same measures.
+        let classic = marked != both
+        let i = some_clip("a.mp4", marked)
+        i.seconds = 1232.0
+        i.bytes = 2_500_000_000
+        let d = on_page(i.clone(), [i], false, classic)
+        change(mut d, { mut o => o.multi_audio = both; o.at = 1007.0 })
+        let page = ui.key("window").child("root").child("clip")
+        let was: Vec<ui.Rect> = []
+        for state in 0..4 {
+            // As it is, trimmed a little, trimmed to a long part, and with only the sound changed.
+            if state == 1 { change(mut d, { mut o => o.from = 990.0; o.to = 1034.8 }) }
+            if state == 2 { change(mut d, { mut o => o.from = 0.0; o.to = 1100.0; o.speed = 25 }) }
+            if state == 3 { change(mut d, { mut o => o.to = 1232.0; o.keep_voice = false }) }
+            let w = drawn_at(d, [wide, 790.0])
+            let end = wide - EDGE
+            let two = w.rect_of(page.child("actions_stack")).is_some()
+            let cut = state == 1 || state == 2 || state == 3 && both
+            let plays = if two { page.child("actions_stack").child("playback") } else { page.child("actions") }
+            assert in_order(w, plays, PLAYS, end) == 7 + if marked { 2 } else { 0 }
+            if two {
+                let row = page.child("actions_stack").child("actions")
+                assert in_order(w, row, FILES, end) == 4 + if cut { 2 } else { 0 }
+            } else {
+                let side = plays.child("side")
+                let .Some(s) = w.rect_of(side) else { assert false; return }
+                let .Some(f) = w.rect_of(plays.child("fill")) else { assert false; return }
+                assert s.x >= f.x + f.w && s.x + s.w <= end + 0.6
+                let files = w.rect_of(side.child("copy")).is_some()
+                if files { assert in_order(w, side, FILES, end) == 4 + if cut { 2 } else { 0 } } else { assert cut && in_order(w, side, TRIMS, end) == 3 }
+                // What fills the screen is not a trim's business, and what is at the right starts inside its own room.
+                for k in FILES { if w.rect_of(side.child(k)) is .Some(r) { assert r.x >= s.x - 0.6 } }
+            }
+            let now: Vec<ui.Rect> = []
+            for id in [page.child("stage"), page.child("times"), plays.child("speed"), plays.child("switches"), plays.child("time_box"), plays.child("fill")] {
+                let .Some(r) = w.rect_of(id) else { assert false; return }
+                now.push(r)
+            }
+            // Under all of it is the same margin.
+            let last = if two { page.child("actions_stack") } else { page.child("actions") }
+            let .Some(foot) = w.rect_of(last) else { assert false; return }
+            assert std.f32.abs(790.0 - foot.y - foot.h - FOOT) < 0.6
+            if state == 0 { was = now } else { for k in 0..now.len() { assert std.f32.abs(now[k].x - was[k].x) < 0.1 && now[k].y == was[k].y && std.f32.abs(now[k].w - was[k].w) < 0.1 && now[k].h == was[k].h } }
+            if state == 0 && marked && both { fits.push(if two { .Two } else if w.rect_of(plays.child("switches").child("inner")).is_none() { .Icons } else { .Short }) }
+        }
+    } } }
+    // With everything there can be: two rows where it is narrow, then pictures on one, then words. Windows' font is some
+    // 30 % narrower than the one of these tests, so words come earlier there.
+    assert fits[0] == .Two && fits[4] == .Icons && fits[6] == .Short && fits[fits.len() - 1] == .Short
+}
+
+test "loop and the tracks are switched, as words and as pictures" {
+    for wide in [820.0f32, 1122.0] {
+        let i = some_clip("a.mp4", true)
+        let d = on_page(i.clone(), [i], false)
+        change(mut d, { mut o => o.multi_audio = true })
+        let w = drawn_at(d, [wide, 790.0])
+        let page = ui.key("window").child("root").child("clip")
+        let row = if w.rect_of(page.child("actions_stack")).is_some() { page.child("actions_stack").child("playback") } else { page.child("actions") }
+        let strip = row.child("switches")
+        if w.rect_of(strip.child("inner")).is_some() { strip = strip.child("inner") }
+        for k in ["loop", "game_audio", "voice_audio"] {
+            let .Some(r) = w.rect_of(strip.child(k)) else { assert false; return }
+            // All of them are on at first.
+            assert w.rect_of(strip.child(k).child("lit")).is_some()
+            press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+        }
+        assert d.said.len() == 3 && d.said[0] is .ToggleLoop && d.said[1] is .ToggleGame && d.said[2] is .ToggleVoice
+        change(mut d, { mut o => o.loop_trim = false })
+        let off = drawn_at(d, [wide, 790.0])
+        assert off.rect_of(strip.child("loop").child("lit")).is_none() && off.rect_of(strip.child("voice_audio").child("lit")).is_some()
+    }
+}
+
+test "the marks to show open right above their key" {
+    for wide in [760.0f32, 1122.0, 1900.0] { for full in [false, true] {
+        let i = some_clip("a.mp4", true)
+        let d = on_page(i.clone(), [i], full)
+        d.s.filtering = true
+        let w = drawn_at(d, [wide, 790.0])
+        let page = if full { ui.key("window").child("full").child("over").child("bar").child("controls").child("actions") } else { ui.key("window").child("root").child("clip").child("actions") }
+        let key = if w.rect_of(page.child("marks")) is .Some(r) { r } else {
+            let .Some(r) = w.rect_of(ui.key("window").child("root").child("clip").child("actions_stack").child("playback").child("marks")) else { assert false; return }
+            r
+        }
+        let .Some(p) = w.rect_of(ui.key("window").child("filter").child("place").child("panel")) else { assert false; return }
+        assert std.f32.abs(p.x - key.x) < 1.0 && key.y - (p.y + p.h) >= 4.0 && key.y - (p.y + p.h) <= 8.0
+    } }
+}
+
+test "in full screen the keys fit too" {
+    for wide in [760.0f32, 1280.0, 2560.0] {
+        let i = some_clip("a.mp4", true)
+        i.seconds = 4983.0
+        let d = on_page(i.clone(), [i], true)
+        change(mut d, { mut o => o.multi_audio = true })
+        let w = drawn_at(d, [wide, 790.0])
+        assert in_order(w, ui.key("window").child("full").child("over").child("bar").child("controls").child("actions"), PLAYS, wide - EDGE) == 9
+    }
+}
+
+/// The same match with everything Details can have.
+priv fn told_match(augments: Vec<u32>, icons: Icons, runes: bool) -> Drawn {
+    let d = a_match(augments, icons, 6)
+    change(mut d, { mut o =>
+        if std.mem.take(mut o.item.summary) is .Some(m) {
+            let m = move m
+            m.healing = 3101; m.mitigated = 116091; m.gold = 19015; m.cs = 250; m.team_damage = 1_100_000; m.game_id = 9
+            if runes { m.runes = [8005, 9111, 9104, 8014, 8444, 8451] }
+            o.item.summary = .Some(move m)
+        }
+        o.details = true
+    })
+    if icons == .There { for id in ([8005u32, 9111, 9104, 8014, 8444, 8451]) { d.s.thumbs.push(Thumb { path: rune_art(id), image: ui.ImageId { raw: 7 } }) } }
+    if icons == .Gone { for id in ([8005u32, 9111, 9104, 8014, 8444, 8451]) { d.s.thumbs.push(Thumb { path: rune_art(id) }) } }
+    d
+}
+
+/// How many are named, and how many only have their icon. None may end after `end`.
+priv fn told_in(w: ui.Scene<Msg>, more: ui.Id, n: u64, end: f32) -> (u64, u64) {
+    let (names, icons) = (0u64, 0u64)
+    for k in 0..2 { for i in 0..n {
+        let one = more.index(k).index(i)
+        if w.rect_of(one.child("name")) is .Some(r) { names += 1; if r.x + r.w > end { return (0, 0) } }
+    } }
+    for i in 0..n { if w.rect_of(more.child("bare").index(i).child("icon")) is .Some(r) { icons += 1; if r.x + r.w > end { return (0, 0) } } }
+    if w.rect_of(more.child("bare").child("names")) is .Some(r) { if r.x + r.w > end { return (0, 0) } }
+    (names, icons)
+}
+
+test "Details are in the band, cover nothing and move nothing" {
+    let band = ui.key("window").child("root").child("clip").child("band")
+    let ribbon = band.child("ribbon")
+    let more = ribbon.child("more")
+    let sets: Vec<Vec<u32>> = [[], [1154, 1087, 1328, 1084], [1154, 1084, 1328, 2103, 1087, 1]]
+    for size in [[1122.0f32, 790.0], [1900.0, 1000.0], [1000.0, 700.0], [900.0, 700.0], [760.0, 540.0]] { for ids in sets { for icons in [Icons.There, .Gone] { for runes in [false, true] { for late in [false, true] {
+        let d = told_match(ids.clone(), icons, runes)
+        // Opened before the augments were known, so the band is lower.
+        if late { change(mut d, { mut o => o.band = 64.0 }) }
+        let w = drawn_at(d, size)
+        let .Some(b) = w.rect_of(band) else { assert false; return }
+        let .Some(m) = w.rect_of(more) else { assert false; return }
+        let .Some(key) = w.rect_of(ribbon.child("details")) else { assert false; return }
+        assert b.h == (if ids.len() > 0 && !late { 84.0 } else { 64.0 })
+        assert m.y >= b.y - 0.5 && m.y + m.h <= b.y + b.h + 0.5 && m.x + m.w <= key.x && key.x + key.w <= b.x + b.w
+        assert in_order(w, more.child("line"), ["part", "taken", "healing", "mitigated", "gold", "cs", "length"], m.x + m.w) >= 5
+        assert w.rect_of(more.child("line").child("taken")).is_some() == (size[0] < 960.0)
+        assert w.rect_of(ribbon.child("build")).is_none() && w.rect_of(ribbon.child("stats")).is_none()
+        let (names, bare) = told_in(w, more, 12, m.x + m.w + 1.0)
+        let words = w.rect_of(more.child("bare").child("names")).is_some()
+        let .Some(stage) = w.rect_of(ui.key("window").child("root").child("clip").child("stage")) else { assert false; return }
+        // The same key goes back, and nothing below the band has moved.
+        press_at(mut d, mut w, [key.x + key.w / 2.0, key.y + key.h / 2.0])
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 2 && d.said[0] is .MatchDetails && d.said[1] is .MatchDetails
+        change(mut d, { mut o => o.details = false })
+        let front = drawn_at(d, size)
+        let .Some(same) = front.rect_of(ribbon.child("details")) else { assert false; return }
+        let .Some(still) = front.rect_of(ui.key("window").child("root").child("clip").child("stage")) else { assert false; return }
+        assert std.f32.abs(same.x - key.x) < 0.1 && std.f32.abs(same.w - key.w) < 0.1 && same.y == key.y && still.y == stage.y && still.h == stage.h
+        // Every augment and rune is on one side or the other: by name, or by an icon that says its name.
+        let row = ribbon.child("stats").child("augments")
+        let named = 0u64
+        for i in 0..ids.len() { if front.rect_of(row.index(i).child("name")).is_some() { named += 1 } }
+        let all = ids.len() + if runes { 6 } else { 0 }
+        assert words && icons == .Gone || names + bare + named >= all
+        // Beside the champion's name is the main rune, where there is room.
+        let who = ribbon.child("hero").child("identity").child("hero_name").child("who")
+        assert front.rect_of(who.child("rune")).is_some() == (runes && icons == .There && size[0] > 970.0)
+        let .Some(name) = front.rect_of(who.child("champion")) else { assert false; return }
+        if front.rect_of(ribbon.child("stats")) is .Some(r) { assert name.x + name.w <= r.x + 1.0 }
+        if front.rect_of(ribbon.child("stats")) is .Some(r) { assert r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5 } else { assert false }
+    } } } } }
+}
+
+test "Escape leaves the clip when Details are shut" {
+    let d = told_match([], .There, false)
+    change(mut d, { mut o => o.details = false })
+    let w = drawn_at(d, [1122.0, 790.0])
+    w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Key { key: .Space }, show_drawn, hear_drawn)
+    assert d.said.len() == 2 && d.said[0] is .Go(_) && d.said[1] is .Play
+}
+
+test "every key that is only a picture says what it does, beside it and in the window" {
+    for size in [[760.0f32, 540.0], [1122.0, 790.0], [1900.0, 1000.0]] { for full in [false, true] {
+        let i = some_clip("a.mp4", true)
+        let d = on_page(i.clone(), [i], full)
+        change(mut d, { mut o => o.multi_audio = true })
+        let w = drawn_at(d, size)
+        let clip_page = ui.key("window").child("root").child("clip")
+        let row = if full { ui.key("window").child("full").child("over").child("bar").child("controls").child("actions") }
+            else if w.rect_of(clip_page.child("actions_stack")).is_some() { clip_page.child("actions_stack").child("playback") } else { clip_page.child("actions") }
+        let strip = if w.rect_of(row.child("switches").child("inner")).is_some() { row.child("switches").child("inner") } else { row.child("switches") }
+        let step = row.child("moment_stepper").child("inner")
+        for (key, keys) in [(row.child("play"), "Space"), (row.child("mute"), "M"), (row.child("marks"), ""), (step.child("prev"), "P"), (step.child("next"), "N"), (row.child("speed"), "[  ]"), (strip.child("loop"), "L"), (strip.child("voice_audio"), ""), (row.child("fill"), "F")] {
+            let .Some(r) = w.rect_of(key) else { assert false; return }
+            w.input_with(mut d, .Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, show_drawn, hear_drawn)
+            let .Some(t) = d.tip else { assert false; return }
+            assert t.said.len() > 3 && t.keys == keys && std.f32.abs(t.at[0] - r.x) < 0.6 && std.f32.abs(t.at[1] - r.y) < 0.6 && std.f32.abs(t.at[2] - r.w) < 0.6
+            d.s.told = Hint { tip: d.tip.clone(), shown: true }
+            redraw(d, mut w)
+            let .Some(l) = w.rect_of(ui.key("window").child("tip").child("label")) else { assert false; return }
+            assert l.x >= 0.0 && l.x + l.w <= size[0] && l.y + l.h <= r.y
+            let .Some(words) = w.rect_of(ui.key("window").child("tip").child("label").child("said")) else { assert false; return }
+            assert words.x > l.x && words.x + words.w < l.x + l.w && words.h < l.h
+            // It is in nobody's way, and pressing goes on as before.
+            press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+            assert d.said.len() == 1
+            d.said.clear()
+            d.s.told = Hint {}
+            redraw(d, mut w)
+        }
+        // Off all of them, nothing is said.
+        w.input_with(mut d, .Move { x: size[0] / 2.0, y: size[1] / 2.0 }, show_drawn, hear_drawn)
+        assert d.tip.is_none()
+    } }
+}
+
+test "at the top of the window it is said below the key" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    d.s.told = Hint { tip: .Some(Tip { said: "Back to all clips", keys: "Esc", at: [40.0, 14.0, 32.0, 32.0] }), shown: true }
+    let w = drawn_at(d, [900.0, 700.0])
+    let .Some(l) = w.rect_of(ui.key("window").child("tip").child("label")) else { assert false; return }
+    assert l.y >= 46.0 && l.x >= 6.0
+}
+
+test "the moment one went to is named above the bar, and then its length again" {
+    let i = some_clip("a.mp4", true)
+    i.marks = [clip.Mark { at: 100 * clip.SECOND, what: .Kill }, clip.Mark { at: 104 * clip.SECOND, what: .Kill }, clip.Mark { at: 600 * clip.SECOND, what: .Dragon }]
+    i.seconds = 1232.0
+    let d = on_page(i.clone(), [i.clone()], false)
+    if d.s.open is .Some(o) {
+        let (said, at) = moment_label(o, d.s.settings, (100.0, 104.0))
+        assert said == "2 kills at 1:40" && at == 102.0
+    }
+    change(mut d, { mut o => o.from = 85.0; o.to = 114.0; o.landed = .Some(Landed { said: "2 kills at 1:40", at: 102.0, until: 5 * clip.SECOND }) })
+    let events = ui.key("window").child("root").child("clip").child("times").child("events")
+    let w = drawn_at(d, [1122.0, 790.0])
+    assert w.rect_of(events.child("told").child("label")).is_some() && w.rect_of(events.child("trim_pill")).is_none()
+    change(mut d, { mut o => o.landed = .None })
+    redraw(d, mut w)
+    assert w.rect_of(events.child("told").child("label")).is_none() && w.rect_of(events.child("trim_pill")).is_some()
+}
+
+test "the page of a match is headed with what kind it was, as the band says who was played" {
+    let d = a_match([1154, 1087], .There, 6)
+    let .Some(o) = d.s.open else { assert false; return }
+    let item = o.item.clone()
+    let .Some(m) = item.summary else { assert false; return }
+    assert item.heading() == "Aphelios" && match_title(item, m, true) == "Aphelios"
+    item.place = "Howling Abyss"
+    assert item.heading() == "Aphelios · ARAM Mayhem" && match_title(item, m, true) == "ARAM Mayhem" && match_title(item, m, false) == item.heading()
+    item.name = "Best one yet"
+    assert match_title(item, m, true) == "Best one yet"
 }
