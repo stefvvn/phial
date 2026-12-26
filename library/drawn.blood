@@ -101,3 +101,83 @@ test "a clip's menu says what is no game" {
     press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .NotGame
 }
+
+/// How the icons of a match's augments are: there, not there yet, not to be had, or only the first is missing.
+@derive(Copy, Eq) priv enum Icons { There, Coming, Gone, Some }
+
+priv fn a_match(augments: Vec<u32>, icons: Icons, items: u64) -> Drawn {
+    let buys: Vec<clip.Purchase> = []
+    let has: Vec<u32> = []
+    for i in 0..items { has.push(3001 + i.to_u32()); buys.push(clip.Purchase { id: 3001 + i.to_u32(), second: 300 * (i.to_u32() + 1) }) }
+    let i = some_clip("a.mp4", false)
+    i.taped = true
+    i.summary = .Some(clip.Summary { champion: "Aphelios", kills: 16, deaths: 19, assists: 18, team_kills: 60, result: "Win", level: 18, final_stats: true, damage: 130837, taken: 141290, length: 1223, items: has, buys, augments: augments.clone() })
+    let d = on_page(i.clone(), [i], false)
+    for k in 0..augments.len() {
+        let there = icons == .There || icons == .Some && k > 0
+        if icons != .Coming { d.s.thumbs.push(Thumb { path: augment_art(augments[k]), image: if there { ui.ImageId { raw: 7 } } else { ui.ImageId.none() } }) }
+    }
+    d
+}
+
+/// Where the row of augments ends, how many icons it shows, and whether names are with it.
+priv fn row_of(w: ui.Scene<Msg>, row: ui.Id, n: u64) -> (f32, u64, bool) {
+    let (end, icons, named) = (0.0f32, 0u64, false)
+    for i in 0..n {
+        let one = row.index(i)
+        if w.rect_of(one) is .Some(r) { end = std.num.max(end, r.x + r.w) }
+        if w.rect_of(one.child("icon")).is_some() { icons += 1 }
+        if w.rect_of(one.child("name")).is_some() { named = true }
+    }
+    if w.rect_of(row.child("names")) is .Some(r) { end = std.num.max(end, r.x + r.w); named = true }
+    (end, icons, named)
+}
+
+test "augments fit into the banner with their icons, and without those that cannot be had" {
+    let short: Vec<u32> = [1154, 1087, 1328, 1084]
+    let long: Vec<u32> = [1154, 1084, 1328, 2103, 1087, 1]
+    for size in [[1120.0f32, 790.0], [1900.0, 1000.0], [900.0, 700.0], [760.0, 540.0]] { for many in [false, true] { for items in [0u64, 6] {
+        let ids = if many { long.clone() } else { short.clone() }
+        let tall: f32 = 0.0
+        for icons in [Icons.There, .Coming, .Gone, .Some] {
+            let w = drawn_at(a_match(ids.clone(), icons, items), size)
+            let band = ui.key("window").child("root").child("clip").child("band")
+            let ribbon = band.child("ribbon")
+            let .Some(b) = w.rect_of(band) else { assert false; return }
+            let .Some(stats) = w.rect_of(ribbon.child("stats")) else { assert false; return }
+            let .Some(row) = w.rect_of(ribbon.child("stats").child("augments")) else { assert false; return }
+            let (end, shown, named) = row_of(w, ribbon.child("stats").child("augments"), ids.len())
+            // Nothing is cut, over something else, or moved by what is missing.
+            assert end > 0.0 && end <= stats.x + stats.w + 1.0 && row.y + row.h <= b.y + b.h && row.h == 20.0
+            if w.rect_of(ribbon.child("build")) is .Some(build) { assert stats.x + stats.w <= build.x + 1.0 && build.x + build.w < b.x + b.w - 80.0 } else { assert items == 0 }
+            if tall == 0.0 { tall = row.y }
+            assert row.y == tall
+            match icons {
+                .There => assert shown == ids.len()
+                .Coming => assert shown == 0
+                .Gone => assert shown == 0 && named
+                .Some => assert named
+            }
+            if size[0] == 1900.0 { assert named && shown == (match icons { .There => ids.len(), .Some => ids.len() - 1, _ => 0 }) }
+        }
+    } } }
+}
+
+test "Details have every augment by name, on more lines where they need them" {
+    let ids: Vec<u32> = [1154, 1084, 1328, 2103, 1087, 1]
+    for size in [[1120.0f32, 790.0], [760.0, 540.0]] { for icons in [Icons.There, .Gone, .Some] {
+        let d = a_match(ids.clone(), icons, 6)
+        if std.mem.take(mut d.s.open) is .Some(o) { let o = move o; o.details = true; d.s.open = .Some(move o) }
+        let w = drawn_at(d, size)
+        let panel = ui.key("window").child("details").child("place").child("panel")
+        let .Some(p) = w.rect_of(panel) else { assert false; return }
+        assert p.y + p.h <= size[1]
+        let (names, shown) = (0u64, 0u64)
+        for k in 0..ids.len() { for i in 0..ids.len() {
+            let one = panel.child("augments").child("lines").index(k).index(i)
+            if w.rect_of(one.child("name")) is .Some(r) { names += 1; assert r.x + r.w <= p.x + p.w - 15.0 && r.y + r.h <= p.y + p.h }
+            if w.rect_of(one.child("icon")).is_some() { shown += 1 }
+        } }
+        assert names == ids.len() && shown == (match icons { .There => ids.len(), .Some => ids.len() - 1, _ => 0 })
+    } }
+}

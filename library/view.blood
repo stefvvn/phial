@@ -37,7 +37,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if s.full.on {} else if s.uploading is .Some(u) { strip(u, lift(s, v.width()), mut v) }
         if s.full.on {} else if s.discord is .Some(dw) { discord_strip(dw, lift(s, v.width()) + if s.uploading.is_some() { STRIP_ROOM } else { 0.0 }, mut v) }
         if s.open is .Some(o) { peek(s, o, mut v) }
-        if s.open is .Some(o) { if o.details { if o.item.summary is .Some(m) { match_details(m, mut v) } } }
+        if s.open is .Some(o) { if o.details { if o.item.summary is .Some(m) { match_details(s, m, mut v) } } }
         if s.menu is .Some(m) { menu(s, m, mut v) }
         if s.filtering { filter(s, mut v) }
         if s.choosing_game { games(s, mut v) }

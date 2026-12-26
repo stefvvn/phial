@@ -68,7 +68,7 @@ Preserves the original dark crimson glass aesthetic (`Skin.Vial` in `library/ski
 - **Responsive widths (`760 px` min → `1080 px` vertical → `2560 px` ultrawide)**:
   - Never allow numeric readouts (timestamps, percentages, file sizes) to wrap vertically; measure and fix their width.
   - On narrow/vertical displays (`room_w < 1180–1410 px` depending on marks/tracks), split player controls cleanly into two rows (Playback + Timestamp on Row 1; Trim + Clip Actions on Row 2) with full readable labels, reserving trim room upfront so dragging grips never shifts the timeline.
-- **League recordings** keep the summary at 64 px. Only confirmed augments add a 20 px row. Champion art fades into the left edge, timed items share one connected rail, and Details overlays the player without moving the timeline. Reserve icon slots before downloads finish.
+- **League recordings** keep the summary at 64 px. Only confirmed augments add a 20 px row. Champion art fades into the left edge, timed items share one connected rail, and Details overlays the player without moving the timeline. Reserve icon slots before downloads finish. Augments show a 20 px icon and the name (24 px in Details); its colour is the rarity. Items move closer together, down to 6 px, when names need the room, and where they still do not fit there are icons alone, with the name of the one pointed at. An icon that cannot be had leaves no gap: a quiet dot parts that name from the one before.
 - **Iconography**:
   - Faceted crystal phial (`assets/phial.ico`, `assets/render/astral-cutout.png`) for app, tray, and Stream Deck.
   - Crisp 1.5–2 px vector line art (`ui.canvas`) for game event glyphs and Windows `Segoe MDL2 Assets` (`ICONS`) for system controls.
