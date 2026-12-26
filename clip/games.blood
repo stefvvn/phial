@@ -11,11 +11,12 @@ priv const LIBRARIES: [str; 16] = [
 ]
 
 /// Programs in those folders, or full screen, that are not games.
-priv const NEVER: [str; 61] = [
+priv const NEVER: [str; 74] = [
     "explorer", "dwm", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "lockapp", "textinputhost",
     "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "discord", "discordptb", "discordcanary",
     "vesktop", "ts3client_win64", "slack", "teams", "zoom",
-    "obs64", "obs", "vlc", "mpv", "mpc-hc64", "spotify", "plex", "netflix", "code", "devenv", "windowsterminal", "powershell",
+    "obs64", "obs", "vlc", "mpv", "mpvnet", "mpc-hc", "mpc-hc64", "mpc-be", "mpc-be64", "smplayer", "wmplayer", "microsoft.media.player",
+    "potplayer", "potplayer64", "potplayermini", "potplayermini64", "kodi", "stremio", "spotify", "plex", "netflix", "code", "devenv", "windowsterminal", "powershell",
     "steam", "steamwebhelper", "epicgameslauncher", "riotclientservices", "riotclientux", "riotclientcrashhandler",
     "leagueclientux", "galaxyclient", "battlenet", "battle.net", "blizzarderror", "agent",
     "overwolf", "overwolfbrowser", "streamdeck",
@@ -43,11 +44,7 @@ pub fn game_name(path: str, title: str, listed: bool, fills: bool) -> Option<str
     let exe = program(low)
     for n in NEVER { if n == exe { return .None } }
     if exe.starts_with("leagueclient") || exe.starts_with("riotclient") || exe.starts_with("leaguecrashhandler") { return .None }
-    for lib in LIBRARIES {
-        let at = try { low.find(lib)? } catch { std.NotFound {} => continue }
-        let rest: view str = path[at + lib.len()..path.len()]
-        let end = try { rest.find("\\")? } catch { std.NotFound {} => continue }
-        let folder = rest[0..end].clone()
+    if library_folder(path, low) is .Some(folder) {
         if std.text.ascii_lower_str(folder) == "riot client" { return .None }
         return .Some(folder)
     }
@@ -56,6 +53,33 @@ pub fn game_name(path: str, title: str, listed: bool, fills: bool) -> Option<str
     // A window title is the best name left, unless it is long enough to be a document's.
     if title.len() > 0 && title.len() <= 48 { return .Some(title.clone()) }
     .Some(program(path))
+}
+
+/// The game's own folder, for one that a store installed.
+priv fn library_folder(path: str, low: str) -> Option<str> {
+    for lib in LIBRARIES {
+        let at = try { low.find(lib)? } catch { std.NotFound {} => continue }
+        let rest: view str = path[at + lib.len()..path.len()]
+        let end = try { rest.find("\\")? } catch { std.NotFound {} => continue }
+        return .Some(rest[0..end].clone())
+    }
+    .None
+}
+
+/// The program in small letters, such as `mpvnet.exe`, when what it shows is named after its window, which may
+/// be another name each time. Empty for games that have a name of their own.
+pub fn told_by(path: str) -> str {
+    let low = std.text.ascii_lower_str(path)
+    let exe = program(low)
+    if exe.len() == 0 || library_folder(path, low).is_some() || is_wow_install(low, exe) { "" } else { "${exe}.exe" }
+}
+
+/// Whether the user said that the program at `path`, or what goes by `name`, is no game.
+pub fn is_refused(refused: [str], path: str, name: str) -> bool {
+    if refused.len() == 0 { return false }
+    let exe = told_by(path)
+    let called = std.text.ascii_lower_str(file_name(name))
+    refused.any({ r => { let one = std.text.ascii_lower_str(r); one == called || exe.len() > 0 && one == exe } })
 }
 
 /// Whether `low` (a lowercased full path) and its executable name `exe` are a World of Warcraft client.
@@ -108,4 +132,17 @@ test "other programs need Windows' word or a full display" {
 test "file names" {
     assert file_name("Tom Clancy's: Rainbow Six\u{ae} Siege?") == "Tom Clancy's Rainbow Six Siege"
     assert file_name("...") == "Clip"
+}
+
+test "what the user says is no game is none, whatever its window is called" {
+    let player = "C:\\Program Files\\Some Player\\Player.exe"
+    assert told_by(player) == "player.exe" && told_by("") == ""
+    assert is_refused(["player.exe"], player, "Episode 3.mkv") && is_refused(["player.exe"], player, "Episode 4.mkv")
+    // An older clip only knows what it was called, as a folder can be.
+    assert is_refused(["Episode 3 part 1"], player, "Episode 3: part 1") && !is_refused(["Episode 3"], player, "Episode 4")
+    // Stores name their games, and many of those share a program's name.
+    let game = "D:\\steamapps\\common\\Some Game\\player.exe"
+    assert told_by(game) == "" && !is_refused(["player.exe"], game, "Some Game") && is_refused(["Some Game"], game, "Some Game")
+    assert !is_refused([], player, "Episode 3.mkv")
+    assert game_name("C:\\Apps\\mpv.net\\mpvnet.exe", "film.mkv - mpv.net", false, true).is_none()
 }

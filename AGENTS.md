@@ -88,6 +88,10 @@ of files and logs. `library/enriched.blood` merges cached totals from `win.match
 the grid scan. `library/ribbon.blood` shows the build, augments and Details. Refresh English names with
 `py -3 tools/league_names.py` and check the item art patch in `library/match.blood`.
 
+What the user says is no game is in `not_games` in the settings (`is_refused` in `clip/games.blood`): a program, or for
+older clips the name they have. A program whose name comes from its window is in `moov/udta/prog` for that, only its
+file name, never its path. The video task looks at the list as it goes, so a change does not start the ring again.
+
 Auto clips (`clip/auto.blood`, `recorder/auto.blood`) save a moment of a game without being asked, and without a
 sound: several kills in a row, a dragon or Baron, or a reaction in the microphone or in voice chat. Why a clip was
 saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.

@@ -94,6 +94,10 @@ pub enum Msg {
     ToSearch
     Name
     Unname
+    /// Says that what a clip is of is no game, or that it is one after all.
+    NotGame
+    /// Takes this one off the list of what is no game.
+    GameAgain { index: u64 }
     /// Asks first.
     Delete
     DeleteNow
@@ -395,6 +399,16 @@ pub fn State.targets(s: State) -> Vec<str> {
     s.selected.clone()
 }
 
+/// What to keep in the settings when a clip is of no game: its program, or what it is called. Nothing when it is
+/// of the desktop, or when the game itself told Phial about it.
+pub fn State.refusal(s: State, item: Item) -> Option<str> {
+    if item.source == "Desktop" || item.summary.is_some() || item.wow_summary.is_some() || clip.is_lol(item.source) { return .None }
+    if item.program.len() > 0 { return .Some(item.program.clone()) }
+    // A screenshot does not say, but a clip of the same may.
+    for i in s.all_items { if i.source == item.source && i.program.len() > 0 { return .Some(i.program.clone()) } }
+    .Some(item.source.clone())
+}
+
 /// Shows the menu of the clip under the pointer, if there is one.
 pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
@@ -508,6 +522,23 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Unname => s.naming = .None
         .ToName | .ToSearch => {}
         .Name => if std.mem.take(mut s.naming) is .Some(n) { s.rename(d, n.path, n.name.value) }
+        .NotGame => if targets.len() == 1 {
+            let found = Option<str>.None
+            for i in s.all_items { if i.path == targets[0] { found = s.refusal(i) } }
+            if found is .Some(what) {
+                let left: Vec<str> = [w.clone() for w in s.settings.not_games if w != what]
+                let again = left.len() < s.settings.not_games.len()
+                if !again { left.push(what.clone()) }
+                s.settings.not_games = left
+                s.say(if again { "${what} counts as a game again" } else { "Phial no longer records ${what} as a game. Settings can undo this." })
+                s.save_settings()
+            }
+        }
+        .GameAgain(index) => if index < s.settings.not_games.len() {
+            let gone = s.settings.not_games[index].clone()
+            s.settings.not_games = [w.clone() for w in s.settings.not_games if w != gone]
+            s.save_settings()
+        }
         .Delete => {
             s.doomed = targets
             s.pause()

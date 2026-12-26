@@ -27,6 +27,8 @@ pub struct Item {
     pub wow_summary: Option<clip.WowSummary> = .None
     /// Optional named labels attached to marks, timed in ms from clip start.
     pub notes: Vec<clip.MarkNote> = []
+    /// The program it is of, when its name alone does not say what that is.
+    pub program: str = ""
 }
 
 /// Everything in Phial's folder, newest first. Folders are one level deep, as Phial makes them. Files
@@ -96,6 +98,7 @@ priv fn measure(mut item: Item) needs { std.sys.Fs } {
     item.marks = marks
     item.taped = taped
     item.session = clip.read_session(head[at..head.len()])
+    item.program = clip.read_program(head[at..head.len()])
     item.place = place
     item.auto = clip.read_auto(head[at..head.len()])
     item.summary = clip.read_match(head[at..head.len()])

@@ -177,15 +177,15 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
         }
 
         // A recording is named after the first game in it.
-        let (now, map, news, new_notes) = s.control.with { mut c =>
+        let (now, map, news, new_notes, path) = s.control.with { mut c =>
             let news: Vec<clip.Mark> = []
             for m in c.marks { if m.at > marked { news.push(m) } }
             let new_notes: Vec<clip.MarkNote> = []
             for n in c.notes { if n.at_ms > noted_ms { new_notes.push(n.clone()) } }
-            (c.source.clone(), if win.now() - c.heard < 60 * clip.SECOND { c.place.clone() } else { "" }, news, new_notes)
+            (c.source.clone(), if win.now() - c.heard < 60 * clip.SECOND { c.place.clone() } else { "" }, news, new_notes, c.game_path.clone())
         }
         let same = source != "Desktop" || now == "Desktop"
-        if !same { source = now }
+        if !same { source = now; t.movie.program = clip.told_by(path) }
         if !noted || !same || news.len() > 0 || map.len() > 0 && map != place {
             let note = clip.tape_note(source, map, news)
             put(file, t.size, note)?

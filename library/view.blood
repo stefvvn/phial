@@ -123,7 +123,8 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let path = s.items[m.index].path
     let chosen = s.selected.any({ p => p == path })
     let video = s.items[m.index].video
-    let rows: f32 = if n > 1 { 4.0 } else if video { 9.0 } else { 7.0 }
+    let refusal = if n == 1 { s.refusal(s.items[m.index]) } else { Option<str>.None }
+    let rows: f32 = if n > 1 { 4.0 } else { (if video { 9.0 } else { 7.0 }) + if refusal.is_some() { 1.0 } else { 0.0 } }
     let starred = !s.targets().any({ p => !s.starred(p) })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
@@ -144,6 +145,10 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 if n == 1 && video { menu_row(mut v, "discord", "Copy for Discord", "\u{e72d}", false, .CopyDiscord) }
                 if n == 1 { menu_row(mut v, "show", "Show in folder", "folder", false, .Reveal) }
                 if n == 1 && video { menu_row(mut v, "upload", "Upload to YouTube", UPLOAD, false, .Upload) }
+                if refusal is .Some(what) {
+                    let on = !s.settings.not_games.any({ w => w == what })
+                    menu_row(mut v, "game", if on { "Not a game" } else { "Count as a game" }, GAMEPAD, false, .NotGame)
+                }
                 menu_row(mut v, "delete", if n > 1 { "Delete ${n} files" } else { "Delete" }, "trash", true, .Delete)
             }
         }
@@ -155,6 +160,7 @@ pub const STARRED: str = "\u{e735}"
 pub const UNSTARRED: str = "\u{e734}"
 priv const RENAME: str = "\u{e8ac}"
 priv const UPLOAD: str = "\u{e898}"
+priv const GAMEPAD: str = "\u{e7fc}"
 pub fn gold() -> ui.Color { ui.Color.from_rgb(0xffc24d, 1.0) }
 
 priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger: bool, msg: Msg) needs { Skin } {
@@ -801,6 +807,15 @@ priv fn files_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// Something that is no game.
+priv fn refused_row(i: u64, name: str, mut v: ui.View<Msg>) needs { Skin } {
+    v.row_ix(i, ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
+        v.text("title", fitted(mut v, name, 13.5, ui.FACE_REGULAR, 480.0), v.style(text_style(13.5, ui.FACE_REGULAR, look().text)))
+        v.space()
+        button(mut v, "again", "Remove", .Glass, .GameAgain(i))
+    }
+}
+
 priv fn about_row(s: State, about: str, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
@@ -957,6 +972,11 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     switch(mut v, "marks", "Mark kills, deaths and objectives", c.marks, .Set(.Marks))
                     if s.recorder.wow_log_missing { wow_log_hint(mut v) }
                     switch(mut v, "after", "Open Phial after a game you clipped", c.open_after, .Set(.OpenAfter))
+                }
+                if c.not_games.len() > 0 {
+                    section(mut v, "not_games", "Not games", "Phial does not record these as games. Right-click a clip to add what it is of.") { mut v =>
+                        for i in 0..c.not_games.len() { refused_row(i, c.not_games[i], mut v) }
+                    }
                 }
             } else if tab == 2 {
                 section(mut v, "sound", "Sound", "") { mut v =>
