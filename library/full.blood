@@ -10,6 +10,8 @@ priv const F11: [u16; 9] = [80, 104, 105, 97, 108, 70, 49, 49, 0]
 priv const LINGER: i64 = 5 * clip.SECOND / 2
 /// How high the part of the screen is where they are: a pointer that rests there keeps them.
 pub const FULL_BAR: f32 = 148.0
+/// What is left under them.
+pub const FULL_FOOT: f32 = 18.0
 /// Pictures are not made larger than this for it. More would take too long to copy, 60 times a second.
 priv const MOST_W: u32 = 2560
 priv const MOST_H: u32 = 1440
@@ -137,7 +139,7 @@ pub fn full(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                 let night = dusk_night()
                 v.stack("bar", ui.Box { h: .Fixed(FULL_BAR) }) { mut v =>
                     v.rect("shade", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.0), to: rgb(night, 0.92), vertical: true }) }) })
-                    v.col("controls", ui.Box { h: .Fill, justify: .End, gap: 12.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 18.0 } }) { mut v =>
+                    v.col("controls", ui.Box { h: .Fill, justify: .End, gap: 12.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: FULL_FOOT } }) { mut v =>
                         let w = room_w - EDGE * 2.0
                         v.col("times", ui.Box { gap: 0.0 }) { mut v =>
                             if marked { events(o, s.settings, w, mut v) } else { timeline_pills(o, w, mut v) }
