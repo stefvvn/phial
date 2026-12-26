@@ -2,7 +2,7 @@
 /// Windows programs move about 100, does not hear the right button, and knows only some keys. This
 /// sits in front of its window, hands it bigger turns, remembers where the right button was pressed,
 /// keeps the keys to itself while a hotkey is being chosen, and hands on what is about the window's top and
-/// about filling the screen.
+/// about moving it or filling the screen.
 namespace library
 
 priv const WHEEL: u32 = 0x20a
@@ -19,7 +19,9 @@ priv const CHOSEN: [u16; 9] = [80, 104, 105, 97, 108, 75, 101, 121, 0]
 priv const GAVE_UP: u64 = 1 << 33
 
 @c_fn("phial_library_proc")
-pub fn wheel_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api } {
+pub fn wheel_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 { provide { std.Unsafe } { provide { win.Api, win.Call, ui.WindowHost } { answer(hwnd, msg, w, l) } } }
+
+priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Os, std.Unsafe, ui.WindowHost } {
     let old = win.Api.get_prop(hwnd, PROPERTY)
     // The bit above the position tells a click in the corner from none.
     if msg == RIGHT_UP {
@@ -43,6 +45,7 @@ pub fn wheel_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Api } 
         }
     }
     if full_proc(old, hwnd, msg, w, l) is .Some(answer) { return answer }
+    if drag_proc(hwnd, msg, w, l) { return 0 }
     if top_proc(old, hwnd, msg, w, l) is .Some(answer) { return answer }
     win.Api.call_window_proc(old, hwnd, msg, if msg == WHEEL { faster(w) } else { w }, l)
 }

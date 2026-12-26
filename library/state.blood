@@ -948,8 +948,13 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, w
     }
     for r in move done { s.take(d, move r) }
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
+    s.play_on(false)
+}
+
+/// Shows what the open clip has come to. `at_once` waits for its picture rather than have it on the next turn.
+pub fn State.play_on(mut s: State, at_once: bool) needs { win.Os, std.Unsafe, ui.WindowHost } {
     // Showing a picture takes some milliseconds. The needle comes after it, so that it is where it is by then.
-    s.new_picture()
+    s.new_picture(at_once)
     let moved = false
     s.with_open { mut o => moved = step(mut o) }
     if moved { s.dirty = true }
@@ -1225,13 +1230,13 @@ priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
 }
 
 /// Shows the player's newest picture.
-priv fn State.new_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHost } {
+priv fn State.new_picture(mut s: State, at_once: bool) needs { win.Os, std.Unsafe, ui.WindowHost } {
     let px = std.mem.take(mut s.pixels)
     let host = s.host
     let new = false
     s.with_open { mut o =>
         if o.player is .Some(p) {
-            if p.picture(mut px, !o.playing) {
+            if p.picture(mut px, at_once || !o.playing) {
                 new = true
                 let w = p.w.to_u64()
                 let h = p.h.to_u64()
