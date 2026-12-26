@@ -3,12 +3,14 @@
 A clip recorder for Windows in [Blood](https://blood-lang.org) (forked from Vial). It exists to be light and to just work:
 no Electron, no bloat, no modes, next to no processor, memory or disk while it runs.
 
-The owner comes with ideas and tries what comes of them on another computer; this one is only for agents. So every
-idea becomes a branch, a pull request, and a build of it that the owner picks inside Phial. Do all of that without
-being asked, and never tell them to run a file from here.
+The owner comes with ideas and tries what comes of them in their own Phial. That one runs on this computer too, and
+they play games here. So every idea becomes a branch, a pull request, and a build of it that the owner picks inside
+Phial. Do all of that without being asked, and never tell them to run a file from here. "Ship it" means merge it and
+release it.
 
-- Making a change: [.agents/skills/phial-change](.agents/skills/phial-change/SKILL.md)
-- Releasing: [.agents/skills/phial-release](.agents/skills/phial-release/SKILL.md). Only when the owner asks.
+- Making a change, and how it is tested: [.agents/skills/phial-change](.agents/skills/phial-change/SKILL.md)
+- Releasing: [.agents/skills/phial-release](.agents/skills/phial-release/SKILL.md). When the owner says "ship it" or
+  asks for a release.
 - Design language: [DESIGN.md](DESIGN.md). Follow it for every UI surface, mockup, icon, and theme token.
 
 This repository is public. Keep names, machine paths and keys out of it.
@@ -144,6 +146,9 @@ A dev build has `dev.json` beside its programs, and because of it keeps settings
 its settings.
 
 ## Trying it out
+
+The owner may be using this computer. Before anything that opens a window, moves the pointer, fills the processor or
+quits their Phial, ask whether it is free ("Testing" in phial-change).
 
 Put a file `dev.json` with `{}` in `out`, and what you build there is a dev build, with settings and clips apart
 from an installed Phial's. One recorder runs per user, also from another worktree, so quit the running one first
