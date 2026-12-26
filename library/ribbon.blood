@@ -3,6 +3,9 @@ namespace library
 
 pub fn item_art(id: u32) -> str { "art:item/${id}" }
 
+/// Its icon, or empty when it is not known to have one.
+pub fn augment_art(id: u32) -> str { let icon = augment_icon(id); if icon.len() == 0 { "" } else { "art:augment/${icon}" } }
+
 pub fn band_height(item: Item) -> f32 {
     if item.summary is .Some(m) { if m.augments.len() > 0 { return 84.0 } }
     BAND_H
@@ -83,33 +86,108 @@ priv fn stat(mut v: ui.View<Msg>, key: str, value: str, label: str, size: f32) n
     }
 }
 
-priv fn traits(ids: [u32], augments: bool) -> str {
+priv fn traits(ids: [u32]) -> str {
     let out = ""
     for id in ids {
-        let name = if augments { augment_name(id) } else { rune_name(id) }
+        let name = rune_name(id)
         out = if out.len() == 0 { name.clone() } else { "${out}   ·   ${name}" }
     }
     out
 }
 
-/// Reserve a share for every augment, returning spare space from short names.
-priv fn augment_line(ids: [u32], room: f32, size: f32, mut v: ui.View<Msg>) needs { Skin } {
-    let font = ui.Font.sized(size, ui.FACE_MEDIUM)
-    let count = std.num.min(ids.len(), 6)
-    let budget = room - count.to_f32() * 22.0
-    let share = budget / count.to_f32()
-    let long = 0u64
-    for i in 0..count {
-        let width = v.measure_text(augment_name(ids[i]), font)
-        if width <= share { budget -= width } else { long += 1 }
+/// No more are shown, as nobody can have more.
+priv const MOST_PICKS: u64 = 6
+/// The least room between items.
+priv const LEAST_GAP: f32 = 6.0
+priv const PICK_ICON: f32 = 20.0
+priv const PICK_GAP: f32 = 12.0
+/// Before a name that no icon sets apart from the one before.
+priv const DOT_W: f32 = 14.0
+
+/// How a match's augments are shown: icons with names, icons alone where names do not fit, or the names alone
+/// where an icon cannot be had, cut to what fits.
+@derive(Copy, Eq) priv enum How { Both, Icons, Words }
+@derive(Copy) priv struct Picks { size: f32, how: How, need: f32 }
+
+/// How wide a name is with what is before it.
+priv fn pick_width(s: State, ids: [u32], i: u64, size: f32, icon: f32, mut v: ui.View<Msg>) -> f32 {
+    let name = v.measure_text(augment_name(ids[i]), ui.Font.sized(size, ui.FACE_MEDIUM)) + 1.0
+    name + if s.may_show(augment_art(ids[i])) { icon + 5.0 } else if i > 0 { DOT_W } else { 0.0 }
+}
+
+/// The largest of `sizes` at which all of it fits into `most`.
+priv fn arrange(s: State, ids: [u32], most: f32, sizes: [f32], mut v: ui.View<Msg>) -> Picks {
+    let n = std.num.min(ids.len(), MOST_PICKS)
+    for size in sizes {
+        let need = PICK_GAP * (n - 1).to_f32()
+        for i in 0..n { need += pick_width(s, ids, i, size, PICK_ICON, mut v) }
+        if need <= most { return Picks { size, how: .Both, need } }
     }
-    let limit = budget / std.num.max(long, 1).to_f32()
-    v.row("augments", ui.Box { gap: 7.0, align: .Center }) { mut v =>
-        for i in 0..count {
-            v.row_ix(i, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                let ink = if i % 2 == 0 { warn_gold() } else { look().muted }
-                v.text("gem", "◆", v.style(text_style(9.0, ui.FACE_REGULAR, ink)))
-                v.text("name", fitted(mut v, augment_name(ids[i]), size, ui.FACE_MEDIUM, std.num.max(limit, share)), v.style(text_style(size, ui.FACE_MEDIUM, look().text)))
+    let size = sizes[sizes.len() - 1]
+    let all = true
+    for i in 0..n { if !s.may_show(augment_art(ids[i])) { all = false } }
+    Picks { size, how: if all { .Icons } else { .Words }, need: 0.0 }
+}
+
+/// An icon, or its place until it is there.
+priv fn pick_icon(s: State, id: u32, size: f32, mut v: ui.View<Msg>) {
+    let image = s.art(augment_art(id))
+    if image.is_none() { v.spacer("place", .Fixed(size), .Fixed(size)) } else { v.image("icon", ui.Size { w: size, h: size }, image) }
+}
+
+priv fn pick(s: State, ids: [u32], i: u64, size: f32, icon: f32, mut v: ui.View<Msg>) needs { Skin } {
+    v.row_ix(i, ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        if s.may_show(augment_art(ids[i])) { pick_icon(s, ids[i], icon, mut v) }
+        else if i > 0 { v.text("dot", "·", v.style(text_style(size, ui.FACE_MEDIUM, look().muted))) }
+        v.text("name", augment_name(ids[i]), v.style(text_style(size, ui.FACE_MEDIUM, look().text)))
+    }
+}
+
+/// The augments under the numbers. The row is as high without icons, so nothing moves up or down.
+priv fn augment_line(s: State, ids: [u32], room: f32, p: Picks, mut v: ui.View<Msg>) needs { Skin } {
+    let n = std.num.min(ids.len(), MOST_PICKS)
+    match p.how {
+        .Both => v.row("augments", ui.Box { h: .Fixed(PICK_ICON), gap: PICK_GAP, align: .Center }) { mut v => for i in 0..n { pick(s, ids, i, p.size, PICK_ICON, mut v) } }
+        .Icons => v.row("augments", ui.Box { h: .Fixed(PICK_ICON), gap: 6.0, align: .Center }) { mut v =>
+            let told = Option<u32>.None
+            for i in 0..n {
+                v.stack_ix(i, ui.Box { w: .Fixed(PICK_ICON), h: .Fixed(PICK_ICON) }) { mut v =>
+                    if v.hover_within(v.scope_id()) { told = .Some(ids[i]) }
+                    pick_icon(s, ids[i], PICK_ICON, mut v)
+                }
+            }
+            // The name of the one that is pointed at, in what is left of the row.
+            let left = room - (PICK_ICON + 6.0) * n.to_f32() - 4.0
+            if told is .Some(id) { v.text("told", fitted(mut v, augment_name(id), p.size, ui.FACE_MEDIUM, left), v.style(text_style(p.size, ui.FACE_MEDIUM, look().text))) }
+        }
+        .Words => {
+            let all = ""
+            for i in 0..n { all = if i == 0 { augment_name(ids[i]) } else { "${all}  ·  ${augment_name(ids[i])}" } }
+            v.row("augments", ui.Box { h: .Fixed(PICK_ICON), align: .Center }) { mut v =>
+                v.text("names", fitted(mut v, all, p.size, ui.FACE_MEDIUM, room), v.style(text_style(p.size, ui.FACE_MEDIUM, look().text)))
+            }
+        }
+    }
+}
+
+priv const LIST_ICON: f32 = 24.0
+priv const LIST_LABEL: f32 = 74.0
+
+/// All of them in Details, on as many lines as they need.
+priv fn augment_list(s: State, ids: [u32], w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let n = std.num.min(ids.len(), MOST_PICKS)
+    let ends: Vec<u64> = []
+    let used: f32 = 0.0
+    for i in 0..n {
+        let one = pick_width(s, ids, i, 13.0, LIST_ICON, mut v)
+        if i > 0 && used + 16.0 + one > w - LIST_LABEL { ends.push(i); used = one } else { used += one + if i > 0 { 16.0 } else { 0.0 } }
+    }
+    ends.push(n)
+    v.row("augments", ui.Box {}) { mut v =>
+        v.row("label", ui.Box { w: .Fixed(LIST_LABEL), h: .Fixed(LIST_ICON), align: .Center }) { mut v => v.text("text", "Augments", v.style(text_style(13.0, ui.FACE_MEDIUM, warn_gold()))) }
+        v.col("lines", ui.Box { gap: 6.0 }) { mut v =>
+            for k in 0..ends.len() {
+                v.row_ix(k, ui.Box { h: .Fixed(LIST_ICON), gap: 16.0, align: .Center }) { mut v => for i in (if k == 0 { 0 } else { ends[k - 1] })..ends[k] { pick(s, ids, i, 13.0, LIST_ICON, mut v) } }
             }
         }
     }
@@ -125,6 +203,15 @@ pub fn band(s: State, o: Opened, m: clip.Summary, w: f32, mut v: ui.View<Msg>) n
     let size: f32 = if small { 15.0 } else { 19.0 }
     let slots = equipment(m)
     let gap = if small { 2.0 } else { std.num.min(w * 0.012, 26.0) }
+    let picks = Picks { size: 13.0, how: .Words, need: 0.0 }
+    if aug {
+        // The items move closer together when that is what the names need.
+        let n = slots.len().to_f32()
+        let most = w - hero - std.num.max((34.0 + std.num.min(gap, LEAST_GAP)) * n - std.num.min(gap, LEAST_GAP), 0.0) - 116.0
+        picks = arrange(s, m.augments, most, if small { [11.0f32].to_vec() } else { [13.0f32, 12.0].to_vec() }, mut v)
+        let short = picks.need - (w - hero - std.num.max((34.0 + gap) * n - gap, 0.0) - 116.0)
+        if short > 0.0 && slots.len() > 1 { gap = std.num.max(gap - short / (n - 1.0), std.num.min(gap, LEAST_GAP)) }
+    }
     let build_w = std.num.max((34.0 + gap) * slots.len().to_f32() - gap, 0.0)
     let room = w - hero - build_w - 116.0
     v.stack("band", ui.Box { h: .Fixed(h), style: v.style(ui.Style { clip_children: true, ..glass(11.0) }) }) { mut v =>
@@ -163,10 +250,7 @@ pub fn band(s: State, o: Opened, m: clip.Summary, w: f32, mut v: ui.View<Msg>) n
                     }
                     if !m.final_stats || w > 1180.0 { v.space(); stat(mut v, "cs", "${m.cs}", cs_label(m), size) }
                 }
-                if aug {
-                    let font: f32 = if small { 11.0 } else { 13.0 }
-                    augment_line(m.augments, room, font, mut v)
-                }
+                if aug { augment_line(s, m.augments, room, picks, mut v) }
             }
             v.space()
             if slots.len() > 0 { build_icons(s, o, m, slots, if aug && !small { 34.0 } else { 30.0 }, gap, build_w, mut v) }
@@ -177,7 +261,7 @@ pub fn band(s: State, o: Opened, m: clip.Summary, w: f32, mut v: ui.View<Msg>) n
     }
 }
 
-pub fn match_details(m: clip.Summary, mut v: ui.View<Msg>) needs { Skin } {
+pub fn match_details(s: State, m: clip.Summary, mut v: ui.View<Msg>) needs { Skin } {
     let w = std.num.min(v.width() - EDGE * 2.0, 820.0)
     let top: f32 = if m.augments.len() > 0 { 152.0 } else { 132.0 }
     v.stack("details", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
@@ -215,8 +299,8 @@ pub fn match_details(m: clip.Summary, mut v: ui.View<Msg>) needs { Skin } {
                     if m.share() is .Some(n) { stat(mut v, "share", "${n}%", "Kill participation", 17.0); v.space() }
                     stat(mut v, "cs", "${m.cs}", cs_label(m), 17.0)
                 }
-                if m.augments.len() > 0 { v.text("augments", "Augments    ${traits(m.augments, true)}", v.style(text_style(13.0, ui.FACE_MEDIUM, warn_gold()))) }
-                if m.runes.len() > 0 { v.text("runes", "Runes    ${traits(m.runes, false)}", v.style(text_style(13.0, ui.FACE_REGULAR, look().muted))) }
+                if m.augments.len() > 0 { augment_list(s, m.augments, w - 32.0, mut v) }
+                if m.runes.len() > 0 { v.text("runes", "Runes    ${traits(m.runes)}", v.style(text_style(13.0, ui.FACE_REGULAR, look().muted))) }
             }
         }
     }

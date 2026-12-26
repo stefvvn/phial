@@ -1,11 +1,14 @@
 /// How a match of League of Legends looks: the card of its recording, and what is said of it above the
-/// opened one. The champions' pictures are Riot's own. They come from its server for developers, once each,
-/// and are never part of Phial.
+/// opened one. The pictures are Riot's own. They come from its server for developers, and those of augments,
+/// which it does not have, from CommunityDragon, once each, and are never part of Phial.
 namespace library
 
 // ---- Pictures ---------------------------------------------------------------------------------
 
 priv const ART_HOST: str = "ddragon.leagueoflegends.com"
+/// Has the League client's own files.
+priv const CLIENT_HOST: str = "raw.communitydragon.org"
+priv const CLIENT_ART: str = "/latest/plugins/rcp-be-lol-game-data/global/default/assets"
 /// In the place of a file's path, among the thumbnails.
 priv const ART: str = "art:"
 /// More than any of them has.
@@ -37,7 +40,8 @@ priv fn first_look(name: str) -> str {
 pub fn paint_art(key: str) -> win.Picture needs { win.Os, std.Unsafe, std.sys.Fs } fails { win.Error, std.sys.IoError } {
     let (name, faded) = art_of(key)
     let dir = win.art_folder()
-    let item = name.starts_with("item/")
+    let augment = name.starts_with("augment/")
+    let item = augment || name.starts_with("item/")
     let ext = if item { "png" } else { "jpg" }
     let path = "${dir}\\${name.replace("/", "_")}.${ext}"
     if !std.sys.Fs.exists(path)? {
@@ -49,15 +53,37 @@ pub fn paint_art(key: str) -> win.Picture needs { win.Os, std.Unsafe, std.sys.Fs
         std.sys.Fs.write(part, bytes)?
         std.sys.Fs.rename(part, path)?
     }
+    if augment { return closer(win.thumbnail(path, 64, 64, true)?) }
     let p = if item { win.thumbnail(path, 64, 64)? } else if name.starts_with("tiles/") { win.thumbnail(path, 128, 128)? } else { win.thumbnail(path, 640, 360)? }
     if faded { fade(mut p.rgba) }
     p
 }
 
+/// The middle of an augment's icon. Around it is a faint frame, which leaves little of the sign at this size.
+priv fn closer(p: win.Picture) -> win.Picture {
+    let (cut_x, cut_y) = (p.w * 9 / 64, p.h * 9 / 64)
+    let (w, h) = (p.w - cut_x * 2, p.h - cut_y * 2)
+    let rgba: Vec<u8> = []
+    for y in cut_y..cut_y + h {
+        let at = (y.to_u64() * p.w.to_u64() + cut_x.to_u64()) * 4
+        rgba.push_bytes(p.rgba[at..at + w.to_u64() * 4])
+    }
+    win.Picture { w, h, rgba }
+}
+
+/// Where a picture is: the server, and the path there.
+priv fn address(name: str) -> (str, str) {
+    if name.starts_with("item/") { return (ART_HOST, "/cdn/16.24.1/img/${name}.png") }
+    if name.starts_with("augment/cherry/") { return (CLIENT_HOST, "${CLIENT_ART}/ux/cherry/augments/icons/${name[15..name.len()]}.png") }
+    if name.starts_with("augment/kiwi/") { return (CLIENT_HOST, "${CLIENT_ART}/ux/kiwi/augments/icons/${name[13..name.len()]}.png") }
+    if name.starts_with("augment/particles/") { return (CLIENT_HOST, "${CLIENT_ART}/maps/particles/kiwi/${name[18..name.len()]}.png") }
+    (ART_HOST, "/cdn/img/champion/${name}.jpg")
+}
+
 priv fn fetch_art(name: str) -> Vec<u8> needs { win.Os, std.Unsafe } fails { win.Error } {
-    let item = name.starts_with("item/")
-    let url = if item { "/cdn/16.24.1/img/${name}.png" } else { "/cdn/img/champion/${name}.jpg" }
-    let d = win.Download.open(ART_HOST, url)?
+    let (host, url) = address(name)
+    let png = url.ends_with(".png")
+    let d = win.Download.open(host, url)?
     defer d.close()
     let all: Vec<u8> = []
     let part = Vec.zeroed_u8(65_536)
@@ -67,7 +93,7 @@ priv fn fetch_art(name: str) -> Vec<u8> needs { win.Os, std.Unsafe } fails { win
         all.push_bytes(part[0..n])
         if all.len() > MOST_ART { break }
     }
-    if all.len() < 1000 || all.len() > MOST_ART || (if item { all[0] != 0x89 || all[1] != 0x50 || all[2] != 0x4e || all[3] != 0x47 } else { all[0] != 0xff || all[1] != 0xd8 }) { fail win.Error { what: "get a picture", hr: 0 } }
+    if all.len() < 1000 || all.len() > MOST_ART || (if png { all[0] != 0x89 || all[1] != 0x50 || all[2] != 0x4e || all[3] != 0x47 } else { all[0] != 0xff || all[1] != 0xd8 }) { fail win.Error { what: "get a picture", hr: 0 } }
     all
 }
 
@@ -103,6 +129,9 @@ pub fn State.art(s: State, key: str) -> ui.ImageId {
     if key.len() > 0 { for t in s.thumbs { if t.path == key { return t.image } } }
     ui.ImageId.none()
 }
+
+/// Whether a picture is there or may still come. Its place is kept until it is known that there is none.
+pub fn State.may_show(s: State, key: str) -> bool { key.len() > 0 && !s.thumbs.any({ t => t.path == key && t.image.is_none() }) }
 
 // ---- Words ------------------------------------------------------------------------------------
 
@@ -323,6 +352,22 @@ test "a champion's pictures are asked for by name, and a lost match shares the f
     assert wide_art(s) == "art:faded/Ahri_27" && art_of(wide_art(s)) == ("centered/Ahri_27", true)
     assert first_look("centered/Ahri_27") == "centered/Ahri_0"
     assert wide_art(clip.Summary { champion: "Ahri", id: "..\\x" }) == ""
+}
+
+test "an augment's icon is asked for where the game's own files are" {
+    assert augment_art(1087) == "art:augment/cherry/typhoon_large"
+    assert augment_art(4_000_000) == ""
+    let (host, url) = address("augment/kiwi/questbangbang_large")
+    assert host == CLIENT_HOST && url == "/latest/plugins/rcp-be-lol-game-data/global/default/assets/ux/kiwi/augments/icons/questbangbang_large.png"
+    assert address("item/3006") == (ART_HOST, "/cdn/16.24.1/img/item/3006.png") && address("tiles/Ahri_27").1 == "/cdn/img/champion/tiles/Ahri_27.jpg"
+}
+
+test "an augment's icon is seen from closer, and stays see-through" {
+    let rgba: Vec<u8> = []
+    for y in 0..64u32 { for x in 0..64u32 { rgba.push(x.to_u8()); rgba.push(y.to_u8()); rgba.push(0); rgba.push(if x < 32 { 0 } else { 200 }) } }
+    let p = closer(win.Picture { w: 64, h: 64, rgba })
+    assert p.w == 46 && p.h == 46 && p.rgba.len() == 46 * 46 * 4
+    assert p.rgba[0] == 9 && p.rgba[1] == 9 && p.rgba[3] == 0 && p.rgba[46 * 4 - 4] == 54 && p.rgba[46 * 4 - 1] == 200
 }
 
 test "a lost match keeps little colour" {
