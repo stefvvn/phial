@@ -665,10 +665,64 @@ pub fn stained(radius: f32) -> ui.Style needs { Skin } {
     }
 }
 
-/// The fill in it, `w` long.
-pub fn filled(mut v: ui.View<Msg>, w: f32, flow: f32) needs { Skin } {
+/// One small JPEG contains the whole loop. Upload strips once, never during a redraw.
+/// 40 frames plus 120 thumbnails, the fill and the player fit in the window's 256 slots.
+pub fn load_mist(host: u64) -> Vec<ui.ImageId> needs { ui.WindowHost } {
+    let sheet = try { image.decode(MIST[..], image.Caps {})? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return []
+    }
+    if sheet.w.to_u64() != MIST_WIDTH || sheet.h.to_u64() != MIST_FRAMES * MIST_HEIGHT { return [] }
+    let frames: Vec<ui.ImageId> = []
+    let stride = MIST_WIDTH * MIST_HEIGHT * 4
+    for i in 0..MIST_FRAMES {
+        let id = ui.WindowHost.image(host, 0, sheet.pixels[i * stride..(i + 1) * stride], MIST_WIDTH, MIST_HEIGHT)
+        if id == 0 {
+            for frame in frames { let _ = ui.WindowHost.release_image(host, frame.raw.to_u64()) }
+            return []
+        }
+        frames.push(ui.ImageId { raw: id.to_u32() })
+    }
+    move frames
+}
+
+/// Playback is the only clock. A seek or a pause always lands on the same clouds.
+priv fn mist_phase(seconds: f64) -> (u64, u64, f32) {
+    let frame = std.num.max(seconds, 0.0) * MIST_FRAMES.to_f64() / 10.0
+    let whole = frame.to_u64()
+    (whole % MIST_FRAMES, (whole + 1) % MIST_FRAMES, (frame - whole.to_f64()).to_f32())
+}
+
+test "celestial mist blends across the loop and follows the clip clock" {
+    assert mist_phase(0.0) == mist_phase(10.0) && mist_phase(-0.1) == mist_phase(0.0)
+    let (a, b, mix) = mist_phase(9.875)
+    assert a == MIST_FRAMES - 1 && b == 0 && mix == 0.5
+    assert mist_phase(1.125) == mist_phase(3601.125)
+}
+
+pub fn filled(mut v: ui.View<Msg>, w: f32, seconds: f64, frames: [ui.ImageId]) needs { Skin } {
     if w < 1.0 { return }
-    v.stack("tube", ui.Box { w: .Fixed(w), h: .Fill }) { mut v => blood_in(mut v, "blood", w, TUBE_H, ui.CornerRadii { tl: TUBE_R, tr: 2.0, br: 2.0, bl: TUBE_R }, flow, false) }
+    let corners = ui.CornerRadii { tl: TUBE_R, tr: 2.0, br: 2.0, bl: TUBE_R }
+    if Skin.classic() || frames.len() != MIST_FRAMES {
+        blood_in(mut v, "tube", w, TUBE_H, corners, if Skin.classic() { (seconds * 14.0).to_f32() } else { 0.0 }, false)
+        return
+    }
+    let (a, b, mix) = mist_phase(seconds)
+    let size = ui.Size { w: MIST_WIDTH.to_f32(), h: TUBE_H }
+    let blend = v.style(ui.Style { opacity: mix })
+    v.stack("tube", ui.Box { w: .Fixed(w), h: .Fixed(TUBE_H), style: v.style(ui.Style { radii: .Some(corners), clip_children: true }) }) { mut v =>
+        v.decorative()
+        v.row("clouds", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+            for i in 0..((w / size.w).to_u64() + 1) {
+                v.row_ix(i, ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
+                    v.stack("pair", ui.Box { w: .Fixed(size.w), h: .Fill }) { mut v =>
+                        v.image("first", size, frames[a])
+                        v.image_styled("next", size, frames[b], blend)
+                    }
+                }
+            }
+        }
+        v.rect("front", ui.Box { h: .Fill, style: v.style(ui.Style { radii: .Some(corners), ..clear_glass(TUBE_R) }) })
+    }
 }
 
 /// Dual-channel audio waveform rendered inside the timeline bar with `canvas_static`.
