@@ -2,7 +2,7 @@
 /// Windows programs move about 100, does not hear the right button, and knows only some keys. This
 /// sits in front of its window, hands it bigger turns, remembers where the right button was pressed,
 /// keeps the keys to itself while a hotkey is being chosen, and hands on what is about the window's top and
-/// about moving it.
+/// about moving it or filling the screen.
 namespace library
 
 priv const WHEEL: u32 = 0x20a
@@ -44,6 +44,7 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Os, std.U
             return 0
         }
     }
+    if full_proc(old, hwnd, msg, w, l) is .Some(answer) { return answer }
     if drag_proc(hwnd, msg, w, l) { return 0 }
     if top_proc(old, hwnd, msg, w, l) is .Some(answer) { return answer }
     win.Api.call_window_proc(old, hwnd, msg, if msg == WHEEL { faster(w) } else { w }, l)

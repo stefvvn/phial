@@ -84,6 +84,9 @@ pub shareable extern service Api {
     fn window_long(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW";
     fn monitor_from_window(hwnd: u64, flags: u32) -> u64 = "MonitorFromWindow";
     fn monitor_info(monitor: u64, info: u64) -> i32 = "GetMonitorInfoW";
+    fn load_cursor(from: u64, which: u64) -> u64 = "LoadCursorW";
+    fn set_cursor(cursor: u64) -> u64 = "SetCursor";
+    fn double_click_ms() -> u32 = "GetDoubleClickTime";
     fn cursor_pos(@ptr mut out: [i32]) -> i32 = "GetCursorPos";
     fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow";
     fn show_window(hwnd: u64, cmd: i32) -> i32 = "ShowWindow";
