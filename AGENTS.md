@@ -119,7 +119,9 @@ tracks of their own behind the mixed one, `Game` and `Voice`. Whether they do is
 that is turned on later is only in the mixed track, and one that is turned off leaves silence.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
-its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`). Stars are in
+its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
+A game that closes within 10 s was a launcher's splash and leaves no file, but it is shown as recording from the first
+moment (`Control.soon`), and stopping it then means that this game is not recorded. Stars are in
 `stars.json` beside the settings, by folder and file name, so they survive a move of all clips. The name the user
 gives a clip is its file's name. Without one the window heads it with what is known of it (`library/heading.blood`),
 and the file keeps its name.

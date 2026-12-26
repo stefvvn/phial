@@ -47,6 +47,9 @@ pub struct Control {
     pub game_path: str = ""
     /// The process the user said is no game while it was recorded, or 0.
     pub refused: u32 = 0
+    /// Since when a game runs that is recorded once it is no splash, or 0, and whether the user stopped that.
+    pub soon: i64 = 0
+    pub passed: bool = false
     /// Match lifecycle from a game integration (`Unknown` for games without one).
     pub match_phase: clip.MatchPhase = .Unknown
     /// Whether the recording that is being made has the game and the microphone apart, so that both go on

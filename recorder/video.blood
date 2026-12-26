@@ -154,6 +154,8 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     let _ = win.Api.set_event(s.lol_wake)
                     let _ = win.Api.set_event(s.wow_wake)
                     let _ = win.Api.set_event(s.auto_wake)
+                    // The timer that looks after recordings, now rather than when it is due.
+                    let _ = win.Api.post_message(win.recorder_window(), 0x113, 1, 0)
                     // A window can vanish between being seen and being captured: try again soon.
                     input = try { .Some(Input { source: win.Source.open(gpu, want, settings.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
                 }

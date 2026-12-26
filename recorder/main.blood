@@ -305,10 +305,17 @@ priv fn roll(s: Shared, what: u64) -> Option<bool> needs { win.Os, std.Unsafe } 
     let done = s.control.with { mut c =>
         let n = c.reels.len()
         let running = n > 0 && c.reels[n - 1].to.is_none()
-        let wanted = match what { 1 => true, 2 => false, _ => !running }
-        if wanted == running { Option<bool>.None } else {
+        // One that is about to start counts, as that is what is shown.
+        let soon = !running && c.soon != 0
+        let wanted = match what { 1 => true, 2 => false, _ => !(running || soon) }
+        if wanted == (running || soon) { Option<bool>.None } else if soon {
+            c.soon = 0
+            c.passed = true
+            s.page.set(.Recording, 0)
+            .Some(false)
+        } else {
             if wanted { c.reels.push(Reel { from: now }) } else { c.reels[n - 1] = Reel { from: c.reels[n - 1].from, to: .Some(now), session: c.reels[n - 1].session } }
-            s.page.set(.Recording, if wanted { now.to_u64() } else { 0 })
+            s.page.set(.Recording, if wanted { now.to_u64() } else { c.soon.to_u64() })
             .Some(wanted)
         }
     }
@@ -319,13 +326,20 @@ priv fn roll(s: Shared, what: u64) -> Option<bool> needs { win.Os, std.Unsafe } 
 /// Records the game (or match/encounter when the game reports match state), if the user wants
 /// automatic recordings. Makes no sound, and leaves a manual recording alone.
 priv fn follow_game(s: Shared, mut f: clip.Follow) needs { win.Os, std.Unsafe } {
-    let (on, game, phase, refused) = s.control.with { mut c => (c.settings.auto_record, c.game, c.match_phase, c.refused) }
+    let (on, game, phase, refused, said, passed) = s.control.with { mut c =>
+        let passed = c.passed
+        c.passed = false
+        (c.settings.auto_record, c.game, c.match_phase, c.refused, c.soon, passed)
+    }
+    if passed { f.pass() }
     // It goes on, but is no game any more.
     if refused != 0 && f.whom() == refused { on = false }
     // The video task may still name a game that is gone.
     let order = f.look_match(win.now(), on, game, game != 0 && win.runs(game), f.whom() != 0 && win.runs(f.whom()), phase)
-    if order == .Nothing { return }
+    let soon = f.soon(phase)
+    if order == .Nothing && soon == said { return }
     s.control.with { mut c =>
+        c.soon = soon
         let n = c.reels.len()
         let running = n > 0 && c.reels[n - 1].to.is_none()
         match order {
@@ -341,10 +355,10 @@ priv fn follow_game(s: Shared, mut f: clip.Follow) needs { win.Os, std.Unsafe } 
                     s.page.set(.Recording, start_from.to_u64())
                 }
             }
-            .Nothing => {}
+            .Nothing => if !running { s.page.set(.Recording, soon.to_u64()) }
         }
     }
-    let _ = win.Api.set_event(s.tape_wake)
+    if order != .Nothing { let _ = win.Api.set_event(s.tape_wake) }
 }
 
 /// Answers with a sound. The tape task does the rest.
