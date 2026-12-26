@@ -268,14 +268,20 @@ priv fn shadowed_label(mut v: ui.View<Msg>, label: str, font: ui.Font) {
 
 // ---- What can be pressed ----------------------------------------------------------------------
 
-/// `Blood` is for what matters most or is on; `Danger` for what deletes.
-@derive(Copy, Eq) pub enum Kind { Glass, Blood, Danger }
+/// `Blood` is for what matters most, `Lit` for what is on, and `Danger` for what deletes.
+@derive(Copy, Eq) pub enum Kind { Glass, Blood, Lit, Danger }
 
 pub const BUTTON_H: f32 = 32.0
+pub const VOLUME_W: f32 = 88.0
 priv fn button_font() -> ui.Font { ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) }
 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) needs { Skin } {
     let w = button_width(mut v, label)
+    wide_button(mut v, key, label, kind, w, msg)
+}
+
+/// A button as wide as it is told, for one whose words change.
+pub fn wide_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: f32, msg: Msg) needs { Skin } {
     let astral_fill = kind == .Blood && !Skin.classic()
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         if kind == .Blood { halo(mut v, w, BUTTON_H, 8.0); blood_under_text(mut v, "blood", w, BUTTON_H, 8.0, 0.0) }
@@ -286,9 +292,82 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) n
         } else {
             let hit = v.style(ui.Style {
                 font: button_font(), color: .Some(if kind == .Danger { warning() } else { look().text }), hover_color: .Some(rgb(0xffffff, 1.0))
-                ..if kind == .Blood { over_blood(8.0) } else { key_glass(8.0) }
+                ..if kind == .Blood { over_blood(8.0) } else if kind == .Lit { lit_glass(8.0) } else { key_glass(8.0) }
             })
             v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
+            if kind == .Lit { lit_line(mut v) }
+        }
+    }
+}
+
+/// Glass that is lit from within, for what is on. It has no glow around it: that is for what matters most.
+priv fn lit_glass(radius: f32) -> ui.Style needs { Skin } {
+    if Skin.classic() {
+        ui.Style { bg: .Some(rgb(0x4a141c, 1.0)), hover_bg: .Some(rgb(0x611c26, 1.0)), pressed_bg: .Some(rgb(0x340d13, 1.0)), border: .Some(rgb(0xe8464e, 0.7)), hover_border: .Some(rgb(0xff8a82, 0.85)), ..key_glass(radius) }
+    } else {
+        ui.Style { bg: .Some(rgb(0x182a57, 1.0)), hover_bg: .Some(rgb(0x213a75, 1.0)), pressed_bg: .Some(rgb(0x101d3d, 1.0)), border: .Some(rgb(0x6b9aff, 0.7)), hover_border: .Some(rgb(0x9ec4ff, 0.85)), ..key_glass(radius) }
+    }
+}
+
+/// The short line at the foot of what is on, so it is told by more than its colour.
+priv fn lit_line(mut v: ui.View<Msg>) needs { Skin } {
+    v.col("lit", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+        v.decorative()
+        v.rect("line", ui.Box { w: .Fixed(14.0), h: .Fixed(2.0), style: v.style(ui.Style { radius: 1.0, bg: .Some(accent_light()) }) })
+    }
+}
+
+/// Something that is on or off. `said` is what its picture means.
+pub struct Switch { pub key: str, pub label: str, pub said: str, pub glyph: str, pub on: bool, pub msg: Msg }
+
+priv fn switch_width(mut v: ui.View<Msg>, x: Switch) -> f32 { v.measure_text(x.label, button_font()) + 20.0 }
+
+pub fn switches_width(mut v: ui.View<Msg>, all: [Switch], icons: bool) -> f32 {
+    if icons { return (BUTTON_H + 8.0) * all.len().to_f32() - 8.0 }
+    let w: f32 = all.len().to_f32() - 1.0
+    for x in all { w += switch_width(mut v, x) }
+    w
+}
+
+/// Switches as words in one strip, or as pictures side by side.
+pub fn switches(mut v: ui.View<Msg>, all: [Switch], icons: bool) needs { Skin } {
+    let t = look()
+    let w = switches_width(mut v, all, icons)
+    if icons {
+        v.row("switches", ui.Box { w: .Fixed(w), gap: 8.0 }) { mut v =>
+            for x in all {
+                v.stack(x.key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
+                    let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..if x.on { lit_glass(8.0) } else { key_glass(8.0) } })
+                    v.button_box("hit", x.said, .Fill, .Fill, hit, x.msg.clone())
+                    v.describe_switch(x.on)
+                    v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.text("glyph", x.glyph, v.style(text_style(15.0, ICONS, if x.on { t.text } else { t.subtle })))
+                    }
+                    if x.on { lit_line(mut v) }
+                }
+                tell(mut v, x.said, x.msg)
+            }
+        }
+        return
+    }
+    // Each stands a little inside the strip, so the outline of one that is on is whole.
+    v.stack("switches", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H), style: v.style(ui.Style { clip_children: true, ..key_glass(8.0) }) }) { mut v =>
+        v.row("inner", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 2.0, top: 2.0, right: 2.0, bottom: 2.0 }, gap: 2.0 }) { mut v =>
+            let own_less = (3.0 + all.len().to_f32()) / all.len().to_f32()
+            for x in all {
+                let own = switch_width(mut v, x) - own_less
+                v.stack(x.key, ui.Box { w: .Fixed(own), h: .Fill }) { mut v =>
+                    let hit = v.style(ui.Style {
+                        font: button_font(), color: .Some(if x.on { t.text } else { t.subtle }), hover_color: .Some(rgb(0xffffff, 1.0))
+                        ..if x.on { lit_glass(6.0) } else { ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) } }
+                    })
+                    v.button_box("hit", x.label, .Fill, .Fill, hit, x.msg.clone())
+                    v.describe_switch(x.on)
+                    if x.on { lit_line(mut v) }
+                }
+                tell(mut v, x.said, x.msg)
+            }
         }
     }
 }
@@ -334,26 +413,32 @@ pub fn face_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg, face: |m
         v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); face(mut v) }
     }
+    tell(mut v, label, msg)
 }
+
+priv const STEP_W: f32 = 24.0
+priv fn steps_width(mut v: ui.View<Msg>, total: u64) -> f32 { std.num.max(v.measure_text("${total} / ${total}", ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 16.0, 44.0) }
+pub fn stepper_width(mut v: ui.View<Msg>, total: u64) -> f32 { STEP_W * 2.0 + steps_width(mut v, total) + 2.0 }
 
 /// Compact etched dark-glass stepper (`‹ 2 / 5 ›`) for flipping through Major moments.
 pub fn moment_stepper(mut v: ui.View<Msg>, current: u64, total: u64) needs { Skin } {
     let t = look()
     let count_text = "${current} / ${total}"
-    let mid_w = std.num.max(v.measure_text(count_text, ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 16.0, 44.0)
-    let arrow_w: f32 = 24.0
-    let w = arrow_w * 2.0 + mid_w + 2.0
+    let mid_w = steps_width(mut v, total)
+    let arrow_w = STEP_W
+    let w = stepper_width(mut v, total)
     let div = if Skin.classic() { rgb(0xffc4bc, 0.14) } else { rgb(0xb0ceff, 0.14) }
     let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
     v.stack("moment_stepper", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H), style: v.style(ui.Style { clip_children: true, ..key_glass(8.0) }) }) { mut v =>
         v.row("inner", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.stack("prev", ui.Box { w: .Fixed(arrow_w), h: .Fill }) { mut v =>
-                v.button_box("hit", "Previous major moment (P)", .Fill, .Fill, hit, .StepMoment(false))
+                v.button_box("hit", "Previous big moment", .Fill, .Fill, hit, .StepMoment(false))
                 v.col("g", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
                     v.text("a", "\u{2039}", v.style(text_style(15.0, ui.FACE_MEDIUM, t.text)))
                 }
             }
+            tell(mut v, "Previous big moment", .StepMoment(false))
             v.rect("d1", ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: v.style(ui.Style { bg: .Some(div) }) })
             v.col("mid", ui.Box { w: .Fixed(mid_w), h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
@@ -361,14 +446,26 @@ pub fn moment_stepper(mut v: ui.View<Msg>, current: u64, total: u64) needs { Ski
             }
             v.rect("d2", ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: v.style(ui.Style { bg: .Some(div) }) })
             v.stack("next", ui.Box { w: .Fixed(arrow_w), h: .Fill }) { mut v =>
-                v.button_box("hit", "Next major moment (N)", .Fill, .Fill, hit, .StepMoment(true))
+                v.button_box("hit", "Next big moment", .Fill, .Fill, hit, .StepMoment(true))
                 v.col("g", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
                     v.text("a", "\u{203a}", v.style(text_style(15.0, ui.FACE_MEDIUM, t.text)))
                 }
             }
+            tell(mut v, "Next big moment", .StepMoment(true))
         }
     }
+}
+
+/// Its edges, and what each of its words has around it.
+priv const DISCORD_ROOM: f32 = 4.0 + 4.0 + 24.0
+/// The most the button below takes, whatever it says, when no more than `limit` megabytes can be sent.
+pub fn discord_most(mut v: ui.View<Msg>, limit: u32, compact: bool) -> f32 {
+    let name = v.measure_text("Discord", ui.Font.sized(12.5, ui.FACE_SEMIBOLD))
+    let small = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    let w = v.measure_text(if compact { "30 s" } else { "Frame 30 s" }, small) + 17.0
+    for size in ["~8.8 MB", "~${limit} MB"] { w = std.num.max(w, v.measure_text(if compact { size } else { "${size} · 1080p60" }, small) + 9.0) }
+    std.num.max(name + w + DISCORD_ROOM, button_width(mut v, "Exporting…"))
 }
 
 /// The Discord export button rendered as a living glass vessel whose interior fills proportionally
@@ -411,7 +508,6 @@ pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEst
     let sep_c = if Skin.classic() { rgb(0xffc4bc, 0.22) } else { rgb(0xe0c284, 0.24) }
     let tip = if est.kind == .Overflow { "Frame 30 seconds around the playhead for Discord" } else { "Copy for Discord (${sub})" }
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
-        if est.kind == .Distill { halo(mut v, w, BUTTON_H, 8.0) }
         v.stack("vessel", ui.Box { h: .Fill, style: frame }) { mut v =>
             match est.kind {
                 .Instant => if fill_w >= 2.0 {
@@ -426,7 +522,7 @@ pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEst
                 .Distill => if fill_w >= 2.0 {
                     v.row("liq", ui.Box { h: .Fill }) { mut v =>
                         v.decorative()
-                        blood_under_text(mut v, "elixir", fill_w, BUTTON_H, 8.0, 0.0)
+                        v.stack("calm", ui.Box { w: .Fixed(fill_w), h: .Fill, style: v.style(ui.Style { opacity: 0.6 }) }) { mut v => blood_under_text(mut v, "elixir", fill_w, BUTTON_H, 8.0, 0.0) }
                     }
                 }
                 .Overflow => {}
@@ -447,6 +543,7 @@ pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEst
             }
         }
     }
+    tell(mut v, tip, msg)
 }
 
 priv const CHIP_H: f32 = 26.0

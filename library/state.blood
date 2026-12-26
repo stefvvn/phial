@@ -16,6 +16,8 @@ namespace library
 
 pub enum Msg {
     Go { page: Page }
+    /// The pointer is on a key that has something to say, or left it.
+    Tell { tip: Option<Tip> }
     /// One of the window's own keys.
     Top { key: TopKey }
     Open { index: u64 }
@@ -168,8 +170,18 @@ pub const MARK: u32 = 0xffff_fffe
 pub struct Thumb { pub path: str, pub image: ui.ImageId = ui.ImageId.none(), pub w: u32 = 0, pub h: u32 = 0 }
 
 /// The clip or screenshot that is open.
+/// Where one is after going to the next moment, and until when that is said.
+pub struct Landed { pub said: str, pub at: f64, pub until: i64 }
+
 pub struct Opened {
+    /// Whether the band shows what its front leaves out.
     pub details: bool = false
+    /// How high the band was when the clip was opened. 0 is not said.
+    pub band: f32 = 0.0
+    /// The moment that was just gone to, which is named for a while.
+    pub landed: Option<Landed> = .None
+    /// The results of the match have just come, and are not seen yet.
+    pub fresh: bool = false
     pub item: Item
     pub player: Option<win.Player> = .None
     pub image: ui.ImageId = ui.ImageId.none()
@@ -308,6 +320,10 @@ pub struct State {
     pub screen_h: u32 = 1080
     pub microphones: Vec<win.Microphone> = []
     pub listened: i64 = 0
+    /// What the key under the pointer says of itself.
+    pub told: Hint = Hint {}
+    /// When it last looked for the results of the open recording's match.
+    pub awaited: i64 = 0
     /// When a volume that was changed is saved, or 0. Dragging changes it many times.
     pub settle: i64 = 0
     /// The sound to play then: 0 for a clip's, 1 for a screenshot's.
@@ -453,12 +469,15 @@ priv fn State.select_to(mut s: State, index: u64) {
 pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
     if msg is .Skim { index, part } { s.point(index, part); return }
+    if msg is .Tell { tip } { s.tell(tip); return }
+    // Whoever presses something knows what it is.
+    if !(msg is .HoverTimeline { .. }) { s.told.hushed = true }
     s.menu = .None
     // What is done with keys shows the controls too.
     if s.full.on && !(msg is .HoverTimeline { .. }) { s.full.stirred = win.now() }
     if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
     match msg {
-        .Skim { .. } => {}
+        .Skim { .. } | .Tell { .. } => {}
         .Top(key) => if key == .Maximize && is_bare(s.window) { let _ = ui.WindowHost.toggle_fullscreen(s.host) } else { press_top(s.window, key) }
         .Press => s.press_picture()
         .Full => s.set_full(!s.full.on)
@@ -964,6 +983,7 @@ pub fn State.patience(s: State) -> u64 {
     if s.open is .Some(o) { if o.playing { return 0 } }
     if s.skim_soon { return 8 }
     if s.pictures { return 15 }
+    if s.told.waits() { return 60 }
     if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else if s.signing || s.sending() { 250 } else { 2000 }
 }
 
@@ -974,6 +994,10 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube, l: Lens) needs { win.Os, win.F
     s.now = win.now()
     if full_key(s.window) { if s.can_fill() || s.full.on { s.set_full(!s.full.on) } else { let _ = ui.WindowHost.toggle_fullscreen(s.host) } }
     s.watch_pointer()
+    if s.open is .Some(o) { if o.landed is .Some(l) { if s.now > l.until { s.with_open({ mut o => o.landed = .None }); s.dirty = true } } }
+    s.wait_to_tell()
+    // Drawn once out of sight, they come in softly.
+    if s.open is .Some(o) { if o.fresh { s.with_open({ mut o => o.fresh = false }); s.dirty = true } }
     let whole_screen = win.Api.is_zoomed(s.window) != 0 || is_bare(s.window)
     if whole_screen != s.whole_screen { s.whole_screen = whole_screen; s.dirty = true }
     if s.now > s.settle { s.settle_now() }
@@ -984,6 +1008,7 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube, l: Lens) needs { win.Os, win.F
         s.looked = s.now
         s.keep_cuts()
         s.look_at_recorder(d)
+        if s.now - s.awaited > 2 * clip.SECOND { s.awaited = s.now; s.look_for_results(d) }
         // Another copy of this program was started to update, and left the request on this window.
         if win.Api.remove_prop(s.window, win.wide(UPDATE).view_of()) != 0 { s.update_now(d) }
         // One may be finished while the user waits for it here.
@@ -1188,6 +1213,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { w
     if stay { s.shut_clip() } else { s.close_clip() }
     let o = Opened { to: item.seconds, item: item.clone() }
     if item.taped && item.summary is .Some(live) { o.item.summary = .Some(enriched_summary(live)) }
+    o.band = first_band_height(o.item)
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
     else if item.focus is .Some((a, b)) {
         if a >= 0.0 && b > a + 0.5 && b <= item.seconds + 0.05 {
@@ -1217,11 +1243,19 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { w
         o.player = try { .Some(win.Player.open(item.path, w, h)?) } catch { win.Error { .. } => .None }
         if o.player is .Some(p) { p.volume(loudness(s.settings.player_volume)); p.seek(o.from + o.lead); p.play(true); o.playing = true } else { o.broken = true }
     } else { d.add(.View { path: item.path.clone() }); s.waiting += 1 }
-    // Shown until its own picture is there, also for the ones beside it.
+    s.request_pictures(d, s.pictures_with(o.item))
+    s.asked = .None
+    s.open = .Some(move o)
+    s.page = .Clip
+    if s.full.on { if s.can_fill() { s.fit_picture() } else { s.set_full(false) } }
+}
+
+/// The pictures an open clip's page shows, and those shown while the clips beside it open.
+priv fn State.pictures_with(s: State, item: Item) -> Vec<str> {
     let near: Vec<str> = [item.path.clone()]
     for forward in [true, false] { if beside(s.items, item, forward, false) is .Some(k) { near.push(s.items[k].path.clone()) } }
-    if o.item.played() is .Some(m) {
-        for p in o.item.pictures(s.thumbs) { if !near.any({ n => n == p }) { near.push(p.clone()) } }
+    if item.played() is .Some(m) {
+        for p in item.pictures(s.thumbs) { if !near.any({ n => n == p }) { near.push(p.clone()) } }
         for slot in equipment(m) {
             let key = item_art(slot.0)
             if !near.any({ n => n == key }) { near.push(key) }
@@ -1230,12 +1264,48 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { w
             let key = augment_art(id)
             if key.len() > 0 && !near.any({ n => n == key }) { near.push(key) }
         }
+        for id in m.runes {
+            let key = rune_art(id)
+            if key.len() > 0 && !near.any({ n => n == key }) { near.push(key) }
+        }
     }
-    s.request_pictures(d, near)
-    s.asked = .None
-    s.open = .Some(move o)
-    s.page = .Clip
-    if s.full.on { if s.can_fill() { s.fit_picture() } else { s.set_full(false) } }
+    near
+}
+
+/// League tells the results of a match after its recording was closed. They are shown as soon as they are there,
+/// also when the recording was opened before that.
+priv fn State.look_for_results(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.WindowHost } {
+    // A recording that was there before the window was opened has them from the first look.
+    let since = s.today - 10 * 60 * 1_000_000_000
+    let late: Vec<Item> = []
+    for i in s.all_items {
+        if i.saved < since { break }
+        if i.awaits().is_some() { if later(i) is .Some(done) { late.push(done) } }
+    }
+    let open = if s.page == .Clip { if s.open is .Some(o) { later(o.item) } else { Option<Item>.None } } else { Option<Item>.None }
+    if open is .Some(item) {
+        s.request_pictures(d, s.pictures_with(item))
+        s.with_open({ mut o => o.item = item.clone(); o.fresh = true })
+        s.dirty = true
+        if !late.any({ l => l.path == item.path }) { late.push(item) }
+    }
+    for l in late {
+        for k in 0..s.all_items.len() { if s.all_items[k].path == l.path { s.all_items[k].summary = l.summary.clone() } }
+        for k in 0..s.items.len() { if s.items[k].path == l.path { s.items[k].summary = l.summary.clone() } }
+        s.asked = .None
+        s.dirty = true
+    }
+}
+
+/// The same with the results of its match, if they have come.
+priv fn later(i: Item) -> Option<Item> needs { win.Os, std.Unsafe } {
+    if i.awaits().is_none() { return .None }
+    let .Some(m) = i.summary else { return .None }
+    let done = enriched_summary(m)
+    if !done.final_stats { return .None }
+    let item = i.clone()
+    item.summary = .Some(done)
+    .Some(item)
 }
 
 /// Scrolls the list to where this clip is on show.
@@ -1414,16 +1484,20 @@ pub fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
 
 /// Jumps to or frames the next/previous Major moment in the open video.
 priv fn State.step_moment(mut s: State, forward: bool) needs { win.Os, std.Unsafe } {
+    let landed = Option<Landed>.None
     let target = if s.open is .Some(o) {
         let ms = major_moments(o, s.settings)
         if ms.len() == 0 { Option<Msg>.None } else {
             let idx = next_moment_index(o.at, ms, forward)
             let m = ms[idx]
+            let (said, at) = moment_label(o, s.settings, m)
+            landed = .Some(Landed { said, at, until: win.now() + 3 * clip.SECOND })
             if o.item.seconds > LONG { Option<Msg>.Some(.Around { from: m.0.to_f32(), to: m.1.to_f32() }) }
             else { Option<Msg>.Some(.Jump(std.num.max(m.0 - 2.0, 0.0).to_f32())) }
         }
     } else { Option<Msg>.None }
     if target is .Some(msg) { s.playback(msg) }
+    s.with_open({ mut o => o.landed = std.mem.take(mut landed) })
 }
 
 /// Computes a `span`-second trim window centered on `at`, clamped within `[0, length]`.
@@ -1438,7 +1512,7 @@ priv fn frame_window(at: f64, length: f64, span: f64) -> (f64, f64) {
 /// window around the playhead instead of failing so the user can tweak or export in one click.
 priv fn State.start_discord(mut s: State, d: Desk, targets: Vec<str>) needs { win.Os, std.Unsafe } {
     if s.discord.is_some() { s.say("Already preparing a clip for Discord"); return }
-    let limit_mb = if s.settings.discord_mb > 0 { s.settings.discord_mb } else { 10 }
+    let limit_mb = s.discord_limit()
     if s.page == .Clip {
         let quick_frame = Option<(str, f64, f64, f64, f64)>.None
         if s.open is .Some(o) {

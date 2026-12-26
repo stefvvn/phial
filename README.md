@@ -18,7 +18,7 @@
 
 - **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, faceted crystal app & Stream Deck icons, and Astral Starlight Chime sounds, with a live toggle back to the classic Vial style in Settings
 - **Copy for Discord**: one-click size-targeted GPU H.264/AAC export (`10 MB` / `50 MB` / `100 MB` limit, lossless fast-path when small enough) straight to the clipboard for `Ctrl+V`. For long recordings, **Frame 30 s** selects a range around the playhead first.
-- **Player review controls**: playback speed (`0.25×` / `0.5×` / `1×` / `2×`), frame-stepping (`,` / `.`), trim-range loop (`l`), four marker styles and major moment navigation (`P` / `N`)
+- **Player review controls**: playback speed (`0.25×` / `0.5×` / `1×` / `2×`), frame-stepping (`,` / `.`), trim-range loop (`l`), four marker styles and major moment navigation (`P` / `N`), which names the moment you land on. Rest the pointer on a key to see what it does and its shortcut
 - **Full screen**: the button at the end of the player, a double-click on the picture, `f` or `F11`. The controls hide while nothing is touched, and `Esc` goes back.
 - **Next and previous clip**: arrows at the sides of the picture, `Page Down` and `Page Up`, or `Ctrl` with the arrow keys, also in full screen. They stay within what you searched for, and after deleting a clip the next one opens.
 - **Skim through a clip in the list**: move the pointer across its picture. Only the clip you point at is opened for it. Pointing at the timeline of an open clip shows that place in a small picture above it.
@@ -37,11 +37,11 @@
 
 ## Reviewing a League recording
 
-Enable game events or automatic recording before the match. Open a recording and click a timed item to jump to when it first appeared in your inventory. Times follow the game clock and are approximate. Items already owned when Phial joins late may have no timestamp.
+Enable game events or automatic recording before the match. The recording is headed with the kind of match, such as *ARAM Mayhem* or *Ranked Solo*; older ones only when it can be told from what they hold. Open a recording and click a timed item to jump to when it first appeared in your inventory. Times follow the game clock and are approximate. Items already owned when Phial joins late may have no timestamp.
 
-**Details** shows runes and, when the League client supplies them, damage to champions, team damage share when known, damage taken, mitigation, healing and gold. Arena and ARAM Mayhem picks get an extra row with their icons when the client reports augments. The video keeps its size when you open Details.
+**Details** turns the summary over in its place, so the video stays in view. It shows your runes with their icons, the length of the match and, when the League client supplies them, your share of the team's damage, healing, mitigation and gold. Arena and ARAM Mayhem picks get an extra row with their icons when the client reports augments.
 
-Phial reads the game and desktop client on this computer. It uses no Riot web API key. The live build and runes travel with the MP4. Final stats can arrive after the file closes, so Phial keeps them separately in `%LOCALAPPDATA%\Phial\matches`. Reopen the recording if you opened it before the results arrived. Older recordings and copies on other computers show what is available in the file. Artwork is downloaded from Riot, and augment icons from [CommunityDragon](https://communitydragon.org), which has the League client's own files. Both are cached locally. Without them the names are shown alone.
+Phial reads the game and desktop client on this computer. It uses no Riot web API key. The live build and runes travel with the MP4. Final stats can arrive after the file closes, so Phial keeps them separately in `%LOCALAPPDATA%\Phial\matches`. They appear by themselves, in the list and in a recording that is already open. Older recordings and copies on other computers show what is available in the file. Artwork, also of runes, is downloaded from Riot, and augment icons from [CommunityDragon](https://communitydragon.org), which has the League client's own files. Both are cached locally. Without them the names are shown alone.
 
 Check for updates under **Settings → Appearance → About**.
 

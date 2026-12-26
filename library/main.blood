@@ -109,7 +109,7 @@ priv fn window(d: Desk, t: Tube, l: Lens, update: bool, raise: bool) -> u8 needs
             // These need the file for themselves.
             if m is .DeleteNow | .Name { s.skimmed.over = ""; l.release() }
             // The list is drawn again when there is another picture.
-            if !(m is .Skim { .. }) { s.dirty = true }
+            if !(m is .Skim { .. } || m is .Tell { .. }) { s.dirty = true }
             s.on(d, t, m)
         }
         if right_click(s.window) is .Some(at) { s.open_menu(seen.pointed, at.0, at.1) }

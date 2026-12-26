@@ -105,7 +105,7 @@ priv fn group_name(marks: [clip.Mark]) -> str {
         if !known { kinds.push((m.what, 1)) }
     }
     let out = ""
-    for k in kinds { out = "${out}${if out.len() > 0 { ", " } else { "" }}${mark_name(k.0, k.1)}" }
+    for k in kinds { out = if out.len() > 0 { "${out}, ${std.text.ascii_lower_str(mark_name(k.0, k.1))}" } else { mark_name(k.0, k.1) } }
     out
 }
 
@@ -216,6 +216,14 @@ pub fn major_moments(o: Opened, settings: clip.Settings) -> Vec<(f64, f64)> {
     let notable: Vec<(f64, f64)> = [(c.0, c.1) for c in clusters if c.2 == .Notable]
     if notable.len() > 0 { return notable }
     [(c.0, c.1) for c in clusters]
+}
+
+/// What a moment is, as its sign says it: `3 kills at 12:31`. And where the middle of it is.
+pub fn moment_label(o: Opened, settings: clip.Settings, m: (f64, f64)) -> (str, f64) {
+    let marks: Vec<clip.Mark> = []
+    for k in o.item.marks { let at = k.at.to_f64() / 10_000_000.0; if settings.shows(k.what) && at >= m.0 - 0.001 && at <= m.1 + 0.001 { marks.push(k) } }
+    let named = note_for(o.item.notes, marks)
+    ("${if named.len() > 0 { named } else { group_name(marks) } } at ${clock(m.0)}", (m.0 + m.1) / 2.0)
 }
 
 /// 1-based index of the moment nearest to or containing `at` (for the `2 / 5` stepper readout).
@@ -332,6 +340,8 @@ pub fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) n
             if o.hover_at is .Some(p) {
                 let hx = bar.x(p.to_f64() * o.item.seconds) + NEEDLE_W / 2.0
                 floating_pill(mut v, "scrub_pill", w, hx, clock(p.to_f64() * o.item.seconds), false)
+            } else if o.landed is .Some(l) {
+                told_label(mut v, w, bar.x(l.at) + NEEDLE_W / 2.0, l.said)
             } else if o.from > 0.0 || o.to < o.item.seconds {
                 let trim_cx = (bar.x(o.from) + bar.x(o.to) + NEEDLE_W) / 2.0
                 let dur = o.to - o.from

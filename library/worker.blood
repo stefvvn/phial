@@ -137,7 +137,7 @@ pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
     match move job {
-        .Scan(folder) => { known = scan(folder, known); .Items(known.clone()) }
+        .Scan(folder) => { known = scan(folder, known); add_results(mut known); .Items(known.clone()) }
         .Disk(folder) => .Disk(disk_stats(folder, known))
         .View(path) => {
             let shown = try {

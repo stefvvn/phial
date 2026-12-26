@@ -1,0 +1,209 @@
+/// The keys under an open clip: what plays it, what trims it, and what is done with its file.
+namespace library
+
+/// What is left under them.
+pub const FOOT: f32 = 24.0
+priv const KEY_GAP: f32 = 8.0
+/// Height added when they are on two rows.
+priv const EXTRA_ROW: f32 = BUTTON_H + KEY_GAP
+/// The least room between what plays a clip and the rest: a gap on both sides of what stretches.
+priv const KEYS_APART: f32 = KEY_GAP * 2.0
+
+/// How the keys fit into the width there is, from the most room to the least. It never depends on what is trimmed or
+/// where the clip is, so nothing changes its place while a grip is dragged.
+@derive(Copy, Eq) pub enum Fit {
+    /// The keys for a trim have room beside those for the file.
+    Wide
+    /// They take the place of those for the file.
+    Long
+    /// As before, with fewer words for the file.
+    Short
+    /// Pictures in place of words for the markers, the loop and the tracks.
+    Icons
+    /// And for the file.
+    Small
+    /// On two rows.
+    Two
+}
+
+/// Whether the clip would be saved as something else than it is.
+pub fn is_cut(o: Opened) -> bool { o.from > 0.0 || o.to < o.item.seconds || is_remixed(o) }
+priv fn is_remixed(o: Opened) -> bool { o.multi_audio && (!o.keep_game || !o.keep_voice) }
+
+priv fn tracks(o: Opened) -> Vec<Switch> {
+    let out: Vec<Switch> = [Switch { key: "loop", label: "Loop", said: "Repeat what is between the grips", glyph: "\u{e8ee}", on: o.loop_trim, msg: .ToggleLoop }]
+    if o.multi_audio {
+        out.push(Switch { key: "game_audio", label: "Game", said: "Game sound, here and when you save", glyph: "\u{e7fc}", on: o.keep_game, msg: .ToggleGame })
+        out.push(Switch { key: "voice_audio", label: "Voice", said: "Your voice, here and when you save", glyph: "\u{e720}", on: o.keep_voice, msg: .ToggleVoice })
+    }
+    out
+}
+
+priv fn widest(mut v: ui.View<Msg>, labels: [str]) -> f32 {
+    let w: f32 = 0.0
+    for l in labels { w = std.num.max(w, button_width(mut v, l)) }
+    w
+}
+
+/// The same for every speed, so the keys after it stay where they are.
+priv fn speed_width(mut v: ui.View<Msg>) -> f32 { widest(mut v, [speed_label(25), speed_label(50), speed_label(100), speed_label(200)]) - 8.0 }
+
+priv fn playback_width(s: State, o: Opened, icons: bool, mut v: ui.View<Msg>) -> f32 {
+    let w = BUTTON_H * 2.0 + VOLUME_W + speed_width(mut v) + KEY_GAP * 4.0 + switches_width(mut v, tracks(o).view_of(), icons)
+    if o.item.marks.len() > 0 {
+        w += KEY_GAP + if icons { BUTTON_H } else { button_width(mut v, "Markers") }
+        let n = major_moments(o, s.settings).len()
+        if n > 0 { w += KEY_GAP + stepper_width(mut v, n) }
+    }
+    w
+}
+
+/// As wide as it gets, which is at the end. `whole` is with how long the clip is.
+priv fn time_width(o: Opened, whole: bool, mut v: ui.View<Msg>) -> f32 {
+    let end = clock(o.item.seconds)
+    v.measure_text(if whole { "${end} of ${end}" } else { end }, ui.Font.sized(13.0, ui.FACE_REGULAR)) + 6.0
+}
+
+priv fn save_label(o: Opened, long: bool) -> str {
+    if o.trimming { return "Saving" }
+    let what = if o.from > 0.0 || o.to < o.item.seconds { if o.to - o.from < 60.0 { "${tenths(o.to - o.from)} s" } else { clock(o.to - o.from) } } else if long { "audio mix" } else { "audio" }
+    if long { "Save ${what} as a new clip" } else { "Save ${what}" }
+}
+
+/// The most the keys for a trim take.
+priv fn trim_width(o: Opened, long: bool, mut v: ui.View<Msg>) -> f32 {
+    let after = if long { " as a new clip" } else { "" }
+    let save = widest(mut v, ["Save 59.9 s${after}", "Save ${clock(o.item.seconds)}${after}", if !o.multi_audio { "Saving" } else if long { "Save audio mix as a new clip" } else { "Save audio" }])
+    save + KEY_GAP + widest(mut v, ["Undo trim", if o.multi_audio { "Reset audio" } else { "Undo trim" }])
+}
+
+/// The most the keys for the file take.
+priv fn file_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
+    let w = if o.item.video { discord_most(mut v, s.discord_limit(), fit != .Wide && fit != .Long) + KEY_GAP } else { 0.0 }
+    match fit {
+        .Small => w + BUTTON_H * 3.0 + KEY_GAP * 2.0
+        .Wide | .Long => w + button_width(mut v, "Copy") + button_width(mut v, "Show in folder") + button_width(mut v, "Delete") + KEY_GAP * 2.0
+        _ => w + button_width(mut v, "Copy") + BUTTON_H + button_width(mut v, "Delete") + KEY_GAP * 2.0
+    }
+}
+
+/// The room for the keys at the right, whether the clip is trimmed or not.
+priv fn side_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
+    let files = file_width(s, o, fit, mut v)
+    let trim = trim_width(o, fit == .Wide || fit == .Long, mut v)
+    if fit == .Wide { files + KEY_GAP + trim } else { std.num.max(files, trim + KEY_GAP + discord_most(mut v, s.discord_limit(), true)) }
+}
+
+pub fn fit_of(s: State, o: Opened, room: f32, mut v: ui.View<Msg>) -> Fit {
+    if !o.item.video { return .Long }
+    let end = KEYS_APART + time_width(o, true, mut v) + KEY_GAP + BUTTON_H + KEY_GAP
+    let (words, icons) = (playback_width(s, o, false, mut v) + end, playback_width(s, o, true, mut v) + end)
+    for fit in [Fit.Wide, .Long, .Short] { if words + side_width(s, o, fit, mut v) <= room { return fit } }
+    for fit in [Fit.Icons, .Small] { if icons + side_width(s, o, fit, mut v) <= room { return fit } }
+    .Two
+}
+
+/// What plays the clip, on a row of its own: with pictures where words have no room, and at the least without how long
+/// the clip is.
+pub fn playback_row(s: State, o: Opened, on: bool, room: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let end = KEYS_APART + time_width(o, true, mut v) + KEY_GAP + BUTTON_H
+    let icons = playback_width(s, o, false, mut v) + end > room
+    let whole = !icons || playback_width(s, o, true, mut v) + end <= room
+    playback_controls(s, o, icons, mut v)
+    v.space()
+    time_readout(o, whole, mut v)
+    fill_button(on, mut v)
+}
+
+/// How much of an open clip's page is not its picture.
+pub fn under_stage(item: Item, fit: Fit) -> f32 {
+    let times = if !item.video { 0.0 } else { 14.0 + TUBE_H + if item.marks.len() > 0 { EVENT_H } else { PILL_H } }
+    times + 14.0 + BUTTON_H + FOOT + if fit == .Two { EXTRA_ROW } else { 0.0 }
+}
+
+/// How far above the bottom of the window the first row of keys begins.
+pub fn keys_top(fit: Fit) -> f32 { FOOT + BUTTON_H + if fit == .Two { EXTRA_ROW } else { 0.0 } }
+
+priv fn playback_controls(s: State, o: Opened, icons: bool, mut v: ui.View<Msg>) needs { Skin } {
+    if o.playing { icon_button(mut v, "play", "Pause", "pause.fill", .Play) } else { icon_button(mut v, "play", "Play", "play.fill", .Play) }
+    let volume = s.settings.player_volume
+    glyph_button(mut v, "mute", if volume > 0 { "Mute" } else { "Unmute" }, if volume == 0 { "\u{e74f}" } else if volume < 50 { "\u{e993}" } else { "\u{e767}" }, .Mute)
+    volume_bar(mut v, "volume", volume, VOLUME_W, true, { n => .Volume(n) })
+    if o.item.marks.len() > 0 {
+        if icons { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
+        else { button(mut v, "marks", "Markers", .Glass, .Filter); tell(mut v, "Choose which markers to show", .Filter) }
+        let ms = major_moments(o, s.settings)
+        if ms.len() > 0 { moment_stepper(mut v, active_moment(o.at, ms), ms.len()) }
+    }
+    let w = speed_width(mut v)
+    wide_button(mut v, "speed", speed_label(o.speed), if o.speed != 100 { .Lit } else { .Glass }, w, .Speed)
+    tell(mut v, "Playback speed", .Speed)
+    switches(mut v, tracks(o).view_of(), icons)
+}
+
+priv fn time_readout(o: Opened, whole: bool, mut v: ui.View<Msg>) needs { Skin } {
+    let w = time_width(o, whole, mut v)
+    v.row("time_box", ui.Box { w: .Fixed(w), align: .Center, justify: .End }) { mut v =>
+        v.text("time", if whole { "${clock(o.at)} of ${clock(o.item.seconds)}" } else { clock(o.at) }, v.style(text_style(13.0, ui.FACE_REGULAR, look().muted)))
+    }
+}
+
+priv fn trim_controls(o: Opened, long: bool, mut v: ui.View<Msg>) needs { Skin } {
+    button(mut v, "whole", if o.from > 0.0 || o.to < o.item.seconds { "Undo trim" } else { "Reset audio" }, .Glass, .Whole)
+    button(mut v, "trim", save_label(o, long), .Blood, .Trim)
+}
+
+/// The most Discord takes, in megabytes.
+pub fn State.discord_limit(s: State) -> u32 { if s.settings.discord_mb > 0 { s.settings.discord_mb } else { 10 } }
+
+pub fn live_discord_estimate(s: State, o: Opened) -> clip.DiscordEstimate {
+    let total = std.num.max(o.item.seconds, 0.2)
+    let dur = std.num.max(o.to - o.from, 0.2)
+    let trimmed = o.from > 0.05 || o.to + 0.05 < total
+    let has_audio = !o.multi_audio || o.keep_game || o.keep_voice
+    let src_fps = if o.frame_sec > 0.001 { std.f64.round(1.0 / o.frame_sec).to_u32() } else { 60 }
+    clip.discord_estimate(dur, total, o.w, o.h, src_fps, o.hevc, trimmed, is_remixed(o), o.item.bytes, s.discord_limit(), has_audio)
+}
+
+priv fn discord_key(s: State, o: Opened, compact: bool, mut v: ui.View<Msg>) needs { Skin } {
+    if o.item.video { discord_vessel_button(mut v, "discord", live_discord_estimate(s, o), s.discord.is_some(), compact, .CopyDiscord) }
+}
+
+priv fn file_actions(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) needs { Skin } {
+    discord_key(s, o, fit != .Wide && fit != .Long, mut v)
+    if fit == .Small { icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy) } else { button(mut v, "copy", "Copy", .Glass, .Copy); tell(mut v, "Copy the file", .Copy) }
+    if fit == .Wide || fit == .Long { button(mut v, "show", "Show in folder", .Glass, .Reveal) } else { icon_button(mut v, "show", "Show in folder", "folder", .Reveal) }
+    if fit == .Small { icon_button(mut v, "delete", "Delete", "trash", .Delete) } else { button(mut v, "delete", "Delete", .Danger, .Delete); tell(mut v, "Move to the recycle bin", .Delete) }
+}
+
+/// All of them, under the timeline.
+pub fn controls(s: State, o: Opened, fit: Fit, room: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let cut = is_cut(o)
+    if fit == .Two {
+        v.col("actions_stack", ui.Box { gap: KEY_GAP }) { mut v =>
+            v.row("playback", ui.Box { gap: KEY_GAP, align: .Center }) { mut v =>
+                playback_row(s, o, false, room, mut v)
+            }
+            v.row("actions", ui.Box { gap: KEY_GAP, align: .Center }) { mut v =>
+                if cut { trim_controls(o, false, mut v) }
+                v.space()
+                file_actions(s, o, fit, mut v)
+            }
+        }
+        return
+    }
+    v.row("actions", ui.Box { gap: KEY_GAP, align: .Center }) { mut v =>
+        if !o.item.video { v.space(); file_actions(s, o, fit, mut v); return }
+        playback_controls(s, o, fit == .Icons || fit == .Small, mut v)
+        v.space()
+        time_readout(o, true, mut v)
+        fill_button(false, mut v)
+        // As wide with a trim as without, so the time and the key beside it stay where they are.
+        let w = side_width(s, o, fit, mut v)
+        v.row("side", ui.Box { w: .Fixed(w), gap: KEY_GAP, align: .Center, justify: .End }) { mut v =>
+            if cut && fit != .Wide { discord_key(s, o, true, mut v) }
+            if cut { trim_controls(o, fit == .Wide || fit == .Long, mut v) }
+            if !cut || fit == .Wide { file_actions(s, o, fit, mut v) }
+        }
+    }
+}

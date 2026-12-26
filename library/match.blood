@@ -41,7 +41,8 @@ pub fn paint_art(key: str) -> win.Picture needs { win.Os, std.Unsafe, std.sys.Fs
     let (name, faded) = art_of(key)
     let dir = win.art_folder()
     let augment = name.starts_with("augment/")
-    let item = augment || name.starts_with("item/")
+    let rune = name.starts_with("rune/")
+    let item = augment || rune || name.starts_with("item/")
     let ext = if item { "png" } else { "jpg" }
     let path = "${dir}\\${name.replace("/", "_")}.${ext}"
     if !std.sys.Fs.exists(path)? {
@@ -54,6 +55,7 @@ pub fn paint_art(key: str) -> win.Picture needs { win.Os, std.Unsafe, std.sys.Fs
         std.sys.Fs.rename(part, path)?
     }
     if augment { return closer(win.thumbnail(path, 64, 64, true)?) }
+    if rune { return win.thumbnail(path, 64, 64, true)? }
     let p = if item { win.thumbnail(path, 64, 64)? } else if name.starts_with("tiles/") { win.thumbnail(path, 128, 128)? } else { win.thumbnail(path, 640, 360)? }
     if faded { fade(mut p.rgba) }
     p
@@ -74,6 +76,7 @@ priv fn closer(p: win.Picture) -> win.Picture {
 /// Where a picture is: the server, and the path there.
 priv fn address(name: str) -> (str, str) {
     if name.starts_with("item/") { return (ART_HOST, "/cdn/16.24.1/img/${name}.png") }
+    if name.starts_with("rune/") { return (ART_HOST, "/cdn/img/perk-images/Styles/${name[5..name.len()]}.png") }
     if name.starts_with("augment/cherry/") { return (CLIENT_HOST, "${CLIENT_ART}/ux/cherry/augments/icons/${name[15..name.len()]}.png") }
     if name.starts_with("augment/kiwi/") { return (CLIENT_HOST, "${CLIENT_ART}/ux/kiwi/augments/icons/${name[13..name.len()]}.png") }
     if name.starts_with("augment/particles/") { return (CLIENT_HOST, "${CLIENT_ART}/maps/particles/kiwi/${name[18..name.len()]}.png") }
@@ -142,12 +145,14 @@ pub fn Item.played(i: Item) -> Option<clip.Summary> { if i.taped { i.summary.clo
 pub fn Item.wow_played(i: Item) -> Option<clip.WowSummary> { if i.taped { i.wow_summary.clone() } else { .None } }
 
 /// What one can look for in a match.
-pub fn match_words(s: clip.Summary) -> str { "${s.champion} ${s.role()} ${s.outcome()}" }
+pub fn match_words(s: clip.Summary) -> str { "${s.champion} ${s.role()} ${s.outcome()} ${s.mode}" }
 
 /// `Mid, Summoner's Rift`
 priv fn setting(item: Item, s: clip.Summary) -> str {
     let out = if item.name.len() > 0 { s.champion.clone() } else { "" }
-    for w in [s.role(), item.place.clone()] { if w.len() > 0 { out = if out.len() > 0 { "${out}, ${w}" } else { w.clone() } } }
+    let kind = s.kind(item.place)
+    // Beside a name of the user's the heading does not say it.
+    for w in [if item.name.len() > 0 && kind != item.place { kind.clone() } else { "" }, s.role(), if item.name.len() == 0 && kind == item.place { "" } else { item.place.clone() }] { if w.len() > 0 { out = if out.len() > 0 { "${out}, ${w}" } else { w.clone() } } }
     out
 }
 
@@ -221,6 +226,12 @@ pub const BAND_H: f32 = 64.0
 /// Whether the window has room for the band above an opened match. If not, the header says it.
 pub fn has_band(item: Item, w: f32, h: f32) -> bool { item.taped && ((item.summary.is_some() && w >= 760.0 && h >= 540.0) || (item.wow_summary.is_some() && w >= 820.0 && h >= 640.0)) }
 
+/// What the page of a match is headed with. With a band, that says who was played.
+pub fn match_title(item: Item, m: clip.Summary, banded: bool) -> str {
+    let kind = if item.name.len() == 0 && banded { m.kind(item.place) } else { "" }
+    if kind.len() > 0 { kind } else { item.heading() }
+}
+
 /// The header of an opened match: who, and where and when. `room` is for the words.
 pub fn match_header(s: State, item: Item, m: clip.Summary, room: f32, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
@@ -233,8 +244,9 @@ pub fn match_header(s: State, item: Item, m: clip.Summary, room: f32, mut v: ui.
         let o = m.outcome()
         about = "${o}${if o.len() > 0 { ", " } else { "" }}${m.kills} / ${m.deaths} / ${m.assists} · ${about}"
     }
+    let title = match_title(item, m, has_band(item, v.width(), v.height()))
     v.col("match", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
-        v.text("who", fitted(mut v, item.heading(), 15.0, ui.FACE_SEMIBOLD, left), v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+        v.text("who", fitted(mut v, title, 15.0, ui.FACE_SEMIBOLD, left), v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
         v.text("about", fitted(mut v, about, 12.5, ui.FACE_REGULAR, left), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
     }
 }
@@ -360,6 +372,11 @@ test "an augment's icon is asked for where the game's own files are" {
     let (host, url) = address("augment/kiwi/questbangbang_large")
     assert host == CLIENT_HOST && url == "/latest/plugins/rcp-be-lol-game-data/global/default/assets/ux/kiwi/augments/icons/questbangbang_large.png"
     assert address("item/3006") == (ART_HOST, "/cdn/16.24.1/img/item/3006.png") && address("tiles/Ahri_27").1 == "/cdn/img/champion/tiles/Ahri_27.jpg"
+}
+
+test "a rune's icon is asked for where Riot has it" {
+    assert rune_art(8010) == "art:rune/Precision/Conqueror/Conqueror" && rune_art(4_000_000) == "" && is_art(rune_art(8010))
+    assert address("rune/Precision/Conqueror/Conqueror") == (ART_HOST, "/cdn/img/perk-images/Styles/Precision/Conqueror/Conqueror.png")
 }
 
 test "an augment's icon is seen from closer, and stays see-through" {

@@ -38,6 +38,13 @@ namespace clip
     pub gold: u32 = 0
     pub final_stats: bool = false
     pub game_id: u64 = 0
+    /// What was queued for, as `lol_mode` says it, or empty when that was not heard.
+    pub mode: str = ""
+}
+
+/// What kind of match it was. Older recordings do not say, but only Mayhem has augments on the Howling Abyss.
+pub fn Summary.kind(s: Summary, place: str) -> str {
+    if s.mode.len() > 0 { s.mode.clone() } else if place == "Arena" { place.clone() } else if place == "Howling Abyss" && s.augments.len() > 0 { "ARAM Mayhem" } else { "" }
 }
 
 pub fn Summary.won(s: Summary) -> bool { s.result == "Win" }
@@ -64,7 +71,7 @@ pub fn Summary.pace(s: Summary) -> Option<u32> { if s.length < 60 { .None } else
 pub fn Summary.news(s: Summary, before: Summary) -> bool {
     s.id != before.id || s.kills != before.kills || s.deaths != before.deaths || s.assists != before.assists || s.result != before.result ||
         s.items != before.items || s.buys != before.buys || s.runes != before.runes || s.augments != before.augments ||
-        s.game_id != before.game_id || s.final_stats != before.final_stats || s.damage != before.damage || s.taken != before.taken ||
+        s.game_id != before.game_id || s.mode != before.mode || s.final_stats != before.final_stats || s.damage != before.damage || s.taken != before.taken ||
         s.healing != before.healing || s.mitigated != before.mitigated || s.gold != before.gold
 }
 
@@ -113,6 +120,15 @@ test "what a match's numbers mean" {
     for bad in ["", "../x", "Ahri_0?", "Ah ri", "Ähri"] { assert (Summary { champion: "x", id: bad.clone() }).picture() == "" }
 }
 
+test "what kind of match it was" {
+    let s = Summary { champion: "Jinx" }
+    assert s.kind("Howling Abyss") == "" && s.kind("Arena") == "Arena" && s.kind("Summoner's Rift") == ""
+    s.augments = [1087]
+    assert s.kind("Howling Abyss") == "ARAM Mayhem"
+    s.mode = "ARAM"
+    assert s.kind("Howling Abyss") == "ARAM"
+}
+
 test "a match's summary is read back, and a damaged one is not" {
     let s = Summary { champion: "K'Santé \"x\"", id: "KSante", kills: 2, result: "Lose" }
     let o: Vec<u8> = []
@@ -131,6 +147,7 @@ test "a match's summary is read back, and a damaged one is not" {
 /// Only the game and local participant selected by the client can supply the final totals.
 @derive(std.Json) priv struct HistoryGame {
     gameId: u64 = 0
+    queueId: i64 = -1
     participantIdentities: Vec<HistoryIdentity> = []
     participants: Vec<HistoryParticipant> = []
 }
@@ -168,6 +185,7 @@ pub fn post_match(s: Summary, text: str, summoner: u64) -> Option<Summary> {
         if p.participantId != seat { continue }
         let .Some(stats) = p.stats else { return .None }
         let out = s.clone()
+        if out.mode.len() == 0 { out.mode = lol_mode(game.queueId, "") }
         if stats.win is .Some(won) && out.result.len() == 0 { out.result = if won { "Win" } else { "Lose" } }
         out.damage = stats.totalDamageDealtToChampions
         // Arena uses shared team IDs across distinct squads. Only compare two-team matches.
@@ -196,9 +214,9 @@ pub fn post_match(s: Summary, text: str, summoner: u64) -> Option<Summary> {
 
 test "match history follows the local summoner across participant lists in the same game only" {
     let s = Summary { champion: "Jinx", game_id: 6000000001, items: [3031] }
-    let text = "{\"gameId\":6000000001,\"participantIdentities\":[{\"participantId\":2,\"player\":{\"summonerId\":123}}],\"participants\":[{\"participantId\":1},{\"participantId\":2,\"stats\":{\"totalDamageDealtToChampions\":9000,\"totalDamageTaken\":8000,\"totalHeal\":700,\"damageSelfMitigated\":6000,\"goldEarned\":11000,\"playerAugment1\":23,\"playerAugment6\":42}}]}"
+    let text = "{\"gameId\":6000000001,\"queueId\":2400,\"participantIdentities\":[{\"participantId\":2,\"player\":{\"summonerId\":123}}],\"participants\":[{\"participantId\":1},{\"participantId\":2,\"stats\":{\"totalDamageDealtToChampions\":9000,\"totalDamageTaken\":8000,\"totalHeal\":700,\"damageSelfMitigated\":6000,\"goldEarned\":11000,\"playerAugment1\":23,\"playerAugment6\":42}}]}"
     let .Some(done) = post_match(s, text, 123) else { assert false; return }
-    assert done.final_stats && done.news(s) && done.damage == 9000 && done.taken == 8000
+    assert done.mode == "ARAM Mayhem" && done.final_stats && done.news(s) && done.damage == 9000 && done.taken == 8000
     assert done.healing == 700 && done.mitigated == 6000 && done.gold == 11000
     assert done.items == s.items && done.augments.len() == 2 && done.augments[1] == 42
     assert post_match(s, text, 124).is_none() && post_match(s, text, 0).is_none()
