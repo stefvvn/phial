@@ -15,12 +15,9 @@ pub struct Narrow {
 
 pub fn Narrow.any(n: Narrow) -> bool { n.words.value.trim().len() > 0 || n.game.len() > 0 || n.sort != .All }
 
-/// What a clip is called: what the user named it, or else the game.
-pub fn Item.title(i: Item) -> str { if i.name.len() > 0 { i.name.clone() } else { i.source.clone() } }
-
-/// What one can look for in a clip: its name, the game, the map, and what happened.
+/// What one can look for in a clip: what it is headed with, the game, the map, and what happened.
 priv fn Item.text(i: Item) -> str {
-    let out = "${i.name} ${i.source} ${i.place} ${i.auto} ${if i.summary is .Some(s) { match_words(s) } else { "" }} ${if i.wow_summary is .Some(w) { w.search_words() } else { "" }}"
+    let out = "${i.heading()} ${i.source} ${i.place} ${i.auto} ${if i.summary is .Some(s) { match_words(s) } else { "" }} ${if i.wow_summary is .Some(w) { w.search_words() } else { "" }}"
     let had: Vec<clip.What> = []
     for m in i.marks { if !had.any({ w => w == m.what }) { had.push(m.what); out = "${out} ${mark_name(m.what, 1)}" } }
     std.text.ascii_lower_str(out)
@@ -151,12 +148,12 @@ test "clips are found by any of their words" {
     won.summary = .Some(clip.Summary { champion: "Ahri", position: "MIDDLE", result: "Win" })
     assert won.has_words(typed("ahri mid victory")) && !won.has_words(typed("ahri defeat"))
     // A recording of a match is headed with the champion, until it has a name.
-    assert won.heading() == "League of Legends"
+    assert won.heading() == "Laughter · Ahri"
     won.taped = true
     assert won.heading() == "Ahri"
     won.name = "First win"
     assert won.heading() == "First win"
-    assert i.title() == "League of Legends" && sample("DOOM", "First try", "", false, []).title() == "First try"
+    assert i.heading() == "Laughter · League of Legends" && sample("DOOM", "First try", "", false, []).heading() == "First try"
     let wow = sample("World of Warcraft", "", "", true, [.Victory])
     wow.place = "Nerub-ar Palace"
     wow.wow_summary = .Some(clip.WowSummary { kind: "Raid", zone: "Nerub-ar Palace", boss: "Queen Ansurek", difficulty: "Mythic", result: "Kill", pulls: 4, duration: 310 })

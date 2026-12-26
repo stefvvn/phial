@@ -117,7 +117,8 @@ that is turned on later is only in the mixed track, and one that is turned off l
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`). Stars are in
 `stars.json` beside the settings, by folder and file name, so they survive a move of all clips. The name the user
-gives a clip is its file's name.
+gives a clip is its file's name. Without one the window heads it with what is known of it (`library/heading.blood`),
+and the file keeps its name.
 
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
