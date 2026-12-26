@@ -112,18 +112,6 @@ pub fn Item.played(i: Item) -> Option<clip.Summary> { if i.taped { i.summary.clo
 /// The World of Warcraft encounter, Mythic+ run, or Arena match a recording is of.
 pub fn Item.wow_played(i: Item) -> Option<clip.WowSummary> { if i.taped { i.wow_summary.clone() } else { .None } }
 
-/// What the card and the page of a clip are headed with: its name, or the champion, or the WoW boss/zone, or the game.
-pub fn Item.heading(i: Item) -> str {
-    if i.name.len() == 0 {
-        if i.played() is .Some(s) { return s.champion.clone() }
-        if i.wow_played() is .Some(w) {
-            let h = w.headline()
-            if h.len() > 0 { return h }
-        }
-    }
-    i.title()
-}
-
 /// What one can look for in a match.
 pub fn match_words(s: clip.Summary) -> str { "${s.champion} ${s.role()} ${s.outcome()}" }
 

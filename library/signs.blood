@@ -39,7 +39,7 @@ priv fn mark_icon_sized(mut v: ui.View<Msg>, what: clip.What, ink: ui.Color, siz
 }
 
 /// What a mark is called, for `n` of them.
-priv fn mark_name(what: clip.What, n: u64) -> str {
+pub fn mark_name(what: clip.What, n: u64) -> str {
     let one = match what {
         .Kill => "Kill"
         .Headshot => "Headshot"
