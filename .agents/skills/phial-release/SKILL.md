@@ -1,18 +1,19 @@
 ---
 name: phial-release
-description: Release Phial to everyone who has it installed. Use when the owner asks for a release, to put it out, or to publish an update.
+description: Release Phial to everyone who has it installed. Use when the owner says "ship it", asks for a release, to put it out, or to publish an update.
 ---
 
 # Releasing Phial
 
-There is one track: every installed copy offers the newest GitHub release as an update. The owner asks for
-each release; shipped changes wait on `main` until then. Builds for the owner to try are not releases: those are
+There is one track: every installed copy offers the newest GitHub release as an update. A release goes out when the
+owner says "ship it", which is merging and releasing, or asks for one. What was only merged waits on `main` until then. Builds for the owner to try are not releases: those are
 `bash tools/dev.sh`, as [phial-change](../phial-change/SKILL.md) says.
 
 1. Be in the main checkout, on `main`, up to date with `origin/main`, with nothing uncommitted. If there are
    changes that are not yours, ask whose they are; do not commit or stash them.
 2. See what goes out: `git log --oneline $(git describe --tags --abbrev=0 --match 'v*')..HEAD`. If recording, saving or
-   sound changed, run `python tools/smooth.py` on a fresh build.
+   sound changed, run `python tools/smooth.py` on a fresh build. It needs the computer to itself. If the owner is
+   using it and wants the release now, publish it and tell them that this was not run.
 3. `bash tools/release.sh`. It tests, builds, signs, packs with Velopack, tags the next `v0.1.N`, pushes and
    publishes. It takes a minute or two and ends with the release's address.
    - The files are signed by the script that `git config phial.sign` names. That works only on the owner's
