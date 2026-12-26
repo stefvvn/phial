@@ -57,13 +57,13 @@ pub fn games(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let kinds = 6.0 + 2.0 * (SORTS.len() - 1).to_f32()
     for k in SORTS { kinds += v.measure_text(k.1, ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)) + 20.0 }
     let left = std.num.max(v.width() - EDGE - kinds - 10.0 - GAMES_W, 8.0)
-    let tall = std.num.min((all.len() + 1).to_f32() * MENU_ROW, std.num.max(v.height() - 60.0 - FIND_H - 40.0, MENU_ROW * 3.0))
+    let tall = std.num.min((all.len() + 1).to_f32() * MENU_ROW, std.num.max(v.height() - HEAD_H - FIND_H - 40.0, MENU_ROW * 3.0))
     v.stack("games", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.Games)
         v.decorative()
         v.key(.Escape, ui.Mods {}, .Games)
-        v.col("place", ui.Box { pad: ui.Insets { left, top: 60.0 + FIND_H - 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("place", ui.Box { pad: ui.Insets { left, top: HEAD_H + FIND_H - 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             let panel = v.style(ui.Style { pad: ui.Insets.all(5.0), ..sheet(10.0) })
             v.col("panel", ui.Box { w: .Fixed(GAMES_W), h: .Hug, style: panel }) { mut v =>
                 edge(mut v, GAMES_W)

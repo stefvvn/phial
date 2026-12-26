@@ -1,0 +1,302 @@
+/// The top of the window. Windows' own bar is gone: the header is what the window is moved by, and Phial
+/// draws the keys that minimize, maximize and close it. Windows is told what is where, so that dragging,
+/// double clicks, the edges, snapping and the layouts it offers over the middle key all work as anywhere.
+namespace library
+
+pub const HEAD_H: f32 = 60.0
+priv const KEY_W: f32 = 40.0
+priv const KEYS_W: f32 = KEY_W * 3.0
+/// The room the window's keys take at the right of the header: a line between two gaps, and themselves.
+pub const KEYS_ROOM: f32 = KEYS_W + 21.0
+priv const KEYS_TOP: f32 = (HEAD_H - BUTTON_H) / 2.0
+
+/// What Windows calls the parts of a window.
+priv const INSIDE: u64 = 1
+priv const HANDLE: u64 = 2
+priv const MINIMIZE: u64 = 8
+priv const MAXIMIZE: u64 = 9
+priv const UPPER: u64 = 12
+priv const UPPER_LEFT: u64 = 13
+priv const UPPER_RIGHT: u64 = 14
+priv const CLOSE: u64 = 20
+
+priv const MOVED: u32 = 0x200
+priv const PRESSED: u32 = 0x201
+priv const LET_GO: u32 = 0x202
+
+/// "PhialTop" and its NUL, for the window property that holds where the header can be dragged.
+priv const TOP_PROPERTY: [u16; 9] = [80, 104, 105, 97, 108, 84, 111, 112, 0]
+priv const FREE: u64 = 1 << 60
+
+/// Which part of a window `w` wide is at a point, none of it an edge. `free` is where nothing in the header
+/// can be pressed: from the first to the second, and from the third to the fourth.
+priv fn part_at(x: f32, y: f32, w: f32, whole_screen: bool, free: Option<[f32; 4]>) -> u64 {
+    if y < 0.0 || y >= HEAD_H || x < 0.0 || x >= w { return INSIDE }
+    let keys = w - EDGE - KEYS_W
+    let beside = y >= KEYS_TOP && y < KEYS_TOP + BUTTON_H
+    // In a corner of the screen the pointer stops by itself, so there it closes too.
+    if whole_screen && x >= w - EDGE - KEY_W && y < KEYS_TOP + BUTTON_H { return CLOSE }
+    if beside && x >= keys && x < w - EDGE { return if x < keys + KEY_W { MINIMIZE } else if x < keys + KEY_W * 2.0 { MAXIMIZE } else { CLOSE } }
+    let .Some(f) = free else { return INSIDE }
+    if !beside || x >= w - EDGE - KEYS_ROOM || x >= f[0] && x < f[1] || x >= f[2] && x < f[3] { HANDLE } else { INSIDE }
+}
+
+priv fn is_key(part: u64) -> bool { part == MINIMIZE || part == MAXIMIZE || part == CLOSE }
+
+/// The middle of a key.
+priv fn middle(part: u64, w: f32) -> (f32, f32) {
+    let n: f32 = if part == MINIMIZE { 0.5 } else if part == MAXIMIZE { 1.5 } else { 2.5 }
+    (w - EDGE - KEYS_W + KEY_W * n, HEAD_H / 2.0)
+}
+
+/// `free` in one number, for a window property. A window is at most 16384 wide.
+priv fn packed(free: [f32; 4], drags: bool) -> u64 {
+    let out: u64 = if drags { FREE } else { 0 }
+    for i in 0..4u64 { out |= std.num.clamp(free[i], 0.0, 16_384.0).to_u64() << i * 15 }
+    out
+}
+
+priv fn unpacked(v: u64) -> Option<[f32; 4]> {
+    if v & FREE == 0 { return .None }
+    let out = [0.0f32, 0.0, 0.0, 0.0]
+    for i in 0..4u64 { out[i] = (v >> i * 15 & 0x7fff).to_f32() }
+    .Some(out)
+}
+
+priv fn scale_of(hwnd: u64) -> f32 needs { win.Api } { std.num.max(win.Api.window_dpi(hwnd), 96).to_f32() / 96.0 }
+
+/// How far inside its edge a window is resized, in pixels.
+priv fn border(hwnd: u64) -> i32 needs { win.Api } {
+    let dpi = std.num.max(win.Api.window_dpi(hwnd), 96)
+    win.Api.metric_for_dpi(33, dpi) + win.Api.metric_for_dpi(92, dpi)
+}
+
+/// The signed 16 bits a message holds for each side.
+priv fn both(l: u64) -> [i32; 2] { [signed(l & 0xffff), signed(l >> 16 & 0xffff)] }
+priv fn signed(n: u64) -> i32 { if n >= 0x8000 { n.to_i32() - 0x10000 } else { n.to_i32() } }
+
+priv fn joined(x: i32, y: i32) -> u64 { (x & 0xffff).to_u64() | (y & 0xffff).to_u64() << 16 }
+
+/// The part at a point inside the window, in pixels, and for a key that point's stand-in, its middle: the
+/// toolkit only knows the key as large as it is drawn.
+priv fn part_and_place(hwnd: u64, at: [i32; 2]) -> (u64, u64) needs { win.Api } {
+    let scale = scale_of(hwnd)
+    let size = [0i32, 0, 0, 0]
+    let _ = win.Api.client_rect(hwnd, mut size)
+    let w = size[2].to_f32() / scale
+    let part = part_at(at[0].to_f32() / scale, at[1].to_f32() / scale, w, win.Api.is_zoomed(hwnd) != 0, unpacked(win.Api.get_prop(hwnd, TOP_PROPERTY)))
+    if !is_key(part) { return (part, joined(at[0], at[1])) }
+    let (x, y) = middle(part, w)
+    (part, joined((x * scale).to_i32(), (y * scale).to_i32()))
+}
+
+/// Answers what Windows asks and says about the top of the window, or leaves it. `old` is the toolkit's own
+/// procedure, which gets what happens to the keys as if they were like all others.
+pub fn top_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> Option<u64> needs { win.Api } {
+    match msg {
+        // WM_NCCALCSIZE: what is left of the window for what is drawn. All of it, to the top.
+        0x83 => {
+            if w == 0 { return .None }
+            let r = [0i32, 0, 0, 0]
+            let _ = win.Api.rect_from(mut r, l, 16)
+            let top = r[1]
+            let answer = win.Api.call_window_proc(old, hwnd, msg, w, l)
+            let _ = win.Api.rect_from(mut r, l, 16)
+            // One that fills the screen is larger than it, by its border.
+            r[1] = top + if win.Api.is_zoomed(hwnd) != 0 { border(hwnd) } else { 0 }
+            let _ = win.Api.rect_to(l, r, 16)
+            .Some(answer)
+        }
+        // WM_NCHITTEST
+        0x84 => {
+            let answer = win.Api.call_window_proc(old, hwnd, msg, w, l)
+            if answer != INSIDE { return .Some(answer) }
+            let at = both(l)
+            let _ = win.Api.to_client(hwnd, mut at)
+            let edge = border(hwnd)
+            if win.Api.is_zoomed(hwnd) == 0 && at[1] < edge {
+                let size = [0i32, 0, 0, 0]
+                let _ = win.Api.client_rect(hwnd, mut size)
+                return .Some(if at[0] < edge * 2 { UPPER_LEFT } else if at[0] >= size[2] - edge * 2 { UPPER_RIGHT } else { UPPER })
+            }
+            .Some(part_and_place(hwnd, at).0)
+        }
+        // The pointer over what is not the inside: the toolkit hears of it too, so what it was on goes out.
+        0xa0 => {
+            let at = both(l)
+            let _ = win.Api.to_client(hwnd, mut at)
+            let (part, place) = part_and_place(hwnd, at)
+            let _ = win.Api.call_window_proc(old, hwnd, MOVED, 0, if is_key(w) && part == w { place } else { joined(at[0], at[1]) })
+            // TME_LEAVE | TME_NONCLIENT, or nothing tells that it left by the upper edge.
+            let watch = [24u64 | 0x12 << 32, hwnd, 0]
+            let _ = win.Api.track_mouse(mut watch)
+            if is_key(w) { .Some(0) } else { .None }
+        }
+        // Pressed, let go, and pressed twice. Windows would draw keys of its own.
+        0xa1 | 0xa2 | 0xa3 => {
+            if !is_key(w) { return .None }
+            let at = both(l)
+            let _ = win.Api.to_client(hwnd, mut at)
+            let place = part_and_place(hwnd, at).1
+            let _ = win.Api.call_window_proc(old, hwnd, MOVED, 0, place)
+            let _ = win.Api.call_window_proc(old, hwnd, if msg == 0xa2 { LET_GO } else { PRESSED }, if msg == 0xa2 { 0 } else { 1 }, place)
+            .Some(0)
+        }
+        // Once a key is pressed the pointer is held, and all of this counts as inside.
+        MOVED | LET_GO => {
+            let (part, place) = part_and_place(hwnd, both(l))
+            if is_key(part) { .Some(win.Api.call_window_proc(old, hwnd, msg, w, place)) } else { .None }
+        }
+        // It left the window, or only its inside.
+        0x2a2 | 0x2a3 => {
+            let at = [0i32, 0]
+            let r = [0i32, 0, 0, 0]
+            let _ = win.Api.cursor_pos(mut at)
+            let _ = win.Api.window_rect(hwnd, mut r)
+            if at[0] < r[0] || at[0] >= r[2] || at[1] < r[1] || at[1] >= r[3] { let _ = win.Api.call_window_proc(old, hwnd, MOVED, 0, joined(-1, -1)) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// Takes Windows' bar off. Call it once `watch_mouse` was.
+pub fn take_top(hwnd: u64) needs { win.Os } {
+    // SWP_FRAMECHANGED, and nothing else of it changes.
+    let _ = win.Api.place_window(hwnd, 0, 0, 0, 0, 0, 0x37)
+}
+
+/// Says where the header can be dragged. Not while something is open that a press beside it closes.
+pub fn set_top(hwnd: u64, free: [f32; 4], drags: bool) needs { win.Os } { let _ = win.Api.set_prop(hwnd, TOP_PROPERTY, packed(free, drags)) }
+
+/// What the window's keys do: as if they were Windows' own, so it looks and sounds the same.
+pub fn press_top(hwnd: u64, key: TopKey) needs { win.Os } {
+    match key {
+        .Minimize => { let _ = win.Api.post_message(hwnd, 0x112, 0xf020, 0) }
+        .Maximize => { let _ = win.Api.post_message(hwnd, 0x112, if win.Api.is_zoomed(hwnd) != 0 { 0xf120 } else { 0xf030 }, 0) }
+        .Close => { let _ = win.Api.post_message(hwnd, 0x10, 0, 0) }
+    }
+}
+
+@derive(Copy, Eq) pub enum TopKey { Minimize, Maximize, Close }
+
+/// The thinnest line that is the same wherever it falls.
+pub fn hair(hwnd: u64) -> f32 needs { win.Os } {
+    let scale = scale_of(hwnd)
+    std.num.max(scale.to_u32(), 1).to_f32() / scale
+}
+
+/// The bottle at the start of the header, for each look.
+pub fn load_crests(host: u64, hwnd: u64) -> [ui.ImageId; 2] needs { win.Os, ui.WindowHost } {
+    let scale = scale_of(hwnd)
+    if scale <= 1.0 { [crest(host, CREST_36[..]), crest(host, VIAL_CREST_36[..])] }
+    else if scale <= 1.5 { [crest(host, CREST_54[..]), crest(host, VIAL_CREST_54[..])] }
+    else { [crest(host, CREST_72[..]), crest(host, VIAL_CREST_72[..])] }
+}
+
+priv fn crest(host: u64, png: [u8]) -> ui.ImageId needs { ui.WindowHost } {
+    let i = try { image.decode(png, image.Caps {})? } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return ui.ImageId.none() }
+    ui.ImageId { raw: ui.WindowHost.image(host, 0, i.pixels.view_of(), i.w.to_u64(), i.h.to_u64()).to_u32() }
+}
+
+priv const NAME: ui.Font = ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+
+/// A thin line of the glass's rim, between groups in the header.
+pub fn cut(s: State, mut v: ui.View<Msg>, key: str) needs { Skin } {
+    let ink = if Skin.classic() { rgb(0xffc4bc, 0.18) } else { rgb(0xe0c284, 0.22) }
+    v.rect(key, ui.Box { w: .Fixed(s.hair), h: .Fixed(20.0), style: v.style(ui.Style { bg: .Some(ink) }) })
+    v.decorative()
+}
+
+/// The bottle, beside it the name if there is room, and a line. Says where what comes next starts.
+pub fn sign(s: State, named: bool, mut v: ui.View<Msg>) -> f32 needs { Skin } {
+    v.stack("crest", ui.Box { w: .Fixed(14.0), h: .Fixed(36.0) }) { mut v =>
+        v.decorative()
+        let i = s.crests[if Skin.classic() { 1 } else { 0 }]
+        if !i.is_none() { v.image("bottle", ui.Size { w: 14.0, h: 36.0 }, i) }
+    }
+    if named { v.text("name", "Phial", v.style(ui.Style { font: NAME, color: .Some(look().text) })) }
+    cut(s, mut v, "after")
+    EDGE + 14.0 + 10.0 + s.hair + 10.0 + if named { v.measure_text("Phial", NAME) + 10.0 } else { 0.0 }
+}
+
+/// The window's keys: one piece of cut glass, over everything else, as they work whatever is asked.
+pub fn window_keys(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, top: KEYS_TOP, right: EDGE, bottom: 0.0 } })
+    let width = (KEYS_W - s.hair * 2.0) / 3.0
+    v.row("window_keys", ui.Box { h: .Fixed(KEYS_TOP + BUTTON_H), style: area }) { mut v =>
+        v.space()
+        v.stack("glass", ui.Box { w: .Fixed(KEYS_W), h: .Fixed(BUTTON_H), style: v.style(ui.Style { clip_children: true, ..key_glass(8.0) }) }) { mut v =>
+            v.row("keys", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                window_key(mut v, "minimize", "Minimize", .Minimize, false, width)
+                cut(s, mut v, "one")
+                window_key(mut v, "maximize", if s.whole_screen { "Restore" } else { "Maximize" }, .Maximize, s.whole_screen, width)
+                cut(s, mut v, "two")
+                window_key(mut v, "close", "Close", .Close, false, width)
+            }
+        }
+    }
+}
+
+priv fn window_key(mut v: ui.View<Msg>, key: str, label: str, what: TopKey, whole_screen: bool, width: f32) needs { Skin } {
+    let classic = Skin.classic()
+    let bright = if what == .Close { if classic { rgb(0x7c1420, 1.0) } else { rgb(0x4a1a22, 1.0) } } else if classic { rgb(0x45212a, 1.0) } else { rgb(0x22345e, 1.0) }
+    let deep = if classic { rgb(0x190d0f, 1.0) } else { rgb(0x0c1324, 1.0) }
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+        let on = v.hover_within(v.scope_id())
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), hover_bg: .Some(bright), pressed_bg: .Some(deep) })
+        v.button_box("hit", label, .Fill, .Fill, hit, .Top(what))
+        let ink = if !on { look().text } else if what == .Close { if classic { rgb(0xffffff, 1.0) } else { warning() } } else if classic { rgb(0xffd8d2, 1.0) } else { rgb(0xf0cd86, 1.0) }
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.canvas_static(if on { "lit" } else { "sign" }, ui.Size { w: 12.0, h: 12.0 }) { mut c =>
+                let pen = ui.canvas.StrokeStyle { ink, width: 1.2 }
+                match what {
+                    .Minimize => c.line(pt(1.5, 6.5), pt(10.5, 6.5), pen)
+                    .Maximize => if whole_screen {
+                        box_line(mut c, 1.5, 3.5, 8.5, 10.5, pen)
+                        // Of the one behind it, what is not hidden.
+                        c.line(pt(3.5, 1.5), pt(10.5, 1.5), pen)
+                        c.line(pt(10.5, 1.5), pt(10.5, 8.5), pen)
+                    } else { box_line(mut c, 1.5, 1.5, 10.5, 10.5, pen) }
+                    .Close => { c.line(pt(1.8, 1.8), pt(10.2, 10.2), pen); c.line(pt(10.2, 1.8), pt(1.8, 10.2), pen) }
+                }
+            }
+        }
+    }
+}
+
+priv fn box_line(mut c: ui.canvas.Ctx, l: f32, t: f32, r: f32, b: f32, pen: ui.canvas.StrokeStyle) {
+    let corners = [pt(l, t), pt(r, t), pt(r, b), pt(l, b), pt(l, t)]
+    for i in 1..corners.len() { c.line(corners[i - 1], corners[i], pen) }
+}
+
+test "the header is a handle where nothing can be pressed" {
+    let free = Option<[f32; 4]>.Some([0.0, 200.0, 240.0, 600.0])
+    assert part_at(100.0, 30.0, 1000.0, false, free) == HANDLE && part_at(220.0, 30.0, 1000.0, false, free) == INSIDE && part_at(300.0, 30.0, 1000.0, false, free) == HANDLE && part_at(700.0, 30.0, 1000.0, false, free) == INSIDE
+    // Above and below the buttons, and around the window's keys.
+    assert part_at(220.0, 10.0, 1000.0, false, free) == HANDLE && part_at(700.0, 50.0, 1000.0, false, free) == HANDLE && part_at(850.0, 30.0, 1000.0, false, free) == HANDLE && part_at(990.0, 30.0, 1000.0, false, free) == HANDLE
+    assert part_at(300.0, 60.0, 1000.0, false, free) == INSIDE && part_at(-1.0, 30.0, 1000.0, false, free) == INSIDE && part_at(1000.0, 30.0, 1000.0, false, free) == INSIDE
+    // While a menu is open a press there closes it, and the keys still work.
+    assert part_at(100.0, 30.0, 1000.0, false, .None) == INSIDE && part_at(900.0, 30.0, 1000.0, false, .None) == MAXIMIZE
+}
+
+test "the window's keys are where they are drawn" {
+    assert part_at(857.0, 30.0, 1000.0, false, .None) == MINIMIZE && part_at(896.0, 14.0, 1000.0, false, .None) == MAXIMIZE && part_at(975.0, 45.0, 1000.0, false, .None) == CLOSE
+    for p in [MINIMIZE, MAXIMIZE, CLOSE] {
+        let (x, y) = middle(p, 1000.0)
+        assert part_at(x, y, 1000.0, false, .None) == p
+    }
+    // The corner closes when it is the screen's too.
+    assert part_at(999.0, 0.0, 1000.0, true, .None) == CLOSE && part_at(999.0, 0.0, 1000.0, false, .None) == INSIDE
+}
+
+test "where the header is free fits in a window property" {
+    let v = packed([0.0, 212.5, 254.0, 16_384.0], true)
+    let .Some(f) = unpacked(v) else { assert false; return }
+    assert f[0] == 0.0 && f[1] == 212.0 && f[2] == 254.0 && f[3] == 16_384.0
+    assert unpacked(packed([0.0, 1.0, 2.0, 3.0], false)).is_none()
+    // Also on a screen left of the main one.
+    let at = both(joined(-300, 12))
+    assert at[0] == -300 && at[1] == 12
+}
