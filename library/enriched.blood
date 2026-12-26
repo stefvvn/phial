@@ -14,6 +14,7 @@ priv fn with_totals(live: clip.Summary, done: clip.Summary) -> clip.Summary {
     out.healing = done.healing
     out.mitigated = done.mitigated
     out.gold = done.gold
+    if out.mode.len() == 0 { out.mode = done.mode.clone() }
     out.final_stats = true
     move out
 }
@@ -23,6 +24,37 @@ pub fn enriched_summary(live: clip.Summary) -> clip.Summary needs { win.Os, std.
     let .Some(file) = win.read_tail(win.match_path(live.game_id), 0, 4097) else { return live.clone() }
     let .Some(done) = clip.read_summary(file.bytes.view_of()) else { return live.clone() }
     with_totals(live, done)
+}
+
+/// Whether the results of its match were not there yet when its file was closed.
+pub fn Item.awaits(i: Item) -> Option<u64> {
+    if i.taped { if i.summary is .Some(m) { if !m.final_stats && m.game_id != 0 { return .Some(m.game_id) } } }
+    .None
+}
+
+/// Adds the results that came later. Only those that are there are opened, so thousands of recordings cost one look
+/// into a folder.
+pub fn add_results(mut items: Vec<Item>) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if !items.any({ i => i.awaits().is_some() }) { return }
+    let there = Map.new<str, u64>()
+    for f in entries(win.folder_of(win.match_path(1))) { there.insert(f.name.clone(), 1) }
+    for k in 0..items.len() {
+        let .Some(id) = items[k].awaits() else { continue }
+        if there.get_cloned("${id}.json").is_none() { continue }
+        if items[k].summary is .Some(m) { let done = enriched_summary(m); items[k].summary = .Some(done) }
+    }
+}
+
+test "only a whole recording of a known game waits for results" {
+    let i = Item { path: "", source: "", video: true, bytes: 1, saved: 0, seconds: 1.0, marks: [], place: "", auto: "", focus: .None, taped: true, summary: .Some(clip.Summary { champion: "Zac", game_id: 7 }) }
+    assert i.awaits() == .Some(7)
+    i.taped = false
+    assert i.awaits().is_none()
+    i.taped = true
+    i.summary = .Some(clip.Summary { champion: "Zac", game_id: 7, final_stats: true })
+    assert i.awaits().is_none()
+    i.summary = .Some(clip.Summary { champion: "Zac" })
+    assert i.awaits().is_none()
 }
 
 test "late League stats cannot replace the recording's build or cross games" {

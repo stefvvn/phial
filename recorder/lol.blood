@@ -6,13 +6,23 @@ namespace recorder
 @derive(std.Json) priv struct Flow { phase: str = "", gameData: FlowGame = FlowGame {} }
 @derive(std.Json) priv struct LocalPlayer { summonerId: u64 = 0 }
 
-priv struct MatchKey { game: u64, player: u64 }
+/// Read for itself: a client that says this in another way still tells which game it is.
+@derive(std.Json) priv struct FlowQueue { id: i64 = -1, name: str = "" }
+@derive(std.Json) priv struct QueueGame { queue: FlowQueue = FlowQueue {} }
+@derive(std.Json) priv struct QueueFlow { gameData: QueueGame = QueueGame {} }
+
+priv fn mode_in(flow: str) -> str {
+    let q = try { std.json.decode<QueueFlow>(flow)?.gameData.queue } catch { std.json.Bad { .. } => return "" }
+    clip.lol_mode(q.id, q.name)
+}
+
+priv struct MatchKey { game: u64, player: u64, mode: str }
 
 priv fn match_key(flow: str, player: str) -> Option<MatchKey> {
     let session = try { std.json.decode<Flow>(flow)? } catch { std.json.Bad { .. } => return .None }
     let who = try { std.json.decode<LocalPlayer>(player)? } catch { std.json.Bad { .. } => return .None }
     if session.phase != "InProgress" || session.gameData.gameId == 0 || who.summonerId == 0 { return .None }
-    .Some(MatchKey { game: session.gameData.gameId, player: who.summonerId })
+    .Some(MatchKey { game: session.gameData.gameId, player: who.summonerId, mode: mode_in(flow) })
 }
 
 priv fn identify(path: str) -> Option<MatchKey> needs { win.Os, std.Unsafe } {
@@ -48,7 +58,12 @@ test "bind history only to an active match and an identified local player" {
     let flow = "{\"phase\":\"InProgress\",\"gameData\":{\"gameId\":6000000001}}"
     let player = "{\"summonerId\":1234}"
     let .Some(key) = match_key(flow, player) else { assert false; return }
-    assert key.game == 6000000001 && key.player == 1234
+    assert key.game == 6000000001 && key.player == 1234 && key.mode == ""
+    // A queue that is told in another way does not cost the game's number.
+    for (queue, mode) in [("{\"id\":2400,\"name\":\"ARAM: Mayhem\"}", "ARAM Mayhem"), ("{\"id\":420}", "Ranked Solo"), ("null", ""), ("{\"id\":\"x\"}", ""), ("{\"id\":-1,\"name\":\"\"}", "")] {
+        let .Some(k) = match_key("{\"phase\":\"InProgress\",\"gameData\":{\"gameId\":7,\"queue\":${queue}}}", player) else { assert false; return }
+        assert k.game == 7 && k.mode == mode
+    }
     assert match_key(flow, "{}").is_none() && match_key("{}", player).is_none()
     assert match_key(flow.replace("InProgress", "Lobby"), player).is_none()
 }
@@ -101,6 +116,7 @@ pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                     if last.game_id != k.game {
                         let tagged = last.clone()
                         tagged.game_id = k.game
+                        tagged.mode = k.mode.clone()
                         game.summary = .Some(move tagged)
                     }
                     deadline = at + 90 * clip.SECOND

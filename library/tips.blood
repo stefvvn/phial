@@ -1,0 +1,73 @@
+/// What a key does, said beside it when the pointer rests there, and what does the same on the keyboard.
+namespace library
+
+/// How long the pointer rests before anything is said.
+priv const TIP_WAIT: i64 = clip.SECOND * 9 / 20
+priv const TIP_H: f32 = 26.0
+priv const TIP_AWAY: f32 = 7.0
+
+/// What is said of a key, and where that is in the window.
+@derive(Eq) pub struct Tip { pub said: str, pub keys: str, pub at: [f32; 4] }
+
+pub struct Hint {
+    pub tip: Option<Tip> = .None
+    pub since: i64 = 0
+    /// Something was pressed, so nothing more is said until the pointer is elsewhere.
+    pub hushed: bool = false
+    pub shown: bool = false
+}
+
+pub fn Hint.waits(t: Hint) -> bool { t.tip.is_some() && !t.hushed && !t.shown }
+
+pub fn State.tell(mut s: State, tip: Option<Tip>) needs { win.Os } {
+    if tip == s.told.tip { return }
+    s.told.tip = tip.clone()
+    s.told.since = win.now()
+    s.told.hushed = false
+}
+
+/// Once per turn of the window's loop.
+pub fn State.wait_to_tell(mut s: State) {
+    let shown = s.told.tip.is_some() && !s.told.hushed && s.now - s.told.since >= TIP_WAIT
+    if shown != s.told.shown { s.told.shown = shown; s.dirty = true }
+}
+
+/// The keyboard's way to the same. See `clip_keys`.
+priv fn keys_for(msg: Msg) -> str {
+    match msg {
+        .Play => "Space", .Mute => "M", .Full => "F", .ToggleLoop => "L", .Speed => "[  ]", .Copy => "Ctrl C", .Delete => "Del", .Go(.Clips) | .SelectNone => "Esc"
+        .StepMoment(forward) => if forward { "N" } else { "P" }
+        .Turn(forward) => if forward { "Page Down" } else { "Page Up" }
+        _ => ""
+    }
+}
+
+/// Has what was just drawn say what it does. `msg` is what it sends.
+pub fn tell(mut v: ui.View<Msg>, said: str, msg: Msg) {
+    let keys = keys_for(msg)
+    v.on_input({ move e => match e.kind {
+        .Move => .Send(.Tell(.Some(Tip { said: said.clone(), keys: keys.clone(), at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h] })))
+        .Leave => .Send(.Tell(.None))
+        _ => .Pass
+    } })
+}
+
+/// Over everything, above the key, or below it at the top of the window.
+pub fn tip_label(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    if !s.told.shown || s.full.on && !s.full.shown { return }
+    let .Some(t) = s.told.tip else { return }
+    let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    let keys_w = if t.keys.len() > 0 { v.measure_text(t.keys, font) + 11.0 } else { 0.0 }
+    let w = v.measure_text(t.said, font) + 1.0 + keys_w + 20.0
+    let left = std.num.clamp(t.at[0] + (t.at[2] - w) / 2.0, 6.0, std.num.max(v.width() - w - 6.0, 6.0))
+    let over = t.at[1] - TIP_AWAY - TIP_H
+    let top = if over < HEAD_H { t.at[1] + t.at[3] + TIP_AWAY } else { over }
+    v.col("tip", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        let style = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), radius: 7.0, border_w: 1.0, border: .Some(badge_border()), bg: .Some(badge_bg()), shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.5 })
+        v.row("label", ui.Box { w: .Fixed(w), h: .Fixed(TIP_H), align: .Center, gap: 10.0, style }) { mut v =>
+            v.text("said", t.said, v.style(ui.Style { font, color: .Some(look().text) }))
+            if t.keys.len() > 0 { v.text("keys", t.keys, v.style(ui.Style { font, color: .Some(look().muted) })) }
+        }
+    }
+}

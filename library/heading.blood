@@ -10,7 +10,7 @@ priv const LOL_STREAK: i64 = 10 * clip.SECOND
 /// match who or where it was, or else the game.
 pub fn Item.heading(i: Item) -> str {
     if i.name.len() > 0 { return i.name.clone() }
-    if i.played() is .Some(s) { return s.champion.clone() }
+    if i.played() is .Some(s) { let kind = s.kind(i.place); return if kind.len() > 0 { "${s.champion} · ${kind}" } else { s.champion.clone() } }
     if i.wow_played() is .Some(w) { let h = w.headline(); if h.len() > 0 { return h } }
     let did = if i.taped { "" } else { i.deed() }
     let place = i.setting()

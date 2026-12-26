@@ -68,7 +68,6 @@ pub fn State.set_full(mut s: State, on: bool) needs { win.Os, std.Unsafe, ui.Win
         if win.Api.remove_prop(s.window, FULL) == 2 { let _ = win.Api.set_cursor(win.Api.load_cursor(0, 32512)) }
     }
     if s.full.framed && bare != on { let _ = ui.WindowHost.toggle_fullscreen(s.host) }
-    s.with_open({ mut o => o.details = false })
     s.fit_picture()
 }
 
@@ -146,10 +145,7 @@ pub fn full(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                             timeline(o, w, s.mist, mut v)
                         }
                         v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                            playback_controls(s, o, marked, w < 780.0, mut v)
-                            v.space()
-                            time_readout(o, mut v)
-                            fill_button(true, mut v)
+                            playback_row(s, o, true, w, mut v)
                         }
                     }
                 }
