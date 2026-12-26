@@ -44,10 +44,14 @@ pub fn Source.open(gpu: Gpu, target: Target, fps: u32, cursor: bool) -> Source n
     // No yellow border around what is being recorded.
     let s3 = query(session, IID_ICaptureSession3)
     if s3 != 0 { let _ = Call.i1(method(s3, ICaptureSession3_put_IsBorderRequired), s3, 0); release(s3) }
-    // Fast displays offer far more pictures than are used. The limit rounds up to a whole display
-    // refresh, so it is set well below one frame's time.
+    // Fast displays offer far more pictures than are used, and each is copied, so there is a limit. The limit
+    // rounds up to a whole display refresh, so it is set well below one frame's time. Windows keeps to it so
+    // roughly that a game with a picture every 8 ms can still lose a third of them at 5 ms, at random. So for a
+    // game there is none in effect where the display has no more than some two pictures for each that is recorded.
+    let hz = match target { .Window(h) => monitor_hz(Api.monitor_from_window(h, 2)), .Display(_) => 0 }
+    let apart: u64 = if hz > 0 && hz <= fps * 5 / 2 { 10_000 } else { 10_000_000 * 10 / 32 / fps.to_u64() }
     let s5 = query(session, IID_ICaptureSession5)
-    if s5 != 0 { let _ = Call.i1(method(s5, ICaptureSession5_put_MinUpdateInterval), s5, 10_000_000 * 10 / 32 / fps.to_u64()); release(s5) }
+    if s5 != 0 { let _ = Call.i1(method(s5, ICaptureSession5_put_MinUpdateInterval), s5, apart); release(s5) }
     ok(Call.i0(method(session, ICaptureSession_StartCapture), session), "start capturing")?
     Source { gpu, item, pool, session, out, w, h }
 }

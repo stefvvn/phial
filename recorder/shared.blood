@@ -36,6 +36,8 @@ pub struct Control {
     pub requests: Vec<Request> = []
     /// Recordings that are not finished on the disk, oldest first. Only the last may have no end yet.
     pub reels: Vec<Reel> = []
+    /// Last complete scan from the auto task, independent of the active capture.
+    pub detected: Chooser = Chooser { display: 0 }
     pub target: win.Target
     /// The game's name, or `Desktop`.
     pub source: str = "Desktop"

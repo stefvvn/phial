@@ -39,6 +39,74 @@ pub fn Chooser.target(c: Chooser) -> win.Target {
     if c.game is .Some(g) { .Window(g.hwnd) } else { .Display(c.display) }
 }
 
+/// The background worker owns the cache and publishes only complete scans.
+pub struct WindowScan {
+    pub chooser: Chooser
+    seen: win.Seen = win.Seen { hwnd: 0, monitor: 0 }
+    examined: i64 = 0
+    bg_scan: i64 = 0
+    scanned: i64 = 0
+    games: win.GameList = win.GameList {}
+}
+
+pub fn WindowScan.check(mut w: WindowScan, s: Shared, at: i64) needs { win.Os, std.Unsafe } {
+    if w.scanned != 0 && at - w.scanned < clip.SECOND / 4 { return }
+    w.scanned = at
+    let front = win.Api.foreground_window()
+    // Windows change size and title, so look again now and then even at the same one.
+    if front != 0 && (front != w.seen.hwnd || at - w.examined > 2 * clip.SECOND) { w.seen = win.look_at_cached(front, mut w.games, at); w.examined = at }
+    let there = if w.chooser.game is .Some(g) { win.Api.is_window(g.hwnd) != 0 && win.Api.is_visible(g.hwnd) != 0 && win.Api.is_iconic(g.hwnd) == 0 } else { false }
+    // If the game recreated its window (splash -> main or mode switch), re-attach before dropping to Desktop.
+    if !there {
+        let lost_pid: u32 = if w.chooser.game is .Some(g) { g.pid } else { 0 }
+        if lost_pid != 0 && win.runs(lost_pid) {
+            if win.find_game_window(mut w.games, at, lost_pid) is .Some(re) {
+                w.chooser.update(at, re, true, 0)
+                there = true
+            }
+        }
+    }
+    if front != 0 { w.chooser.update(at, w.seen, there, 0) }
+    // Catch a game that launched or sits visible while another window has focus.
+    if w.chooser.game.is_none() && at - w.bg_scan >= 2 * clip.SECOND {
+        w.bg_scan = at
+        if win.find_game_window(mut w.games, at, 0) is .Some(bg) {
+            w.chooser.update(at, bg, true, 0)
+        }
+    }
+    if w.chooser.game is .Some(g) {
+        if g.pid == 0 {
+            let pid: u32 = 0
+            let _ = win.Api.window_process(g.hwnd, mut pid)
+            w.chooser.game = .Some(Game { hwnd: g.hwnd, monitor: g.monitor, name: g.name.clone(), path: g.path.clone(), pid })
+        }
+    }
+    s.control.with { mut c => c.detected.follow(w.chooser) }
+}
+
+/// Copy only when the selected window changes. The scanner owns the settling timers.
+pub fn Chooser.follow(mut c: Chooser, found: Chooser) {
+    c.display = found.display
+    if found.game is .Some(g) {
+        if c.game is .Some(old) {
+            if old.hwnd == g.hwnd && old.pid == g.pid && old.monitor == g.monitor { return }
+        }
+        c.game = .Some(Game { hwnd: g.hwnd, monitor: g.monitor, name: g.name.clone(), path: g.path.clone(), pid: g.pid })
+    } else { c.game = .None }
+}
+
+test "capture follows a background scan across window recreation and game exit" {
+    let active = Chooser { display: 0 }
+    let found = Chooser { display: 1, game: .Some(Game { hwnd: 42, monitor: 1, name: "Game", pid: 5 }) }
+    active.follow(found)
+    assert active.target() == .Window(42)
+    found.update(1, win.Seen { hwnd: 43, monitor: 1, game: .Some("Game") }, false, 0)
+    active.follow(found)
+    assert active.target() == .Window(43)
+    active.follow(Chooser { display: 2 })
+    assert active.target() == .Display(2)
+}
+
 priv fn window(hwnd: u64, monitor: u64) -> win.Seen { win.Seen { hwnd, monitor } }
 
 test "a game takes over at once and sticks across alt-tab on any display" {

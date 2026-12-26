@@ -18,6 +18,10 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Recording never stutters: not while a clip is saved, not in a game that uses the whole computer. The
   video task never waits for a lock (`try_with`, and what did not fit waits its turn). Check with
   `python tools/smooth.py` and again with as many busy processes as the processor has cores.
+- Which window is a game is looked up in the auto-clip task (`WindowScan`), never in the video task, which only
+  reads the answer.
+- To measure how smooth a recording is, keep the graphics card busy: at its idle clock Windows itself leaves out
+  some 6 % of a 60 fps window's pictures. Windows' time for a picture lies some 15 ms *after* it can be had.
 - A press is answered with a sound at once, before anything is saved.
 - Phial's own sounds are not in clips (`Echo` in `win/audio.blood`).
 - Clips are as loud as the game was, whatever Windows' volume is: most outputs are recorded after it, so
