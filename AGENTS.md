@@ -108,7 +108,7 @@ gives a clip is its file's name.
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
   Without the second step the program has a console and no icon.
 - Icons: `assets/render/astral.png` & `astral-cutout.png` (and classic `scene.png` & `cutout.png` from `tools/vial.py`), then
-  `python tools/icon.py` cuts every icon (`assets/phial.ico`, tray, Stream Deck, and `recorder/icons.blood` + `library/icons.blood`), and `python tools/skin.py` makes the Astral energy and blood textures (`library/pictures.blood`). Sounds: `python tools/sound.py`, which names its CC0 sources.
+  `python tools/icon.py` cuts every icon (`assets/phial.ico`, tray, Stream Deck, and `recorder/icons.blood` + `library/icons.blood`), and `python tools/skin.py` makes the Astral energy and blood textures (`library/pictures.blood`). Regenerate the Astral timeline loop with `uv run --with numpy --with pillow python tools/mist.py` (writes `library/mist.blood`). Sounds: `python tools/sound.py`, which names its CC0 sources.
 - The site: `bash site/build.sh`, serve `site/public`, look, then `vercel deploy --prod` in `site`. `/?still` draws one moment
   without the words.
 - Built with Blood 0.0.21. It is before 1.0 and changes often; expect to fix things when moving to a newer one.
