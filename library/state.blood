@@ -223,6 +223,8 @@ pub struct DiscordWork {
 }
 
 pub struct State {
+    /// Uploaded once, on the first Astral video. The window owns the images.
+    pub mist: Vec<ui.ImageId> = []
     pub host: u64
     pub page: Page = .Clips
     /// Every clip there is, newest first.
@@ -1098,6 +1100,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.N
         }
     }
     if item.video {
+        if !s.settings.vial_style && s.mist.is_empty() { s.mist = load_mist(s.host) }
         let m = about(item.path)
         o.lead = m.lead
         o.frame_sec = m.frame_sec

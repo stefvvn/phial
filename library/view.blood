@@ -475,7 +475,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
         if o.item.video {
             v.col("times", ui.Box { gap: 0.0 }) { mut v =>
                 if marked { events(o, s.settings, room_w, mut v) } else { timeline_pills(o, room_w, mut v) }
-                timeline(o, room_w, mut v)
+                timeline(o, room_w, s.mist, mut v)
             }
         }
         if two_rows {
@@ -527,7 +527,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
 }
 
 /// The bar under a clip: press anywhere to go there, and drag either end to trim.
-priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) needs { Skin } {
+priv fn timeline(o: Opened, w: f32, mist: [ui.ImageId], mut v: ui.View<Msg>) needs { Skin } {
     let bar = Bar { w, length: o.item.seconds }
     // The outer sides of the caps.
     let from = bar.x(o.from) - GRIP_W
@@ -541,7 +541,7 @@ priv fn timeline(o: Opened, w: f32, mut v: ui.View<Msg>) needs { Skin } {
         v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.Seek(ui.clamp01(bar.part(e.x - EDGE)))) } })
         v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: v.style(stained(TUBE_R)) }) }
         // It runs as the clip plays.
-        v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); filled(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), (o.at * 14.0).to_f32()) }
+        v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); filled(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), o.at, mist) }
         if o.wave is .Some(wave) {
             let span_w = std.num.max(w - GRIP_W * 2.0, 0.0)
             v.row("wave", ui.Box { h: .Fill }) { mut v =>
