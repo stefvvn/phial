@@ -21,7 +21,7 @@
 - **Player review controls**: playback speed (`0.25×` / `0.5×` / `1×` / `2×`), frame-stepping (`,` / `.`), trim-range loop (`l`), four marker styles and major moment navigation (`P` / `N`)
 - **Full screen**: the button at the end of the player, a double-click on the picture, `f` or `F11`. The controls hide while nothing is touched, and `Esc` goes back.
 - **Next and previous clip**: arrows at the sides of the picture, `Page Down` and `Page Up`, or `Ctrl` with the arrow keys, also in full screen. They stay within what you searched for, and after deleting a clip the next one opens.
-- **Skim through a clip in the list**: move the pointer across its picture. Only the clip you point at is opened for it.
+- **Skim through a clip in the list**: move the pointer across its picture. Only the clip you point at is opened for it. Pointing at the timeline of an open clip shows that place in a small picture above it.
 - **Auto clips**: automatic clips for kills, objectives, laughter, and excitement, detected locally
 - **League of Legends**: timeline marks for kills and objectives, plus a compact match summary with a clickable item build, runes and post-game stats when available
 - **World of Warcraft**: timeline marks, named boss/event signs, encounter & Mythic+ summary cards, auto clips from `/combatlog` (all WoW flavors), and a quiet `/combatlog` reminder in Settings

@@ -1,0 +1,103 @@
+/// Tests of the window as it is drawn and pressed, without opening one.
+namespace library
+
+/// The window as a test has it, and what was asked of it.
+priv struct Drawn { s: State, said: Vec<Msg> = [] }
+
+priv fn show_drawn(d: Drawn, mut v: ui.View<Msg>) { let _ = draw(d.s, mut v) }
+priv fn hear_drawn(mut d: Drawn, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { d.said.push(m); c }
+
+priv fn drawn_at(d: Drawn, size: [f32; 2]) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(4096, size[0], size[1])
+    scene.prefer(.Instant)
+    redraw(d, mut scene)
+    scene
+}
+
+priv fn redraw(d: Drawn, mut scene: ui.Scene<Msg>) {
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(d, mut sh, ui.OutlineText {}, show_drawn)
+}
+
+/// The pointer goes there, and the window is drawn as it is then. Then it is pressed.
+priv fn press_at(mut d: Drawn, mut scene: ui.Scene<Msg>, at: [f32; 2]) {
+    scene.input_with(mut d, .Move { x: at[0], y: at[1] }, show_drawn, hear_drawn)
+    redraw(d, mut scene)
+    scene.input_with(mut d, .Down { x: at[0], y: at[1] }, show_drawn, hear_drawn)
+    scene.input_with(mut d, .Up { x: at[0], y: at[1] }, show_drawn, hear_drawn)
+}
+
+priv fn some_clip(path: str, marked: bool) -> Item {
+    let marks: Vec<clip.Mark> = []
+    if marked { marks.push(clip.Mark { at: 5 * clip.SECOND, what: .Kill }) }
+    Item { path: path.clone(), source: "DOOM", video: true, bytes: 1, saved: 0, seconds: 20.0, marks, place: "", auto: "", focus: .None, program: "doom.exe" }
+}
+
+priv fn on_page(item: Item, move items: Vec<Item>, full: bool, classic: bool = false, hover_at: Option<f32> = .None) -> Drawn {
+    let s = State { host: 0, settings: clip.Settings { vial_style: classic }, items, page: .Clip, open: .Some(Opened { to: item.seconds, item: item.clone(), hover_at }), now: clip.SECOND }
+    s.full.on = full
+    s.full.shown = true
+    Drawn { s }
+}
+
+test "the picture is above the bar, at the place pointed at, and stays in the window" {
+    for marked in [false, true] { for full in [false, true] { for size in [[1280.0f32, 800.0], [1900.0, 1000.0], [820.0, 600.0]] { for part in [0.0f32, 0.5, 1.0] {
+        let i = some_clip("a.mp4", marked)
+        let d = on_page(i.clone(), [i], full, size[0] == 1900.0, .Some(part))
+        d.s.skimmed.spot = Spot { path: "a.mp4", at: part.to_f64() * 20.0, w: 480, h: 270 }
+        d.s.skimmed.image = ui.ImageId { raw: 7 }
+        let w = drawn_at(d, size)
+        let page = if full { ui.key("window").child("full").child("over").child("bar").child("controls") } else { ui.key("window").child("root").child("clip") }
+        let .Some(r) = w.rect_of(ui.key("window").child("peek").child("frame")) else { assert false; return }
+        let .Some(bar) = w.rect_of(page.child("times").child("timeline")) else { assert false; return }
+        // The time that is pointed at is between them.
+        let between = bar.y - (r.y + r.h)
+        let signs = if marked { EVENT_H } else { PILL_H }
+        assert between >= signs && between < signs + 24.0
+        assert r.y > 60.0 && r.x >= EDGE - 0.5 && r.x + r.w <= size[0] - EDGE + 0.5
+        let middle = r.x + r.w / 2.0
+        assert if part == 0.5 { std.f32.abs(middle - size[0] / 2.0) < 3.0 } else if part == 0.0 { r.x < EDGE + 0.5 } else { r.x + r.w > size[0] - EDGE - 0.5 }
+    } } } }
+}
+
+test "the arrows at the sides of a clip go to the ones beside it" {
+    let items: Vec<Item> = [some_clip("a.mp4", false), some_clip("b.mp4", false), some_clip("c.mp4", false)]
+    for full in [false, true] {
+        let d = on_page(items[1].clone(), items.clone(), full)
+        let w = drawn_at(d, [1280.0, 800.0])
+        let stage = if full { ui.key("window").child("full").child("stage") } else { ui.key("window").child("root").child("clip").child("stage") }
+        let .Some(r) = w.rect_of(stage) else { assert false; return }
+        press_at(mut d, mut w, [r.x + 34.0, r.y + r.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Turn(false)
+        press_at(mut d, mut w, [r.x + r.w - 34.0, r.y + r.h / 2.0])
+        assert d.said.len() == 2 && d.said[1] is .Turn(true)
+        // Beside them is the clip itself.
+        press_at(mut d, mut w, [r.x + 120.0, r.y + r.h / 2.0])
+        assert d.said.len() == 3 && d.said[2] is .Press
+        w.input_with(mut d, .Key { key: .Right, mods: ui.Mods { cmd: true } }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Key { key: .PageUp }, show_drawn, hear_drawn)
+        assert d.said.len() == 5 && d.said[3] is .Turn(true) && d.said[4] is .Turn(false)
+    }
+    // The last one has none after it.
+    let d = on_page(items[2].clone(), items.clone(), false)
+    let w = drawn_at(d, [1280.0, 800.0])
+    let .Some(r) = w.rect_of(ui.key("window").child("root").child("clip").child("stage")) else { assert false; return }
+    press_at(mut d, mut w, [r.x + r.w - 34.0, r.y + r.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Press
+}
+
+test "a clip's menu says what is no game" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    d.s.page = .Clips
+    d.s.open = .None
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    let w = drawn_at(d, [1280.0, 800.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let .Some(row) = w.rect_of(panel.child("game")) else { assert false; return }
+    let .Some(all) = w.rect_of(panel) else { assert false; return }
+    // Opened at the foot of the window, it is still all in it.
+    assert all.y >= 0.0 && all.y + all.h <= 800.0
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .NotGame
+}
