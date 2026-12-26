@@ -60,6 +60,20 @@ pub fn monitor_rect(monitor: u64) -> [i32; 4] needs { Os, std.Unsafe } {
     r
 }
 
+/// How many pictures a second `monitor` shows. 0 if Windows does not say.
+pub fn monitor_hz(monitor: u64) -> u32 needs { Os, std.Unsafe } {
+    // MONITORINFOEXW, with the display's name at 40, and DEVMODEW with its size at 68 and the rate at 184.
+    let at = zalloc(104 + 220)
+    let mode = at + 104
+    wr32(at, 0, 104)
+    wr32(mode, 68, 220)
+    // ENUM_CURRENT_SETTINGS
+    let hz = if Api.monitor_info(monitor, at) != 0 && Api.display_settings(at + 40, 0xffff_ffff, mode) != 0 { rd32(mode, 184) } else { 0 }
+    Api.mem_free(at)
+    // 0 and 1 stand for whatever the display does by itself.
+    if hz > 1 { hz } else { 0 }
+}
+
 /// Whether `hwnd` covers its whole display and has no title bar.
 priv fn fills_display(hwnd: u64, monitor: u64) -> bool needs { Os, std.Unsafe } {
     // WS_CAPTION

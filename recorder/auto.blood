@@ -74,7 +74,10 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
     // Which reading of the settings `voice.bin` was last looked for at.
     let looked = Option<u64>.None
 
+    // Keep checking windows even with auto clips off, using this existing worker.
+    let windows = WindowScan { chooser: Chooser { display: win.primary_monitor() } }
     while !quitting(s) {
+        windows.check(s, win.now())
         let (on, voice, events, rules, recorded, device, game, check) = s.control.with { mut c =>
             let k = c.settings
             c.hearing_voices = k.auto_clip && k.auto_voice && c.game != 0 && model.is_some()
@@ -94,7 +97,7 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
         }
         if !on || game == 0 {
             voices.rest(s)
-            let _ = win.Api.wait(s.auto_wake, FOREVER)
+            while win.Api.wait(s.auto_wake, 250) == 258 && !quitting(s) { windows.check(s, win.now()) }
             continue
         }
 
@@ -140,7 +143,7 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
         }
 
         let listening = model.is_some() && (recorded || voices.mic.listener.is_some() || s.auto.with({ mut f => f.chat.listener.is_some() }))
-        let _ = win.Api.wait(s.auto_wake, if listening { 100 } else if model.is_some() { 500 } else if engine.hold_from().is_some() { 250 } else { FOREVER })
+        let _ = win.Api.wait(s.auto_wake, if listening { 100 } else { 250 })
     }
     voices.rest(s)
 }
