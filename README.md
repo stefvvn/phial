@@ -39,9 +39,9 @@
 
 Enable game events or automatic recording before the match. Open a recording and click a timed item to jump to when it first appeared in your inventory. Times follow the game clock and are approximate. Items already owned when Phial joins late may have no timestamp.
 
-**Details** shows runes and, when the League client supplies them, damage to champions, team damage share when known, damage taken, mitigation, healing and gold. Arena and ARAM Mayhem picks get an extra row when the client reports augments. The video keeps its size when you open Details.
+**Details** shows runes and, when the League client supplies them, damage to champions, team damage share when known, damage taken, mitigation, healing and gold. Arena and ARAM Mayhem picks get an extra row with their icons when the client reports augments. The video keeps its size when you open Details.
 
-Phial reads the game and desktop client on this computer. It uses no Riot web API key. The live build and runes travel with the MP4. Final stats can arrive after the file closes, so Phial keeps them separately in `%LOCALAPPDATA%\Phial\matches`. Reopen the recording if you opened it before the results arrived. Older recordings and copies on other computers show what is available in the file. Artwork is downloaded from Riot and cached locally.
+Phial reads the game and desktop client on this computer. It uses no Riot web API key. The live build and runes travel with the MP4. Final stats can arrive after the file closes, so Phial keeps them separately in `%LOCALAPPDATA%\Phial\matches`. Reopen the recording if you opened it before the results arrived. Older recordings and copies on other computers show what is available in the file. Artwork is downloaded from Riot, and augment icons from [CommunityDragon](https://communitydragon.org), which has the League client's own files. Both are cached locally. Without them the names are shown alone.
 
 Check for updates under **Settings → Appearance → About**.
 

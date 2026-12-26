@@ -85,13 +85,14 @@ marks the user makes and the reactions heard, also those no clip was saved of.
 How a match of League of Legends went (`clip/summary.blood`: champion, kills, deaths, assists, creeps, the result, build and runes) is
 in `moov/udta/mtch` as JSON, in clips and recordings, and in a recording that grows as a piece of its own. The
 window shows it in `library/match.blood`. Champion and item pictures are fetched from Riot's Data Dragon when they are
-first needed and kept in `%LOCALAPPDATA%\Phial\art`. They are Riot's: never put them in this repository. The
+first needed and kept in `%LOCALAPPDATA%\Phial\art`. Data Dragon has no augments, so their icons are from CommunityDragon
+(`augment_icon` in `library/league_names.blood` says which). They are Riot's: never put them in this repository. The
 result may come from the live feed or the local match history. If neither reports it, leave it out.
 
 League results can arrive after the MP4 closes. `recorder/lol.blood` reads the local client session and current
 summoner, then checks that game's history for up to 90 seconds. Keep credentials and player identifiers out
 of files and logs. `library/enriched.blood` merges cached totals from `win.match_path` on open, outside
-the grid scan. `library/ribbon.blood` shows the build, augments and Details. Refresh English names with
+the grid scan. `library/ribbon.blood` shows the build, augments and Details. Refresh English names and augment icons with
 `py -3 tools/league_names.py` and check the item art patch in `library/match.blood`.
 
 What the user says is no game is in `not_games` in the settings (`is_refused` in `clip/games.blood`): a program, or for

@@ -5,7 +5,7 @@ pub struct Picture { pub w: u32, pub h: u32, pub rgba: Vec<u8> }
 
 /// Windows' own thumbnail of a video or picture, about `w` by `h`. Windows keeps these, so the
 /// second time is instant.
-pub fn thumbnail(path: str, w: u32, h: u32) -> Picture needs { Os, std.Unsafe } fails { Error } {
+pub fn thumbnail(path: str, w: u32, h: u32, clear: bool = false) -> Picture needs { Os, std.Unsafe } fails { Error } {
     let factory_: u64 = 0
     ok(Api.item_from_path(wide(path).view_of(), 0, [IID_IShellItemImageFactory], mut factory_), "open ${path}")?
     let bitmap: u64 = 0
@@ -32,7 +32,11 @@ pub fn thumbnail(path: str, w: u32, h: u32) -> Picture needs { Os, std.Unsafe } 
     let rows = Api.image_bits(dc, bitmap, 0, real_h, mut rgba.view_of_mut(), info, 0)
     let _ = Api.release_dc(0, dc)
     if rows == 0 { fail Error { what: "read a thumbnail", hr: 0x8000_4005u32 } }
+    // Most have none and say so with zeros, so only those that are known to be see-through are taken at their word.
+    let through: Vec<u8> = []
+    if clear { for i in 0..real_w.to_u64() * real_h.to_u64() { through.push(rgba[i * 4 + 3]) } }
     swap_red_blue(mut rgba)
+    for i in 0..through.len() { rgba[i * 4 + 3] = through[i] }
     Picture { w: real_w, h: real_h, rgba }
 }
 
