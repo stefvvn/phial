@@ -54,7 +54,6 @@ priv fn window(d: Desk, t: Tube, update: bool, raise: bool) -> u8 needs { win.Os
     // The folder picker and the shell want a single-threaded apartment.
     let _ = win.Api.co_initialize(0, 2)
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
-    defer r.close()
     let now = std.sys.Clock.wall()
     let s = State {
         host: 0, settings: win.load_settings(), cuts: load_cuts(), stars: win.load_stars() ?? [], version: installed(), mine: my_build(), today: now.ns
@@ -73,10 +72,7 @@ priv fn window(d: Desk, t: Tube, update: bool, raise: bool) -> u8 needs { win.Os
     while !s.quitting {
         r.set_idle_wait_ms(s.patience())
         let on = r.next(mut s, { s, mut sh => sh.window_with(ui.app.MAIN, TITLE, window_spec(s.host != 0)) }, { _, s, mut v =>
-            let now = draw(s, mut v)
-            // The toolkit also calls this only to look what is under the pointer, and passes over most of it.
-            // At once: while the window is dragged larger, `next` draws it many times before it returns.
-            if now.free is .Some(free) { seen = now; if s.window != 0 { set_top(s.window, free, s.menu.is_none() && !s.filtering && !s.choosing_game) } }
+            show(s, mut seen, mut v)
         }, { mut s, move msg, mut cmds =>
             if msg is .ToSearch { cmds.focus(s.seen.search) }
             if msg is .ToName { cmds.focus(s.seen.name) }
@@ -108,8 +104,16 @@ priv fn window(d: Desk, t: Tube, update: bool, raise: bool) -> u8 needs { win.Os
         if right_click(s.window) is .Some(at) { s.open_menu(seen.pointed, at.0, at.1) }
         s.tick(d, t)
         if s.dirty { r.invalidate(ui.app.MAIN); s.dirty = false }
+        if drag_waits(s.window) {
+            let turn = let_drag(Turn { r: move r, s: move s, seen: move seen })
+            let Turn { r: r_, s: s_, seen: seen_, .. } = move turn
+            r = move r_
+            s = move s_
+            seen = move seen_
+        }
     }
     s.settle_now()
     s.close_clip()
+    r.close()
     0
 }
