@@ -1,0 +1,165 @@
+/// A clip that fills the screen. Its controls lie over the lower edge of the picture and go, with the pointer, when
+/// nothing was touched for a moment. The toolkit takes the window's frame off and puts it back.
+namespace library
+
+/// "PhialFull": there while a clip fills the screen, 2 while the pointer is hidden too. "PhialF11": F11 was pressed.
+priv const FULL: [u16; 10] = [80, 104, 105, 97, 108, 70, 117, 108, 108, 0]
+priv const F11: [u16; 9] = [80, 104, 105, 97, 108, 70, 49, 49, 0]
+
+/// How long the controls stay when nothing is touched.
+priv const LINGER: i64 = 5 * clip.SECOND / 2
+/// How high the part of the screen is where they are: a pointer that rests there keeps them.
+pub const FULL_BAR: f32 = 148.0
+/// Pictures are not made larger than this for it. More would take too long to copy, 60 times a second.
+priv const MOST_W: u32 = 2560
+priv const MOST_H: u32 = 1440
+
+pub struct Full {
+    pub on: bool = false
+    /// Whether the window has to get its frame back afterwards. It may have had none before.
+    pub framed: bool = false
+    /// Whether the controls are shown.
+    pub shown: bool = false
+    /// When something was last touched, and where the pointer was then.
+    pub stirred: i64 = 0
+    pub pointer: [i32; 2] = [0, 0]
+    /// When the picture was last pressed.
+    pub pressed: i64 = 0
+}
+
+/// Whether the toolkit has taken the window's frame off, WS_CAPTION, to fill the screen.
+pub fn is_bare(hwnd: u64) -> bool needs { win.Api } { win.Api.window_long(hwnd, -16) & 0xc0_0000 == 0 }
+
+pub fn is_full(hwnd: u64) -> bool needs { win.Api } { win.Api.get_prop(hwnd, FULL) != 0 }
+
+/// Keeps F11 for Phial, and the pointer out of sight.
+pub fn full_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> Option<u64> needs { win.Api } {
+    // WM_KEYDOWN, but not again and again while it is held.
+    if msg == 0x100 && w == 0x7a {
+        if l >> 30 & 1 == 0 { let _ = win.Api.set_prop(hwnd, F11, 1) }
+        return .Some(0)
+    }
+    // WM_SETCURSOR
+    if msg == 0x20 && l & 0xffff == 1 && win.Api.get_prop(hwnd, FULL) == 2 { let _ = win.Api.set_cursor(0); return .Some(1) }
+    .None
+}
+
+/// Whether F11 was pressed since the last call.
+pub fn full_key(hwnd: u64) -> bool needs { win.Os } { win.Api.remove_prop(hwnd, F11) != 0 }
+
+pub fn State.can_fill(s: State) -> bool { if s.open is .Some(o) { s.page == .Clip && o.item.video && !o.broken } else { false } }
+
+/// Fills the screen with the open clip, or goes back to its page.
+pub fn State.set_full(mut s: State, on: bool) needs { win.Os, std.Unsafe, ui.WindowHost } {
+    if on == s.full.on || on && !s.can_fill() { return }
+    s.dirty = true
+    s.filtering = false
+    s.full.on = on
+    let bare = is_bare(s.window)
+    if on {
+        s.full.framed = !bare
+        s.full.shown = true
+        s.full.stirred = win.now()
+        let _ = win.Api.cursor_pos(mut s.full.pointer)
+        let _ = win.Api.set_prop(s.window, FULL, 1)
+    } else {
+        if win.Api.remove_prop(s.window, FULL) == 2 { let _ = win.Api.set_cursor(win.Api.load_cursor(0, 32512)) }
+    }
+    if s.full.framed && bare != on { let _ = ui.WindowHost.toggle_fullscreen(s.host) }
+    let size = [0i32, 0, 0, 0]
+    let _ = win.Api.client_rect(s.window, mut size)
+    s.with_open { mut o =>
+        o.details = false
+        let (most_w, most_h) = if on { (std.num.min(size[2].to_u32(), MOST_W), std.num.min(size[3].to_u32(), MOST_H)) } else { (PREVIEW_W, PREVIEW_H) }
+        let (w, h) = sharp(o.whole, most_w, most_h)
+        if std.mem.take(mut o.player) is .Some(p_) { let p = move p_; p.resize(w, h); o.player = .Some(move p) }
+    }
+}
+
+/// How large pictures are made: as in the file if that fits, and never less than for the page.
+priv fn sharp(whole: [u32; 2], most_w: u32, most_h: u32) -> (u32, u32) {
+    let (w, h) = fit(whole[0], whole[1], std.num.max(most_w, PREVIEW_W), std.num.max(most_h, PREVIEW_H))
+    if w > whole[0] && w > PREVIEW_W { fit(whole[0], whole[1], std.num.max(whole[0], PREVIEW_W), std.num.max(whole[1], PREVIEW_H)) } else { (w, h) }
+}
+
+/// The picture was pressed. The second press in a row takes back what the first did.
+pub fn State.press_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHost } {
+    let now = win.now()
+    let twice = now - s.full.pressed < win.Api.double_click_ms().to_i64() * (clip.SECOND / 1000)
+    s.full.pressed = if twice { 0 } else { now }
+    s.playback(.Play)
+    if twice { s.set_full(!s.full.on) }
+}
+
+/// Shows the controls and the pointer while something is touched, and hides them after.
+pub fn State.watch_pointer(mut s: State) needs { win.Os } {
+    if !s.full.on { return }
+    let at = [0i32, 0]
+    let _ = win.Api.cursor_pos(mut at)
+    let r = [0i32, 0, 0, 0]
+    let _ = win.Api.window_rect(s.window, mut r)
+    let here = at[0] >= r[0] && at[0] < r[2] && at[1] >= r[1] && at[1] < r[3]
+    let on_bar = here && at[1].to_f32() > r[3].to_f32() - FULL_BAR * scale_of(s.window)
+    let paused = if s.open is .Some(o) { !o.playing } else { false }
+    // The pointer may be on another screen, for something else.
+    if here && at != s.full.pointer || s.full.shown && on_bar || paused || s.filtering || s.doomed.len() > 0 { s.full.stirred = s.now }
+    s.full.pointer = at
+    let shown = s.now - s.full.stirred < LINGER
+    if shown == s.full.shown { return }
+    s.full.shown = shown
+    s.dirty = true
+    let _ = win.Api.set_prop(s.window, FULL, if shown { 1 } else { 2 })
+    if here { let _ = win.Api.set_cursor(if shown { win.Api.load_cursor(0, 32512) } else { 0 }) }
+}
+
+/// The button that fills the screen, or goes back.
+pub fn fill_button(on: bool, mut v: ui.View<Msg>) needs { Skin } {
+    glyph_button(mut v, "fill", if on { "Leave full screen" } else { "Full screen" }, if on { "\u{e73f}" } else { "\u{e740}" }, .Full)
+}
+
+pub fn full(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
+    let (room_w, room_h) = (v.width(), v.height())
+    let marked = o.item.marks.len() > 0
+    v.stack("full", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)) }) }) { mut v =>
+        v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(.Press)
+            if !o.image.is_none() {
+                let (w, h) = contain(o.w, o.h, room_w, room_h)
+                v.image("picture", ui.Size { w, h }, o.image)
+            }
+        }
+        if s.full.shown {
+            v.col("over", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                let night = dusk_night()
+                v.stack("bar", ui.Box { h: .Fixed(FULL_BAR) }) { mut v =>
+                    v.rect("shade", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.0), to: rgb(night, 0.92), vertical: true }) }) })
+                    v.col("controls", ui.Box { h: .Fill, justify: .End, gap: 12.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 18.0 } }) { mut v =>
+                        let w = room_w - EDGE * 2.0
+                        v.col("times", ui.Box { gap: 0.0 }) { mut v =>
+                            if marked { events(o, s.settings, w, mut v) } else { timeline_pills(o, w, mut v) }
+                            timeline(o, w, s.mist, mut v)
+                        }
+                        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            playback_controls(s, o, marked, w < 780.0, mut v)
+                            v.space()
+                            time_readout(o, mut v)
+                            fill_button(true, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Full)
+    clip_keys(o, mut v)
+}
+
+test "a clip fills the screen as sharp as it is, and no sharper" {
+    // As large as in the file, on a larger and on a smaller screen.
+    assert sharp([1920, 1080], 2560, 1440) == (1920, 1080)
+    assert sharp([3840, 2160], 2560, 1440) == (2560, 1440) && sharp([2560, 1440], 1920, 1080) == (1920, 1080)
+    // Back on its page, and one that is small in the file.
+    assert sharp([1920, 1080], 1280, 720) == (1280, 720) && sharp([640, 480], 2560, 1440) == (960, 720)
+    // Upright.
+    assert sharp([1080, 1920], 2560, 1440) == (810, 1440)
+}

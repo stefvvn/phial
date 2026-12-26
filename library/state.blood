@@ -33,7 +33,14 @@ pub enum Msg {
     Drag { y: f32 }
     MatchDetails
     Play
+    /// The picture was pressed: it plays or stops, and pressed twice it fills the screen, or no longer.
+    Press
+    /// Fills the screen with the clip, or goes back.
+    Full
     Seek { at: f32 }
+    /// It is dragged here, or let go. Only a new place is gone to: going again to where the needle was put
+    /// would take it back by as long as the button was held.
+    Scrub { at: f32 }
     /// Plays from this second.
     Jump { at: f32 }
     /// Keeps the part of a recording around the moment between these seconds, and plays it.
@@ -160,6 +167,8 @@ pub struct Opened {
     pub image: ui.ImageId = ui.ImageId.none()
     pub w: u32 = 16
     pub h: u32 = 9
+    /// How large its picture is in the file.
+    pub whole: [u32; 2] = [16, 9]
     /// What the player shows before the clip's own start, in seconds.
     pub lead: f64 = 0.0
     /// One video frame duration in seconds (for frame-stepping).
@@ -188,6 +197,8 @@ pub struct Opened {
     pub hevc: bool = false
     /// Where the pointer currently hovers along the timeline (`0.0..=1.0`), or None.
     pub hover_at: Option<f32> = .None
+    /// Where on the bar it was last pressed or dragged to.
+    pub sought: f32 = -1.0
     /// Dual-channel audio peak envelope for timeline rendering.
     pub wave: Option<clip.Wave> = .None
 }
@@ -234,6 +245,8 @@ pub struct State {
     pub hair: f32 = 1.0
     /// Whether the window fills the screen.
     pub whole_screen: bool = false
+    /// The open clip filling the screen.
+    pub full: Full = Full {}
     pub page: Page = .Clips
     /// Every clip there is, newest first.
     pub all_items: Vec<Item> = []
@@ -349,10 +362,10 @@ pub struct State {
     pub quitting: bool = false
 }
 
-const PREVIEW_W: u32 = 1280
+pub const PREVIEW_W: u32 = 1280
 /// The window property that asks for an update.
 pub const UPDATE: str = "PhialUpdate"
-const PREVIEW_H: u32 = 720
+pub const PREVIEW_H: u32 = 720
 /// How many thumbnails are kept. Windows keeps at most 256 pictures for a window.
 priv const KEPT: u64 = 120
 /// How many can be near the ones on show, each clip with one or two.
@@ -417,9 +430,13 @@ priv fn State.select_to(mut s: State, index: u64) {
 pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
     s.menu = .None
+    // What is done with keys shows the controls too.
+    if s.full.on && !(msg is .HoverTimeline { .. }) { s.full.stirred = win.now() }
     if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
     match msg {
-        .Top(key) => press_top(s.window, key)
+        .Top(key) => if key == .Maximize && is_bare(s.window) { let _ = ui.WindowHost.toggle_fullscreen(s.host) } else { press_top(s.window, key) }
+        .Press => s.press_picture()
+        .Full => s.set_full(!s.full.on)
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
@@ -450,7 +467,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .ToggleGame => s.toggle_track(true)
         .ToggleVoice => s.toggle_track(false)
         .MatchDetails => s.with_open({ mut o => o.details = !o.details })
-        .Play | .Seek { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
         .StepMoment(forward) => s.step_moment(forward)
         .SettingsTab(tab) => { s.connect = false; s.settings_tab = std.num.min(tab, 4) }
         .Trim => {
@@ -656,7 +673,7 @@ priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsa
     s.rescan(d)
 }
 
-priv fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
+pub fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
     if std.mem.take(mut s.open) is .Some(open) {
         let o = move open
         f(mut o)
@@ -774,7 +791,8 @@ priv fn State.apply_filter(mut s: State) {
     // The last clip of the game may be gone.
     if s.narrow.game.len() > 0 && !s.all_items.any({ i => i.source == s.narrow.game }) { s.narrow.game = "" }
     let kept: Vec<Item> = []
-    for i in s.all_items { if s.narrow.keeps(i, s.starred(i.path)) { kept.push(i.clone()) } }
+    let look = Look.new(s.narrow.words.value, s.zone, day_of(s.today, s.zone))
+    for i in s.all_items { if s.narrow.keeps(i, s.starred(i.path), look) { kept.push(i.clone()) } }
     s.items = kept
 }
 
@@ -896,7 +914,9 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, w
     // While a clip plays, once for every picture the screen shows, so that the needle runs evenly.
     if s.open is .Some(o) { if o.playing { win.next_refresh() } }
     s.now = win.now()
-    let whole_screen = win.Api.is_zoomed(s.window) != 0
+    if full_key(s.window) { if s.can_fill() || s.full.on { s.set_full(!s.full.on) } else { let _ = ui.WindowHost.toggle_fullscreen(s.host) } }
+    s.watch_pointer()
+    let whole_screen = win.Api.is_zoomed(s.window) != 0 || is_bare(s.window)
     if whole_screen != s.whole_screen { s.whole_screen = whole_screen; s.dirty = true }
     if s.now > s.settle { s.settle_now() }
     s.choose()
@@ -928,8 +948,13 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, w
     }
     for r in move done { s.take(d, move r) }
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
+    s.play_on(false)
+}
+
+/// Shows what the open clip has come to. `at_once` waits for its picture rather than have it on the next turn.
+pub fn State.play_on(mut s: State, at_once: bool) needs { win.Os, std.Unsafe, ui.WindowHost } {
     // Showing a picture takes some milliseconds. The needle comes after it, so that it is where it is by then.
-    s.new_picture()
+    s.new_picture(at_once)
     let moved = false
     s.with_open { mut o => moved = step(mut o) }
     if moved { s.dirty = true }
@@ -1125,6 +1150,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item) needs { win.Os, win.N
         // The thumbnail of a file that Phial did not save has its shape too.
         for t in s.thumbs { if t.path == item.path && t.w > 0 && t.h > 0 { o.w = t.w; o.h = t.h } }
         if m.w > 0 && m.h > 0 { o.w = m.w; o.h = m.h }
+        o.whole = [o.w, o.h]
         // Decoding to the preview's size saves copying 4K.
         let (w, h) = fit(o.w, o.h, PREVIEW_W, PREVIEW_H)
         o.player = try { .Some(win.Player.open(item.path, w, h)?) } catch { win.Error { .. } => .None }
@@ -1158,6 +1184,7 @@ pub fn State.keep_cuts(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 }
 
 pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    s.set_full(false)
     s.filtering = false
     s.choosing_game = false
     s.keep_cuts()
@@ -1203,13 +1230,13 @@ priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
 }
 
 /// Shows the player's newest picture.
-priv fn State.new_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHost } {
+priv fn State.new_picture(mut s: State, at_once: bool) needs { win.Os, std.Unsafe, ui.WindowHost } {
     let px = std.mem.take(mut s.pixels)
     let host = s.host
     let new = false
     s.with_open { mut o =>
         if o.player is .Some(p) {
-            if p.picture(mut px, !o.playing) {
+            if p.picture(mut px, at_once || !o.playing) {
                 new = true
                 let w = p.w.to_u64()
                 let h = p.h.to_u64()
@@ -1224,7 +1251,7 @@ priv fn State.new_picture(mut s: State) needs { win.Os, std.Unsafe, ui.WindowHos
     if new { s.dirty = true }
 }
 
-priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
+pub fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
     let cut = Option<Cut>.None
     let whole: f64 = 0.0
     let vol = loudness(s.settings.player_volume)
@@ -1240,7 +1267,8 @@ priv fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
                 o.playing = !o.playing
                 if o.playing && o.at >= o.to - 0.02 { goto = .Some(o.from) }
             }
-            .Seek(at) => goto = .Some(at.to_f64() * length)
+            .Seek(at) => { o.sought = at; goto = .Some(at.to_f64() * length) }
+            .Scrub(at) => { if at == o.sought { return }; o.sought = at; goto = .Some(at.to_f64() * length) }
             .Jump(at) => { goto = .Some(std.num.clamp(at.to_f64(), o.from, o.to)); o.playing = true }
             .Around { from, to } => {
                 let (a, b) = clip.around((from.to_f64(), to.to_f64()), length)

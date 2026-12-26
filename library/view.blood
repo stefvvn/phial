@@ -19,7 +19,8 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
     let free: Option<[f32; 4]> = .None
     v.stack("window", ui.Box { h: .Fill }) { mut v =>
         backdrop(mut v)
-        v.col("root", ui.Box { h: .Fill }) { mut v =>
+        if s.full.on { if s.open is .Some(o) { full(s, o, mut v) } }
+        else { v.col("root", ui.Box { h: .Fill }) { mut v =>
             free = header(s, mut v)
             match s.page {
                 .Clips => {
@@ -32,9 +33,9 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
                 .Settings => settings(s, mut v)
                 .Builds => builds(s, mut v)
             }
-        }
-        if s.uploading is .Some(u) { strip(u, lift(s, v.width()), mut v) }
-        if s.discord is .Some(dw) { discord_strip(dw, lift(s, v.width()) + if s.uploading.is_some() { STRIP_ROOM } else { 0.0 }, mut v) }
+        } }
+        if s.full.on {} else if s.uploading is .Some(u) { strip(u, lift(s, v.width()), mut v) }
+        if s.full.on {} else if s.discord is .Some(dw) { discord_strip(dw, lift(s, v.width()) + if s.uploading.is_some() { STRIP_ROOM } else { 0.0 }, mut v) }
         if s.open is .Some(o) { if o.details { if o.item.summary is .Some(m) { match_details(m, mut v) } } }
         if s.menu is .Some(m) { menu(s, m, mut v) }
         if s.filtering { filter(s, mut v) }
@@ -48,8 +49,9 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         let strip_lift: f32 = if s.uploading.is_some() && s.discord.is_some() { lift(s, v.width()) + STRIP_ROOM * 2.0 }
             else if s.uploading.is_some() || s.discord.is_some() { lift(s, v.width()) + STRIP_ROOM }
             else { 0.0 }
+        if s.full.on { strip_lift = if s.full.shown { FULL_BAR } else { 0.0 } }
         if s.notice.len() > 0 { notice(s.notice, strip_lift, mut v) }
-        window_keys(s, mut v)
+        if !s.full.on { window_keys(s, mut v) }
     }
     seen.free = free
     seen
@@ -62,7 +64,7 @@ priv const EXTRA_ROW: f32 = BUTTON_H + 8.0
 /// (including when trim buttons appear, keeping the timeline from jumping on drag).
 priv fn actions_two_rows(video: bool, marked: bool, multi_audio: bool, room_w: f32) -> bool {
     if !video { return false }
-    let need: f32 = 1260.0 + (if marked { 190.0 } else { 0.0 }) + (if multi_audio { 140.0 } else { 0.0 })
+    let need: f32 = 1300.0 + (if marked { 190.0 } else { 0.0 }) + (if multi_audio { 140.0 } else { 0.0 })
     room_w < need
 }
 
@@ -89,7 +91,7 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, msg:
 }
 
 /// A button with one of Windows' icons.
-priv fn glyph_button(mut v: ui.View<Msg>, key: str, label: str, glyph: str, msg: Msg) needs { Skin } {
+pub fn glyph_button(mut v: ui.View<Msg>, key: str, label: str, glyph: str, msg: Msg) needs { Skin } {
     face_button(mut v, key, label, msg) { mut v => v.text("glyph", glyph, v.style(text_style(16.0, ICONS, look().text))) }
 }
 
@@ -176,7 +178,7 @@ priv const FILTER_LEFT: f32 = EDGE + 32.0 * 2.0 + 100.0 + 8.0 * 3.0
 
 /// Which marks to show, above its button.
 priv fn filter(s: State, mut v: ui.View<Msg>) needs { Skin } {
-    let two_rows = if s.open is .Some(o) { actions_two_rows(o.item.video, o.item.marks.len() > 0, o.multi_audio, v.width() - EDGE * 2.0) } else { false }
+    let two_rows = if s.full.on { false } else if s.open is .Some(o) { actions_two_rows(o.item.video, o.item.marks.len() > 0, o.multi_audio, v.width() - EDGE * 2.0) } else { false }
     let bottom: f32 = if two_rows { 62.0 + EXTRA_ROW } else { 62.0 }
     v.stack("filter", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
@@ -418,14 +420,14 @@ priv fn how_to(c: clip.Settings) -> str {
 }
 
 /// `w` by `h` scaled to fit inside `room_w` by `room_h`.
-priv fn contain(w: u32, h: u32, room_w: f32, room_h: f32) -> (f32, f32) {
+pub fn contain(w: u32, h: u32, room_w: f32, room_h: f32) -> (f32, f32) {
     let k = std.num.min(room_w / std.num.max(w, 1).to_f32(), room_h / std.num.max(h, 1).to_f32())
     (w.to_f32() * k, h.to_f32() * k)
 }
 
 // ---- One clip ---------------------------------------------------------------------------------
 
-priv fn playback_controls(s: State, o: Opened, marked: bool, compact: bool, mut v: ui.View<Msg>) needs { Skin } {
+pub fn playback_controls(s: State, o: Opened, marked: bool, compact: bool, mut v: ui.View<Msg>) needs { Skin } {
     if o.playing { icon_button(mut v, "play", "Pause", "pause.fill", .Play) } else { icon_button(mut v, "play", "Play", "play.fill", .Play) }
     let volume = s.settings.player_volume
     glyph_button(mut v, "mute", if volume > 0 { "Mute" } else { "Unmute" }, if volume == 0 { "\u{e74f}" } else if volume < 50 { "\u{e993}" } else { "\u{e767}" }, .Mute)
@@ -448,7 +450,7 @@ priv fn playback_controls(s: State, o: Opened, marked: bool, compact: bool, mut 
     }
 }
 
-priv fn time_readout(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
+pub fn time_readout(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let text = "${clock(o.at)} of ${clock(o.item.seconds)}"
     let w = v.measure_text(text, ui.Font.sized(13.0, ui.FACE_REGULAR)) + 4.0
     v.row("time_box", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
@@ -514,7 +516,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
             else if o.item.wow_summary is .Some(wm) { wow_band(wm, room_w, mut v) }
         }
         v.col("stage", ui.Box { h: .Fixed(room_h), align: .Center, justify: .Center, style: stage }) { mut v =>
-            if o.item.video && !o.broken { v.on_click(.Play) }
+            if o.item.video && !o.broken { v.on_click(.Press) }
             if o.broken {
                 v.text("broken", "Windows cannot play this clip here. HEVC clips need the HEVC Video Extensions from the Microsoft Store.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
             } else if !o.image.is_none() {
@@ -534,6 +536,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                     playback_controls(s, o, marked, room_w < 780.0, mut v)
                     v.space()
                     time_readout(o, mut v)
+                    fill_button(false, mut v)
                 }
                 v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     trim_controls(o, mut v)
@@ -546,6 +549,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                 if o.item.video {
                     playback_controls(s, o, marked, false, mut v)
                     time_readout(o, mut v)
+                    fill_button(false, mut v)
                 }
                 v.space()
                 trim_controls(o, mut v)
@@ -553,14 +557,20 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
             }
         }
     }
-    let none = ui.Mods {}
     // They belong to the name or title while one is typed, and to what is asked.
     if o.details || s.naming.is_some() || s.upload_asks() { return }
-    v.key(.Escape, none, .Go(.Clips))
+    v.key(.Escape, ui.Mods {}, .Go(.Clips))
+    clip_keys(o, mut v)
+}
+
+/// The keys for an open clip, also while it fills the screen.
+pub fn clip_keys(o: Opened, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
     v.key(.Delete, none, .Delete)
     v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
     if o.item.video {
         v.key(.Space, none, .Play)
+        v.key(ui.KeyIn.Char { ch: 'f' }, none, .Full)
         v.key(.Left, none, .Nudge(-1.0))
         v.key(.Right, none, .Nudge(1.0))
         v.key(ui.KeyIn.Char { ch: ',' }, none, .StepFrame(false))
@@ -577,7 +587,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
 }
 
 /// The bar under a clip: press anywhere to go there, and drag either end to trim.
-priv fn timeline(o: Opened, w: f32, mist: [ui.ImageId], mut v: ui.View<Msg>) needs { Skin } {
+pub fn timeline(o: Opened, w: f32, mist: [ui.ImageId], mut v: ui.View<Msg>) needs { Skin } {
     let bar = Bar { w, length: o.item.seconds }
     // The outer sides of the caps.
     let from = bar.x(o.from) - GRIP_W
@@ -588,7 +598,7 @@ priv fn timeline(o: Opened, w: f32, mist: [ui.ImageId], mut v: ui.View<Msg>) nee
     let held = o.held
     v.stack("timeline", ui.Box { h: .Fixed(TUBE_H) }) { mut v =>
         v.rect("track", ui.Box { h: .Fill, style: v.style(groove(TUBE_R)) })
-        v.on_drag({ e => if e.kind is .Cancel { .None } else { .Some(.Seek(ui.clamp01(bar.part(e.x - EDGE)))) } })
+        v.on_drag({ e => let at = ui.clamp01(bar.part(e.x - EDGE)); match e.kind { .Start => .Some(.Seek(at)), .Cancel => .None, _ => .Some(.Scrub(at)) } })
         v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: v.style(stained(TUBE_R)) }) }
         // It runs as the clip plays.
         v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); filled(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), o.at, mist) }

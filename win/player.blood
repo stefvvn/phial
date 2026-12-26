@@ -66,6 +66,8 @@ pub fn Player.open(path: str, w: u32, h: u32) -> Player needs { Os, std.Unsafe, 
 
 /// Where `scratch` says whether a picture is on its way from the graphics card.
 priv const UNDER_WAY: u64 = 32
+/// And whether the picture that is there is wanted again, in another size.
+priv const AGAIN: u64 = 40
 
 /// Puts the newest picture in `pixels` as RGBA, `w` by `h`. False when there is no new one.
 /// The graphics card takes some milliseconds for one. Unless `wait`, it is fetched on the next call.
@@ -79,8 +81,9 @@ pub fn Player.picture(p: Player, mut pixels: Vec<u8>, wait: bool) -> bool needs 
 priv fn Player.ask(p: Player) -> bool needs { Os, std.Unsafe } {
     let at: u64 = 0
     // S_FALSE is "nothing new", which is not a failure code.
-    if Call.out1(method(p.engine, IMFMediaEngine_OnVideoStreamTick), p.engine, mut at) != 0 { return false }
     let s = p.scratch
+    if Call.out1(method(p.engine, IMFMediaEngine_OnVideoStreamTick), p.engine, mut at) != 0 && rd64(s, AGAIN) == 0 { return false }
+    wr64(s, AGAIN, 0)
     wr64(s, 0, 0)
     wr32(s, 8, p.w)
     wr32(s, 12, p.h)
@@ -115,6 +118,21 @@ priv fn Player.fetch(p: Player, mut pixels: Vec<u8>, wait: bool) -> bool needs {
 priv const MAP_DO_NOT_WAIT: u64 = 0x100000
 /// `DXGI_ERROR_WAS_STILL_DRAWING`
 priv const STILL_DRAWING: i32 = -2005270518
+
+/// Has pictures come out `w` by `h` from now on, also the one that is there.
+pub fn Player.resize(mut p: Player, w: u32, h: u32) needs { Os, std.Unsafe } {
+    if w == p.w && h == p.h { return }
+    let target = try { p.gpu.texture(w, h, FORMAT_BGRA, BIND_TARGET, false)? } catch { Error { .. } => return }
+    let staging = try { p.gpu.texture(w, h, FORMAT_BGRA, 0, true)? } catch { Error { .. } => { release(target); return } }
+    release(p.target)
+    release(p.staging)
+    p.target = target
+    p.staging = staging
+    p.w = w
+    p.h = h
+    wr64(p.scratch, UNDER_WAY, 0)
+    wr64(p.scratch, AGAIN, 1)
+}
 
 /// Seconds. `ready` first: before the file is open there is no length.
 pub fn Player.ready(p: Player) -> bool needs { Os, std.Unsafe } { Call.i0(method(p.engine, IMFMediaEngine_GetReadyState), p.engine) & 0xffff >= 2 }
