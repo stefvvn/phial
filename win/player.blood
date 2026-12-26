@@ -141,6 +141,28 @@ pub fn Player.at(p: Player) -> f64 needs { Os, std.Unsafe } { Call.number(method
 pub fn Player.seek(p: Player, seconds: f64) needs { Os, std.Unsafe } { let _ = Call.seek(method(p.engine, IMFMediaEngine_SetCurrentTime), p.engine, seconds) }
 pub fn Player.ended(p: Player) -> bool needs { Os, std.Unsafe } { Call.i0(method(p.engine, IMFMediaEngine_IsEnded), p.engine) != 0 }
 
+/// Puts the picture at this second in `pixels`, of a player that does not play. Waits for it, but no longer than 3
+/// seconds nor when `stop` says that nobody does. False when it did not come.
+pub fn Player.show(p: Player, seconds: f64, mut pixels: Vec<u8>, stop: || -> bool) -> bool needs { Os, std.Unsafe } {
+    let until = now() + 30_000_000
+    while !p.ready() { if p.broken() || now() > until || stop() { return false }; Api.sleep(3) }
+    p.seek(seconds)
+    let got = false
+    let ended: i64 = 0
+    while now() < until {
+        // Asked first: what comes after it has ended is the picture that was sought.
+        let there = Call.i0(method(p.engine, IMFMediaEngine_IsSeeking), p.engine) & 0xff == 0
+        if p.picture(mut pixels, true) { got = true }
+        if there && got { return true }
+        // There is no new one when it is the picture that is there already.
+        if there && ended == 0 { ended = now() }
+        if there && pixels.len() > 0 && now() - ended > 600_000 { return true }
+        if p.broken() || stop() { return false }
+        Api.sleep(3)
+    }
+    false
+}
+
 /// From 0 to 1.
 pub fn Player.volume(p: Player, v: f64) needs { Os, std.Unsafe } { let _ = Call.seek(method(p.engine, IMFMediaEngine_SetVolume), p.engine, v) }
 

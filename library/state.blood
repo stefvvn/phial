@@ -28,6 +28,8 @@ pub enum Msg {
     SelectAll
     SelectNone
     CloseMenu
+    /// This part of the way across a clip's picture is pointed at, or it no longer is.
+    Skim { index: u64, part: Option<f32> }
     /// Moves the list of clips down, or up.
     Scroll { by: f32 }
     /// The list's bar was pressed, and dragged, this far down.
@@ -275,6 +277,9 @@ pub struct State {
     pub asked: Option<(u64, u64)> = .None
     pub thumbs: Vec<Thumb> = []
     pub open: Option<Opened> = .None
+    /// The picture of the place that is pointed at, and whether something about it will change soon.
+    pub skimmed: Skimmed = Skimmed {}
+    pub skim_soon: bool = false
     /// The clip that was opened from the list.
     pub opened: str = ""
     /// The paths of the selected clips, in the order they were picked.
@@ -447,11 +452,13 @@ priv fn State.select_to(mut s: State, index: u64) {
 /// Handles one message.
 pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
+    if msg is .Skim { index, part } { s.point(index, part); return }
     s.menu = .None
     // What is done with keys shows the controls too.
     if s.full.on && !(msg is .HoverTimeline { .. }) { s.full.stirred = win.now() }
     if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
     match msg {
+        .Skim { .. } => {}
         .Top(key) => if key == .Maximize && is_bare(s.window) { let _ = ui.WindowHost.toggle_fullscreen(s.host) } else { press_top(s.window, key) }
         .Press => s.press_picture()
         .Full => s.set_full(!s.full.on)
@@ -955,12 +962,13 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 /// How long the window may sleep when nobody touches it, in milliseconds.
 pub fn State.patience(s: State) -> u64 {
     if s.open is .Some(o) { if o.playing { return 0 } }
+    if s.skim_soon { return 8 }
     if s.pictures { return 15 }
     if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else if s.signing || s.sending() { 250 } else { 2000 }
 }
 
 /// Everything that happens without being asked: once per turn of the window's loop.
-pub fn State.tick(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+pub fn State.tick(mut s: State, d: Desk, t: Tube, l: Lens) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     // While a clip plays, once for every picture the screen shows, so that the needle runs evenly.
     if s.open is .Some(o) { if o.playing { win.next_refresh() } }
     s.now = win.now()
@@ -998,6 +1006,7 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube) needs { win.Os, win.Freeing, w
     }
     for r in move done { s.take(d, move r) }
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
+    s.skim(l)
     s.play_on(false)
 }
 

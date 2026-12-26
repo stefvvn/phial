@@ -42,6 +42,8 @@ This repository is public. Keep names, machine paths and keys out of it.
   so it is started between two turns of the window's loop, and `library/drag.blood` draws from its timer.
 - The toolkit also calls `draw` only to look what is under the pointer, and passes over most of it. Whatever `draw`
   reports counts only when the header was drawn (`Seen.free`).
+- Skimming (`library/skim.blood`) has a player and a task of its own, so the window never waits for it. It holds the
+  file open only while the clip is pointed at, and lets go before one is renamed or deleted (`Lens.release`).
 - The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.
 - Look: Astral by default (deep midnight `#060912`, sapphire `#4c7dff` accents), with a live toggle back to the
   classic Vial theme (dark glass, near-black red) in Settings. Glow stays small and only on what is on or matters

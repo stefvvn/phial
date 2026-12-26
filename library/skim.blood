@@ -1,0 +1,156 @@
+/// The picture at a place in a clip that is only pointed at. A small player of its own finds it, silently and in
+/// a task of its own, so the window never waits for it. The file is open for no longer than the clip is pointed at.
+namespace library
+
+pub const SKIM_W: u32 = 480
+pub const SKIM_H: u32 = 270
+/// How long a clip in the list is pointed at before it is opened for this: not when the pointer only passes over.
+priv const RESTED: i64 = clip.SECOND * 3 / 20
+
+/// Which picture is wanted: `at` counts from the start of the file, and it comes out `w` by `h`.
+@derive(Eq) pub struct Spot { pub path: str, pub at: f64, pub w: u32, pub h: u32 }
+
+/// `held` while a file is open. A picture without pixels says that there is none to be had.
+priv struct Slide { want: Option<Spot> = .None, news: bool = false, got: Option<(Spot, Vec<u8>)> = .None, held: bool = false, quit: bool = false }
+
+/// Between the window and the task.
+pub struct Lens { slide: std.sync.Mutex<Slide>, wake: u64 }
+
+pub fn Lens.open() -> Lens needs { win.Os } { Lens { slide: std.sync.Mutex.new(Slide {}), wake: win.Api.create_event(0, 0, 0, 0) } }
+
+pub fn Lens.quit(l: Lens) needs { win.Os } { l.slide.with({ mut s => s.quit = true }); let _ = win.Api.set_event(l.wake) }
+
+pub fn Lens.close(move l: Lens) needs { win.Os } {
+    let Lens { slide, wake } = move l
+    let _ = slide.into_inner()
+    let _ = win.Api.close(wake)
+}
+
+/// Wants this picture and none that was wanted before. Without one the file is closed.
+priv fn Lens.want(l: Lens, spot: Option<Spot>) needs { win.Os } {
+    l.slide.with { mut s => s.want = spot.clone(); s.news = true }
+    let _ = win.Api.set_event(l.wake)
+}
+
+/// Lets go of the file, so that it can be renamed or deleted.
+pub fn Lens.release(l: Lens) needs { win.Os } {
+    l.want(.None)
+    for _ in 0..200u32 { if !l.slide.with({ mut s => s.held }) { return }; win.Api.sleep(5) }
+}
+
+/// Finds pictures until the window closes.
+pub fn skim(l: Lens) needs { win.Os, win.Notify, std.Unsafe } {
+    let _ = win.Api.co_initialize(0, 0)
+    // A game that runs meanwhile comes first.
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -1)
+    let player = Option<win.Player>.None
+    let path = ""
+    let px: Vec<u8> = []
+    loop {
+        let (news, spot, quit) = l.slide.with { mut s => let news = std.mem.take(mut s.news); if news && s.want.is_some() { s.held = true }; (news, s.want.clone(), s.quit) }
+        let same = if spot is .Some(w) { w.path == path } else { false }
+        if quit || news && !same {
+            if std.mem.take(mut player) is .Some(p) { p.close() }
+            path = ""
+            if quit || spot.is_none() { l.slide.with { mut s => s.held = false } }
+        }
+        if quit { return }
+        if !news { let _ = win.Api.wait(l.wake, 60_000); continue }
+        let .Some(w) = spot else { continue }
+        if !same {
+            path = w.path.clone()
+            player = try { .Some(win.Player.open(w.path, w.w, w.h)?) } catch { win.Error { .. } => .None }
+            px = []
+            // Without its sound track the player would only ever hand over the first picture.
+            if player is .Some(p) { p.volume(0.0) }
+        }
+        let found = if player is .Some(p) { p.show(w.at, mut px, { => l.moved_on(w.path) }) } else { false }
+        if !found { px = [] }
+        l.slide.with { mut s => s.got = .Some((w.clone(), px.clone())) }
+    }
+}
+
+/// Whether nothing of this file is wanted any more.
+priv fn Lens.moved_on(l: Lens, path: str) -> bool { l.slide.with { mut s => if s.quit { true } else if s.want is .Some(w) { w.path != path } else { true } } }
+
+/// What is shown of it, once there is something. `spot.path` is empty when nothing is.
+pub struct Skimmed {
+    pub spot: Spot = Spot { path: "", at: 0.0, w: 0, h: 0 }
+    pub image: ui.ImageId = ui.ImageId.none()
+    /// The clip in the list that is pointed at, where across its picture, and since when.
+    pub over: str = ""
+    pub part: f32 = 0.0
+    pub since: i64 = 0
+    /// What was asked for last, and whether the answer is still to come.
+    pub asked: Option<Spot> = .None
+    pub waits: bool = false
+}
+
+/// The pointer is over a clip in the list, or has left it.
+pub fn State.point(mut s: State, index: u64, part: Option<f32>) needs { win.Os } {
+    let path = if index < s.items.len() { s.items[index].path.clone() } else { "" }
+    if part is .Some(p) {
+        if s.skimmed.over != path { s.skimmed.over = path; s.skimmed.since = win.now() }
+        s.skimmed.part = p
+    } else if s.skimmed.over == path { s.skimmed.over = "" }
+}
+
+/// The place in a clip that is pointed at now. True in place of it when that is not settled yet.
+priv fn State.spot(s: State) -> (Option<Spot>, bool) {
+    if s.page != .Clips || s.skimmed.over.len() == 0 || s.menu.is_some() || s.doomed.len() > 0 || s.naming.is_some() || s.choosing_game || s.upload_asks() { return (.None, false) }
+    let .Some(k) = s.seen.pointed else { return (.None, false) }
+    if k >= s.items.len() { return (.None, false) }
+    let i = s.items[k]
+    if i.path != s.skimmed.over || !i.video || i.seconds <= 0.0 { return (.None, false) }
+    if s.now - s.skimmed.since < RESTED { return (.None, true) }
+    // Its thumbnail has its shape.
+    let (w, h) = (SKIM_W, SKIM_H)
+    for t in s.thumbs { if t.path == i.path && t.w > 0 && t.h > 0 { let f = fit(t.w, t.h, SKIM_W, SKIM_H); w = f.0; h = f.1 } }
+    (.Some(Spot { path: i.path.clone(), at: place_at(s.skimmed.part, i.seconds), w, h }), false)
+}
+
+/// Seconds from the start. The last picture is just before the end.
+priv fn place_at(part: f32, length: f64) -> f64 { std.num.clamp(part.to_f64() * length, 0.0, std.num.max(length - 0.1, 0.0)) }
+
+/// Once per turn of the window's loop: asks for what is pointed at, and shows what has come.
+pub fn State.skim(mut s: State, l: Lens) needs { win.Os, ui.WindowHost } {
+    let (spot, soon) = s.spot()
+    if spot != s.skimmed.asked {
+        s.skimmed.asked = spot.clone()
+        s.skimmed.waits = spot.is_some()
+        let still = if spot is .Some(w) { w.path == s.skimmed.spot.path } else { false }
+        if !still && s.skimmed.spot.path.len() > 0 { s.skimmed.spot.path = ""; s.dirty = true }
+        l.want(spot)
+    }
+    if s.skimmed.waits {
+        if l.slide.with({ mut i => std.mem.take(mut i.got) }) is .Some((got, px)) {
+            let asked = if s.skimmed.asked is .Some(a) { a.clone() } else { got.clone() }
+            if got == asked { s.skimmed.waits = false }
+            // One on the way to where the pointer is now is shown too.
+            if got.path == asked.path && px.len() > 0 {
+                s.skimmed.image = ui.ImageId { raw: ui.WindowHost.image(s.host, s.skimmed.image.raw.to_u64(), px.view_of(), got.w.to_u64(), got.h.to_u64()).to_u32() }
+                s.skimmed.spot = got.clone()
+                s.dirty = true
+            }
+        }
+    }
+    s.skim_soon = soon || s.skimmed.waits
+}
+
+test "the place that is pointed at is in the clip" {
+    assert place_at(0.5, 30.0) == 15.0 && place_at(-1.0, 30.0) == 0.0 && place_at(1.0, 30.0) == 29.9 && place_at(1.0, 0.05) == 0.0
+}
+
+test "only the clip that is pointed at is looked into, and only after a moment" {
+    let i = Item { path: "a.mp4", source: "DOOM", video: true, bytes: 1, saved: 0, seconds: 20.0, marks: [], place: "", auto: "", focus: .None }
+    let s = State { host: 0, settings: clip.Settings {}, items: [i], seen: Seen { pointed: .Some(0) }, now: clip.SECOND }
+    assert s.spot() == (.None, false)
+    s.skimmed.over = "a.mp4"
+    s.skimmed.part = 0.5
+    s.skimmed.since = clip.SECOND - RESTED / 2
+    assert s.spot() == (.None, true)
+    s.now += RESTED
+    assert s.spot() == (.Some(Spot { path: "a.mp4", at: 10.0, w: 480, h: 270 }), false)
+    s.seen.pointed = .None
+    assert s.spot() == (.None, false)
+}
