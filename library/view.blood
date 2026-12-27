@@ -446,7 +446,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
         if o.item.video {
             v.col("times", ui.Box { gap: 0.0 }) { mut v =>
                 if marked { events(o, s.settings, room_w, mut v) } else { timeline_pills(o, room_w, mut v) }
-                timeline(o, room_w, s.mist, mut v)
+                timeline(o, room_w, EDGE, s.mist, mut v)
             }
         }
         controls(s, o, fit, room_w, mut v)
@@ -515,7 +515,8 @@ pub fn clip_keys(o: Opened, mut v: ui.View<Msg>) {
 }
 
 /// The bar under a clip: press anywhere to go there, and drag either end to trim.
-pub fn timeline(o: Opened, w: f32, mist: [ui.ImageId], mut v: ui.View<Msg>) needs { Skin } {
+/// `left` is where it begins in the window.
+pub fn timeline(o: Opened, w: f32, left_edge: f32, mist: [ui.ImageId], mut v: ui.View<Msg>) needs { Skin } {
     let bar = Bar { w, length: o.item.seconds }
     // The outer sides of the caps.
     let from = bar.x(o.from) - GRIP_W
@@ -526,7 +527,7 @@ pub fn timeline(o: Opened, w: f32, mist: [ui.ImageId], mut v: ui.View<Msg>) need
     let held = o.held
     v.stack("timeline", ui.Box { h: .Fixed(TUBE_H) }) { mut v =>
         v.rect("track", ui.Box { h: .Fill, style: v.style(groove(TUBE_R)) })
-        v.on_drag({ e => let at = ui.clamp01(bar.part(e.x - EDGE)); match e.kind { .Start => .Some(.Seek(at)), .Cancel => .None, _ => .Some(.Scrub(at)) } })
+        v.on_drag({ e => let at = ui.clamp01(bar.part(e.x - left_edge)); match e.kind { .Start => .Some(.Seek(at)), .Cancel => .None, _ => .Some(.Scrub(at)) } })
         v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: v.style(stained(TUBE_R)) }) }
         // It runs as the clip plays.
         v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); filled(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), o.at, mist) }
@@ -551,12 +552,12 @@ pub fn timeline(o: Opened, w: f32, mist: [ui.ImageId], mut v: ui.View<Msg>) need
         v.row("left", ui.Box { h: .Fill }) { mut v =>
             v.spacer("before", .Fixed(from), .Fill)
             grip(mut v, true)
-            v.on_drag({ e => match e.kind { .Start => .Some(.Hold(left - bar.part(e.x - EDGE))), .Cancel => .None, _ => .Some(.From(ui.clamp01(bar.part(e.x - EDGE) + held))) } })
+            v.on_drag({ e => match e.kind { .Start => .Some(.Hold(left - bar.part(e.x - left_edge))), .Cancel => .None, _ => .Some(.From(ui.clamp01(bar.part(e.x - left_edge) + held))) } })
         }
         v.row("right", ui.Box { h: .Fill }) { mut v =>
             v.spacer("before", .Fixed(to - GRIP_W), .Fill)
             grip(mut v, false)
-            v.on_drag({ e => match e.kind { .Start => .Some(.Hold(right - bar.part(e.x - EDGE))), .Cancel => .None, _ => .Some(.To(ui.clamp01(bar.part(e.x - EDGE) + held))) } })
+            v.on_drag({ e => match e.kind { .Start => .Some(.Hold(right - bar.part(e.x - left_edge))), .Cancel => .None, _ => .Some(.To(ui.clamp01(bar.part(e.x - left_edge) + held))) } })
         }
     }
     v.on_input({ move e => match e.kind {
@@ -928,6 +929,9 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 section(mut v, "look", "Appearance", "") { mut v =>
                     choices(mut v, "theme", "Color theme", ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound"], [0, 1, 2, 3, 4, 5, 6], c.theme(), { n => .Theme(n) })
                     choices(mut v, "marks_style", "Timeline markers", ["Constellation", "Notches", "Ribbons", "Skyline"], [0, 1, 2, 3], c.mark_style, { n => .MarkStyle(n) })
+                }
+                if s.sample is .Some(p) {
+                    section(mut v, "preview", "Preview", "Play it, drag along it and press anything. None of it changes your clips or settings.") { mut v => preview(s, p, side, v.width() - side * 2.0, mut v) }
                 }
                 section(mut v, "about", "About", "") { mut v =>
                     about_row(s, about, mut v)

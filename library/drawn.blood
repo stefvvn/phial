@@ -485,3 +485,34 @@ test "all seven themes fit and can be picked in Appearance at minimum width" {
         assert n == i.to_u32()
     }
 }
+
+test "the preview of a theme fits, and what is pressed on it is said of the sample" {
+    let page = ui.key("window").child("root").child("settings_page").child("settings_4").child("preview")
+    let sample = page.child("box").child("sample")
+    for theme in 0u32..clip.THEMES { for size in [[760.0f32, 900.0], [1280.0, 900.0]] {
+        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 4, sample: .Some(new_sample()) } }
+        d.s.settings.set_theme(theme)
+        let w = drawn_at(d, size)
+        let .Some(pane) = w.rect_of(page.child("box")) else { assert false; return }
+        let .Some(bar) = w.rect_of(sample.child("times").child("timeline")) else { assert false; return }
+        // As far from the one side as from the other.
+        assert std.f32.abs(bar.x - pane.x - (pane.x + pane.w - bar.x - bar.w)) < 0.6
+        press_at(mut d, mut w, [bar.x + bar.w / 2.0, bar.y + bar.h / 2.0])
+        let sought = false
+        for m in d.said { if m is .Seek { at } { sought = std.f32.abs(at - 0.5) < 0.002 } }
+        assert sought
+        d.said = []
+        let keys = sample.child("upper").child("keys")
+        for (key, touch) in [(keys.child("kinds").child("save").child("hit"), Touch.Nothing), (keys.child("kinds").child("delete").child("hit"), .Nothing), (keys.child("switch").child("action"), .Switch)] {
+            let .Some(r) = w.rect_of(key) else { assert false; return }
+            assert r.x >= pane.x && r.x + r.w <= pane.x + pane.w
+            press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+            let what = Option<Touch>.None
+            for m in std.mem.take(mut d.said) { if m is .Sample { touch } { what = .Some(touch) } else { assert m is .HoverTimeline { .. } } }
+            assert what == .Some(touch)
+        }
+        let .Some(play) = w.rect_of(sample.child("playing").child("play")) else { assert false; return }
+        press_at(mut d, mut w, [play.x + play.w / 2.0, play.y + play.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Play
+    } }
+}

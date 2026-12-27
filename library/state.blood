@@ -76,6 +76,8 @@ pub enum Msg {
     StepMoment { forward: bool }
     /// Switches the active Settings category tab (0..=4).
     SettingsTab { tab: u32 }
+    /// Something on the preview of a theme was touched.
+    Sample { touch: Touch }
     /// A cap of the bar was pressed, and its place is this far from there. Then it is dragged.
     Hold { by: f32 }
     From { at: f32 }
@@ -291,6 +293,8 @@ pub struct State {
     pub asked: Option<(u64, u64)> = .None
     pub thumbs: Vec<Thumb> = []
     pub open: Option<Opened> = .None
+    /// The clip that is not there, on which a theme is shown.
+    pub sample: Option<Sample> = .None
     /// The picture of the place that is pointed at, and whether something about it will change soon.
     pub skimmed: Skimmed = Skimmed {}
     pub skim_soon: bool = false
@@ -503,6 +507,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             // Listed before the page is first drawn, so nothing moves when they arrive.
             if page == .Settings { s.listen(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d) }
             if page == .Builds { s.look_for_builds(d) }
+            s.keep_sample()
         }
         .Toggle(index) => s.toggle(index)
         .SelectTo(index) => s.select_to(index)
@@ -526,9 +531,10 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .ToggleGame => s.toggle_track(true)
         .ToggleVoice => s.toggle_track(false)
         .MatchDetails => s.with_open({ mut o => o.details = !o.details })
-        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => s.playback(msg)
+        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
+        .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
-        .SettingsTab(tab) => { s.connect = false; s.settings_tab = std.num.min(tab, 4) }
+        .SettingsTab(tab) => { s.connect = false; s.settings_tab = std.num.min(tab, 4); s.keep_sample() }
         .Trim => {
             let job = if s.open is .Some(o) {
                 if o.trimming { Option<Job>.None }
@@ -724,7 +730,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
                     // Keep only one set of timeline images in the window's shared slot pool.
                     for frame in s.mist { let _ = ui.WindowHost.release_image(s.host, frame.raw.to_u64()) }
                     s.mist = []
-                    if v != 1 && s.open is .Some(o) && o.item.video { s.mist = load_mist(s.host, v) }
+                    if s.sample.is_some() || (if s.open is .Some(o) { o.item.video } else { false }) { s.ready_mist() }
                 }
                 if s.window != 0 {
                     win.set_title_colour(s.window, top_ink(v))
@@ -771,6 +777,11 @@ priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsa
     s.say(if went { gone } else if doomed.len() == 1 { "Could not delete it" } else { "Could not delete all of them" })
     if (if went { next } else if next.is_some() { here } else { Option<Item>.None }) is .Some(i) { s.open_item(d, i, true) }
     s.rescan(d)
+}
+
+/// Has the timeline's pictures for the theme, before anything is drawn with them. Classic Vial has none.
+pub fn State.ready_mist(mut s: State) needs { ui.WindowHost } {
+    if s.host != 0 && !s.settings.vial_style && s.mist.is_empty() { s.mist = load_mist(s.host, s.settings.theme()) }
 }
 
 pub fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
@@ -1005,6 +1016,7 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 /// How long the window may sleep when nobody touches it, in milliseconds.
 pub fn State.patience(s: State) -> u64 {
     if s.open is .Some(o) { if o.playing { return 0 } }
+    if s.sample is .Some(p) { if p.open.playing { return 0 } }
     if s.skim_soon { return 8 }
     if s.pictures { return 15 }
     if s.told.waits() { return 60 }
@@ -1015,7 +1027,9 @@ pub fn State.patience(s: State) -> u64 {
 pub fn State.tick(mut s: State, d: Desk, t: Tube, l: Lens) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     // While a clip plays, once for every picture the screen shows, so that the needle runs evenly.
     if s.open is .Some(o) { if o.playing { win.next_refresh() } }
+    if s.sample is .Some(p) { if p.open.playing { win.next_refresh() } }
     s.now = win.now()
+    if s.step_sample() { s.dirty = true }
     if full_key(s.window) { if s.can_fill() || s.full.on { s.set_full(!s.full.on) } else { let _ = ui.WindowHost.toggle_fullscreen(s.host) } }
     s.watch_pointer()
     if s.open is .Some(o) { if o.landed is .Some(l) { if s.now > l.until { s.with_open({ mut o => o.landed = .None }); s.dirty = true } } }
@@ -1247,7 +1261,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { w
         }
     }
     if item.video {
-        if !s.settings.vial_style && s.mist.is_empty() { s.mist = load_mist(s.host, s.settings.theme()) }
+        s.ready_mist()
         let m = about(item.path)
         o.lead = m.lead
         o.frame_sec = m.frame_sec
@@ -1501,7 +1515,8 @@ pub fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         whole = length
         cut = .Some(Cut { path: o.item.path.clone(), from: o.from, to: o.to })
     }
-    if cut is .Some(c) {
+    // The sample has no file, so where it is cut is not kept.
+    if cut is .Some(c) && c.path.len() > 0 {
         if msg is .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole { note_cut(mut s.cuts, c.path, c.from, c.to, whole); s.cut_changed = true; s.with_open({ mut o => o.framed = false }) }
     }
 }
