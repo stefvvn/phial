@@ -133,7 +133,7 @@ priv fn playback_controls(s: State, o: Opened, icons: bool, mut v: ui.View<Msg>)
         if icons { glyph_button(mut v, "marks", "Choose which markers to show", "\u{e71c}", .Filter) }
         else { button(mut v, "marks", "Markers", .Glass, .Filter); tell(mut v, "Choose which markers to show", .Filter) }
         let ms = major_moments(o, s.settings)
-        if ms.len() > 0 { moment_stepper(mut v, active_moment(o.at, ms), ms.len()) }
+        if ms.len() > 0 { moment_stepper(mut v, active_moment(o.at, ms, o.item.seconds, o.went), ms.len()) }
     }
     let w = speed_width(mut v)
     wide_button(mut v, "speed", speed_label(o.speed), if o.speed != 100 { .Lit } else { .Glass }, w, .Speed)

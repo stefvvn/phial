@@ -180,6 +180,8 @@ pub struct Opened {
     pub band: f32 = 0.0
     /// The moment that was just gone to, which is named for a while.
     pub landed: Option<Landed> = .None
+    /// Where the moment begins that was gone to, until one goes somewhere else.
+    pub went: Option<f64> = .None
     /// The results of the match have just come, and are not seen yet.
     pub fresh: bool = false
     pub item: Item
@@ -1468,7 +1470,7 @@ pub fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
             }
             _ => {}
         }
-        if goto is .Some(t) { o.at = std.num.clamp(t, 0.0, length) }
+        if goto is .Some(t) { o.at = std.num.clamp(t, 0.0, length); o.went = .None }
         if o.player is .Some(p) && !stepped {
             if goto.is_some() { p.seek(o.at + o.lead) }
             if set_speed || o.speed != 100 { p.speed(o.speed.to_f64() / 100.0) }
@@ -1485,19 +1487,18 @@ pub fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
 /// Jumps to or frames the next/previous Major moment in the open video.
 priv fn State.step_moment(mut s: State, forward: bool) needs { win.Os, std.Unsafe } {
     let landed = Option<Landed>.None
+    let went = Option<f64>.None
     let target = if s.open is .Some(o) {
-        let ms = major_moments(o, s.settings)
-        if ms.len() == 0 { Option<Msg>.None } else {
-            let idx = next_moment_index(o.at, ms, forward)
-            let m = ms[idx]
+        if moment_beside(o, s.settings, forward) is .Some(m) {
+            went = .Some(m.0)
             let (said, at) = moment_label(o, s.settings, m)
             landed = .Some(Landed { said, at, until: win.now() + 3 * clip.SECOND })
             if o.item.seconds > LONG { Option<Msg>.Some(.Around { from: m.0.to_f32(), to: m.1.to_f32() }) }
-            else { Option<Msg>.Some(.Jump(std.num.max(m.0 - 2.0, 0.0).to_f32())) }
-        }
+            else { Option<Msg>.Some(.Jump(landing(m, o.item.seconds).to_f32())) }
+        } else { Option<Msg>.None }
     } else { Option<Msg>.None }
     if target is .Some(msg) { s.playback(msg) }
-    s.with_open({ mut o => o.landed = std.mem.take(mut landed) })
+    s.with_open({ mut o => o.landed = std.mem.take(mut landed); o.went = went })
 }
 
 /// Computes a `span`-second trim window centered on `at`, clamped within `[0, length]`.

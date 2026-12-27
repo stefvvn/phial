@@ -412,6 +412,34 @@ test "at the top of the window it is said below the key" {
     assert l.y >= 46.0 && l.x >= 6.0
 }
 
+test "the moments of a recording and of a clip come one after the other" {
+    let i = some_clip("a.mp4", true)
+    for (length, times) in [(1232.0f64, [89i64, 700, 713]), (60.0, [5, 25, 45]), (60.0, [1, 14, 30])] {
+        i.marks = []
+        for t in times { for k in 0..3 { i.marks.push(clip.Mark { at: t * clip.SECOND + k.to_i64(), what: .Kill }) } }
+        i.seconds = length
+        let d = on_page(i.clone(), [i.clone()], false)
+        // From the end twice round, and then back.
+        change(mut d, { mut o => o.at = length })
+        for (k, forward) in [(0u64, true), (1, true), (2, true), (0, true), (1, true), (2, true), (1, false), (0, false), (2, false)] {
+            let settings = d.s.settings.clone()
+            change(mut d, { mut o =>
+                let .Some(m) = moment_beside(o, settings, forward) else { assert false; return }
+                assert std.f64.abs(m.0 - times[k].to_f64()) < 0.001
+                o.at = landing(m, length)
+                o.went = .Some(m.0)
+            })
+            if d.s.open is .Some(o) { assert active_moment(o.at, major_moments(o, d.s.settings), length, o.went) == k + 1 }
+        }
+    }
+    // What was cut off a clip is passed over, and with nothing left there is nowhere to go.
+    let d = on_page(i.clone(), [i.clone()], false)
+    change(mut d, { mut o => o.from = 10.0; o.at = 32.0 })
+    if d.s.open is .Some(o) { let .Some(m) = moment_beside(o, d.s.settings, true) else { assert false; return }; assert m.0 == 14.0 }
+    change(mut d, { mut o => o.from = 40.0; o.at = 45.0 })
+    if d.s.open is .Some(o) { assert moment_beside(o, d.s.settings, true).is_none() }
+}
+
 test "the moment one went to is named above the bar, and then its length again" {
     let i = some_clip("a.mp4", true)
     i.marks = [clip.Mark { at: 100 * clip.SECOND, what: .Kill }, clip.Mark { at: 104 * clip.SECOND, what: .Kill }, clip.Mark { at: 600 * clip.SECOND, what: .Dragon }]

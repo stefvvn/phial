@@ -423,7 +423,7 @@ pub fn stepper_width(mut v: ui.View<Msg>, total: u64) -> f32 { STEP_W * 2.0 + st
 /// Compact etched dark-glass stepper (`‹ 2 / 5 ›`) for flipping through Major moments.
 pub fn moment_stepper(mut v: ui.View<Msg>, current: u64, total: u64) needs { Skin } {
     let t = look()
-    let count_text = "${current} / ${total}"
+    let count_text = if current > 0 { "${current} / ${total}" } else { "\u{2013} / ${total}" }
     let mid_w = steps_width(mut v, total)
     let arrow_w = STEP_W
     let w = stepper_width(mut v, total)
