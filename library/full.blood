@@ -142,7 +142,7 @@ pub fn full(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                         let w = room_w - EDGE * 2.0
                         v.col("times", ui.Box { gap: 0.0 }) { mut v =>
                             if marked { events(o, s.settings, w, mut v) } else { timeline_pills(o, w, mut v) }
-                            timeline(o, w, s.mist, mut v)
+                            timeline(o, w, EDGE, s.mist, mut v)
                         }
                         v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                             playback_row(s, o, true, w, mut v)
