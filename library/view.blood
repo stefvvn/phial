@@ -829,14 +829,14 @@ priv fn wow_log_hint(mut v: ui.View<Msg>) needs { Skin } {
 priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let c = s.settings
-    let tab: u32 = if s.connect { 3 } else { std.num.min(s.settings_tab, 4) }
+    let tab: u32 = if s.connect { 3 } else { std.num.min(s.settings_tab, 5) }
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
     let under: f32 = if s.uploading.is_some() { 40.0 + STRIP_ROOM } else { 40.0 }
     let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: under } })
     let tab_pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 2.0, right: side, bottom: 12.0 } })
     v.col("settings_page", ui.Box { h: .Fill }) { mut v =>
         v.row("tabs", ui.Box { align: .Center, style: tab_pad }) { mut v =>
-            chips(mut v, ["Recording", "Auto & Games", "Audio", "Integrations", "Appearance"], tab.to_u64(), { i => .SettingsTab(i.to_u32()) })
+            chips(mut v, ["Recording", "Auto & Games", "Audio", "Integrations", "Appearance", "About"], tab.to_u64(), { i => .SettingsTab(i.to_u32()) })
         }
         v.scroll("settings_${tab}", ui.Box { h: .Fill, gap: 24.0, style: pad }) { mut v =>
             let about = if s.mine is .Some(m) { "Phial, ${build_name(m.pr)}" } else if s.version.len() > 0 { "Phial ${s.version}" } else { "Phial, a development copy" }
@@ -925,7 +925,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     }
                     youtube_section(s, mut v)
                 }
-            } else {
+            } else if tab == 4 {
                 section(mut v, "look", "Appearance", "") { mut v =>
                     choices(mut v, "theme", "Color theme", ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound"], [0, 1, 2, 3, 4, 5, 6], c.theme(), { n => .Theme(n) })
                     choices(mut v, "marks_style", "Timeline markers", ["Constellation", "Notches", "Ribbons", "Skyline"], [0, 1, 2, 3], c.mark_style, { n => .MarkStyle(n) })
@@ -933,7 +933,8 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 if s.sample is .Some(p) {
                     section(mut v, "preview", "Preview", "Play it, drag along it and press anything. None of it changes your clips or settings.") { mut v => preview(s, p, side, v.width() - side * 2.0, mut v) }
                 }
-                section(mut v, "about", "About", "") { mut v =>
+            } else {
+                section(mut v, "about", "Updates", "") { mut v =>
                     about_row(s, about, mut v)
                     if s.mine.is_none() { switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds)) }
                 }

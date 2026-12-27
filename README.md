@@ -44,6 +44,6 @@ Enable game events or automatic recording before the match. The recording is hea
 
 Phial reads the game and desktop client on this computer. It uses no Riot web API key. The live build and runes travel with the MP4. Final stats can arrive after the file closes, so Phial keeps them separately in `%LOCALAPPDATA%\Phial\matches`. They appear by themselves, in the list and in a recording that is already open. Older recordings and copies on other computers show what is available in the file. Artwork, also of runes, is downloaded from Riot, and augment icons from [CommunityDragon](https://communitydragon.org), which has the League client's own files. Both are cached locally. Without them the names are shown alone.
 
-Check for updates under **Settings → Appearance → About**.
+Check for updates under **Settings → About**.
 
 Phial is not endorsed by Riot Games and does not reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.

@@ -74,7 +74,7 @@ pub enum Msg {
     HoverTimeline { at: Option<f32> }
     /// Jumps/frames the next or previous Major moment.
     StepMoment { forward: bool }
-    /// Switches the active Settings category tab (0..=4).
+    /// Switches the active Settings category tab (0..=5).
     SettingsTab { tab: u32 }
     /// Something on the preview of a theme was touched.
     Sample { touch: Touch }
@@ -308,7 +308,7 @@ pub struct State {
     /// What will be deleted if the user agrees.
     pub doomed: Vec<str> = []
     pub settings: clip.Settings
-    /// Active category tab in Settings: 0 Recording, 1 Auto & Games, 2 Audio, 3 Integrations, 4 Appearance.
+    /// Active category tab in Settings: 0 Recording, 1 Auto & Games, 2 Audio, 3 Integrations, 4 Appearance, 5 About.
     pub settings_tab: u32 = 0
     /// Whether the settings show every choice about quality.
     pub custom: bool = false
@@ -534,7 +534,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
-        .SettingsTab(tab) => { s.connect = false; s.settings_tab = std.num.min(tab, 4); s.keep_sample() }
+        .SettingsTab(tab) => { s.connect = false; s.settings_tab = std.num.min(tab, 5); s.keep_sample() }
         .Trim => {
             let job = if s.open is .Some(o) {
                 if o.trimming { Option<Job>.None }

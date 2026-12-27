@@ -144,7 +144,7 @@ and the file keeps its name.
 
 ## Builds to try
 
-In Phial, "Offer builds that are not released yet" (Settings > Appearance > About) shows the page Builds: the released Phial, one
+In Phial, "Offer builds that are not released yet" (Settings > About) shows the page Builds: the released Phial, one
 build for each open pull request under its title, and `main`. Picking one swaps it in with Velopack, older or newer,
 so hotkeys and the Stream Deck go on working. `bash tools/dev.sh` publishes the branch that is checked out: the
 files are in one GitHub prerelease, `dev`, with the list `dev.json`, which keeps a copy that looks for updates from
