@@ -176,12 +176,12 @@ priv fn hotkeys(s: Shared, hwnd: u64, all: Vec<clip.Hotkey>) needs { win.Os, std
 /// Handles requests and the tray until it is time to quit.
 priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
     let tray = Tray.new(hwnd)
-    let classic = s.control.with({ mut c => c.settings.vial_style })
-    tray.show("Phial is starting", .Ready, classic, true)
+    let theme = s.control.with({ mut c => c.settings.theme() })
+    tray.show("Phial is starting", .Ready, theme, true)
     let taskbar = win.Api.register_message(win.wide("TaskbarCreated").view_of()).to_u64()
     let _ = win.Api.set_window_timer(hwnd, 1, 2000, 0)
     let msg = win.zalloc(win.SIZEOF_MSG)
-    let shown = ("", Face.Ready, classic)
+    let shown = ("", Face.Ready, theme)
     let chimes = Chimes.new()
     let played = Played {}
     let follow = clip.Follow {}
@@ -272,12 +272,12 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
 }
 
 /// Shows how things are, if that is not what `shown` says.
-priv fn Tray.follow(t: Tray, s: Shared, shown: (str, Face, bool)) -> (str, Face, bool) needs { win.Os, std.Unsafe } {
+priv fn Tray.follow(t: Tray, s: Shared, shown: (str, Face, u32)) -> (str, Face, u32) needs { win.Os, std.Unsafe } {
     let source = s.page.text(.Source)
-    let classic = s.control.with({ mut c => c.settings.vial_style })
-    let now = if s.page.get(.State) == win.STATE_FAILED { ("Phial: ${s.page.text(.Error)}", Face.Failed, classic) }
-        else if s.page.get(.Recording) != 0 { ("Phial is recording ${source}", Face.Recording, classic) }
-        else { ("Phial is ready to clip ${source}", Face.Ready, classic) }
+    let theme = s.control.with({ mut c => c.settings.theme() })
+    let now = if s.page.get(.State) == win.STATE_FAILED { ("Phial: ${s.page.text(.Error)}", Face.Failed, theme) }
+        else if s.page.get(.Recording) != 0 { ("Phial is recording ${source}", Face.Recording, theme) }
+        else { ("Phial is ready to clip ${source}", Face.Ready, theme) }
     if now != shown { t.show(now.0, now.1, now.2, false) }
     now
 }

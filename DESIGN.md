@@ -1,6 +1,6 @@
 # Phial Design Language
 
-Phial is a lightweight Windows clip recorder built around a single physical metaphor: **a faceted obsidian-and-sapphire glass phial holding luminous starlight elixir** (with a live toggle back to the classic crimson **Vial** theme).
+Phial is a lightweight Windows clip recorder built around a single physical metaphor: **a faceted obsidian-and-sapphire glass phial holding luminous starlight elixir** (with live switching to **Elderbloom**, **Cloud** and classic crimson **Vial**).
 
 Every surface, control, and accent should feel carved from dark celestial glass with burnished antique-gold rims—restrained, legible, and completely still when untouched.
 
@@ -39,7 +39,13 @@ Every surface, control, and accent should feel carved from dark celestial glass 
 | Reactions | `#ff7a90` | Laughter & excitement timeline marks |
 | Pearl bead (`bead`) | `#fffaf0` → `#b0b8cc` | Slider thumbs and switch toggles |
 
-### Classic Vial (Live Toggle)
+### Elderbloom and Cloud
+
+- Elderbloom uses pine glass (`#05110e`, `#102921`), brass rims (`#d8b879`) and green sap (`#7ecf69`). Gold pollen rises among fern fronds during playback.
+- Cloud uses cool glass (`#0a101e`, `#212b42`), silver rims (`#d4dfef`) and white milk (`#d4e3fa`). Use dark ink on milk, including the played waveform, and light ink on unplayed glass. Keep the milk free of lilac.
+- Both follow Astral?s playback clock and use its chimes. Each has its own header, window and tray bottle. Only the current theme needs timeline images.
+
+### Classic Vial
 
 Preserves the original dark crimson glass aesthetic (`Skin.Vial` in `library/skin.blood`):
 - Backdrop `#0b0708` (top dusk `#1b0b0e`), surface `#1b1113`, border `#38262a`.

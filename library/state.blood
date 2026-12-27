@@ -9,7 +9,7 @@ namespace library
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
-    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, VialStyle { v: bool }, MarkStyle { v: u32 }, DiscordLimit { v: u32 },
+    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 },
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -258,11 +258,11 @@ pub struct DiscordWork {
 }
 
 pub struct State {
-    /// Uploaded once, on the first Astral video. The window owns the images.
+    /// Uploaded on the first video for this theme. Released on a theme change.
     pub mist: Vec<ui.ImageId> = []
     pub host: u64
-    /// The bottle in the header, of Astral and of the classic look.
-    pub crests: [ui.ImageId; 2] = [ui.ImageId.none(), ui.ImageId.none()]
+    /// The bottle in the header, indexed by Settings.theme().
+    pub crests: [ui.ImageId; 4] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
     /// One of the screen's pixels, or two of a fine one's, in points.
     pub hair: f32 = 1.0
     /// Whether the window fills the screen.
@@ -361,6 +361,10 @@ pub struct State {
     pub window: u64 = 0
     pub astral_big: u64 = 0
     pub astral_small: u64 = 0
+    pub elder_big: u64 = 0
+    pub elder_small: u64 = 0
+    pub cloud_big: u64 = 0
+    pub cloud_small: u64 = 0
     pub vial_big: u64 = 0
     pub vial_small: u64 = 0
     pub fetched: u64 = 0
@@ -647,12 +651,16 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
     }
 }
 
-/// Prepares the Astral and classic Vial HICON handles once per window.
+/// Prepares the four sets of HICON handles once per window.
 pub fn State.load_window_icons(mut s: State) needs { win.Os } {
     let small = win.Api.system_metric(49)
     let big = win.Api.system_metric(11)
     s.astral_big = win.icon_from_png(WIN_BIG, big)
     s.astral_small = win.icon_from_png(WIN_SMALL, small)
+    s.elder_big = win.icon_from_png(ELDER_BIG, big)
+    s.elder_small = win.icon_from_png(ELDER_SMALL, small)
+    s.cloud_big = win.icon_from_png(CLOUD_BIG, big)
+    s.cloud_small = win.icon_from_png(CLOUD_SMALL, small)
     s.vial_big = win.icon_from_png(VIAL_WIN_BIG, big)
     s.vial_small = win.icon_from_png(VIAL_WIN_SMALL, small)
 }
@@ -660,7 +668,9 @@ pub fn State.load_window_icons(mut s: State) needs { win.Os } {
 /// Applies the active theme's window and taskbar icon live.
 pub fn State.apply_window_icon(s: State) needs { win.Os } {
     if s.window == 0 { return }
-    if s.settings.vial_style { win.set_window_icons(s.window, s.vial_big, s.vial_small) }
+    if s.settings.theme() == 2 { win.set_window_icons(s.window, s.elder_big, s.elder_small) }
+    else if s.settings.theme() == 3 { win.set_window_icons(s.window, s.cloud_big, s.cloud_small) }
+    else if s.settings.vial_style { win.set_window_icons(s.window, s.vial_big, s.vial_small) }
     else { win.set_window_icons(s.window, s.astral_big, s.astral_small) }
 }
 
@@ -700,10 +710,16 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .ScreenshotVolume(v) => { s.settings.screenshot_volume = v; s.settle_soon(.Some(1)); return }
         .Autostart => s.settings.autostart = !s.settings.autostart
         .Builds => { s.settings.builds = !s.settings.builds; if s.settings.builds { s.look_for_builds(d) } }
-        .VialStyle(v) => {
-            if s.settings.vial_style != v {
-                s.settings.vial_style = v
-                if s.host != 0 { load_fill(s.host, v) }
+        .Theme(v) => {
+            if s.settings.theme() != v {
+                s.settings.set_theme(v)
+                if s.host != 0 {
+                    load_fill(s.host, v)
+                    // Keep only one set of timeline images in the window's shared slot pool.
+                    for frame in s.mist { let _ = ui.WindowHost.release_image(s.host, frame.raw.to_u64()) }
+                    s.mist = []
+                    if v != 1 && s.open is .Some(o) && o.item.video { s.mist = load_mist(s.host, v) }
+                }
                 if s.window != 0 {
                     win.set_title_colour(s.window, top_ink(v))
                     s.apply_window_icon()
@@ -1225,7 +1241,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { w
         }
     }
     if item.video {
-        if !s.settings.vial_style && s.mist.is_empty() { s.mist = load_mist(s.host) }
+        if !s.settings.vial_style && s.mist.is_empty() { s.mist = load_mist(s.host, s.settings.theme()) }
         let m = about(item.path)
         o.lead = m.lead
         o.frame_sec = m.frame_sec
