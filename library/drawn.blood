@@ -516,3 +516,21 @@ test "the preview of a theme fits, and what is pressed on it is said of the samp
         assert d.said.len() == 1 && d.said[0] is .Play
     } }
 }
+
+test "updates are on a page of their own, which can be picked in the narrowest window" {
+    let page = ui.key("window").child("root").child("settings_page")
+    for size in [[760.0f32, 600.0], [1280.0, 800.0]] {
+        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 4 } }
+        let w = drawn_at(d, size)
+        assert w.rect_of(page.child("settings_4").child("about")).is_none()
+        let .Some(tab) = w.rect_of(page.child("tabs").child("track").child("About").child("hit")) else { assert false; return }
+        assert tab.x + tab.w <= size[0] - EDGE
+        press_at(mut d, mut w, [tab.x + tab.w / 2.0, tab.y + tab.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .SettingsTab(5)
+        d.s.settings_tab = 5
+        redraw(d, mut w)
+        let .Some(check) = w.rect_of(page.child("settings_5").child("about").child("box").child("row").child("check")) else { assert false; return }
+        press_at(mut d, mut w, [check.x + check.w / 2.0, check.y + check.h / 2.0])
+        assert d.said.len() == 2 && d.said[1] is .Check
+    }
+}
