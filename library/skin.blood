@@ -9,12 +9,54 @@ pub layer Skin.Astral: Skin { fn theme() -> u32 { 0 } }
 pub layer Skin.Vial: Skin { fn theme() -> u32 { 1 } }
 pub layer Skin.Elderbloom: Skin { fn theme() -> u32 { 2 } }
 pub layer Skin.Cloud: Skin { fn theme() -> u32 { 3 } }
+pub layer Skin.Seance: Skin { fn theme() -> u32 { 4 } }
+pub layer Skin.Flashpoint: Skin { fn theme() -> u32 { 5 } }
+pub layer Skin.Rimebound: Skin { fn theme() -> u32 { 6 } }
 
 pub fn classic_skin() -> bool needs { Skin } { Skin.theme() == 1 }
 
-/// Corresponding glass colours for the three textured elixirs.
+/// What the glass of the later themes is mixed from, by `theme - 4`: Séance, Flashpoint, Rimebound.
+/// From the darkest glass up: backdrop, pane, key, what is on, pale light, and the metal of the rims.
+priv const BREWS: [[u32; 6]; 3] = [
+    [0x061314, 0x122d29, 0x21483b, 0x4cc797, 0xd0dfc5, 0xe7c081]
+    [0x101112, 0x242426, 0x373534, 0xef7928, 0xd9cfc3, 0xedaa65]
+    [0x080f19, 0x14263b, 0x203854, 0x62b1ec, 0xc3d7e8, 0xbbdaee]
+]
+
+/// `from` to `to` as `part` goes from 0 to 1.
+priv fn blended(from: u32, to: u32, part: f32) -> u32 {
+    let p = std.num.clamp(part, 0.0, 1.0)
+    let mixed: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let a = (from >> shift & 255).to_f32()
+        let b = (to >> shift & 255).to_f32()
+        mixed = mixed << 8 | (a + (b - a) * p + 0.5).to_u32()
+    }
+    mixed
+}
+
+/// The colour a later theme has where Astral has `astral`: as light as it, from the theme's own glass.
+/// Gold is a rim, so it becomes the theme's metal. Greys stay grey, so words are not the colour of what is on.
+priv fn brewed(theme: u32, astral: u32) -> u32 {
+    let b = BREWS[(theme - 4).to_u64()]
+    let (r, g, blue) = ((astral >> 16 & 255).to_f32(), (astral >> 8 & 255).to_f32(), (astral & 255).to_f32())
+    if r > blue { return b[5] }
+    let light = (r * 0.299 + g * 0.587 + blue * 0.114) / 255.0
+    if light > 0.3 && (blue - r) < blue * 0.35 {
+        return if light < 0.82 { blended(b[0], b[4], light / 0.82) } else { blended(b[4], 0xffffff, (light - 0.82) / 0.18) }
+    }
+    let stops: [(f32, u32); 7] = [(0.0, 0x000000), (0.035, b[0]), (0.09, b[1]), (0.14, b[2]), (0.5, b[3]), (0.85, b[4]), (1.0, 0xffffff)]
+    for i in 1..stops.len() {
+        let (low, high) = (stops[i - 1], stops[i])
+        if light <= high.0 { return blended(low.1, high.1, (light - low.0) / (high.0 - low.0)) }
+    }
+    0xffffff
+}
+
+/// Corresponding glass colours for the textured elixirs. The later themes mix theirs from Astral's.
 pub fn tint(astral: u32, elder: u32, cloud: u32, alpha: f32) -> ui.Color needs { Skin } {
-    rgb(if Skin.theme() == 2 { elder } else if Skin.theme() == 3 { cloud } else { astral }, alpha)
+    let theme = Skin.theme()
+    rgb(if theme == 2 { elder } else if theme == 3 { cloud } else if theme >= 4 { brewed(theme, astral) } else { astral }, alpha)
 }
 
 /// The picture's number. The window hands out its own from 1, and has 256.
@@ -26,6 +68,9 @@ pub fn load_fill(host: u64, theme: u32) needs { ui.WindowHost } {
     let i = try {
         if theme == 2 { image.decode(ELDER_FILL[..], image.Caps {})? }
         else if theme == 3 { image.decode(CLOUD_FILL[..], image.Caps {})? }
+        else if theme == 4 { image.decode(SEANCE_FILL[..], image.Caps {})? }
+        else if theme == 5 { image.decode(FLASHPOINT_FILL[..], image.Caps {})? }
+        else if theme == 6 { image.decode(RIMEBOUND_FILL[..], image.Caps {})? }
         else if theme == 1 { image.decode(BLOOD[..], image.Caps {})? } else { image.decode(ASTRAL[..], image.Caps {})? }
     } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return }
     let _ = ui.WindowHost.image(host, FILL_IMAGE.raw.to_u64(), i.pixels.view_of(), i.w.to_u64(), i.h.to_u64())
@@ -34,7 +79,7 @@ pub fn load_fill(host: u64, theme: u32) needs { ui.WindowHost } {
 // ---- Colours ----------------------------------------------------------------------------------
 
 /// The behind of the window at its top, which the title bar has too.
-pub fn top_ink(theme: u32) -> u32 { if theme == 2 { 0x102921 } else if theme == 3 { 0x212b42 } else if theme == 1 { 0x1b0b0e } else { 0x0d1428 } }
+pub fn top_ink(theme: u32) -> u32 { if theme >= 4 { BREWS[(theme - 4).to_u64()][1] } else if theme == 2 { 0x102921 } else if theme == 3 { 0x212b42 } else if theme == 1 { 0x1b0b0e } else { 0x0d1428 } }
 
 pub fn rgb(hex: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
 
@@ -70,7 +115,7 @@ pub fn card_bg() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x100a0b, 
 pub fn stage_bg() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x030102, 1.0) } else { tint(0x020409, 0x020906, 0x050811, 1.0) } }
 pub fn badge_bg() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x22161a, 1.0) } else { tint(0x121a30, 0x142f24, 0x27334a, 1.0) } }
 pub fn badge_border() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x523439, 1.0) } else { tint(0x2f4370, 0x386146, 0x52627f, 1.0) } }
-pub fn dusk_night() -> u32 needs { Skin } { if classic_skin() { 0x0a0506 } else if Skin.theme() == 2 { 0x04100c } else if Skin.theme() == 3 { 0x090f1e } else { 0x050812 } }
+pub fn dusk_night() -> u32 needs { Skin } { if classic_skin() { 0x0a0506 } else if Skin.theme() == 2 { 0x04100c } else if Skin.theme() == 3 { 0x090f1e } else if Skin.theme() >= 4 { brewed(Skin.theme(), 0x050812) } else { 0x050812 } }
 pub fn face_ring() -> ui.Color needs { Skin } { if classic_skin() { rgb(0xffe2dc, 0.35) } else { tint(0xc8dcff, 0xc5efbd, 0xe4f1ff, 0.35) } }
 pub fn tag_border() -> ui.Color needs { Skin } { if classic_skin() { rgb(0xffe2dc, 0.24) } else { tint(0xc8dcff, 0xc5efbd, 0xe4f1ff, 0.26) } }
 
@@ -785,6 +830,9 @@ pub fn load_mist(host: u64, theme: u32) -> Vec<ui.ImageId> needs { ui.WindowHost
     let sheet = try {
         if theme == 2 { image.decode(ELDER_MIST[..], image.Caps {})? }
         else if theme == 3 { image.decode(CLOUD_MIST[..], image.Caps {})? }
+        else if theme == 4 { image.decode(SEANCE_MIST[..], image.Caps {})? }
+        else if theme == 5 { image.decode(FLASHPOINT_MIST[..], image.Caps {})? }
+        else if theme == 6 { image.decode(RIMEBOUND_MIST[..], image.Caps {})? }
         else { image.decode(MIST[..], image.Caps {})? }
     } catch {
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return []
@@ -854,8 +902,9 @@ pub fn waveform(mut v: ui.View<Msg>, w: clip.Wave, span_w: f32, from_x: f32, to_
     if samples.len() == 0 { return }
     let classic = classic_skin()
     let has_voice = w.has_voice
-    let mid = TUBE_H / 2.0
-    let max_half = TUBE_H / 2.0 - 5.0
+    // In Séance the sound hangs in the smoke, above the rooftops.
+    let mid = if Skin.theme() == 4 { 15.0 } else { TUBE_H / 2.0 }
+    let max_half = mid - if Skin.theme() == 4 { 3.0 } else { 5.0 }
     let step = span_w / samples.len().to_f32()
     let stroke_w = std.num.clamp(step * 0.55, 1.5, 2.5)
     v.stack("bars", ui.Box { w: .Fixed(span_w), h: .Fixed(TUBE_H) }) { mut v =>
@@ -943,4 +992,17 @@ test "Elderbloom and Cloud have distinct glass and complete playback loops" {
     check_elixir(CLOUD_FILL[..], 256)
     check_elixir(ELDER_MIST[..], MIST_FRAMES * MIST_HEIGHT)
     check_elixir(CLOUD_MIST[..], MIST_FRAMES * MIST_HEIGHT)
+}
+
+test "Séance, Flashpoint and Rimebound mix glass of their own from Astral's" {
+    let looks = [provide { Skin.Astral } { look() }, provide { Skin.Seance } { look() }, provide { Skin.Flashpoint } { look() }, provide { Skin.Rimebound } { look() }]
+    for i in 0..looks.len() { for j in 0..i { assert looks[i].bg != looks[j].bg && looks[i].accent != looks[j].accent && looks[i].muted != looks[i].accent } }
+    // The backdrop, what is on, and the rims are what the theme names. White stays white.
+    for theme in 4u32..7 {
+        let b = BREWS[(theme - 4).to_u64()]
+        assert brewed(theme, 0xe0c284) == b[5] && brewed(theme, 0xffffff) == 0xffffff && top_ink(theme) == b[1]
+    }
+    assert blended(0x000000, 0xff8040, 0.0) == 0 && blended(0x000000, 0xff8040, 1.0) == 0xff8040
+    for fill in [SEANCE_FILL[..], FLASHPOINT_FILL[..], RIMEBOUND_FILL[..]] { check_elixir(fill, 256) }
+    for mist in [SEANCE_MIST[..], FLASHPOINT_MIST[..], RIMEBOUND_MIST[..]] { check_elixir(mist, MIST_FRAMES * MIST_HEIGHT) }
 }
