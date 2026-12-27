@@ -43,7 +43,7 @@ Every surface, control, and accent should feel carved from dark celestial glass 
 
 - Elderbloom uses pine glass (`#05110e`, `#102921`), brass rims (`#d8b879`) and green sap (`#7ecf69`). Gold pollen rises among fern fronds during playback.
 - Cloud uses cool glass (`#0a101e`, `#212b42`), silver rims (`#d4dfef`) and white milk (`#d4e3fa`). Use dark ink on milk, including the played waveform, and light ink on unplayed glass. Keep the milk free of lilac.
-- Both follow Astral?s playback clock and use its chimes. Each has its own header, window and tray bottle. Only the current theme needs timeline images.
+- Both follow Astral's playback clock and use its chimes. Each has its own header, window and tray bottle. Only the current theme needs timeline images.
 
 ### Classic Vial
 

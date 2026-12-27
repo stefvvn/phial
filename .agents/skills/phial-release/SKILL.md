@@ -12,7 +12,7 @@ so follow their steps with the unsigned pack command and the Phial remote.
 There is one track: every installed copy offers the newest GitHub release as an update. A release goes out when the
 owner says "ship it", which is merging and releasing, or asks for one. What was only merged waits on `main` until then. Builds for the owner to try are not releases: see [phial-change](../phial-change/SKILL.md).
 
-1. Be in the main checkout, on `main`, up to date with the Phial remote?s `main`, with nothing uncommitted. If there are
+1. Be in the main checkout, on `main`, up to date with `main` on the Phial remote, with nothing uncommitted. If there are
    changes that are not yours, ask whose they are; do not commit or stash them.
 2. See what goes out: `git log --oneline $(git describe --tags --abbrev=0 --match 'v*')..HEAD`. If recording, saving or
    sound changed, run `python tools/smooth.py` on a fresh build. It needs the computer to itself. If the owner is
@@ -21,7 +21,7 @@ owner says "ship it", which is merging and releasing, or asks for one. What was 
    `clip`, `win`, `recorder`, `library` and `streamdeck` in sequence.
    - Pack with `bash tools/pack.sh --unsigned VERSION dist/VERSION`, replacing VERSION with the number.
    - Tag the tested commit `vVERSION` and push the tag to the Phial remote. Create a draft release, include
-     ?This update is unsigned.? in the notes and upload the three files from `dist/VERSION/release`.
+     "This update is unsigned." in the notes and upload the three files from `dist/VERSION/release`.
    - Check the assets before publishing as latest. Verify the public package size and SHA-256 against
      `releases.win.json`. If interrupted, inspect existing tags, drafts and packages before resuming.
 4. Try the update as users get it: install the version before from `dist/OLD/release/Phial-Setup.exe --silent`,
