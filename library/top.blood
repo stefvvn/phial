@@ -191,11 +191,11 @@ pub fn hair(hwnd: u64) -> f32 needs { win.Os } {
 }
 
 /// The bottle at the start of the header, for each look.
-pub fn load_crests(host: u64, hwnd: u64) -> [ui.ImageId; 4] needs { win.Os, ui.WindowHost } {
+pub fn load_crests(host: u64, hwnd: u64) -> [ui.ImageId; 7] needs { win.Os, ui.WindowHost } {
     let scale = scale_of(hwnd)
-    if scale <= 1.0 { [crest(host, CREST_36[..]), crest(host, VIAL_CREST_36[..]), crest(host, ELDER_CREST_36[..]), crest(host, CLOUD_CREST_36[..])] }
-    else if scale <= 1.5 { [crest(host, CREST_54[..]), crest(host, VIAL_CREST_54[..]), crest(host, ELDER_CREST_54[..]), crest(host, CLOUD_CREST_54[..])] }
-    else { [crest(host, CREST_72[..]), crest(host, VIAL_CREST_72[..]), crest(host, ELDER_CREST_72[..]), crest(host, CLOUD_CREST_72[..])] }
+    if scale <= 1.0 { [crest(host, CREST_36[..]), crest(host, VIAL_CREST_36[..]), crest(host, ELDER_CREST_36[..]), crest(host, CLOUD_CREST_36[..]), crest(host, SEANCE_CREST_36[..]), crest(host, FLASHPOINT_CREST_36[..]), crest(host, RIMEBOUND_CREST_36[..])] }
+    else if scale <= 1.5 { [crest(host, CREST_54[..]), crest(host, VIAL_CREST_54[..]), crest(host, ELDER_CREST_54[..]), crest(host, CLOUD_CREST_54[..]), crest(host, SEANCE_CREST_54[..]), crest(host, FLASHPOINT_CREST_54[..]), crest(host, RIMEBOUND_CREST_54[..])] }
+    else { [crest(host, CREST_72[..]), crest(host, VIAL_CREST_72[..]), crest(host, ELDER_CREST_72[..]), crest(host, CLOUD_CREST_72[..]), crest(host, SEANCE_CREST_72[..]), crest(host, FLASHPOINT_CREST_72[..]), crest(host, RIMEBOUND_CREST_72[..])] }
 }
 
 priv fn crest(host: u64, png: [u8]) -> ui.ImageId needs { ui.WindowHost } {

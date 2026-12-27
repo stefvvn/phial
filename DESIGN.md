@@ -1,6 +1,6 @@
 # Phial Design Language
 
-Phial is a lightweight Windows clip recorder built around a single physical metaphor: **a faceted obsidian-and-sapphire glass phial holding luminous starlight elixir** (with live switching to **Elderbloom**, **Cloud** and classic crimson **Vial**).
+Phial is a lightweight Windows clip recorder built around a single physical metaphor: **a faceted obsidian-and-sapphire glass phial holding luminous starlight elixir** (with live switching to **Elderbloom**, **Cloud**, **Séance**, **Flashpoint**, **Rimebound** and classic crimson **Vial**).
 
 Every surface, control, and accent should feel carved from dark celestial glass with burnished antique-gold rims—restrained, legible, and completely still when untouched.
 
@@ -44,6 +44,13 @@ Every surface, control, and accent should feel carved from dark celestial glass 
 - Elderbloom uses pine glass (`#05110e`, `#102921`), brass rims (`#d8b879`) and green sap (`#7ecf69`). Gold pollen rises among fern fronds during playback.
 - Cloud uses cool glass (`#0a101e`, `#212b42`), silver rims (`#d4dfef`) and white milk (`#d4e3fa`). Use dark ink on milk, including the played waveform, and light ink on unplayed glass. Keep the milk free of lilac.
 - Both follow Astral's playback clock and use its chimes. Each has its own header, window and tray bottle. Only the current theme needs timeline images.
+
+### Séance, Flashpoint and Rimebound
+
+- Séance is occult noir: green glass (`#061314`, `#122d29`), brass rims (`#e7c081`) and ectoplasm (`#4cc797`). Seals and a blinking eye hang in halftone smoke over a skyline with amber windows. The waveform sits higher here, so the rooftops show. Buttons hold only the smoke.
+- Flashpoint is graphite (`#101112`, `#242426`), copper rims (`#edaa65`) and ember (`#ef7928`). A few small sparks rise from lower left to upper right through the smoke. No single bright source travels through it.
+- Rimebound is deep blue glass (`#080f19`, `#14263b`), pale steel rims (`#bbdaee`) and ice (`#62b1ec`). The ice and its soft, faded cracks stand still. Only a faint reflection moves.
+- Their glass is mixed from Astral's by lightness (`brewed` in `library/skin.blood`): gold becomes the theme's metal, greys stay grey. A new theme like these needs six colours in `BREWS`, a loop, a fill and a bottle.
 
 ### Classic Vial
 
