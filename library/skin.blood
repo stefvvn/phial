@@ -1,21 +1,32 @@
 /// What things are made of. Panes and buttons are dark glass that catches light on its upper edge.
-/// Whatever is on, chosen or under way is filled with Astral energy (or classic Vial blood).
+/// Whatever is on, chosen or under way is filled with the active elixir.
 /// Nothing here moves by itself, so a window nobody touches is still not drawn again.
 namespace library
 
-/// Active visual style: Astral (default) or classic Vial.
-pub service Skin default Skin.Astral { fn classic() -> bool; }
-pub layer Skin.Astral: Skin { fn classic() -> bool { false } }
-pub layer Skin.Vial: Skin { fn classic() -> bool { true } }
+/// Same IDs as clip.Settings.theme. Vial keeps its own glass and moving blood.
+pub service Skin default Skin.Astral { fn theme() -> u32; }
+pub layer Skin.Astral: Skin { fn theme() -> u32 { 0 } }
+pub layer Skin.Vial: Skin { fn theme() -> u32 { 1 } }
+pub layer Skin.Elderbloom: Skin { fn theme() -> u32 { 2 } }
+pub layer Skin.Cloud: Skin { fn theme() -> u32 { 3 } }
+
+pub fn classic_skin() -> bool needs { Skin } { Skin.theme() == 1 }
+
+/// Corresponding glass colours for the three textured elixirs.
+pub fn tint(astral: u32, elder: u32, cloud: u32, alpha: f32) -> ui.Color needs { Skin } {
+    rgb(if Skin.theme() == 2 { elder } else if Skin.theme() == 3 { cloud } else { astral }, alpha)
+}
 
 /// The picture's number. The window hands out its own from 1, and has 256.
 priv const FILL_IMAGE: ui.ImageId = ui.ImageId { raw: 256 }
 
-/// Gives the window the repeating texture it is drawn with (`ASTRAL` or `BLOOD`).
+/// Gives the window the repeating texture it is drawn with for the chosen elixir.
 /// Calling again replaces slot 256 in place so switching themes updates live.
-pub fn load_fill(host: u64, classic: bool) needs { ui.WindowHost } {
+pub fn load_fill(host: u64, theme: u32) needs { ui.WindowHost } {
     let i = try {
-        if classic { image.decode(BLOOD[..], image.Caps {})? } else { image.decode(ASTRAL[..], image.Caps {})? }
+        if theme == 2 { image.decode(ELDER_FILL[..], image.Caps {})? }
+        else if theme == 3 { image.decode(CLOUD_FILL[..], image.Caps {})? }
+        else if theme == 1 { image.decode(BLOOD[..], image.Caps {})? } else { image.decode(ASTRAL[..], image.Caps {})? }
     } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return }
     let _ = ui.WindowHost.image(host, FILL_IMAGE.raw.to_u64(), i.pixels.view_of(), i.w.to_u64(), i.h.to_u64())
 }
@@ -23,20 +34,20 @@ pub fn load_fill(host: u64, classic: bool) needs { ui.WindowHost } {
 // ---- Colours ----------------------------------------------------------------------------------
 
 /// The behind of the window at its top, which the title bar has too.
-pub fn top_ink(classic: bool) -> u32 { if classic { 0x1b0b0e } else { 0x0d1428 } }
+pub fn top_ink(theme: u32) -> u32 { if theme == 2 { 0x102921 } else if theme == 3 { 0x212b42 } else if theme == 1 { 0x1b0b0e } else { 0x0d1428 } }
 
 pub fn rgb(hex: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
 
 pub fn look() -> ui.Theme needs { Skin } {
-    if Skin.classic() {
+    if classic_skin() {
         ui.Theme {
             bg: rgb(0x0b0708, 1.0), surface: rgb(0x1b1113, 1.0), border: rgb(0x38262a, 1.0)
             text: rgb(0xf6efec, 1.0), muted: rgb(0xb9a8a4, 1.0), subtle: rgb(0x8f7c79, 1.0), accent: rgb(0xd61f2c, 1.0)
         }
     } else {
         ui.Theme {
-            bg: rgb(0x060912, 1.0), surface: rgb(0x0f1629, 1.0), border: rgb(0x223055, 1.0)
-            text: rgb(0xeef3fc, 1.0), muted: rgb(0x9eb0cf, 1.0), subtle: rgb(0x6e80a3, 1.0), accent: rgb(0x4c7dff, 1.0)
+            bg: tint(0x060912, 0x05110e, 0x0a101e, 1.0), surface: tint(0x0f1629, 0x102921, 0x212b42, 1.0), border: tint(0x223055, 0x28513c, 0x43526d, 1.0)
+            text: tint(0xeef3fc, 0xf2faee, 0xf8fbff, 1.0), muted: tint(0x9eb0cf, 0xc2dbbe, 0xcdd7eb, 1.0), subtle: tint(0x6e80a3, 0x83a58e, 0x99a9c3, 1.0), accent: tint(0x4c7dff, 0x7ecf69, 0xd4e3fa, 1.0)
         }
     }
 }
@@ -48,28 +59,28 @@ pub fn warning() -> ui.Color { rgb(0xff8078, 1.0) }
 pub fn warn_gold() -> ui.Color { rgb(0xe8bd6c, 1.0) }
 
 /// Headroom meter segment colours matching both Astral and classic Vial themes.
-pub fn meter_other() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x473035, 1.0) } else { rgb(0x283659, 1.0) } }
-pub fn meter_auto() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0xd61f2c, 1.0) } else { rgb(0x4c7dff, 1.0) } }
-pub fn meter_headroom() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x8e3a42, 0.55) } else { rgb(0x3a62c9, 0.45) } }
+pub fn meter_other() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x473035, 1.0) } else { tint(0x283659, 0x294637, 0x3d4b64, 1.0) } }
+pub fn meter_auto() -> ui.Color needs { Skin } { if classic_skin() { rgb(0xd61f2c, 1.0) } else { tint(0x4c7dff, 0x7ecf69, 0xd4e3fa, 1.0) } }
+pub fn meter_headroom() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x8e3a42, 0.55) } else { tint(0x3a62c9, 0x468953, 0x839bb9, 0.45) } }
 pub fn meter_floor() -> ui.Color { rgb(0xe8bd6c, 0.35) }
 
 /// Theme-matched helpers for views outside `skin.blood`.
-pub fn row_hover() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x47292e, 1.0) } else { rgb(0x1e2d52, 1.0) } }
-pub fn card_bg() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x100a0b, 1.0) } else { rgb(0x090e1c, 1.0) } }
-pub fn stage_bg() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x030102, 1.0) } else { rgb(0x020409, 1.0) } }
-pub fn badge_bg() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x22161a, 1.0) } else { rgb(0x121a30, 1.0) } }
-pub fn badge_border() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0x523439, 1.0) } else { rgb(0x2f4370, 1.0) } }
-pub fn dusk_night() -> u32 needs { Skin } { if Skin.classic() { 0x0a0506 } else { 0x050812 } }
-pub fn face_ring() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0xffe2dc, 0.35) } else { rgb(0xc8dcff, 0.35) } }
-pub fn tag_border() -> ui.Color needs { Skin } { if Skin.classic() { rgb(0xffe2dc, 0.24) } else { rgb(0xc8dcff, 0.26) } }
+pub fn row_hover() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x47292e, 1.0) } else { tint(0x1e2d52, 0x234932, 0x374764, 1.0) } }
+pub fn card_bg() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x100a0b, 1.0) } else { tint(0x090e1c, 0x091d16, 0x10192a, 1.0) } }
+pub fn stage_bg() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x030102, 1.0) } else { tint(0x020409, 0x020906, 0x050811, 1.0) } }
+pub fn badge_bg() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x22161a, 1.0) } else { tint(0x121a30, 0x142f24, 0x27334a, 1.0) } }
+pub fn badge_border() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x523439, 1.0) } else { tint(0x2f4370, 0x386146, 0x52627f, 1.0) } }
+pub fn dusk_night() -> u32 needs { Skin } { if classic_skin() { 0x0a0506 } else if Skin.theme() == 2 { 0x04100c } else if Skin.theme() == 3 { 0x090f1e } else { 0x050812 } }
+pub fn face_ring() -> ui.Color needs { Skin } { if classic_skin() { rgb(0xffe2dc, 0.35) } else { tint(0xc8dcff, 0xc5efbd, 0xe4f1ff, 0.35) } }
+pub fn tag_border() -> ui.Color needs { Skin } { if classic_skin() { rgb(0xffe2dc, 0.24) } else { tint(0xc8dcff, 0xc5efbd, 0xe4f1ff, 0.26) } }
 
 pub fn tag_gradient(accented: bool) -> ui.Gradient needs { Skin } {
-    if Skin.classic() {
+    if classic_skin() {
         if accented { ui.Gradient { from: rgb(0xc81c2a, 0.95), to: rgb(0x6c0814, 0.95), vertical: true } }
         else { ui.Gradient { from: rgb(0x2c1d20, 0.84), to: rgb(0x0a0506, 0.84), vertical: true } }
     } else {
-        if accented { ui.Gradient { from: rgb(0x3b6ef5, 0.95), to: rgb(0x193894, 0.95), vertical: true } }
-        else { ui.Gradient { from: rgb(0x162240, 0.86), to: rgb(0x070b17, 0.86), vertical: true } }
+        if accented { ui.Gradient { from: tint(0x3b6ef5, 0x408954, 0x657e9e, 0.95), to: tint(0x193894, 0x165134, 0x384762, 0.95), vertical: true } }
+        else { ui.Gradient { from: tint(0x162240, 0x1a382b, 0x303c54, 0.86), to: tint(0x070b17, 0x061611, 0x0d1525, 0.86), vertical: true } }
     }
 }
 
@@ -98,8 +109,8 @@ pub fn dusk_shimmer(mut v: ui.View<Msg>, w: f32, h: f32) needs { Skin } {
 }
 
 pub fn scroll_grip() -> ui.Gradient needs { Skin } {
-    if Skin.classic() { ui.Gradient { from: rgb(0x8d5c60, 1.0), to: rgb(0x54343a, 1.0), rim_alpha: 0.14 } }
-    else { ui.Gradient { from: rgb(0x4c6291, 1.0), to: rgb(0x2a3a5e, 1.0), rim_alpha: 0.14 } }
+    if classic_skin() { ui.Gradient { from: rgb(0x8d5c60, 1.0), to: rgb(0x54343a, 1.0), rim_alpha: 0.14 } }
+    else { ui.Gradient { from: tint(0x4c6291, 0x588060, 0x71849c, 1.0), to: tint(0x2a3a5e, 0x2d503e, 0x465674, 1.0), rim_alpha: 0.14 } }
 }
 
 // ---- Light ------------------------------------------------------------------------------------
@@ -119,21 +130,21 @@ pub fn halo(mut v: ui.View<Msg>, w: f32, h: f32, radius: f32) needs { Skin } {
 }
 
 priv fn accent_light() -> ui.Color needs { Skin } {
-    if Skin.classic() { rgb(0xe8202e, 1.0) } else { rgb(0x6b9aff, 1.0) }
+    if classic_skin() { rgb(0xe8202e, 1.0) } else { tint(0x6b9aff, 0x96e67b, 0xe4efff, 1.0) }
 }
 
 // ---- Glass ------------------------------------------------------------------------------------
 
 /// Dark glass: brighter where light falls on its upper edge.
 pub fn glass(radius: f32) -> ui.Style needs { Skin } {
-    if Skin.classic() {
+    if classic_skin() {
         ui.Style {
             radius, bg: .Some(rgb(0x180e10, 1.0)), border_w: 1.0, border: .Some(rgb(0xffb8b0, 0.15))
             glass: .Surface, glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 10.0, glow: 0.010, sheen: 0.4, corner: 0.35, wash: 0.014 })
         }
     } else {
         ui.Style {
-            radius, bg: .Some(rgb(0x0f1629, 1.0)), border_w: 1.0, border: .Some(rgb(0xb0ceff, 0.17))
+            radius, bg: .Some(tint(0x0f1629, 0x102921, 0x212b42, 1.0)), border_w: 1.0, border: .Some(tint(0xb0ceff, 0xb9e5ba, 0xedf7ff, 0.17))
             glass: .Surface, glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 10.0, glow: 0.010, sheen: 0.4, corner: 0.35, wash: 0.014 })
         }
     }
@@ -141,7 +152,7 @@ pub fn glass(radius: f32) -> ui.Style needs { Skin } {
 
 /// The same, for what can be pressed.
 priv fn key_glass(radius: f32) -> ui.Style needs { Skin } {
-    if Skin.classic() {
+    if classic_skin() {
         ui.Style {
             bg: .Some(rgb(0x271619, 1.0)), hover_bg: .Some(rgb(0x45212a, 1.0)), pressed_bg: .Some(rgb(0x190d0f, 1.0)), border: .Some(rgb(0xffc4bc, 0.22)), hover_border: .Some(rgb(0xffb8b0, 0.5))
             glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 7.0, glow: 0.018, sheen: 0.4, corner: 0.35, wash: 0.045 })
@@ -149,7 +160,7 @@ priv fn key_glass(radius: f32) -> ui.Style needs { Skin } {
         }
     } else {
         ui.Style {
-            bg: .Some(rgb(0x16213d, 1.0)), hover_bg: .Some(rgb(0x22345e, 1.0)), pressed_bg: .Some(rgb(0x0c1324, 1.0)), border: .Some(rgb(0xe0c284, 0.28)), hover_border: .Some(rgb(0xebd29a, 0.54))
+            bg: .Some(tint(0x16213d, 0x1a382b, 0x303c54, 1.0)), hover_bg: .Some(tint(0x22345e, 0x29503a, 0x435574, 1.0)), pressed_bg: .Some(tint(0x0c1324, 0x0c2119, 0x192337, 1.0)), border: .Some(tint(0xe0c284, 0xd8b879, 0xd4dfef, 0.28)), hover_border: .Some(tint(0xebd29a, 0xf4d28d, 0xf6fcff, 0.54))
             glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 7.0, glow: 0.018, sheen: 0.4, corner: 0.35, wash: 0.045 })
             ..glass(radius)
         }
@@ -158,7 +169,7 @@ priv fn key_glass(radius: f32) -> ui.Style needs { Skin } {
 
 /// Clear glass, over something.
 priv fn clear_glass(radius: f32) -> ui.Style needs { Skin } {
-    let rim = if Skin.classic() { rgb(0xffb4a8, 0.46) } else { rgb(0x9ec4ff, 0.44) }
+    let rim = if classic_skin() { rgb(0xffb4a8, 0.46) } else { tint(0x9ec4ff, 0xb4efaa, 0xecf6ff, 0.44) }
     ui.Style {
         bg: .Some(ui.Color.clear()), border: .Some(rim)
         glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 6.0, glow: 0.05, sheen: 0.4, corner: 0.35, wash: 0.05 })
@@ -168,10 +179,10 @@ priv fn clear_glass(radius: f32) -> ui.Style needs { Skin } {
 
 /// The glass over a clip's picture.
 pub fn slide(radius: f32, chosen: bool, under: bool) -> ui.Style needs { Skin } {
-    let border = if Skin.classic() {
+    let border = if classic_skin() {
         if chosen { rgb(0xff3a40, 1.0) } else if under { rgb(0xff8a82, 0.8) } else { rgb(0xffd0c8, 0.17) }
     } else {
-        if chosen { rgb(0x7aa3ff, 1.0) } else if under { rgb(0xb8d4ff, 0.8) } else { rgb(0xc8dcff, 0.17) }
+        if chosen { tint(0x7aa3ff, 0x95df80, 0xe5efff, 1.0) } else if under { tint(0xb8d4ff, 0xd2f2bc, 0xf5faff, 0.8) } else { tint(0xc8dcff, 0xc5efbd, 0xe4f1ff, 0.17) }
     }
     ui.Style {
         border: .Some(border)
@@ -185,23 +196,23 @@ pub fn shade(mut v: ui.View<Msg>, radius: f32) { v.rect("shade", ui.Box { h: .Fi
 
 /// Cut into the glass, for what slides or is chosen in it.
 pub fn groove(radius: f32) -> ui.Style needs { Skin } {
-    if Skin.classic() {
+    if classic_skin() {
         ui.Style { radius, gradient: .Some(ui.Gradient { from: rgb(0x050203, 1.0), to: rgb(0x170e10, 1.0), vertical: true }), border_w: 1.0, border: .Some(rgb(0x36242a, 1.0)) }
     } else {
-        ui.Style { radius, gradient: .Some(ui.Gradient { from: rgb(0x04060c, 1.0), to: rgb(0x0d1426, 1.0), vertical: true }), border_w: 1.0, border: .Some(rgb(0x223055, 1.0)) }
+        ui.Style { radius, gradient: .Some(ui.Gradient { from: tint(0x04060c, 0x030b08, 0x080f1b, 1.0), to: tint(0x0d1426, 0x0a2118, 0x162135, 1.0), vertical: true }), border_w: 1.0, border: .Some(tint(0x223055, 0x28513c, 0x43526d, 1.0)) }
     }
 }
 
 /// What lies over the page: menus, questions and notices.
 pub fn sheet(radius: f32) -> ui.Style needs { Skin } {
-    if Skin.classic() {
+    if classic_skin() {
         ui.Style {
             overlay: true, blocks_input: true, radius, bg: .Some(rgb(0x22161a, 1.0)), border_w: 1.0, border: .Some(rgb(0x523439, 1.0))
             shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.7
         }
     } else {
         ui.Style {
-            overlay: true, blocks_input: true, radius, bg: .Some(rgb(0x121a30, 1.0)), border_w: 1.0, border: .Some(rgb(0x2f4370, 1.0))
+            overlay: true, blocks_input: true, radius, bg: .Some(tint(0x121a30, 0x142f24, 0x27334a, 1.0)), border_w: 1.0, border: .Some(tint(0x2f4370, 0x386146, 0x52627f, 1.0))
             shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.7
         }
     }
@@ -209,9 +220,9 @@ pub fn sheet(radius: f32) -> ui.Style needs { Skin } {
 
 /// A bead of polished glass, `size` across: what is held on a slider or a switch.
 priv fn bead(mut v: ui.View<Msg>, key: str, size: f32, style: ui.Style) needs { Skin } {
-    let classic = Skin.classic()
-    let around = v.style(ui.Style { corners: .Circle, bg: .Some(if classic { rgb(0x8d7a77, 1.0) } else { rgb(0x6f7f9e, 1.0) }), shadow_blur: 5.0, shadow_dy: 1.5, shadow_alpha: 0.7, ..style })
-    let face = v.style(ui.Style { corners: .Circle, gradient: .Some(ui.Gradient { from: if classic { rgb(0xfffaf7, 1.0) } else { rgb(0xfffaf0, 1.0) }, to: if classic { rgb(0xb09d99, 1.0) } else { rgb(0xb0b8cc, 1.0) }, vertical: true, rim_alpha: 0.7 }), border_w: 1.0 })
+    let classic = classic_skin()
+    let around = v.style(ui.Style { corners: .Circle, bg: .Some(if classic { rgb(0x8d7a77, 1.0) } else { tint(0x6f7f9e, 0x739279, 0x465772, 1.0) }), shadow_blur: 5.0, shadow_dy: 1.5, shadow_alpha: 0.7, ..style })
+    let face = v.style(ui.Style { corners: .Circle, gradient: .Some(ui.Gradient { from: if classic { rgb(0xfffaf7, 1.0) } else { rgb(0xfffaf0, 1.0) }, to: if classic { rgb(0xb09d99, 1.0) } else { tint(0xb0b8cc, 0xabc7aa, 0xb8cee9, 1.0) }, vertical: true, rim_alpha: 0.7 }), border_w: 1.0 })
     v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: around }) { mut v => v.rect("face", ui.Box { h: .Fill, style: face }) }
 }
 
@@ -224,20 +235,22 @@ priv const TILE_H: f32 = 128.0
 /// Textured fill behind glass, `w` by `h`. `flow` is how far it has run, in points.
 pub fn blood(mut v: ui.View<Msg>, key: str, w: f32, h: f32, radius: f32, flow: f32) needs { Skin } { blood_in(mut v, key, w, h, ui.CornerRadii { tl: radius, tr: radius, br: radius, bl: radius }, flow, false) }
 
-/// Textured fill with a dark sapphire scrim behind text in Astral mode so white labels stay legible.
+/// Darken the elixir under white labels. Cloud uses dark ink instead.
 priv fn blood_under_text(mut v: ui.View<Msg>, key: str, w: f32, h: f32, radius: f32, flow: f32) needs { Skin } { blood_in(mut v, key, w, h, ui.CornerRadii { tl: radius, tr: radius, br: radius, bl: radius }, flow, true) }
 
 priv fn blood_in(mut v: ui.View<Msg>, key: str, w: f32, h: f32, corners: ui.CornerRadii, flow: f32, scrimmed: bool) needs { Skin } {
     if w <= 0.0 { return }
-    let classic = Skin.classic()
+    let classic = classic_skin()
     let radii = Option<ui.CornerRadii>.Some(corners)
-    let within = v.style(ui.Style { radii, clip_children: true, bg: .Some(if classic { rgb(0x8c0a18, 1.0) } else { rgb(0x163894, 1.0) }) })
+    let within = v.style(ui.Style { radii, clip_children: true, bg: .Some(if classic { rgb(0x8c0a18, 1.0) } else { tint(0x163894, 0x165134, 0x839aba, 1.0) }) })
     let deep = v.style(ui.Style { gradient: .Some(if classic {
         ui.Gradient { from: rgb(0x4a0410, 0.18), to: rgb(0x2a0006, 0.66), vertical: true }
+    } else if Skin.theme() == 3 {
+        ui.Gradient { from: rgb(0xffffff, 0.10), to: rgb(0x6c829f, 0.12), vertical: true }
     } else if scrimmed {
-        ui.Gradient { from: rgb(0x050b24, 0.54), to: rgb(0x030718, 0.72), vertical: true }
+        ui.Gradient { from: tint(0x050b24, 0x06200d, 0x172338, 0.54), to: tint(0x030718, 0x011708, 0x10192a, 0.72), vertical: true }
     } else {
-        ui.Gradient { from: rgb(0x0c1e58, 0.14), to: rgb(0x060f30, 0.50), vertical: true }
+        ui.Gradient { from: tint(0x0c1e58, 0x10361c, 0x364762, 0.14), to: tint(0x060f30, 0x042416, 0x253855, 0.50), vertical: true }
     }) })
     let front = v.style(ui.Style { radii, ..clear_glass(corners.tl) })
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: within }) { mut v =>
@@ -253,15 +266,16 @@ priv fn blood_in(mut v: ui.View<Msg>, key: str, w: f32, h: f32, corners: ui.Corn
     }
 }
 
-/// Centered label with a 1px dark drop shadow, laid over bright Astral fills.
-priv fn shadowed_label(mut v: ui.View<Msg>, label: str, font: ui.Font) {
+/// Dark ink on milk, white on the darker elixirs.
+priv fn shadowed_label(mut v: ui.View<Msg>, label: str, font: ui.Font) needs { Skin } {
+    let milk = Skin.theme() == 3
     v.stack("label", ui.Box { h: .Fill }) { mut v =>
         v.decorative()
         v.col("shadow", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.text("t", label, v.style(ui.Style { font, color: .Some(rgb(0x02040d, 0.90)) }))
+            v.text("t", label, v.style(ui.Style { font, color: .Some(if milk { rgb(0xffffff, 0.70) } else { rgb(0x02040d, 0.90) }) }))
         }
         v.col("text", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.text("t", label, v.style(ui.Style { font, color: .Some(rgb(0xffffff, 1.0)) }))
+            v.text("t", label, v.style(ui.Style { font, color: .Some(if milk { rgb(0x182842, 1.0) } else { rgb(0xffffff, 1.0) }) }))
         }
     }
 }
@@ -282,10 +296,10 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) n
 
 /// A button as wide as it is told, for one whose words change.
 pub fn wide_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: f32, msg: Msg) needs { Skin } {
-    let astral_fill = kind == .Blood && !Skin.classic()
+    let textured_label = kind == .Blood && !classic_skin()
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         if kind == .Blood { halo(mut v, w, BUTTON_H, 8.0); blood_under_text(mut v, "blood", w, BUTTON_H, 8.0, 0.0) }
-        if astral_fill {
+        if textured_label {
             let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..over_blood(8.0) })
             v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
             shadowed_label(mut v, label, button_font())
@@ -302,10 +316,10 @@ pub fn wide_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: f32
 
 /// Glass that is lit from within, for what is on. It has no glow around it: that is for what matters most.
 priv fn lit_glass(radius: f32) -> ui.Style needs { Skin } {
-    if Skin.classic() {
+    if classic_skin() {
         ui.Style { bg: .Some(rgb(0x4a141c, 1.0)), hover_bg: .Some(rgb(0x611c26, 1.0)), pressed_bg: .Some(rgb(0x340d13, 1.0)), border: .Some(rgb(0xe8464e, 0.7)), hover_border: .Some(rgb(0xff8a82, 0.85)), ..key_glass(radius) }
     } else {
-        ui.Style { bg: .Some(rgb(0x182a57, 1.0)), hover_bg: .Some(rgb(0x213a75, 1.0)), pressed_bg: .Some(rgb(0x101d3d, 1.0)), border: .Some(rgb(0x6b9aff, 0.7)), hover_border: .Some(rgb(0x9ec4ff, 0.85)), ..key_glass(radius) }
+        ui.Style { bg: .Some(tint(0x182a57, 0x205536, 0x425677, 1.0)), hover_bg: .Some(tint(0x213a75, 0x2e6d44, 0x50678c, 1.0)), pressed_bg: .Some(tint(0x101d3d, 0x193820, 0x354761, 1.0)), border: .Some(tint(0x6b9aff, 0x96e67b, 0xe4efff, 0.7)), hover_border: .Some(tint(0x9ec4ff, 0xb4efaa, 0xecf6ff, 0.85)), ..key_glass(radius) }
     }
 }
 
@@ -374,10 +388,10 @@ pub fn switches(mut v: ui.View<Msg>, all: [Switch], icons: bool) needs { Skin } 
 
 /// What the pointer does to the filled button.
 priv fn over_blood(radius: f32) -> ui.Style needs { Skin } {
-    if Skin.classic() {
+    if classic_skin() {
         ui.Style { radius, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0xff8078, 0.09)), pressed_bg: .Some(rgb(0x20000a, 0.35)) }
     } else {
-        ui.Style { radius, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x9ec4ff, 0.12)), pressed_bg: .Some(rgb(0x050a20, 0.35)) }
+        ui.Style { radius, bg: .Some(ui.Color.clear()), hover_bg: .Some(tint(0x9ec4ff, 0xb4efaa, 0xecf6ff, 0.12)), pressed_bg: .Some(tint(0x050a20, 0x061f13, 0x131d2f, 0.35)) }
     }
 }
 
@@ -387,7 +401,7 @@ pub fn record_width(mut v: ui.View<Msg>, label: str, on: bool) -> f32 { button_w
 /// The button that records: with a glowing bead, or filled while it does.
 pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) needs { Skin } {
     if on { button(mut v, "record", label, .Blood, msg); return }
-    let classic = Skin.classic()
+    let classic = classic_skin()
     let w = record_width(mut v, label, on)
     v.stack("record", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
@@ -398,7 +412,7 @@ pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) needs { S
                 v.rect("face", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Circle, gradient: .Some(if classic {
                     ui.Gradient { from: rgb(0xff7068, 1.0), to: rgb(0xa80c1a, 1.0), vertical: true }
                 } else {
-                    ui.Gradient { from: rgb(0x8cb4ff, 1.0), to: rgb(0x2452cc, 1.0), vertical: true }
+                    ui.Gradient { from: tint(0x8cb4ff, 0xb0ef83, 0xeaf2ff, 1.0), to: tint(0x2452cc, 0x36894d, 0x91a6c1, 1.0), vertical: true }
                 }) }) })
             }
             v.text("label", label, v.style(ui.Style { font: button_font(), color: .Some(look().text) }))
@@ -427,7 +441,7 @@ pub fn moment_stepper(mut v: ui.View<Msg>, current: u64, total: u64) needs { Ski
     let mid_w = steps_width(mut v, total)
     let arrow_w = STEP_W
     let w = stepper_width(mut v, total)
-    let div = if Skin.classic() { rgb(0xffc4bc, 0.14) } else { rgb(0xb0ceff, 0.14) }
+    let div = if classic_skin() { rgb(0xffc4bc, 0.14) } else { tint(0xb0ceff, 0xb9e5ba, 0xedf7ff, 0.14) }
     let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
     v.stack("moment_stepper", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H), style: v.style(ui.Style { clip_children: true, ..key_glass(8.0) }) }) { mut v =>
         v.row("inner", ui.Box { h: .Fill, align: .Center }) { mut v =>
@@ -489,23 +503,23 @@ pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEst
     let fill_w = std.num.clamp(est.fill, 0.0, 1.0) * w
     let sub_c = match est.kind {
         .Instant => rgb(0xf5d896, 1.0)
-        .Distill => if Skin.classic() { rgb(0xffe0dc, 1.0) } else { rgb(0xd6e6ff, 1.0) }
+        .Distill => if classic_skin() { rgb(0xffe0dc, 1.0) } else { tint(0xd6e6ff, 0xe0f7d8, 0xeaf6ff, 1.0) }
         .Overflow => rgb(0xf0cd86, 1.0)
     }
     let frame = if est.kind == .Overflow {
         v.style(ui.Style { clip_children: true, ..key_glass(8.0) })
     } else {
         let border_c = match est.kind {
-            .Instant => rgb(0xe0c284, 0.42)
-            _ => if Skin.classic() { rgb(0xff9c94, 0.48) } else { rgb(0x9ec4ff, 0.48) }
+            .Instant => tint(0xe0c284, 0xd8b879, 0xd4dfef, 0.42)
+            _ => if classic_skin() { rgb(0xff9c94, 0.48) } else { tint(0x9ec4ff, 0xb4efaa, 0xecf6ff, 0.48) }
         }
-        let outer_bg = if Skin.classic() { rgb(0x160c0e, 1.0) } else { rgb(0x0a1020, 1.0) }
+        let outer_bg = if classic_skin() { rgb(0x160c0e, 1.0) } else { tint(0x0a1020, 0x061610, 0x111b2c, 1.0) }
         v.style(ui.Style {
             radius: 8.0, clip_children: true, bg: .Some(outer_bg), border_w: 1.0, border: .Some(border_c)
             glass: .Surface, glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 7.0, glow: 0.02, sheen: 0.4, corner: 0.35, wash: 0.04 })
         })
     }
-    let sep_c = if Skin.classic() { rgb(0xffc4bc, 0.22) } else { rgb(0xe0c284, 0.24) }
+    let sep_c = if classic_skin() { rgb(0xffc4bc, 0.22) } else { tint(0xe0c284, 0xd8b879, 0xd4dfef, 0.24) }
     let tip = if est.kind == .Overflow { "Frame 30 seconds around the playhead for Discord" } else { "Copy for Discord (${sub})" }
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
         v.stack("vessel", ui.Box { h: .Fill, style: frame }) { mut v =>
@@ -522,7 +536,7 @@ pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEst
                 .Distill => if fill_w >= 2.0 {
                     v.row("liq", ui.Box { h: .Fill }) { mut v =>
                         v.decorative()
-                        v.stack("calm", ui.Box { w: .Fixed(fill_w), h: .Fill, style: v.style(ui.Style { opacity: 0.6 }) }) { mut v => blood_under_text(mut v, "elixir", fill_w, BUTTON_H, 8.0, 0.0) }
+                        v.stack("calm", ui.Box { w: .Fixed(fill_w), h: .Fill, style: v.style(ui.Style { opacity: if Skin.theme() == 3 { 0.31 } else { 0.6 } }) }) { mut v => blood_under_text(mut v, "elixir", fill_w, BUTTON_H, 8.0, 0.0) }
                     }
                 }
                 .Overflow => {}
@@ -550,10 +564,10 @@ priv const CHIP_H: f32 = 26.0
 
 /// Choices side by side in a groove. The one at `pick` is filled.
 pub fn chips(mut v: ui.View<Msg>, labels: [str], pick: u64, choose: |u64| -> Msg) needs { Skin } {
-    let classic = Skin.classic()
+    let classic = classic_skin()
     let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
     let track = v.style(ui.Style { pad: ui.Insets.all(3.0), ..groove(10.0) })
-    let idle_hover = if classic { rgb(0x3a2529, 1.0) } else { rgb(0x1d2b4e, 1.0) }
+    let idle_hover = if classic { rgb(0x3a2529, 1.0) } else { tint(0x1d2b4e, 0x214c33, 0x435574, 1.0) }
     v.row("track", ui.Box { w: .Hug, h: .Hug, gap: 2.0, style: track }) { mut v =>
         for i in 0..labels.len() {
             let on = i == pick
@@ -583,13 +597,13 @@ priv const RADIO_GAP: f32 = 8.0
 
 /// A single choice in a list, themed to the active skin.
 pub fn radio_row(mut v: ui.View<Msg>, key: str, label: str, selected: bool, msg: Msg) needs { Skin } {
-    let classic = Skin.classic()
+    let classic = classic_skin()
     let t = look()
     let ring = t.subtle.with_alpha(0.80)
     let active = if classic {
         ui.Gradient { from: rgb(0xe82432, 1.0), to: rgb(0xa80c1a, 1.0), vertical: true }
     } else {
-        ui.Gradient { from: rgb(0x6b9aff, 1.0), to: rgb(0x2856d6, 1.0), vertical: true }
+        ui.Gradient { from: tint(0x6b9aff, 0x96e67b, 0xe4efff, 1.0), to: tint(0x2856d6, 0x307946, 0x879eba, 1.0), vertical: true }
     }
     let inset = (RADIO_SIZE - RADIO_DOT) * 0.5
     v.stack(key, ui.Box { h: .Fixed(RADIO_ROW_H) }) { mut v =>
@@ -684,15 +698,15 @@ pub fn volume_bar(mut v: ui.View<Msg>, key: str, now: u32, w: f32, on: bool, cha
 
 /// The keys of a hotkey, as a cap that stands on the pane.
 pub fn keycap(mut v: ui.View<Msg>, label: str, waiting: bool, msg: Msg) needs { Skin } {
-    let classic = Skin.classic()
+    let classic = classic_skin()
     let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
     let w = v.measure_text(label, font) + 24.0
     v.stack("keys", ui.Box { w: .Fixed(w), h: .Fixed(34.0) }) { mut v =>
         if waiting { halo(mut v, w, 34.0, 8.0) }
         // Its side, which is seen below its top.
-        let side_fill = if classic { rgb(0x090506, 1.0) } else { rgb(0x050812, 1.0) }
-        let side_edge = if classic { rgb(0x4a3034, 1.0) } else { rgb(0x2a3c66, 1.0) }
-        let idle_edge = if classic { rgb(0xffd8d2, 0.34) } else { rgb(0xd4e2ff, 0.34) }
+        let side_fill = if classic { rgb(0x090506, 1.0) } else { tint(0x050812, 0x04100c, 0x090f1e, 1.0) }
+        let side_edge = if classic { rgb(0x4a3034, 1.0) } else { tint(0x2a3c66, 0x32583a, 0x495976, 1.0) }
+        let idle_edge = if classic { rgb(0xffd8d2, 0.34) } else { tint(0xd4e2ff, 0xd7edcc, 0xecf6ff, 0.34) }
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 4.0, w, 30.0), radius: 8.0, fill: side_fill, border_w: 1.0, border_color: side_edge })
         let hit = v.style(ui.Style { font, color: .Some(if waiting { look().muted } else { look().text }), border: .Some(if waiting { accent_light() } else { idle_edge }), ..key_glass(8.0) })
         v.button_box("hit", label, .Fill, .Fixed(30.0), hit, msg.clone())
@@ -716,7 +730,7 @@ priv const DUSK: f32 = 340.0
 
 /// Behind everything: near black, with a soft tinted light somewhere above.
 pub fn backdrop(mut v: ui.View<Msg>) needs { Skin } {
-    let top = top_ink(Skin.classic())
+    let top = top_ink(Skin.theme())
     v.col("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(look().bg) }) }) { mut v =>
         v.decorative()
         v.rect("dusk", ui.Box { h: .Fixed(DUSK), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(top, 1.0), to: look().bg, vertical: true }) }) })
@@ -725,7 +739,7 @@ pub fn backdrop(mut v: ui.View<Msg>) needs { Skin } {
 
 /// The light on the upper edge of a sheet `w` wide. Call it first in it.
 pub fn edge(mut v: ui.View<Msg>, w: f32) needs { Skin } {
-    let rim = if Skin.classic() { rgb(0xffd8d2, 0.28) } else { rgb(0xe8d09a, 0.30) }
+    let rim = if classic_skin() { rgb(0xffd8d2, 0.28) } else { tint(0xe8d09a, 0xe7c887, 0xe1eaf9, 0.30) }
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(9.0, 0.0, w - 18.0, 1.0), fill: rim })
 }
 
@@ -733,7 +747,7 @@ priv const QUESTION_W: f32 = 420.0
 
 /// Asks something over the page, which waits.
 pub fn question(mut v: ui.View<Msg>, title: str, no: Msg, body: |mut ui.View<Msg>| -> ()) needs { Skin } {
-    let scrim = if Skin.classic() { rgb(0x050102, 0.72) } else { rgb(0x02040a, 0.74) }
+    let scrim = if classic_skin() { rgb(0x050102, 0.72) } else { tint(0x02040a, 0x030a05, 0x060c14, 0.74) }
     v.stack("question", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(scrim) }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(no.clone())
@@ -758,17 +772,21 @@ pub const TUBE_R: f32 = 10.0
 
 /// Glass that holds the part of a clip that is kept.
 pub fn stained(radius: f32) -> ui.Style needs { Skin } {
-    if Skin.classic() {
+    if classic_skin() {
         ui.Style { radius, gradient: .Some(ui.Gradient { from: rgb(0x4a1a20, 1.0), to: rgb(0x240c10, 1.0), vertical: true }), border_w: 1.0, border: .Some(rgb(0x6a2c34, 1.0)) }
     } else {
-        ui.Style { radius, gradient: .Some(ui.Gradient { from: rgb(0x182d60, 1.0), to: rgb(0x0b1530, 1.0), vertical: true }), border_w: 1.0, border: .Some(rgb(0x355499, 1.0)) }
+        ui.Style { radius, gradient: .Some(ui.Gradient { from: tint(0x182d60, 0x204d31, 0x354561, 1.0), to: tint(0x0b1530, 0x0c2819, 0x131e33, 1.0), vertical: true }), border_w: 1.0, border: .Some(tint(0x355499, 0x427b4c, 0x697f9e, 1.0)) }
     }
 }
 
 /// One small JPEG contains the whole loop. Upload strips once, never during a redraw.
 /// 40 frames plus 120 thumbnails, the fill and the player fit in the window's 256 slots.
-pub fn load_mist(host: u64) -> Vec<ui.ImageId> needs { ui.WindowHost } {
-    let sheet = try { image.decode(MIST[..], image.Caps {})? } catch {
+pub fn load_mist(host: u64, theme: u32) -> Vec<ui.ImageId> needs { ui.WindowHost } {
+    let sheet = try {
+        if theme == 2 { image.decode(ELDER_MIST[..], image.Caps {})? }
+        else if theme == 3 { image.decode(CLOUD_MIST[..], image.Caps {})? }
+        else { image.decode(MIST[..], image.Caps {})? }
+    } catch {
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return []
     }
     if sheet.w.to_u64() != MIST_WIDTH || sheet.h.to_u64() != MIST_FRAMES * MIST_HEIGHT { return [] }
@@ -802,8 +820,8 @@ test "celestial mist blends across the loop and follows the clip clock" {
 pub fn filled(mut v: ui.View<Msg>, w: f32, seconds: f64, frames: [ui.ImageId]) needs { Skin } {
     if w < 1.0 { return }
     let corners = ui.CornerRadii { tl: TUBE_R, tr: 2.0, br: 2.0, bl: TUBE_R }
-    if Skin.classic() || frames.len() != MIST_FRAMES {
-        blood_in(mut v, "tube", w, TUBE_H, corners, if Skin.classic() { (seconds * 14.0).to_f32() } else { 0.0 }, false)
+    if classic_skin() || frames.len() != MIST_FRAMES {
+        blood_in(mut v, "tube", w, TUBE_H, corners, if classic_skin() { (seconds * 14.0).to_f32() } else { 0.0 }, false)
         return
     }
     let (a, b, mix) = mist_phase(seconds)
@@ -834,7 +852,7 @@ pub fn waveform(mut v: ui.View<Msg>, w: clip.Wave, span_w: f32, from_x: f32, to_
     let bins = std.num.clamp((span_w / 4.0).to_u64(), 48, 220)
     let samples = w.resample(bins)
     if samples.len() == 0 { return }
-    let classic = Skin.classic()
+    let classic = classic_skin()
     let has_voice = w.has_voice
     let mid = TUBE_H / 2.0
     let max_half = TUBE_H / 2.0 - 5.0
@@ -851,7 +869,7 @@ pub fn waveform(mut v: ui.View<Msg>, w: clip.Wave, span_w: f32, from_x: f32, to_
                 if g_norm > 0.02 {
                     let h = std.num.max(g_norm * max_half, 1.5)
                     let a: f32 = if !keep_game { 0.12 } else if behind { 0.62 } else if inside { 0.42 } else { 0.16 }
-                    let ink = if classic { rgb(0xffe6e0, a) } else { rgb(0xcee8ff, a) }
+                    let ink = if behind && Skin.theme() == 3 { rgb(0x182842, a) } else if classic { rgb(0xffe6e0, a) } else { tint(0xcee8ff, 0xecffea, 0xecf8ff, a) }
                     c.line(ui.canvas.Pt { x, y: mid - h }, ui.canvas.Pt { x, y: mid + h }, ui.canvas.StrokeStyle { ink, width: stroke_w })
                 }
             }
@@ -867,7 +885,7 @@ pub fn waveform(mut v: ui.View<Msg>, w: clip.Wave, span_w: f32, from_x: f32, to_
                         let m_norm = m.to_f32() / 255.0
                         let h = std.num.max(m_norm * max_half * 0.85, 1.5)
                         let va: f32 = if !keep_voice { 0.14 } else if behind { 0.90 } else if inside { 0.82 } else { 0.24 }
-                        let v_ink = if classic { rgb(0xffe0a0, va) } else { rgb(0xf4ce86, va) }
+                        let v_ink = if behind && Skin.theme() == 3 { rgb(0x744620, va) } else if classic { rgb(0xffe0a0, va) } else { rgb(0xf4ce86, va) }
                         c.line(ui.canvas.Pt { x, y: mid - h }, ui.canvas.Pt { x, y: mid + h }, ui.canvas.StrokeStyle { ink: v_ink, width: stroke_w })
                     }
                 }
@@ -878,7 +896,7 @@ pub fn waveform(mut v: ui.View<Msg>, w: clip.Wave, span_w: f32, from_x: f32, to_
 
 /// Where the clip is.
 pub fn needle(mut v: ui.View<Msg>) needs { Skin } {
-    let ink = if Skin.classic() { rgb(0xfff4f0, 1.0) } else { rgb(0xf2f6ff, 1.0) }
+    let ink = if classic_skin() { rgb(0xfff4f0, 1.0) } else { rgb(0xf2f6ff, 1.0) }
     v.stack("needle", ui.Box { w: .Fixed(NEEDLE_W), h: .Fill }) { mut v =>
         v.rect("line", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink) }) })
     }
@@ -886,15 +904,15 @@ pub fn needle(mut v: ui.View<Msg>) needs { Skin } {
 
 /// The cap at an end, which trims the clip.
 pub fn grip(mut v: ui.View<Msg>, left: bool) needs { Skin } {
-    let classic = Skin.classic()
+    let classic = classic_skin()
     let r = TUBE_R
     let radii = if left { ui.CornerRadii { tl: r, tr: 3.0, br: 3.0, bl: r } } else { ui.CornerRadii { tl: 3.0, tr: r, br: r, bl: 3.0 } }
     let cap = v.style(if classic {
         ui.Style { radii: .Some(radii), bg: .Some(rgb(0x2a2324, 1.0)), hover_bg: .Some(rgb(0x5a4a4a, 1.0)), pressed_bg: .Some(rgb(0x5a4a4a, 1.0)), border: .Some(rgb(0xffece8, 0.62)), ..key_glass(r) }
     } else {
-        ui.Style { radii: .Some(radii), bg: .Some(rgb(0x1b2233, 1.0)), hover_bg: .Some(rgb(0x324063, 1.0)), pressed_bg: .Some(rgb(0x324063, 1.0)), border: .Some(rgb(0xe8d29c, 0.60)), ..key_glass(r) }
+        ui.Style { radii: .Some(radii), bg: .Some(tint(0x1b2233, 0x192f23, 0x2a374e, 1.0)), hover_bg: .Some(tint(0x324063, 0x385b3b, 0x52627e, 1.0)), pressed_bg: .Some(tint(0x324063, 0x385b3b, 0x52627e, 1.0)), border: .Some(tint(0xe8d29c, 0xeac486, 0xdceaff, 0.60)), ..key_glass(r) }
     })
-    let bar = if classic { rgb(0xf0dcd8, 0.8) } else { rgb(0xd0dffa, 0.8) }
+    let bar = if classic { rgb(0xf0dcd8, 0.8) } else { tint(0xd0dffa, 0xd5eac4, 0xeaf4ff, 0.8) }
     v.stack("grip", ui.Box { w: .Fixed(GRIP_W), h: .Fill, style: cap }) { mut v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 2.0, 14.0), pin_x: .Center, pin_y: .Center, radius: 1.0, fill: bar }) }
 }
 
@@ -902,8 +920,27 @@ test "Astral and Vial skins provide distinct palettes and valid textures" {
     let astral = provide { Skin.Astral } { look() }
     let vial = provide { Skin.Vial } { look() }
     assert astral.bg != vial.bg && astral.accent != vial.accent
-    assert top_ink(false) != top_ink(true)
+    assert top_ink(0) != top_ink(1)
     let a = try { image.decode(ASTRAL[..], image.Caps {})? } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { assert false; return } }
     let b = try { image.decode(BLOOD[..], image.Caps {})? } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { assert false; return } }
     assert a.w == 512 && a.h == 256 && b.w == 512 && b.h == 256
+}
+
+priv fn check_elixir(bytes: [u8], height: u64) {
+    let sheet = try { image.decode(bytes, image.Caps {})? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { assert false; return }
+    }
+    assert sheet.w.to_u64() == MIST_WIDTH && sheet.h.to_u64() == height
+}
+
+test "Elderbloom and Cloud have distinct glass and complete playback loops" {
+    let elder = provide { Skin.Elderbloom } { look() }
+    let cloud = provide { Skin.Cloud } { look() }
+    assert elder.bg != cloud.bg && elder.accent != cloud.accent
+    let astral = provide { Skin.Astral } { look() }
+    assert elder.accent != astral.accent && cloud.accent != astral.accent
+    check_elixir(ELDER_FILL[..], 256)
+    check_elixir(CLOUD_FILL[..], 256)
+    check_elixir(ELDER_MIST[..], MIST_FRAMES * MIST_HEIGHT)
+    check_elixir(CLOUD_MIST[..], MIST_FRAMES * MIST_HEIGHT)
 }

@@ -16,7 +16,7 @@
 
 ## Added since forking
 
-- **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, faceted crystal app & Stream Deck icons, and Astral Starlight Chime sounds, with a live toggle back to the classic Vial style in Settings
+- **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, faceted crystal app & Stream Deck icons, and Astral Starlight Chime sounds, with live theme switching under Settings > Appearance
 - **Copy for Discord**: one-click size-targeted GPU H.264/AAC export (`10 MB` / `50 MB` / `100 MB` limit, lossless fast-path when small enough) straight to the clipboard for `Ctrl+V`. For long recordings, **Frame 30 s** selects a range around the playhead first.
 - **Player review controls**: playback speed (`0.25×` / `0.5×` / `1×` / `2×`), frame-stepping (`,` / `.`), trim-range loop (`l`), four marker styles and major moment navigation (`P` / `N`), which names the moment you land on. Rest the pointer on a key to see what it does and its shortcut
 - **Full screen**: the button at the end of the player, a double-click on the picture, `f` or `F11`. The controls hide while nothing is touched, and `Esc` goes back.
@@ -25,7 +25,7 @@
 - **Auto clips**: automatic clips for kills, objectives, laughter, and excitement, detected locally
 - **League of Legends**: timeline marks for kills and objectives, plus a compact match summary with a clickable item build, runes and post-game stats when available
 - **World of Warcraft**: timeline marks, named boss/event signs, encounter & Mythic+ summary cards, auto clips from `/combatlog` (all WoW flavors), and a quiet `/combatlog` reminder in Settings
-- **Celestial Mist**: sapphire clouds and drifting stardust follow playback on the Astral timeline and freeze when paused.
+- **Celestial Mist**: sapphire clouds and drifting stardust follow playback on the Astral timeline and freeze when paused. Elderbloom carries golden pollen and fern fronds through emerald glass. Cloud has cool white milk, a pearl stopper and dark waveforms over the played part. Classic Vial keeps its crimson flow.
 - **Audio waveform on the timeline**: dual-channel Game + Voice/Mic peak waveform inside the trim bar (stored in `moov/udta/wave`, with background decoding for older clips)
 - **Automatic game recording**: follow the League game window, live Counter-Strike matches, WoW encounters, Mythic+ and Arena, or other games from launch to close with a disk-aware space cap (`Auto` mode, protected free-space floor, and Settings headroom meter)
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume
