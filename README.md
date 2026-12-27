@@ -26,6 +26,7 @@
 - **League of Legends**: timeline marks for kills and objectives, plus a compact match summary with a clickable item build, runes and post-game stats when available
 - **World of Warcraft**: timeline marks, named boss/event signs, encounter & Mythic+ summary cards, auto clips from `/combatlog` (all WoW flavors), and a quiet `/combatlog` reminder in Settings
 - **Celestial Mist**: sapphire clouds and drifting stardust follow playback on the Astral timeline and freeze when paused. Elderbloom carries golden pollen and fern fronds through emerald glass. Cloud has cool white milk, a pearl stopper and dark waveforms over the played part. Séance has a watchful eye in green smoke over a noir skyline, Flashpoint sends copper sparks up through graphite smoke, and Rimebound is still blue ice with a slow reflection. Classic Vial keeps its crimson flow.
+- **Theme preview**: under Settings > Appearance, a sample clip shows the picked theme and marker style on a card, buttons and a timeline you can play, drag and trim
 - **Audio waveform on the timeline**: dual-channel Game + Voice/Mic peak waveform inside the trim bar (stored in `moov/udta/wave`, with background decoding for older clips)
 - **Automatic game recording**: follow the League game window, live Counter-Strike matches, WoW encounters, Mythic+ and Arena, or other games from launch to close with a disk-aware space cap (`Auto` mode, protected free-space floor, and Settings headroom meter)
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume

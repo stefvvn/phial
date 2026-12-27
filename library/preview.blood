@@ -1,0 +1,184 @@
+/// How the chosen theme looks on the rest of Phial, under Settings > Appearance: a clip that is not there, with the
+/// window's own card, keys and timeline. All of it can be pressed, and nothing pressed here changes a clip or a setting.
+namespace library
+
+/// What was touched that only this page has.
+@derive(Copy, Eq) pub enum Touch { Nothing, Switch, Volume { v: u32 } }
+
+pub struct Sample {
+    /// It has neither a file nor a player, so it has no path and keeps its own time.
+    pub open: Opened
+    /// When its clock was last moved on.
+    pub ticked: i64 = 0
+    pub on: bool = true
+    pub volume: u32 = 65
+}
+
+priv const SAMPLE_SECONDS: f64 = 45.0
+priv const SAMPLE_W: f32 = 224.0
+
+pub fn new_sample() -> Sample {
+    let marks: Vec<clip.Mark> = []
+    for (at, what) in [(6i64, clip.What.Death), (17, .Kill), (18, .Headshot), (19, .Kill), (29, .Own), (38, .Headshot)] { marks.push(clip.Mark { at: at * clip.SECOND, what }) }
+    let game: Vec<u8> = []
+    let voice: Vec<u8> = []
+    for i in 0..(SAMPLE_SECONDS * 4.0).to_u64() {
+        let t = i.to_f32() / 4.0
+        // Louder around the kills, with someone talking now and then.
+        let fight = std.num.max(1.0 - std.f32.abs(t - 18.0) / 7.0, 1.0 - std.f32.abs(t - 38.0) / 4.0)
+        let rough = std.f32.abs(std.f32.sin(t * 5.3) * std.f32.sin(t * 1.9 + 1.0))
+        game.push(clip.scale_peak(0.03 + 0.10 * rough + 0.60 * std.num.max(fight, 0.0) * (0.35 + 0.65 * rough)))
+        let talks = std.f32.sin(t * 0.55) > 0.35
+        voice.push(if talks { clip.scale_peak(0.05 + 0.25 * std.f32.abs(std.f32.sin(t * 3.7))) } else { 0u8 })
+    }
+    let item = Item { path: "", source: "Counter-Strike 2", video: true, bytes: 48_000_000, saved: 0, seconds: SAMPLE_SECONDS, marks, place: "Mirage", auto: "", focus: .None, name: "Clutch on Mirage" }
+    // Far enough in that the elixir is seen.
+    Sample { open: Opened { to: SAMPLE_SECONDS, item, at: 27.0, drawn: 27.0, wave: .Some(clip.Wave { hz: 4, has_voice: true, game, voice }) } }
+}
+
+/// Moves the clock on while it plays. True when it is to be drawn again.
+pub fn Sample.step(mut p: Sample, now: i64) -> bool {
+    let passed = std.num.clamp((now - p.ticked).to_f64() / clip.SECOND.to_f64(), 0.0, 0.25)
+    p.ticked = now
+    if !p.open.playing { return false }
+    p.open.at += passed * p.open.speed.to_f64() / 100.0
+    if p.open.at >= p.open.to {
+        if p.open.loop_trim { p.open.at = p.open.from } else { p.open.at = p.open.to; p.open.playing = false }
+    }
+    true
+}
+
+pub fn State.step_sample(mut s: State) -> bool {
+    let moved = false
+    if std.mem.take(mut s.sample) is .Some(taken) {
+        let p = move taken
+        moved = p.step(s.now)
+        s.sample = .Some(move p)
+    }
+    moved
+}
+
+/// It is there only while its page is shown, which has it from the start.
+pub fn State.keep_sample(mut s: State) needs { ui.WindowHost } {
+    if s.page != .Settings || s.settings_tab != 4 || s.connect { s.sample = .None; return }
+    if s.sample.is_none() {
+        s.sample = .Some(new_sample())
+        s.ready_mist()
+    }
+}
+
+/// Plays, seeks and trims it as if it were open.
+pub fn State.play_sample(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
+    if std.mem.take(mut s.sample) is .Some(taken) {
+        let p = move taken
+        let Sample { open, ticked, on, volume } = move p
+        s.open = .Some(move open)
+        s.playback(msg)
+        if std.mem.take(mut s.open) is .Some(back) { s.sample = .Some(Sample { open: move back, ticked, on, volume }) }
+    }
+}
+
+pub fn State.touch_sample(mut s: State, touch: Touch) {
+    if std.mem.take(mut s.sample) is .Some(taken) {
+        let p = move taken
+        match touch {
+            .Nothing => {}
+            .Switch => p.on = !p.on
+            .Volume(v) => p.volume = v
+        }
+        s.sample = .Some(move p)
+    }
+}
+
+/// `left` is where the pane begins, and `w` how wide it is.
+pub fn preview(s: State, p: Sample, left: f32, w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let inner = w - PREVIEW_PAD * 2.0
+    let sides = ui.Insets.xy(PREVIEW_PAD - 2.0, 0.0)
+    v.col("sample", ui.Box { gap: 12.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        // The rows of keys bring their own margin, as the other rows of the page.
+        v.row("upper", ui.Box { gap: 6.0, pad: ui.Insets { left: PREVIEW_PAD - 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            sample_card(p.open, mut v)
+            sample_keys(p, mut v)
+        }
+        v.col("times", ui.Box { gap: 0.0, pad: sides }) { mut v =>
+            events(p.open, s.settings, inner, mut v)
+            timeline(p.open, inner, left + PREVIEW_PAD, s.mist, mut v)
+        }
+        v.row("playing", ui.Box { align: .Center, gap: 8.0, pad: sides }) { mut v => sample_playback(p.open, mut v) }
+    }
+}
+
+/// From the pane's edge to what is in it, as far as the other rows of the page.
+priv const PREVIEW_PAD: f32 = 18.0
+
+/// The clip as it is in the list. The elixir stands in for its picture.
+priv fn sample_card(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let (w, h) = (SAMPLE_W, SAMPLE_W * 9.0 / 16.0)
+    v.col("card", ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
+        let under = v.hover_within(v.scope_id())
+        v.stack("picture", ui.Box { h: .Fixed(h) }) { mut v =>
+            v.decorative()
+            shade(mut v, CARD_R)
+            v.stack("frame", ui.Box { h: .Fill, style: v.style(ui.Style { radius: CARD_R, bg: .Some(card_bg()), clip_children: true }) }) { mut v =>
+                blood(mut v, "scene", w, h, CARD_R, 60.0)
+                let night = dusk_night()
+                v.col("dusk", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                    v.rect("falling", ui.Box { h: .Fixed(h * 0.5), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.0), to: rgb(night, 0.84), vertical: true }) }) })
+                    v.rect("fallen", ui.Box { h: .Fixed(h * 0.25), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.84), to: rgb(night, 0.95), vertical: true }) }) })
+                }
+            }
+            v.rect("slide", ui.Box { h: .Fill, style: v.style(slide(CARD_R, false, under)) })
+            v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
+                cs_verdict(mut v, o.item.place, clip.kills(o.item.marks), clip.headshots(o.item.marks))
+                v.space()
+                tag(mut v, "length", clock(o.item.seconds))
+            }
+        }
+        v.row("words", ui.Box { h: .Fixed(18.0) }) { mut v =>
+            v.text("source", o.item.name, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+            v.space()
+            v.text("when", size_name(o.item.bytes), v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
+    }
+}
+
+/// Keys of every kind, and what is set.
+priv fn sample_keys(p: Sample, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let row = ui.Insets.xy(16.0, 0.0)
+    v.col("keys", ui.Box { gap: 5.0 }) { mut v =>
+        v.row("kinds", ui.Box { gap: 8.0, pad: row }) { mut v =>
+            button(mut v, "save", "Save clip", .Blood, .Sample(.Nothing))
+            button(mut v, "copy", "Copy", .Glass, .Sample(.Nothing))
+            button(mut v, "delete", "Delete", .Danger, .Sample(.Nothing))
+        }
+        v.row("hotkey", ui.Box { h: .Fixed(42.0), align: .Center, pad: row }) { mut v =>
+            v.text("title", "Save the last 30 seconds", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+            v.space()
+            keycap(mut v, "Alt + F10", false, .Sample(.Nothing))
+        }
+        switch(mut v, "switch", "Record your microphone", p.on, .Sample(.Switch))
+        v.row("volume", ui.Box { h: .Fixed(24.0), align: .Center, gap: 10.0, pad: row }) { mut v =>
+            v.text("title", "Volume", v.style(text_style(13.5, ui.FACE_REGULAR, if p.on { t.text } else { t.subtle })))
+            v.space()
+            volume_bar(mut v, "slider", p.volume, 150.0, p.on, { n => .Sample(.Volume(n)) })
+        }
+    }
+}
+
+test "the sample plays its own time, round and round or to the end" {
+    let p = new_sample()
+    p.ticked = 100 * clip.SECOND
+    assert !p.step(101 * clip.SECOND) && p.open.at == 27.0
+    p.open.playing = true
+    // However long the window slept, it does not leap.
+    assert p.step(200 * clip.SECOND) && p.open.at == 27.25
+    p.open.speed = 50
+    assert p.step(200 * clip.SECOND + clip.SECOND / 5) && std.f64.abs(p.open.at - 27.35) < 0.0001
+    p.open.at = 44.99
+    assert p.step(201 * clip.SECOND) && p.open.at == 0.0 && p.open.playing
+    p.open.loop_trim = false
+    p.open.at = 44.99
+    assert p.step(202 * clip.SECOND) && p.open.at == 45.0 && !p.open.playing
+}

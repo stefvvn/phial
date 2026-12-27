@@ -52,6 +52,10 @@ Every surface, control, and accent should feel carved from dark celestial glass 
 - Rimebound is deep blue glass (`#080f19`, `#14263b`), pale steel rims (`#bbdaee`) and ice (`#62b1ec`). The ice and its soft, faded cracks stand still. Only a faint reflection moves.
 - Their glass is mixed from Astral's by lightness (`brewed` in `library/skin.blood`): gold becomes the theme's metal, greys stay grey. A new theme like these needs six colours in `BREWS`, a loop, a fill and a bottle.
 
+### Preview
+
+Settings > Appearance shows the picked theme on a sample clip: a card, a key of every kind, a keycap, a switch, a slider, and the timeline with its marks, sound and elixir. It uses the real components, so a change to one shows there too. When a new kind of control is added to Phial, consider whether it belongs in the preview.
+
 ### Classic Vial
 
 Preserves the original dark crimson glass aesthetic (`Skin.Vial` in `library/skin.blood`):

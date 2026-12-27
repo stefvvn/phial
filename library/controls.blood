@@ -141,6 +141,17 @@ priv fn playback_controls(s: State, o: Opened, icons: bool, mut v: ui.View<Msg>)
     switches(mut v, tracks(o).view_of(), icons)
 }
 
+/// What plays the sample of a theme.
+pub fn sample_playback(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
+    if o.playing { icon_button(mut v, "play", "Pause", "pause.fill", .Play) } else { icon_button(mut v, "play", "Play", "play.fill", .Play) }
+    let w = speed_width(mut v)
+    wide_button(mut v, "speed", speed_label(o.speed), if o.speed != 100 { .Lit } else { .Glass }, w, .Speed)
+    switches(mut v, tracks(o).view_of(), false)
+    if o.from > 0.0 || o.to < o.item.seconds { button(mut v, "whole", "Undo trim", .Glass, .Whole) }
+    v.space()
+    time_readout(o, true, mut v)
+}
+
 priv fn time_readout(o: Opened, whole: bool, mut v: ui.View<Msg>) needs { Skin } {
     let w = time_width(o, whole, mut v)
     v.row("time_box", ui.Box { w: .Fixed(w), align: .Center, justify: .End }) { mut v =>
