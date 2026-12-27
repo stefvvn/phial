@@ -113,14 +113,16 @@ pub fn Settings.use_preset(mut s: Settings, preset: Preset) {
     for p in PRESETS { if p.0 == preset { s.height = p.1; s.fps = p.2; s.mbps = p.3; s.hevc = false } }
 }
 
-/// 0 Astral, 1 Vial, 2 Elderbloom, 3 Cloud.
+/// 0 Astral, 1 Vial, 2 Elderbloom, 3 Cloud, 4 Séance, 5 Flashpoint, 6 Rimebound.
+pub const THEMES: u32 = 7
+
 pub fn Settings.theme(s: Settings) -> u32 {
-    if s.vial_style { 1 } else if s.elixir == 2 || s.elixir == 3 { s.elixir } else { 0 }
+    if s.vial_style { 1 } else if s.elixir >= 2 && s.elixir < THEMES { s.elixir } else { 0 }
 }
 
 pub fn Settings.set_theme(mut s: Settings, theme: u32) {
     s.vial_style = theme == 1
-    s.elixir = if theme == 2 || theme == 3 { theme } else { 0 }
+    s.elixir = if theme >= 2 && theme < THEMES { theme } else { 0 }
 }
 
 /// Settings from `text`, with sane values whatever the file says.
@@ -240,7 +242,7 @@ test "sizes keep the display's shape" {
 test "themes survive saves and preserve the old classic flag" {
     let s = Settings.read("{}")
     assert s.theme() == 0
-    for theme in [2u32, 1, 3, 0] {
+    for theme in [2u32, 1, 3, 4, 5, 6, 0] {
         s.set_theme(theme)
         let saved = Settings.read(std.json.encode(s))
         assert saved.theme() == theme && saved.vial_style == (theme == 1)

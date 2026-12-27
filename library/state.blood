@@ -262,7 +262,7 @@ pub struct State {
     pub mist: Vec<ui.ImageId> = []
     pub host: u64
     /// The bottle in the header, indexed by Settings.theme().
-    pub crests: [ui.ImageId; 4] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
+    pub crests: [ui.ImageId; 7] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
     /// One of the screen's pixels, or two of a fine one's, in points.
     pub hair: f32 = 1.0
     /// Whether the window fills the screen.
@@ -365,6 +365,9 @@ pub struct State {
     pub elder_small: u64 = 0
     pub cloud_big: u64 = 0
     pub cloud_small: u64 = 0
+    /// Of Séance, Flashpoint and Rimebound.
+    pub games_big: [u64; 3] = [0, 0, 0]
+    pub games_small: [u64; 3] = [0, 0, 0]
     pub vial_big: u64 = 0
     pub vial_small: u64 = 0
     pub fetched: u64 = 0
@@ -651,7 +654,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
     }
 }
 
-/// Prepares the four sets of HICON handles once per window.
+/// Prepares each theme's HICON handles once per window.
 pub fn State.load_window_icons(mut s: State) needs { win.Os } {
     let small = win.Api.system_metric(49)
     let big = win.Api.system_metric(11)
@@ -661,6 +664,8 @@ pub fn State.load_window_icons(mut s: State) needs { win.Os } {
     s.elder_small = win.icon_from_png(ELDER_SMALL, small)
     s.cloud_big = win.icon_from_png(CLOUD_BIG, big)
     s.cloud_small = win.icon_from_png(CLOUD_SMALL, small)
+    s.games_big = [win.icon_from_png(SEANCE_BIG, big), win.icon_from_png(FLASHPOINT_BIG, big), win.icon_from_png(RIMEBOUND_BIG, big)]
+    s.games_small = [win.icon_from_png(SEANCE_SMALL, small), win.icon_from_png(FLASHPOINT_SMALL, small), win.icon_from_png(RIMEBOUND_SMALL, small)]
     s.vial_big = win.icon_from_png(VIAL_WIN_BIG, big)
     s.vial_small = win.icon_from_png(VIAL_WIN_SMALL, small)
 }
@@ -670,6 +675,7 @@ pub fn State.apply_window_icon(s: State) needs { win.Os } {
     if s.window == 0 { return }
     if s.settings.theme() == 2 { win.set_window_icons(s.window, s.elder_big, s.elder_small) }
     else if s.settings.theme() == 3 { win.set_window_icons(s.window, s.cloud_big, s.cloud_small) }
+    else if s.settings.theme() >= 4 { let i = (s.settings.theme() - 4).to_u64(); win.set_window_icons(s.window, s.games_big[i], s.games_small[i]) }
     else if s.settings.vial_style { win.set_window_icons(s.window, s.vial_big, s.vial_small) }
     else { win.set_window_icons(s.window, s.astral_big, s.astral_small) }
 }
