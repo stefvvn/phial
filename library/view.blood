@@ -10,7 +10,10 @@ pub fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style {
 
 /// Draws the window, and says what it shows.
 pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
-    if s.settings.vial_style { provide { Skin.Vial } { draw_themed(s, mut v) } }
+    let theme = s.settings.theme()
+    if theme == 2 { provide { Skin.Elderbloom } { draw_themed(s, mut v) } }
+    else if theme == 3 { provide { Skin.Cloud } { draw_themed(s, mut v) } }
+    else if theme == 1 { provide { Skin.Vial } { draw_themed(s, mut v) } }
     else { provide { Skin.Astral } { draw_themed(s, mut v) } }
 }
 
@@ -534,7 +537,7 @@ pub fn timeline(o: Opened, w: f32, mist: [ui.ImageId], mut v: ui.View<Msg>) need
         }
         if o.hover_at is .Some(part) {
             let hx = std.num.clamp(bar.x(part.to_f64() * o.item.seconds) + NEEDLE_W / 2.0, GRIP_W, std.num.max(w - GRIP_W, GRIP_W))
-            let slit_c = if Skin.classic() { rgb(0xffd0c8, 0.72) } else { rgb(0xe8d09a, 0.78) }
+            let slit_c = if classic_skin() { rgb(0xffd0c8, 0.72) } else { tint(0xe8d09a, 0xe7c887, 0xe1eaf9, 0.78) }
             v.row("scrub", ui.Box { h: .Fill }) { mut v =>
                 v.decorative()
                 v.spacer("before", .Fixed(hx), .Fill)
@@ -920,7 +923,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 }
             } else {
                 section(mut v, "look", "Appearance", "") { mut v =>
-                    choices(mut v, "theme", "Color theme", ["Astral", "Vial"], [0, 1], if c.vial_style { 1 } else { 0 }, { n => .VialStyle(n == 1) })
+                    choices(mut v, "theme", "Color theme", ["Astral", "Vial", "Elderbloom", "Cloud"], [0, 1, 2, 3], c.theme(), { n => .Theme(n) })
                     choices(mut v, "marks_style", "Timeline markers", ["Constellation", "Notches", "Ribbons", "Skyline"], [0, 1, 2, 3], c.mark_style, { n => .MarkStyle(n) })
                 }
                 section(mut v, "about", "About", "") { mut v =>

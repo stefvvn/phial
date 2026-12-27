@@ -95,8 +95,8 @@ priv fn window(d: Desk, t: Tube, l: Lens, update: bool, raise: bool) -> u8 needs
             s.window = hwnd
             s.load_window_icons()
             s.apply_window_icon()
-            win.set_title_colour(hwnd, top_ink(s.settings.vial_style))
-            load_fill(s.host, s.settings.vial_style)
+            win.set_title_colour(hwnd, top_ink(s.settings.theme()))
+            load_fill(s.host, s.settings.theme())
             s.dirty = true
             s.crests = load_crests(s.host, hwnd)
             s.hair = hair(hwnd)

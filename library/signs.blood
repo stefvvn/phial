@@ -185,7 +185,7 @@ priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
 priv fn medallion_bg(what: clip.What) -> ui.Color needs { Skin } {
     let warm = what == .Baron || what == .Victory || what == .Own || what == .Dragon || what == .Objective || what == .Tower || what == .Inhibitor
     if warm { return rgb(0x2d210d, 0.90) }
-    if Skin.classic() { rgb(0x291218, 0.92) } else { rgb(0x111d3a, 0.92) }
+    if classic_skin() { rgb(0x291218, 0.92) } else { tint(0x111d3a, 0x122f20, 0x25334b, 0.92) }
 }
 
 /// Height of the quiet pill strip above unmarked timelines (holds trim duration & hover timecode).
@@ -278,10 +278,10 @@ priv fn floating_pill(mut v: ui.View<Msg>, key: str, w: f32, cx: f32, text: str,
     let pw = v.measure_text(text, font) + 18.0
     let left = std.num.clamp(cx - pw / 2.0, 0.0, std.num.max(w - pw, 0.0))
     let bg = if tinted {
-        if Skin.classic() { rgb(0x3a141a, 0.94) } else { rgb(0x13244f, 0.94) }
+        if classic_skin() { rgb(0x3a141a, 0.94) } else { tint(0x13244f, 0x204728, 0x354865, 0.94) }
     } else { badge_bg() }
     let border = if tinted {
-        if Skin.classic() { rgb(0xff8a82, 0.45) } else { rgb(0x8ab6ff, 0.45) }
+        if classic_skin() { rgb(0xff8a82, 0.45) } else { tint(0x8ab6ff, 0x9ad88c, 0xe5f1ff, 0.45) }
     } else { badge_border() }
     let style = v.style(ui.Style { pad: ui.Insets.xy(9.0, 2.5), radius: 7.0, border_w: 1.0, border: .Some(border), bg: .Some(bg) })
     v.row(key, ui.Box { h: .Fill, align: .Center }) { mut v =>
@@ -321,7 +321,7 @@ pub fn events(o: Opened, settings: clip.Settings, w: f32, mut v: ui.View<Msg>) n
     v.stack("events", ui.Box { h: .Fixed(EVENT_H) }) { mut v =>
         // Option C (Ribbons): subtle rail hugging the top of the timeline bar.
         if style == 2 && w > GRIP_W * 2.0 {
-            let rail_c = if Skin.classic() { rgb(0x523439, 0.40) } else { rgb(0x2f4370, 0.42) }
+            let rail_c = if classic_skin() { rgb(0x523439, 0.40) } else { tint(0x2f4370, 0x386146, 0x52627f, 0.42) }
             v.col("rail_pos", ui.Box { h: .Fill, pad: ui.Insets { left: GRIP_W, top: 29.0, right: GRIP_W, bottom: 0.0 } }) { mut v =>
                 v.decorative()
                 v.rect("rail", ui.Box { h: .Fixed(2.0), style: v.style(ui.Style { radius: 1.0, bg: .Some(rail_c) }) })

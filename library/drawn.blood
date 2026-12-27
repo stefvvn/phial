@@ -469,3 +469,19 @@ test "the page of a match is headed with what kind it was, as the band says who 
     item.name = "Best one yet"
     assert match_title(item, m, true) == "Best one yet"
 }
+
+test "all four themes fit and can be picked in Appearance at minimum width" {
+    let track = ui.key("window").child("root").child("settings_page").child("settings_4").child("look").child("box").child("theme").child("track")
+    let labels = ["Astral", "Vial", "Elderbloom", "Cloud"]
+    for i in 0..4 {
+        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 4 } }
+        d.s.settings.set_theme(((i + 3) % 4).to_u32())
+        let w = drawn_at(d, [760.0, 600.0])
+        let .Some(r) = w.rect_of(track.child(labels[i]).child("hit")) else { assert false; return }
+        assert r.x > 120.0 && r.x + r.w <= 760.0 - EDGE
+        press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+        assert d.said.len() == 1
+        let .Set(.Theme(n)) = d.said[0] else { assert false; return }
+        assert n == i.to_u32()
+    }
+}

@@ -337,7 +337,7 @@ priv fn tick_box(k: u64, on: bool, mut v: ui.View<Msg>) needs { Skin } {
         if on {
             v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
-                v.system_symbol("icon", "checkmark", 14.0, 12.0, ui.FACE_REGULAR, ui.IconTint.Color { color: white })
+                v.system_symbol("icon", "checkmark", 14.0, 12.0, ui.FACE_REGULAR, ui.IconTint.Color { color: if Skin.theme() == 3 { rgb(0x182842, 1.0) } else { white } })
             }
         }
     }
