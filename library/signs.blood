@@ -226,30 +226,50 @@ pub fn moment_label(o: Opened, settings: clip.Settings, m: (f64, f64)) -> (str, 
     ("${if named.len() > 0 { named } else { group_name(marks) } } at ${clock(m.0)}", (m.0 + m.1) / 2.0)
 }
 
-/// 1-based index of the moment nearest to or containing `at` (for the `2 / 5` stepper readout).
-pub fn active_moment(at: f64, moments: [(f64, f64)]) -> u64 {
-    if moments.len() == 0 { return 0 }
-    let best: u64 = 0
+/// Where going to a moment starts: in a recording with what led to it, in a clip just before it.
+pub fn landing(m: (f64, f64), length: f64) -> f64 { if length > LONG { clip.around(m, length).0 } else { std.num.max(m.0 - 2.0, 0.0) } }
+
+/// The moment that is shown at `at`, from where going to it starts until a little after it. Two that are close share
+/// some of that: then it is the one that was gone to, which begins at `went`, or else the later one.
+priv fn moment_here(at: f64, moments: [(f64, f64)], length: f64, went: Option<f64>) -> Option<u64> {
+    let here = Option<u64>.None
     for i in 0..moments.len() {
-        if at >= moments[i].0 - 15.0 { best = i }
+        if at < landing(moments[i], length) - 0.5 || at > moments[i].1 + 8.5 { continue }
+        here = .Some(i)
+        if went is .Some(w) { if w == moments[i].0 { return here } }
     }
-    best + 1
+    here
 }
 
-/// 0-based index of the next or previous moment to jump/frame from playhead `at`.
-pub fn next_moment_index(at: f64, moments: [(f64, f64)], forward: bool) -> u64 {
-    if moments.len() == 0 { return 0 }
-    if forward {
-        for i in 0..moments.len() { if moments[i].0 > at + 1.5 { return i } }
-        0
-    } else {
-        let i = moments.len()
-        while i > 0 {
-            i -= 1
-            if moments[i].0 < at - 2.5 { return i }
-        }
-        moments.len() - 1
+/// Which moment is shown or was last, counted from 1, for the `2 / 5` between the arrows. 0 before the first.
+pub fn active_moment(at: f64, moments: [(f64, f64)], length: f64, went: Option<f64>) -> u64 {
+    if moment_here(at, moments, length, went) is .Some(i) { return i + 1 }
+    let past: u64 = 0
+    for i in 0..moments.len() { if moments[i].0 <= at { past = i + 1 } }
+    past
+}
+
+/// The moment after or before what is shown at `at`, round and round.
+pub fn next_moment_index(at: f64, moments: [(f64, f64)], length: f64, went: Option<f64>, forward: bool) -> u64 {
+    let n = moments.len()
+    if n == 0 { return 0 }
+    if moment_here(at, moments, length, went) is .Some(i) { return if forward { (i + 1) % n } else { (i + n - 1) % n } }
+    let past = active_moment(at, moments, length, went)
+    if forward { past % n } else { (past + n - 1) % n }
+}
+
+/// The moment the arrows and `N` and `P` go to. A clip that is trimmed plays only what is kept of it, so there those
+/// that were cut off are passed over.
+pub fn moment_beside(o: Opened, settings: clip.Settings, forward: bool) -> Option<(f64, f64)> {
+    let ms = major_moments(o, settings)
+    let n = ms.len()
+    if n == 0 { return .None }
+    let i = next_moment_index(o.at, ms, o.item.seconds, o.went, forward)
+    for _ in 0..n {
+        if o.item.seconds > LONG || (ms[i].0 >= o.from && ms[i].0 <= o.to) { return .Some(ms[i]) }
+        i = if forward { (i + 1) % n } else { (i + n - 1) % n }
     }
+    .None
 }
 
 /// Draws a quiet frosted-glass pill centered at `cx` (clamped inside `0..w`).
@@ -619,13 +639,33 @@ test "moments are tiered by impact" {
     assert tier_of(.Defeat, [death], "Boss wipe: Queen Ansurek") == .Major
 }
 
-test "moment stepper cycles forward and backward cleanly" {
-    let ms = [(10.0f64, 15.0f64), (60.0, 68.0), (140.0, 145.0)]
-    assert active_moment(0.0, ms) == 1
-    assert active_moment(62.0, ms) == 2
-    assert active_moment(150.0, ms) == 3
-    assert next_moment_index(12.0, ms, true) == 1
-    assert next_moment_index(142.0, ms, true) == 0
-    assert next_moment_index(62.0, ms, false) == 0
-    assert next_moment_index(5.0, ms, false) == 2
+test "every press goes to another moment, all the way round and back" {
+    // The second and the third share some of what is shown of them, and the first two begin at the start.
+    for (ms, length) in [
+        ([(100.0f64, 105.0f64), (600.0, 608.0), (621.0, 625.0)], 1232.0f64)
+        ([(2.0, 2.0), (14.5, 14.5), (400.0, 401.0)], 500.0)
+        ([(1.0, 1.0), (14.0, 15.0), (28.0, 28.0)], 30.0)
+    ] {
+        let n = ms.len()
+        for forward in [true, false] {
+            let i = next_moment_index(length, ms, length, .None, forward)
+            for _ in 0..2 * n {
+                // Right where it starts, and as it plays.
+                for at in [landing(ms[i], length), ms[i].0, ms[i].1 + 8.0] {
+                    assert active_moment(at, ms, length, .Some(ms[i].0)) == i + 1
+                    assert next_moment_index(at, ms, length, .Some(ms[i].0), forward) == if forward { (i + 1) % n } else { (i + n - 1) % n }
+                }
+                i = next_moment_index(landing(ms[i], length), ms, length, .Some(ms[i].0), forward)
+            }
+        }
+    }
+}
+
+test "from between two moments one goes to those beside it" {
+    let ms = [(100.0f64, 105.0f64), (600.0, 608.0)]
+    assert active_moment(0.0, ms, 900.0, .None) == 0 && active_moment(300.0, ms, 900.0, .None) == 1 && active_moment(800.0, ms, 900.0, .None) == 2
+    assert next_moment_index(0.0, ms, 900.0, .None, true) == 0 && next_moment_index(0.0, ms, 900.0, .None, false) == 1
+    assert next_moment_index(300.0, ms, 900.0, .None, true) == 1 && next_moment_index(300.0, ms, 900.0, .None, false) == 0
+    assert next_moment_index(800.0, ms, 900.0, .None, true) == 0 && next_moment_index(800.0, ms, 900.0, .None, false) == 1
+    assert next_moment_index(35.0, [(50.0, 50.0)], 900.0, .None, true) == 0
 }
