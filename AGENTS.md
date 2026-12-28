@@ -42,6 +42,10 @@ This repository is public. Keep names, machine paths and keys out of it.
   does not leave full screen: `open_item` with `stay`.
 - A clip plays on while the window is dragged, resized or its menu is open. Windows runs a loop of its own for that,
   so it is started between two turns of the window's loop, and `library/drag.blood` draws from its timer.
+- Windows' player has to be asked for a picture more often than every 25 ms or so, or it shows key frames only, one a
+  second. The window asks at each refresh, which keeps the pictures even, and when it is late a task asks in its place
+  (`win/pulse.blood`). A picture is never handed over from that task: that made them uneven. The open clip is sent to
+  one place at a time (`go` in `library/state.blood`), and only the last place asked for counts.
 - The toolkit also calls `draw` only to look what is under the pointer, and passes over most of it. Whatever `draw`
   reports counts only when the header was drawn (`Seen.free`).
 - Skimming (`library/skim.blood`) has a player and a task of its own, so the window never waits for it. It holds the

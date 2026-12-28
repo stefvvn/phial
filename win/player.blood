@@ -60,30 +60,41 @@ pub fn Player.open(path: str, w: u32, h: u32) -> Player needs { Os, std.Unsafe, 
         gpu, engine, manager, w, h
         target: gpu.texture(w, h, FORMAT_BGRA, BIND_TARGET, false)?
         staging: gpu.texture(w, h, FORMAT_BGRA, 0, true)?
-        scratch: zalloc(64)
+        scratch: zalloc(72)
     }
 }
 
 /// Where `scratch` says whether a picture is on its way from the graphics card.
 priv const UNDER_WAY: u64 = 32
-/// And whether the picture that is there is wanted again, in another size.
+/// And whether the player has a picture that was not fetched yet, or not in this size.
 priv const AGAIN: u64 = 40
+/// When the player was last asked, and the lock for that: the window asks and so does its `Pulse`.
+priv const ASKED: u64 = 48
+priv const LOCK: u64 = 56
+/// When the picture that is under way was begun, and after how long it is there for sure. The first question whether
+/// it is there is often answered with no, however long ago it was begun, so a slow window would miss every other one.
+priv const BEGUN: u64 = 64
+priv const THERE: i64 = 120_000
 
 /// Puts the newest picture in `pixels` as RGBA, `w` by `h`. False when there is no new one.
 /// The graphics card takes some milliseconds for one. Unless `wait`, it is fetched on the next call.
 pub fn Player.picture(p: Player, mut pixels: Vec<u8>, wait: bool) -> bool needs { Os, std.Unsafe } {
     let got = p.fetch(mut pixels, wait)
-    if rd64(p.scratch, UNDER_WAY) != 0 || !p.ask() { return got }
+    // Asked also while the graphics card is busy.
+    if rd64(p.scratch, UNDER_WAY) != 0 { ask_if_late(p.engine, p.scratch, 0); return got }
+    if !p.ask() { return got }
     wait && p.fetch(mut pixels, true) || got
 }
 
 /// Has the graphics card copy a new picture to where it can be read, if there is one.
 priv fn Player.ask(p: Player) -> bool needs { Os, std.Unsafe } {
-    let at: u64 = 0
-    // S_FALSE is "nothing new", which is not a failure code.
     let s = p.scratch
-    if Call.out1(method(p.engine, IMFMediaEngine_OnVideoStreamTick), p.engine, mut at) != 0 && rd64(s, AGAIN) == 0 { return false }
+    ask_if_late(p.engine, s, 0)
+    Api.lock(s + LOCK)
+    let new = rd64(s, AGAIN) != 0
     wr64(s, AGAIN, 0)
+    Api.unlock(s + LOCK)
+    if !new { return false }
     wr64(s, 0, 0)
     wr32(s, 8, p.w)
     wr32(s, 12, p.h)
@@ -93,14 +104,32 @@ priv fn Player.ask(p: Player) -> bool needs { Os, std.Unsafe } {
     // Without this the card may leave it for later.
     let _ = Call.i0(method(c, ID3D11DeviceContext_Flush), c)
     wr64(s, UNDER_WAY, 1)
+    wr64(s, BEGUN, now().to_u64())
     true
 }
+
+/// Asks the player whether it has a new picture, if it was not asked for this long. It goes by being asked.
+priv fn ask_if_late(engine: u64, s: u64, late: i64) needs { Os, std.Unsafe } {
+    Api.lock(s + LOCK)
+    let t = now()
+    if t - rd64(s, ASKED).to_i64() >= late {
+        wr64(s, ASKED, t.to_u64())
+        let at: u64 = 0
+        // S_FALSE is "nothing new", which is not a failure code.
+        if Call.out1(method(engine, IMFMediaEngine_OnVideoStreamTick), engine, mut at) == 0 { wr64(s, AGAIN, 1) }
+    }
+    Api.unlock(s + LOCK)
+}
+
+/// Whether it was ever asked and had one, for tests.
+fn was_asked(s: u64) -> bool needs { std.Unsafe } { rd64(s, ASKED) != 0 && rd64(s, AGAIN) != 0 }
 
 /// Reads the picture that is under way, if it has arrived.
 priv fn Player.fetch(p: Player, mut pixels: Vec<u8>, wait: bool) -> bool needs { Os, std.Unsafe } {
     let s = p.scratch
     if rd64(s, UNDER_WAY) == 0 { return false }
     let c = p.gpu.context
+    let wait = wait || now() - rd64(s, BEGUN).to_i64() > THERE
     let hr = Call.i5(method(c, ID3D11DeviceContext_Map), c, p.staging, 0, 1, if wait { 0 } else { MAP_DO_NOT_WAIT }, s + 16)
     if hr == STILL_DRAWING { return false }
     wr64(s, UNDER_WAY, 0)
@@ -131,7 +160,9 @@ pub fn Player.resize(mut p: Player, w: u32, h: u32) needs { Os, std.Unsafe } {
     p.w = w
     p.h = h
     wr64(p.scratch, UNDER_WAY, 0)
+    Api.lock(p.scratch + LOCK)
     wr64(p.scratch, AGAIN, 1)
+    Api.unlock(p.scratch + LOCK)
 }
 
 /// Seconds. `ready` first: before the file is open there is no length.
@@ -139,6 +170,7 @@ pub fn Player.ready(p: Player) -> bool needs { Os, std.Unsafe } { Call.i0(method
 pub fn Player.length(p: Player) -> f64 needs { Os, std.Unsafe } { Call.number(method(p.engine, IMFMediaEngine_GetDuration), p.engine) }
 pub fn Player.at(p: Player) -> f64 needs { Os, std.Unsafe } { Call.number(method(p.engine, IMFMediaEngine_GetCurrentTime), p.engine) }
 pub fn Player.seek(p: Player, seconds: f64) needs { Os, std.Unsafe } { let _ = Call.seek(method(p.engine, IMFMediaEngine_SetCurrentTime), p.engine, seconds) }
+pub fn Player.seeking(p: Player) -> bool needs { Os, std.Unsafe } { Call.i0(method(p.engine, IMFMediaEngine_IsSeeking), p.engine) & 0xff != 0 }
 pub fn Player.ended(p: Player) -> bool needs { Os, std.Unsafe } { Call.i0(method(p.engine, IMFMediaEngine_IsEnded), p.engine) != 0 }
 
 /// Puts the picture at this second in `pixels`, of a player that does not play. Waits for it, but no longer than 3
@@ -151,7 +183,7 @@ pub fn Player.show(p: Player, seconds: f64, mut pixels: Vec<u8>, stop: || -> boo
     let ended: i64 = 0
     while now() < until {
         // Asked first: what comes after it has ended is the picture that was sought.
-        let there = Call.i0(method(p.engine, IMFMediaEngine_IsSeeking), p.engine) & 0xff == 0
+        let there = !p.seeking()
         if p.picture(mut pixels, true) { got = true }
         if there && got { return true }
         // There is no new one when it is the picture that is there already.

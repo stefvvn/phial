@@ -202,6 +202,8 @@ pub struct Opened {
     /// Whether playback loops inside [from, to] or pauses at `to`.
     pub loop_trim: bool = true
     pub playing: bool = false
+    /// Where to go once the player has arrived where it was sent before, from the start of the file.
+    pub next: Option<f64> = .None
     pub at: f64 = 0.0
     /// Where the needle was when it was last drawn.
     pub drawn: f64 = 0.0
@@ -377,6 +379,8 @@ pub struct State {
     pub fetched: u64 = 0
     pub looked: i64 = 0
     pub pixels: Vec<u8> = []
+    /// Keeps the open clip's player going while the window is busy.
+    pub pulse: win.Pulse = win.Pulse {}
     /// Jobs the worker has not answered yet.
     pub waiting: u64 = 0
     /// Whether thumbnails are being made.
@@ -1015,7 +1019,7 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 
 /// How long the window may sleep when nobody touches it, in milliseconds.
 pub fn State.patience(s: State) -> u64 {
-    if s.open is .Some(o) { if o.playing { return 0 } }
+    if s.open is .Some(o) { if o.playing { return 0 }; if o.next.is_some() { return 8 } }
     if s.sample is .Some(p) { if p.open.playing { return 0 } }
     if s.skim_soon { return 8 }
     if s.pictures { return 15 }
@@ -1279,7 +1283,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { w
         // Decoding to the preview's size saves copying 4K.
         let (w, h) = fit(o.w, o.h, PREVIEW_W, PREVIEW_H)
         o.player = try { .Some(win.Player.open(item.path, w, h)?) } catch { win.Error { .. } => .None }
-        if o.player is .Some(p) { p.volume(loudness(s.settings.player_volume)); p.seek(o.from + o.lead); p.play(true); o.playing = true } else { o.broken = true }
+        if o.player is .Some(p) { p.volume(loudness(s.settings.player_volume)); p.seek(o.from + o.lead); p.play(true); s.pulse.keep(p); o.playing = true } else { o.broken = true }
     } else { d.add(.View { path: item.path.clone() }); s.waiting += 1 }
     s.request_pictures(d, s.pictures_with(o.item))
     s.asked = .None
@@ -1382,6 +1386,7 @@ priv fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui
     s.choosing_game = false
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
+        s.pulse.release()
         if o.player is .Some(p) { p.close() }
         if !o.image.is_none() { let _ = ui.WindowHost.release_image(s.host, o.image.raw.to_u64()) }
     }
@@ -1397,14 +1402,17 @@ priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
         if !p.ready() { return false }
         // Media Foundation measures the file itself; trust it over nothing.
         if o.to <= 0.0 { o.to = p.length() - o.lead; o.item.seconds = o.to }
-        if o.playing {
+        // Its clock says nothing while it is on its way.
+        let on_way = p.seeking()
+        if !on_way && std.mem.take(mut o.next) is .Some(at) { p.seek(at); on_way = true }
+        if o.playing && !on_way {
             let at = std.num.max(p.at() - o.lead, 0.0)
             // The player's clock steps back a little when the sound starts. The needle waits for it.
             if at > o.at || o.at - at > 0.3 { o.at = at }
             if o.at >= o.to - 0.01 || p.ended() {
                 if o.loop_trim {
                     o.at = o.from
-                    p.seek(o.from + o.lead)
+                    go(mut o, o.from)
                     p.speed(o.speed.to_f64() / 100.0)
                     p.play(true)
                 } else {
@@ -1420,6 +1428,13 @@ priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
     let moved = std.f64.abs(o.at - o.drawn) * STEPS > o.item.seconds
     if moved { o.drawn = o.at }
     moved
+}
+
+/// Sends the player to this second of the clip. While it is on its way to another this waits, and only the last one
+/// counts: one that is sent somewhere else again and again, as when the timeline is dragged along, arrives nowhere.
+priv fn go(mut o: Opened, at: f64) needs { win.Os, std.Unsafe } {
+    let there = at + o.lead
+    if o.player is .Some(p) { if p.seeking() { o.next = .Some(there) } else { o.next = .None; p.seek(there) } }
 }
 
 /// Shows the player's newest picture.
@@ -1478,7 +1493,7 @@ pub fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
                 o.playing = false
                 if o.player is .Some(p) {
                     p.play(false)
-                    if forward && p.frame_step(true) {
+                    if forward && o.next.is_none() && p.frame_step(true) {
                         o.at = std.num.clamp(o.at + o.frame_sec, 0.0, length)
                         stepped = true
                     } else {
@@ -1508,7 +1523,7 @@ pub fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         }
         if goto is .Some(t) { o.at = std.num.clamp(t, 0.0, length); o.went = .None }
         if o.player is .Some(p) && !stepped {
-            if goto.is_some() { p.seek(o.at + o.lead) }
+            if goto.is_some() { go(mut o, o.at) }
             if set_speed || o.speed != 100 { p.speed(o.speed.to_f64() / 100.0) }
             p.play(o.playing)
         }
@@ -1575,7 +1590,7 @@ priv fn State.start_discord(mut s: State, d: Desk, targets: Vec<str>) needs { wi
                 o.framed = true
                 if o.at < a || o.at > b {
                     o.at = a
-                    if o.player is .Some(p) { p.seek(a + o.lead) }
+                    go(mut o, a)
                 }
             }
             note_cut(mut s.cuts, path, a, b, whole)
