@@ -128,6 +128,9 @@ as `Phial <time>.mp4.part` in the clips folder, gets its index and its name at t
 next start if Phial was killed. Unlike a clip's, its `moov` is last. As in a clip, the game and the microphone have
 tracks of their own behind the mixed one, `Game` and `Voice`. Whether they do is settled when it starts: a microphone
 that is turned on later is only in the mixed track, and one that is turned off leaves silence.
+Silence that is filled in is beside the pictures of its time (`places` in `clip/tape.blood`), never at the end of the
+file: Windows' player takes the film to be over when it goes there. Older recordings have it there, so the window goes
+on when the player says so too soon (`resume_at` in `library/state.blood`).
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
