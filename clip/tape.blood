@@ -19,6 +19,8 @@ pub struct Tape {
     pub size: u64
     /// Where `mdat` starts.
     data: u64
+    /// Where there is a second of silence: behind the pictures of each piece.
+    quiet: Vec<u64> = []
     /// Whether Phial makes it of a whole game on its own.
     pub session: bool = false
 }
@@ -55,12 +57,13 @@ pub fn tape_head(f: Format, sound: [u8], from: i64, session: bool, split: bool) 
     o
 }
 
-/// A block of the ring, as it goes into the file.
+/// A block of the ring, as it goes into the file. Pictures bring a second of silence, for sound that is missing there.
 pub fn tape_piece(part: Part, b: Block, mut o: Vec<u8>) {
     let at = open_box(mut o, part.kind())
     o.push_u32_be(b.samples.len().to_u32())
     for s in b.samples { o.push_u64_be(s.at.to_u64()); o.push_u32_be(s.size) }
     o.push_bytes(b.data)
+    if part == .Picture { o.push_bytes(silence(QUIET)) }
     close_box(mut o, at)
 }
 
@@ -182,7 +185,10 @@ pub fn Tape.take(mut t: Tape, d: [u8]) {
         }
     } else if n > 0 {
         let c = Chunk { start: be64(d, 12).to_i64(), samples: Vec.with_capacity(n), bytes: next.1 - next.0, offset: t.size + next.0 }
-        for i in 0..n { c.samples.push(Sample { at: be64(d, 12 + i * 12).to_i64(), size: be32(d, 20 + i * 12) }) }
+        let bytes: u64 = 0
+        for i in 0..n { c.samples.push(Sample { at: be64(d, 12 + i * 12).to_i64(), size: be32(d, 20 + i * 12) }); bytes += be32(d, 20 + i * 12).to_u64() }
+        // Recordings of older versions have no silence there.
+        if kind == "vide" && c.bytes >= bytes + QUIET * 6 { c.bytes = bytes; t.quiet.push(c.offset + bytes) }
         if stream_of(kind) is .Some(which) { if which < t.movie.streams.len() { t.movie.streams[which].chunks.push(move c) } }
     }
     t.size += next.1
@@ -198,7 +204,7 @@ pub fn Tape.end(t: Tape) -> i64 {
 
 /// What finishes the file.
 pub struct Ending {
-    /// Goes to `Tape.size`, where the pieces end. A second of silence comes first.
+    /// Goes to `Tape.size`, where the pieces end. A second of silence comes first, for recordings that have none.
     pub moov: Vec<u8>
     /// Then this goes to `at`, and the file is whole.
     pub at: u64
@@ -210,6 +216,7 @@ pub fn Tape.finish(move t: Tape, to: i64) -> Option<Ending> {
     let size = t.size
     let data = t.data
     let session = t.session
+    let quiet = std.mem.take(mut t.quiet)
     let m = move t.movie
     if m.streams[0].chunks.len() == 0 { return .None }
     let from = std.num.max(m.from, m.streams[0].chunks[0].start)
@@ -220,14 +227,31 @@ pub fn Tape.finish(move t: Tape, to: i64) -> Option<Ending> {
     if m.streams[0].chunks.len() == 0 { return .None }
     if m.streams.len() > 1 { if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) } }
     m.drop_quiet()
-    // All silence is the same second of it, behind the last piece.
-    let offsets: Vec<Vec<u64>> = [[if c.silent { size } else { c.offset } for c in s.chunks] for s in m.streams]
+    let offsets: Vec<Vec<u64>> = [places(s, m.streams[0].chunks, quiet, size) for s in m.streams]
     let moov = silence(QUIET)
     let end = size + moov.len()
     m.index(offsets, end > 0xf000_0000, mut moov)
     let length: Vec<u8> = []
     length.push_u64_be(end - data)
     .Some(Ending { moov, at: data + 8, length })
+}
+
+/// Where the chunks of `s` are in the file. Silence is taken from beside the picture of its time, and never from before
+/// the sound that it follows. Were it behind the last piece, Windows' player would go there for it in the middle of the
+/// film, find the end of the file, and take the film to be over. `size` is there for recordings without any.
+priv fn places(s: Stream, pictures: Vec<Chunk>, quiet: Vec<u64>, size: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(s.chunks.len())
+    let picture: u64 = 0
+    let near: u64 = 0
+    let last: u64 = 0
+    for c in s.chunks {
+        if !c.silent { last = c.offset; out.push(last); continue }
+        if quiet.len() == 0 { out.push(size); continue }
+        while picture + 1 < pictures.len() && pictures[picture + 1].start <= c.start { picture += 1 }
+        while near + 1 < quiet.len() && quiet[near] < std.num.max(pictures[picture].offset, last) { near += 1 }
+        out.push(quiet[near])
+    }
+    out
 }
 
 /// `without` leaves out the second that starts then, as when the desktop was shown. `voice_to` is when the
@@ -340,6 +364,34 @@ test "a recording can have the game and the microphone apart as well" {
     t.movie.streams[2].chunks.clear()
     let end = t.end()
     assert reread(finished(file, t, end))?.streams.len() == 2
+}
+
+test "silence is beside the pictures of its time, not at the end of the file" {
+    // The third second is missing, and the microphone was turned off after the fourth.
+    for (without, voice_to) in [(3i64, Option<i64>.None), (0i64, Option<i64>.Some(4 * SECOND)), (3i64, Option<i64>.Some(4 * SECOND))] {
+        let (file, t) = sample_tape(true, without, voice_to)?
+        let end = t.end()
+        let pieces = t.size
+        let file = finished(file, t, end)
+        let m = reread(file)?
+        let hushed: u64 = 0
+        for s in m.streams[1..m.streams.len()] {
+            let last: u64 = 0
+            for c in s.chunks {
+                assert c.offset >= last && c.offset < pieces
+                last = c.offset
+                if c.samples[0].size == 6 { hushed += 1; assert file[c.offset..c.offset + 6].to_vec() == SILENT.to_vec() }
+            }
+        }
+        assert hushed > 0
+    }
+    // One that an older version began has none, and is finished as it did.
+    let (file, t) = sample_tape(true, 3, .None)?
+    t.quiet = []
+    let end = t.end()
+    let size = t.size
+    let m = reread(finished(file, t, end))?
+    assert m.streams[1].chunks.any({ c => c.offset == size })
 }
 
 test "a recording that was cut off is finished with what there is" {

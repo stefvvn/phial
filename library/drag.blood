@@ -1,8 +1,7 @@
 /// While the window is moved or resized, or its menu is open, Windows runs a loop of its own and only returns
 /// when that has ended. Started from inside the toolkit, nothing would be drawn meanwhile: a clip would be heard
-/// but stand still, and its player falls so far behind that it skips from key frame to key frame afterwards. So
-/// what starts such a loop waits until the toolkit is done, and is then handed to Windows from here, with all
-/// there is to draw put where the window's procedure can get at it.
+/// but stand still. So what starts such a loop waits until the toolkit is done, and is then handed to Windows from
+/// here, with all there is to draw put where the window's procedure can get at it.
 namespace library
 
 /// "PhialWait": what waits. "PhialTurn": where everything is while Windows' loop runs.

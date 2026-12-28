@@ -42,6 +42,10 @@ This repository is public. Keep names, machine paths and keys out of it.
   does not leave full screen: `open_item` with `stay`.
 - A clip plays on while the window is dragged, resized or its menu is open. Windows runs a loop of its own for that,
   so it is started between two turns of the window's loop, and `library/drag.blood` draws from its timer.
+- Windows' player has to be asked for a picture more often than every 25 ms or so, or it shows key frames only, one a
+  second. The window asks at each refresh, which keeps the pictures even, and when it is late a task asks in its place
+  (`win/pulse.blood`). A picture is never handed over from that task: that made them uneven. The open clip is sent to
+  one place at a time (`go` in `library/state.blood`), and only the last place asked for counts.
 - The toolkit also calls `draw` only to look what is under the pointer, and passes over most of it. Whatever `draw`
   reports counts only when the header was drawn (`Seen.free`).
 - Skimming (`library/skim.blood`) has a player and a task of its own, so the window never waits for it. It holds the
@@ -124,6 +128,9 @@ as `Phial <time>.mp4.part` in the clips folder, gets its index and its name at t
 next start if Phial was killed. Unlike a clip's, its `moov` is last. As in a clip, the game and the microphone have
 tracks of their own behind the mixed one, `Game` and `Voice`. Whether they do is settled when it starts: a microphone
 that is turned on later is only in the mixed track, and one that is turned off leaves silence.
+Silence that is filled in is beside the pictures of its time (`places` in `clip/tape.blood`), never at the end of the
+file: Windows' player takes the film to be over when it goes there. Older recordings have it there, so the window goes
+on when the player says so too soon (`resume_at` in `library/state.blood`).
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).

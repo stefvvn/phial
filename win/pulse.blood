@@ -1,0 +1,118 @@
+/// Keeps the open clip's player going while the window is busy. Windows' player gives a picture when it is asked, and
+/// when it is asked too seldom it takes the computer for too slow: then it decodes only key frames, one a second, for
+/// seconds after or for as long as the window is slow to draw. The window asks at each refresh of the screen, which
+/// makes the pictures come evenly. When it is late, a task of its own asks in its place.
+namespace win
+
+/// How often the task looks, and how long the window may take from one question to the next. The player gives up when
+/// it waits some 25 ms each time.
+priv const EVERY: i64 = 40_000
+priv const LATE: i64 = 120_000
+
+/// Memory for the window and the task: a lock, the engine and the `scratch` of the player that is open, or 0, and
+/// whether the task is to end. The window's state has it too, and Windows' own loop reaches it there, which a mutex
+/// of Blood's would not allow. Without memory, as in tests, there is no player to keep.
+@derive(Copy) pub struct Pulse { at: u64 = 0, wake: u64 = 0 }
+
+priv const ENGINE: u64 = 8
+priv const SCRATCH: u64 = 16
+priv const QUIT: u64 = 24
+
+pub fn Pulse.open() -> Pulse needs { Os } { Pulse { at: zalloc(32), wake: Api.create_event(0, 0, 0, 0) } }
+
+/// After the task has ended.
+pub fn Pulse.close(p: Pulse) needs { Os } {
+    Api.mem_free(p.at)
+    let _ = Api.close(p.wake)
+}
+
+pub fn Pulse.quit(p: Pulse) needs { Os, std.Unsafe } {
+    Api.lock(p.at)
+    wr64(p.at, QUIT, 1)
+    Api.unlock(p.at)
+    let _ = Api.set_event(p.wake)
+}
+
+/// Keeps this player going from now on.
+pub fn Pulse.keep(p: Pulse, player: Player) needs { Os, std.Unsafe } { p.hold(player.engine, player.scratch) }
+
+/// Lets go of the player, which can be closed then.
+pub fn Pulse.release(p: Pulse) needs { Os, std.Unsafe } { p.hold(0, 0) }
+
+priv fn Pulse.hold(p: Pulse, engine: u64, scratch: u64) needs { Os, std.Unsafe } {
+    if p.at == 0 { return }
+    Api.lock(p.at)
+    wr64(p.at, ENGINE, engine)
+    wr64(p.at, SCRATCH, scratch)
+    Api.unlock(p.at)
+    let _ = Api.set_event(p.wake)
+}
+
+/// Looks after the player until `quit`.
+pub fn Pulse.beat(p: Pulse) needs { Os, std.Unsafe } {
+    let _ = Api.co_initialize(0, 0)
+    // It is short, and late is too late.
+    let _ = Api.thread_priority(Api.current_thread(), 1)
+    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+    let timer = Api.create_timer(0, 0, 2, 0x1f_0003)
+    loop {
+        Api.lock(p.at)
+        let engine = rd64(p.at, ENGINE)
+        let quit = rd64(p.at, QUIT) != 0
+        let plays = engine != 0 && Call.i0(method(engine, IMFMediaEngine_IsPaused), engine) & 0xff == 0
+        if plays && !quit { ask_if_late(engine, rd64(p.at, SCRATCH), LATE) }
+        Api.unlock(p.at)
+        if quit { break }
+        if plays {
+            let wait: i64 = 0 - EVERY
+            let _ = Api.set_timer(timer, mut wait, 0, 0, 0, 0)
+            let _ = Api.wait(timer, 100)
+        } else {
+            // One that is paused is not in a hurry, and the window asks when it plays again.
+            let _ = Api.wait(p.wake, if engine != 0 { 50 } else { 60_000 })
+        }
+    }
+    let _ = Api.close(timer)
+}
+
+test "the task ends when it is told to, with a window that is busy with it" {
+    provide { std.Unsafe } { provide { Api, Call, std.tasks.PoolTasks } {
+        let p = Pulse.open()
+        scope(max_concurrency = 2) {
+            let task = fork { p.beat() }
+            for _ in 0..1000u32 { p.release() }
+            p.quit()
+            task.join_ok()
+        }
+        p.close()
+        // A window in a test has none.
+        Pulse {}.release()
+    } }
+}
+
+test "a player that the window forgets is asked by the task, and one that is paused is not" {
+    provide { std.Unsafe } { provide { Api, Call, Notify, std.tasks.PoolTasks } {
+        // An engine whose every method says 0: it plays, and has a new picture. The other one says 1 to everything.
+        let plays = zalloc(8 + 64 * 8)
+        let paused = zalloc(8 + 64 * 8)
+        wr64(plays, 0, plays + 8)
+        wr64(paused, 0, paused + 8)
+        for i in 0..64u64 { wr64(plays, 8 + i * 8, Notify.event().raw()); wr64(paused, 8 + i * 8, Notify.count().raw()) }
+        let scratch = zalloc(72)
+        let p = Pulse.open()
+        scope(max_concurrency = 2) {
+            let task = fork { p.beat() }
+            p.hold(paused, scratch)
+            Api.sleep(80)
+            assert !was_asked(scratch)
+            p.hold(plays, scratch)
+            Api.sleep(80)
+            assert was_asked(scratch)
+            p.release()
+            p.quit()
+            task.join_ok()
+        }
+        p.close()
+        for m in [plays, paused, scratch] { Api.mem_free(m) }
+    } }
+}
