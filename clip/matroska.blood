@@ -1,0 +1,56 @@
+/// Matroska clusters for the file writer. Timestamps here are milliseconds from
+/// the start of the file. Each block carries one encoded picture or AAC packet.
+namespace clip
+
+/// A four-byte EBML size reserves the all-ones value for unknown lengths.
+/// Bound a cluster well below that so the writer can roll over before appending.
+priv const CLUSTER_LIMIT: u64 = 32 * 1024 * 1024
+
+pub struct MkvCluster {
+    pub start_ms: u64
+    pub body: Vec<u8> = []
+}
+
+/// False leaves the cluster intact. Start a new cluster for a time or size
+/// overflow. Phial numbers video, mixed audio, game and voice from one.
+pub fn MkvCluster.append(mut c: MkvCluster, track: u8, ms: u64, key: bool, packet: [u8]) -> bool {
+    if track == 0 || track > 4 || packet.len() == 0 || ms < c.start_ms { return false }
+    let delta = ms - c.start_ms
+    if delta > 32767 || packet.len() > CLUSTER_LIMIT || c.body.len() + 9 + packet.len() > CLUSTER_LIMIT { return false }
+    c.body.push(0xa3)
+    c.body.push_u32_be(0x1000_0000 | (packet.len() + 4).to_u32())
+    c.body.push(0x80 | track)
+    c.body.push_u16_be(delta.to_u16())
+    c.body.push(if key { 0x80 } else { 0 })
+    c.body.push_bytes(packet)
+    true
+}
+
+/// Write this header followed directly by body, without copying the payload.
+pub fn MkvCluster.header(c: MkvCluster) -> Vec<u8> {
+    let h: Vec<u8> = []
+    h.push_u32_be(0x1f43_b675)
+    h.push_u32_be(0x1000_0000 | (10 + c.body.len()).to_u32())
+    h.push(0xe7)
+    h.push(0x88)
+    h.push_u64_be(c.start_ms)
+    h
+}
+
+test "Matroska cluster and SimpleBlock sizes exclude their own EBML headers" {
+    let c = MkvCluster { start_ms: 1000 }
+    assert c.append(1, 1000, true, [0xaa, 0xbb])
+    assert c.append(2, 1025, false, [0xcc])
+    assert c.header() == [0x1fu8, 0x43, 0xb6, 0x75, 0x10, 0, 0, 31, 0xe7, 0x88, 0, 0, 0, 0, 0, 0, 3, 0xe8]
+    assert c.body == [0xa3u8, 0x10, 0, 0, 6, 0x81, 0, 0, 0x80, 0xaa, 0xbb, 0xa3, 0x10, 0, 0, 5, 0x82, 0, 25, 0, 0xcc]
+}
+
+test "Matroska rolls over before a signed time offset wraps" {
+    let c = MkvCluster { start_ms: 50 }
+    assert c.append(4, 50 + 32767, true, [1])
+    assert !c.append(1, 50 + 32768, false, [1])
+    assert !c.append(1, 49, false, [1])
+    assert !c.append(0, 50, false, [1])
+    assert !c.append(1, 50, false, [])
+    assert c.body.len() == 10
+}

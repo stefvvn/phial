@@ -1,0 +1,52 @@
+/// Everything copied here is shown in About. Never include the source title,
+/// recording folder, microphone identifier, raw errors or other user strings.
+namespace library
+
+pub fn diagnostic_lines(s: State) -> Vec<str> {
+    let c = s.settings
+    let (w, h) = c.size(s.screen_w, s.screen_h)
+    let r = clip.Report {
+        category: .Other, version: s.version.clone(),
+        codec: if c.hevc { .Hevc } else { .H264 },
+        writer: .Mp4, encoder: .Gpu
+    }.clean()
+    let version = if r.version.len() > 0 { r.version.clone() } else { "unknown version" }
+    let status = if !s.recorder.running { "Offline" } else if s.recorder.failed { "Failed" } else if s.recorder.taping.is_some() { "Recording" } else { "Running" }
+    [
+        "Phial ${version} / Recorder: ${status}",
+        "Target: ${w} x ${h} / ${c.fps} FPS / ${c.mbps} Mbps",
+        "Settings: ${r.encoder.label()} / ${r.codec.label()} / ${r.writer.label()} / ${c.seconds} s replay",
+    ]
+}
+
+pub fn diagnostic_summary(s: State) -> str {
+    let text = ""
+    for line in diagnostic_lines(s) { text.push(line); text.push("\r\n") }
+    text
+}
+
+pub fn diagnostics_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    section(mut v, "diagnostics", "Diagnostics", "Only the details above are copied. Phial sends nothing.") { mut v =>
+        diagnostic_rows(s, mut v)
+    }
+}
+
+priv fn diagnostic_rows(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let lines = diagnostic_lines(s)
+    for i in 0..lines.len() {
+        v.row_ix(i, ui.Box { h: .Fixed(24.0), align: .Center, pad: ROW }) { mut v =>
+            v.text("line", lines[i], v.style(text_style(13.0, ui.FACE_REGULAR, look().text)))
+        }
+    }
+    v.row("actions", ui.Box { h: .Fixed(46.0), align: .Center, pad: ROW }) { mut v =>
+        button(mut v, "copy", "Copy diagnostics", .Glass, .CopyDiagnostics)
+    }
+}
+
+test "local diagnostics only include recording settings and status" {
+    let s = State { host: 0, version: "0.1.28", settings: clip.Settings { folder: "private-folder", microphone_id: "private-mic", hevc: true } }
+    s.recorder.text = "private-window"
+    let text = diagnostic_summary(s)
+    assert text.contains("HEVC") && text.contains("0.1.28") && text.contains("Offline")
+    assert !text.contains("private")
+}

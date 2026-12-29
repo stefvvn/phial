@@ -122,6 +122,7 @@ pub enum Msg {
     OpenFolder
     StreamDeck
     Check
+    CopyDiagnostics
     Update
     /// Downloads the voice model again, after that went wrong.
     FetchModel
@@ -628,6 +629,9 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             let plugin = "${win.folder_of(win.program_path())}\\Phial.streamDeckPlugin"
             let there = try { std.sys.Fs.exists(plugin)? } catch { std.sys.IoError { .. } => false }
             if there { win.open_path(plugin, ""); s.say("Stream Deck will ask to install the Phial buttons") } else { s.say("The Stream Deck plugin is missing. Reinstall Phial.") }
+        }
+        .CopyDiagnostics => {
+            s.say(if win.copy_text(diagnostic_summary(s)) { "Diagnostics copied" } else { "Could not copy diagnostics. Try again." })
         }
         .Check => { d.add(.Check { asked: true }); s.waiting += 1; s.say("Checking for updates") }
         .Update => if !s.updating { if s.release is .Some(r) { d.add(.Fetch { release: r.clone() }); s.updating = true; s.waiting += 1 } }

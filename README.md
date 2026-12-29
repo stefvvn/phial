@@ -16,6 +16,9 @@
 
 ## Added since forking
 
+- **Recording controls** ? Resolution, FPS, bitrate and video codec stay visible for every quality preset. Switching between Low, Standard and High preserves H.264 or HEVC.
+- **Local diagnostics** ? Settings > About shows the recorder status and target settings. Copy diagnostics copies those lines to the clipboard. No report is uploaded.
+
 - **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, faceted crystal app & Stream Deck icons, and Astral Starlight Chime sounds, with live theme switching under Settings > Appearance
 - **Copy for Discord**: one-click size-targeted GPU H.264/AAC export (`10 MB` / `50 MB` / `100 MB` limit, lossless fast-path when small enough) straight to the clipboard for `Ctrl+V`. For long recordings, **Frame 30 s** selects a range around the playhead first.
 - **Player review controls**: playback speed (`0.25×` / `0.5×` / `1×` / `2×`), frame-stepping (`,` / `.`), trim-range loop (`l`), four marker styles and major moment navigation (`P` / `N`), which names the moment you land on. Rest the pointer on a key to see what it does and its shortcut

@@ -544,3 +544,12 @@ test "preset quality still offers HEVC without opening Custom" {
     press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .Set(.Hevc(true))
 }
+
+test "About offers a local copy of the displayed diagnostics" {
+    let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 5 } }
+    let w = drawn_at(d, [760.0f32, 720.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_5").child("diagnostics").child("box")
+    let .Some(hit) = w.rect_of(box.child("actions").child("copy").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .CopyDiagnostics
+}

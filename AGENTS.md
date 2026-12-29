@@ -149,6 +149,10 @@ and the file keeps its name.
   without the words.
 - Built with Blood 0.0.21. It is before 1.0 and changes often; expect to fix things when moving to a newer one.
 
+## Roadmap work
+
+The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. Hybrid MP4 fragments and Matroska clusters are isolated format code until recording, recovery and interoperability checks pass. Keep the existing MP4 writer active in the meantime. About only copies visible diagnostics locally. Keep paths, raw errors, window titles and device identifiers out of reports.
+
 ## Builds to try
 
 In Phial, "Offer builds that are not released yet" (Settings > About) shows the page Builds: the released Phial, one

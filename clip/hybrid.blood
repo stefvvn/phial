@@ -1,0 +1,384 @@
+/// Hybrid MP4 pieces: a fragmented initialization segment (`ftyp` + `moov` with `mvex`)
+/// and self-contained `moof` + `mdat` fragments. The final ordinary MP4 still comes from the
+/// classic sample tables, so these pieces are only what keeps a growing recording readable.
+namespace clip
+
+/// One chunk selected for a fragment, with its encoded bytes. A silent chunk's bytes are
+/// generated from `silence`; chunks are addressed by `Place`, like the classic writer's order.
+pub struct Piece { pub place: Place, pub data: Vec<u8> = [] }
+
+priv const HY_SYNC: u32 = 0x0200_0000
+priv const HY_ASYNC: u32 = 0x0101_0000
+priv const HY_BASE_MOOF: u32 = 0x0002_0000
+priv const HY_TRUN: u32 = 0x0000_0701
+
+@derive(Copy, Eq) priv struct HySample { duration: u32, size: u32, flags: u32 }
+priv struct HyTrack { id: u32, decode: u64, samples: Vec<HySample>, bytes: Vec<u8> }
+
+priv fn hy_scale(t: i64, rate: i64) -> i64 { (t * rate + SECOND / 2) / SECOND }
+
+priv fn hy_zeros(mut o: Vec<u8>, n: u64) { for _ in 0..n { o.push(0) } }
+
+priv fn hy_matrix(mut o: Vec<u8>) { for v in [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000] { o.push_u32_be(v) } }
+
+/// The initialization segment: `ftyp` and a track layout with empty sample tables, plus the
+/// `mvex`/`trex` entries that make the following `moof` boxes part of the movie.
+pub fn Movie.hybrid_init(m: Movie) -> Vec<u8> {
+    let o: Vec<u8> = []
+    file_type(mut o)
+    let moov = open_box(mut o, "moov")
+    let b = open_box(mut o, "mvhd")
+    hy_zeros(mut o, 12)
+    o.push_u32_be(VIDEO_RATE.to_u32())
+    o.push_u32_be(0)
+    o.push_u32_be(0x10000)
+    o.push_u16_be(0x100)
+    hy_zeros(mut o, 10)
+    hy_matrix(mut o)
+    hy_zeros(mut o, 24)
+    o.push_u32_be(m.streams.len().to_u32() + 1)
+    close_box(mut o, b)
+    for i in 0..m.streams.len() { hy_track(mut o, m, m.streams[i], i.to_u32() + 1) }
+    let b = open_box(mut o, "mvex")
+    for i in 0..m.streams.len() {
+        let t = open_box(mut o, "trex")
+        o.push_u32_be(0)
+        o.push_u32_be(i.to_u32() + 1)
+        o.push_u32_be(1)
+        o.push_u32_be(0)
+        o.push_u32_be(0)
+        o.push_u32_be(0)
+        close_box(mut o, t)
+    }
+    close_box(mut o, b)
+    close_box(mut o, moov)
+    o
+}
+
+priv fn hy_track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32) {
+    let video = s.media == .Video
+    let rate = if video { VIDEO_RATE } else { s.rate.to_i64() }
+    let start = if s.chunks.len() > 0 { s.chunks[0].start } else { m.from }
+    let length = hy_scale(m.to - m.from, VIDEO_RATE)
+    let multi_alt = !video && m.streams.len() > 2 && id > 2
+    let trak = open_box(mut o, "trak")
+    let b = open_box(mut o, "tkhd")
+    o.push_u32_be(if multi_alt { 2 } else { 3 })
+    hy_zeros(mut o, 8)
+    o.push_u32_be(id)
+    hy_zeros(mut o, 4)
+    o.push_u32_be(0)
+    hy_zeros(mut o, 10)
+    o.push_u16_be(if !video && m.streams.len() > 2 { 1 } else { 0 })
+    o.push_u16_be(if video { 0 } else { 0x100 })
+    hy_zeros(mut o, 2)
+    hy_matrix(mut o)
+    o.push_u32_be(s.width << 16)
+    o.push_u32_be(s.height << 16)
+    close_box(mut o, b)
+    if m.to > m.from && length <= 0xffff_ffff {
+        let edts = open_box(mut o, "edts")
+        let b = open_box(mut o, "elst")
+        o.push_u32_be(0)
+        // A delayed track already carries its offset in tfdt.
+        o.push_u32_be(1)
+        o.push_u32_be(length.to_u32())
+        o.push_u32_be(hy_scale(std.num.max(m.from - start, 0), rate).to_u32())
+        o.push_u32_be(0x10000)
+        close_box(mut o, b)
+        close_box(mut o, edts)
+    }
+    let mdia = open_box(mut o, "mdia")
+    let b = open_box(mut o, "mdhd")
+    hy_zeros(mut o, 12)
+    o.push_u32_be(rate.to_u32())
+    o.push_u32_be(0)
+    o.push_u16_be(0x55c4)
+    hy_zeros(mut o, 2)
+    close_box(mut o, b)
+    let b = open_box(mut o, "hdlr")
+    hy_zeros(mut o, 8)
+    o.push_str(if video { "vide" } else { "soun" })
+    hy_zeros(mut o, 12)
+    o.push_str(if s.name.len() > 0 { s.name.clone() } else { "Phial" })
+    o.push(0)
+    close_box(mut o, b)
+    let minf = open_box(mut o, "minf")
+    if video {
+        let b = open_box(mut o, "vmhd")
+        o.push_u32_be(1)
+        hy_zeros(mut o, 8)
+        close_box(mut o, b)
+    } else {
+        let b = open_box(mut o, "smhd")
+        hy_zeros(mut o, 8)
+        close_box(mut o, b)
+    }
+    let dinf = open_box(mut o, "dinf")
+    let b = open_box(mut o, "dref")
+    hy_zeros(mut o, 4)
+    o.push_u32_be(1)
+    let u = open_box(mut o, "url ")
+    o.push_u32_be(1)
+    close_box(mut o, u)
+    close_box(mut o, b)
+    close_box(mut o, dinf)
+    let stbl = open_box(mut o, "stbl")
+    let b = open_box(mut o, "stsd")
+    hy_zeros(mut o, 4)
+    o.push_u32_be(1)
+    if video { video_entry(mut o, s) } else { audio_entry(mut o, s) }
+    close_box(mut o, b)
+    let b = open_box(mut o, "stts")
+    hy_zeros(mut o, 4)
+    o.push_u32_be(0)
+    close_box(mut o, b)
+    let b = open_box(mut o, "stsc")
+    hy_zeros(mut o, 4)
+    o.push_u32_be(0)
+    close_box(mut o, b)
+    let b = open_box(mut o, "stsz")
+    hy_zeros(mut o, 8)
+    o.push_u32_be(0)
+    close_box(mut o, b)
+    let b = open_box(mut o, "stco")
+    hy_zeros(mut o, 4)
+    o.push_u32_be(0)
+    close_box(mut o, b)
+    close_box(mut o, stbl)
+    close_box(mut o, minf)
+    close_box(mut o, mdia)
+    close_box(mut o, trak)
+}
+
+/// The bytes of one `moof` + `mdat` fragment. `Piece`s may be in any order; each stream's
+/// samples stay in the order given. Track IDs are stream indices + 1. A video chunk starts on
+/// a keyframe (the classic MP4 table's rule), so its first sample is marked sync and later
+/// ones are not. The sequence number is the fragment's `mfhd` number.
+pub fn Movie.hybrid_fragment(m: Movie, pieces: [Piece], sequence: u32) -> Vec<u8> {
+    for p in pieces {
+        if p.place.stream >= m.streams.len() || p.place.chunk >= m.streams[p.place.stream].chunks.len() { return [] }
+    }
+    let tracks: Vec<HyTrack> = []
+    for si in 0..m.streams.len() {
+        let s = m.streams[si]
+        let video = s.media == .Video
+        let rate = if video { VIDEO_RATE } else { s.rate.to_i64() }
+        let origin = if s.chunks.len() > 0 { std.num.min(m.from, s.chunks[0].start) } else { m.from }
+        let samples: Vec<HySample> = []
+        let bytes: Vec<u8> = []
+        let begun = false
+        let first_at: i64 = 0
+        for p in pieces {
+            if p.place.stream != si { continue }
+            let c = s.chunks[p.place.chunk]
+            for k in 0..c.samples.len() {
+                let f = c.samples[k]
+                if !begun { first_at = f.at; begun = true }
+                let d = if video {
+                    if k + 1 < c.samples.len() {
+                        hy_scale(c.samples[k + 1].at - f.at, rate)
+                    } else if p.place.chunk + 1 < s.chunks.len() && s.chunks[p.place.chunk + 1].samples.len() > 0 {
+                        hy_scale(s.chunks[p.place.chunk + 1].samples[0].at - f.at, rate)
+                    } else if m.to > f.at {
+                        hy_scale(m.to - f.at, rate)
+                    } else if k > 0 {
+                        hy_scale(f.at - c.samples[k - 1].at, rate)
+                    } else {
+                        1
+                    }
+                } else {
+                    1024
+                }
+                let flags = if !video || k == 0 { HY_SYNC } else { HY_ASYNC }
+                samples.push(HySample { duration: std.num.max(d, 1).to_u32(), size: f.size, flags })
+            }
+            if c.silent {
+                bytes.push_bytes(silence(c.samples.len()))
+            } else {
+                let need: u64 = 0
+                for f in c.samples { need += f.size.to_u64() }
+                if p.data.len() != need { return [] }
+                bytes.push_bytes(p.data)
+            }
+        }
+        if samples.len() > 0 {
+            let decode = std.num.max(hy_scale(first_at - origin, rate), 0).to_u64()
+            tracks.push(HyTrack { id: si.to_u32() + 1, decode, samples, bytes })
+        }
+    }
+    if tracks.len() == 0 { return [] }
+    let total: u64 = 0
+    let payload: u64 = 0
+    for t in tracks { total += t.samples.len(); payload += t.bytes.len() }
+    let moof_len = 24 + tracks.len() * 64 + total * 12
+    let wide = payload + 8 > 0xffff_ffff
+    let mdat_head: u64 = if wide { 16 } else { 8 }
+    let offsets: Vec<u64> = []
+    let at = moof_len + mdat_head
+    for t in tracks { offsets.push(at); at += t.bytes.len() }
+
+    let o: Vec<u8> = []
+    let moof = open_box(mut o, "moof")
+    let b = open_box(mut o, "mfhd")
+    o.push_u32_be(0)
+    o.push_u32_be(sequence)
+    close_box(mut o, b)
+    for i in 0..tracks.len() {
+        let t = tracks[i]
+        let traf = open_box(mut o, "traf")
+        let b = open_box(mut o, "tfhd")
+        o.push_u32_be(HY_BASE_MOOF)
+        o.push_u32_be(t.id)
+        close_box(mut o, b)
+        let b = open_box(mut o, "tfdt")
+        o.push_u32_be(0x0100_0000)
+        o.push_u64_be(t.decode)
+        close_box(mut o, b)
+        let b = open_box(mut o, "trun")
+        o.push_u32_be(HY_TRUN)
+        o.push_u32_be(t.samples.len().to_u32())
+        o.push_u32_be(offsets[i].to_u32())
+        for f in t.samples {
+            o.push_u32_be(f.duration)
+            o.push_u32_be(f.size)
+            o.push_u32_be(f.flags)
+        }
+        close_box(mut o, b)
+        close_box(mut o, traf)
+    }
+    close_box(mut o, moof)
+    if wide {
+        o.push_u32_be(1)
+        o.push_str("mdat")
+        o.push_u64_be(payload + 16)
+    } else {
+        o.push_u32_be((payload + 8).to_u32())
+        o.push_str("mdat")
+    }
+    for t in tracks { o.push_bytes(t.bytes) }
+    o
+}
+
+priv fn hy_child(d: [u8], kind: str) -> [u8] {
+    let at: u64 = 0
+    while box_at(d, at) is .Some(b) {
+        let (k, head, size) = b
+        if size < head || at + size > d.len() { return d[0..0] }
+        if k == kind { return d[at + head..at + size] }
+        at += size
+    }
+    d[0..0]
+}
+
+priv fn hy_sample_movie() -> Movie {
+    let v = Stream { media: .Video, width: 1920, height: 1080, config: b"\x01\x64\x00\x29conf".to_vec() }
+    let a = Stream { media: .Audio, config: b"\x11\x90".to_vec() }
+    v.chunks.push(Chunk { start: 0, bytes: 5, samples: [Sample { at: 0, size: 3 }, Sample { at: 166_667, size: 2 }] })
+    a.chunks.push(Chunk { start: 0, bytes: 12, samples: [Sample { at: 0, size: 6 }, Sample { at: 213_333, size: 6 }], silent: true })
+    Movie { streams: [move v, move a], from: 0, to: 333_333 }
+}
+
+test "hybrid init keeps codec configuration and fragmented tables parse" {
+    let m = hy_sample_movie()
+    let head = m.hybrid_init()
+    let .Some(f) = box_at(head, 0) else { assert false; return }
+    assert f.0 == "ftyp"
+    let .Some(v) = box_at(head, f.2) else { assert false; return }
+    assert v.0 == "moov"
+    let moov = head[f.2 + v.1..f.2 + v.2]
+    let back = parse(moov)?
+    assert back.streams.len() == 2
+    assert back.streams[0].width == 1920 && back.streams[0].height == 1080
+    assert back.streams[0].config == m.streams[0].config
+    assert back.streams[1].config == m.streams[1].config && back.streams[1].channels == 2
+    let mvhd = hy_child(moov, "mvhd")
+    assert be32(mvhd, 12) == 90_000 && be32(mvhd, 16) == 0
+    let mvex = hy_child(moov, "mvex")
+    let .Some(t1) = box_at(mvex, 0) else { assert false; return }
+    assert t1.0 == "trex" && be32(mvex, t1.1 + 4) == 1
+    let .Some(t2) = box_at(mvex, t1.2) else { assert false; return }
+    assert t2.0 == "trex" && be32(mvex, t1.2 + t2.1 + 4) == 2
+}
+
+test "a fragment has exact moof layout, sample times, offsets and keyframes" {
+    let m = hy_sample_movie()
+    let pieces = [
+        Piece { place: Place { stream: 0, chunk: 0 }, data: b"ABCDE".to_vec() },
+        Piece { place: Place { stream: 1, chunk: 0 } },
+    ]
+    let f = m.hybrid_fragment(pieces, 7)
+    assert f.len() == 225
+    assert f[0..8] == b"\x00\x00\x00\xc8moof"
+    assert f[8..24] == b"\x00\x00\x00\x10mfhd\x00\x00\x00\x00\x00\x00\x00\x07"
+    assert f[24..32] == b"\x00\x00\x00\x58traf"
+    assert f[32..48] == b"\x00\x00\x00\x10tfhd\x00\x02\x00\x00\x00\x00\x00\x01"
+    assert f[48..68] == b"\x00\x00\x00\x14tfdt\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    assert f[68..88] == b"\x00\x00\x00\x2ctrun\x00\x00\x07\x01\x00\x00\x00\x02\x00\x00\x00\xd0"
+    assert f[88..100] == b"\x00\x00\x05\xdc\x00\x00\x00\x03\x02\x00\x00\x00"
+    assert f[100..112] == b"\x00\x00\x05\xdc\x00\x00\x00\x02\x01\x01\x00\x00"
+    assert f[112..120] == b"\x00\x00\x00\x58traf"
+    assert f[120..136] == b"\x00\x00\x00\x10tfhd\x00\x02\x00\x00\x00\x00\x00\x02"
+    assert f[136..156] == b"\x00\x00\x00\x14tfdt\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    assert f[156..176] == b"\x00\x00\x00\x2ctrun\x00\x00\x07\x01\x00\x00\x00\x02\x00\x00\x00\xd5"
+    assert f[176..188] == b"\x00\x00\x04\x00\x00\x00\x00\x06\x02\x00\x00\x00"
+    assert f[188..200] == b"\x00\x00\x04\x00\x00\x00\x00\x06\x02\x00\x00\x00"
+    assert f[200..208] == b"\x00\x00\x00\x19mdat"
+    assert f[208..213] == b"ABCDE"
+    assert f[213..225] == b"\x21\x10\x00\x00\x00\x1c\x21\x10\x00\x00\x00\x1c"
+}
+
+test "fragment decode times are 64-bit and durations look at the next chunk" {
+    let v = Stream { media: .Video, width: 1280, height: 720, config: b"\x01\x64\x00\x29conf".to_vec() }
+    let far = 14 * 3600 * SECOND
+    v.chunks.push(Chunk { start: 0, bytes: 1, samples: [Sample { at: 0, size: 1 }] })
+    v.chunks.push(Chunk { start: far, bytes: 1, samples: [Sample { at: far, size: 1 }] })
+    let m = Movie { streams: [move v], from: 0, to: far + SECOND / 10 }
+    let piece = Piece { place: Place { stream: 0, chunk: 1 }, data: b"Z".to_vec() }
+    let f = m.hybrid_fragment([piece], 2)
+    assert f.len() == 109 && be32(f, 0) == 100
+    assert f[48..56] == b"\x00\x00\x00\x14tfdt"
+    assert be32(f, 56) == 0x0100_0000
+    assert be64(f, 60) == 4_536_000_000u64
+    assert be32(f, 84) == 108
+    assert be32(f, 88) == 9000 && be32(f, 92) == 1 && be32(f, 96) == 0x0200_0000
+    assert f[108] == 90
+}
+
+test "fragments preserve separate audio tracks and silence placement" {
+    let v = Stream { media: .Video, width: 1280, height: 720, config: b"\x01\x64\x00\x29conf".to_vec() }
+    let mix = Stream { media: .Audio, config: b"\x11\x90".to_vec() }
+    let game = Stream { media: .Audio, name: "Game", config: b"\x11\x90".to_vec() }
+    let voice = Stream { media: .Audio, name: "Voice", config: b"\x11\x90".to_vec() }
+    v.chunks.push(Chunk { start: 0, bytes: 1, samples: [Sample { at: 0, size: 1 }] })
+    mix.chunks.push(Chunk { start: 0, bytes: 6, samples: [Sample { at: 0, size: 3 }, Sample { at: 213_333, size: 3 }] })
+    game.chunks.push(Chunk { start: SECOND / 2, bytes: 12, samples: [Sample { at: SECOND / 2, size: 6 }, Sample { at: SECOND / 2 + 213_333, size: 6 }], silent: true })
+    voice.chunks.push(Chunk { start: SECOND, bytes: 6, samples: [Sample { at: SECOND, size: 3 }, Sample { at: SECOND + 213_333, size: 3 }] })
+    let m = Movie { streams: [move v, move mix, move game, move voice], from: 0, to: 3 * SECOND / 2 }
+    let pieces = [
+        Piece { place: Place { stream: 0, chunk: 0 }, data: b"V".to_vec() },
+        Piece { place: Place { stream: 3, chunk: 0 }, data: b"voice!".to_vec() },
+        Piece { place: Place { stream: 1, chunk: 0 }, data: b"mixmix".to_vec() },
+        Piece { place: Place { stream: 2, chunk: 0 } },
+    ]
+    let f = m.hybrid_fragment(pieces, 1)
+    assert f.len() == 397 && be32(f, 0) == 364
+    assert be32(f, 24 + 8 + 12) == 1
+    assert be32(f, 100 + 8 + 12) == 2
+    assert be32(f, 188 + 8 + 12) == 3
+    assert be32(f, 276 + 8 + 12) == 4
+    assert be64(f, 100 + 36) == 0
+    assert be64(f, 188 + 36) == 24_000
+    assert be64(f, 276 + 36) == 48_000
+    assert be32(f, 84) == 372 && be32(f, 160) == 373 && be32(f, 248) == 379 && be32(f, 336) == 391
+    assert f[364..372] == b"\x00\x00\x00\x21mdat"
+    assert f[372..373] == b"V" && f[373..379] == b"mixmix"
+    assert f[379..391] == b"\x21\x10\x00\x00\x00\x1c\x21\x10\x00\x00\x00\x1c"
+    assert f[391..397] == b"voice!"
+}
+
+test "a truncated picture cannot be padded into a complete fragment" {
+    let m = hy_sample_movie()
+    let p = Piece { place: Place { stream: 0, chunk: 0 }, data: b"AB".to_vec() }
+    assert m.hybrid_fragment([p], 1).len() == 0
+}

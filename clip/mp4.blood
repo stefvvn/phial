@@ -398,7 +398,7 @@ priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets
     close_box(mut o, trak)
 }
 
-priv fn video_entry(mut o: Vec<u8>, s: Stream) {
+pub fn video_entry(mut o: Vec<u8>, s: Stream) {
     let e = open_box(mut o, if s.hevc { "hvc1" } else { "avc1" })
     zeros(mut o, 6)
     o.push_u16_be(1)
@@ -426,7 +426,7 @@ priv fn video_entry(mut o: Vec<u8>, s: Stream) {
     close_box(mut o, e)
 }
 
-priv fn audio_entry(mut o: Vec<u8>, s: Stream) {
+pub fn audio_entry(mut o: Vec<u8>, s: Stream) {
     let e = open_box(mut o, "mp4a")
     zeros(mut o, 6)
     o.push_u16_be(1)

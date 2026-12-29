@@ -936,6 +936,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     about_row(s, about, mut v)
                     if s.mine.is_none() { switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds)) }
                 }
+                diagnostics_section(s, mut v)
             }
         }
     }
