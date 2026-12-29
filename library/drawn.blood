@@ -534,3 +534,13 @@ test "updates are on a page of their own, which can be picked in the narrowest w
         assert d.said.len() == 2 && d.said[1] is .Check
     }
 }
+
+test "preset quality still offers HEVC without opening Custom" {
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings } }
+    let w = drawn_at(d, [760.0f32, 980.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_0").child("recording").child("box")
+    let .Some(hit) = w.rect_of(box.child("codec").child("track").child("HEVC (H.265)").child("hit")) else { assert false; return }
+    assert hit.x + hit.w <= 760.0 - EDGE
+    press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Set(.Hevc(true))
+}

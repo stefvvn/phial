@@ -104,13 +104,13 @@ priv const PRESETS: [(Preset, u32, u32, u32); 3] = [(.Low, 720, 60, 8), (.Medium
 
 /// Which preset these settings are.
 pub fn Settings.preset(s: Settings) -> Preset {
-    for p in PRESETS { if !s.hevc && s.height == p.1 && s.fps == p.2 && s.mbps == p.3 { return p.0 } }
+    for p in PRESETS { if s.height == p.1 && s.fps == p.2 && s.mbps == p.3 { return p.0 } }
     .Custom
 }
 
 /// Changes to a preset. `Custom` keeps everything as it is.
 pub fn Settings.use_preset(mut s: Settings, preset: Preset) {
-    for p in PRESETS { if p.0 == preset { s.height = p.1; s.fps = p.2; s.mbps = p.3; s.hevc = false } }
+    for p in PRESETS { if p.0 == preset { s.height = p.1; s.fps = p.2; s.mbps = p.3 } }
 }
 
 /// 0 Astral, 1 Vial, 2 Elderbloom, 3 Cloud, 4 Séance, 5 Flashpoint, 6 Rimebound.
@@ -167,6 +167,16 @@ test "settings keep defaults for missing fields and refuse silly ones" {
     assert s.seconds == 60 && s.fps == 120 && s.mbps == 15 && s.clip_sound && s.screenshot_sound
     assert Settings.read("not json") == Settings {}
     assert Settings.read(std.json.encode(s)) == s
+}
+
+test "quality presets preserve the selected video codec" {
+    let s = Settings { hevc: true }
+    assert s.preset() == .Medium
+    for preset in [Preset.Low, .Medium, .High] {
+        s.use_preset(preset)
+        assert s.hevc && s.preset() == preset
+        assert Settings.read(std.json.encode(s)).hevc
+    }
 }
 
 test "presets are recognised and new installations start with the middle one" {

@@ -629,14 +629,12 @@ priv fn quality(s: State, mut v: ui.View<Msg>) needs { Skin } {
     v.row("quality", ui.Box { align: .Center, h: .Fixed(44.0), gap: 14.0, pad: ROW }) { mut v =>
         v.text("title", "Quality", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
-        if now < 3 { v.text("means", "${c.height}p, ${c.fps} fps, ${c.mbps} Mbps", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle))) }
-        chips(mut v, ["Low", "Medium", "High", "Custom"], now.to_u64(), { i => .Set(.Quality(i.to_u32())) })
+        chips(mut v, ["Low", "Standard", "High", "Custom"], now.to_u64(), { i => .Set(.Quality(i.to_u32())) })
     }
-    if now < 3 { return }
     choices(mut v, "height", "Resolution", ["720p", "1080p", "1440p", "4K", "Same as display"], [720, 1080, 1440, 2160, 0], c.height, { n => .Height(n) })
     choices(mut v, "fps", "Frames per second", ["30", "60", "120"], [30, 60, 120], c.fps, { n => .Fps(n) })
     choices(mut v, "mbps", "Bitrate in Mbps, which sets the size", ["8", "15", "20", "30", "50", "80"], [8, 15, 20, 30, 50, 80], c.mbps, { n => .Mbps(n) })
-    choices(mut v, "codec", "Format", ["H.264, plays anywhere", "HEVC, sharper for its size"], [0, 1], if c.hevc { 1 } else { 0 }, { n => .Hevc(n == 1) })
+    choices(mut v, "codec", "Video codec", ["H.264", "HEVC (H.265)"], [0, 1], if c.hevc { 1 } else { 0 }, { n => .Hevc(n == 1) })
 }
 
 /// What clips of these settings take.

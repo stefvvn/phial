@@ -314,7 +314,7 @@ pub struct State {
     pub settings: clip.Settings
     /// Active category tab in Settings: 0 Recording, 1 Auto & Games, 2 Audio, 3 Integrations, 4 Appearance, 5 About.
     pub settings_tab: u32 = 0
-    /// Whether the settings show every choice about quality.
+    /// Keep Custom selected after a manual edit, even if the values match a preset.
     pub custom: bool = false
     /// The volume that `Mute` goes back to.
     pub loud: u32 = 100
@@ -714,9 +714,9 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .AutoLimit(v) => s.settings.auto_limit = v
         .AutoSensitivity(v) => s.settings.auto_sensitivity = v
         .Seconds(v) => s.settings.seconds = v
-        .Height(v) => s.settings.height = v
-        .Fps(v) => s.settings.fps = v
-        .Mbps(v) => s.settings.mbps = v
+        .Height(v) => { s.custom = true; s.settings.height = v }
+        .Fps(v) => { s.custom = true; s.settings.fps = v }
+        .Mbps(v) => { s.custom = true; s.settings.mbps = v }
         .Hevc(v) => s.settings.hevc = v
         .Sound => s.settings.sound = !s.settings.sound
         .Microphone => s.settings.microphone = !s.settings.microphone
