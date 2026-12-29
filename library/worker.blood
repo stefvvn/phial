@@ -194,7 +194,9 @@ priv fn discord_step(d: Desk, pct: u32) -> bool { d.inbox.with { mut i => i.disc
 /// Measures drive free/total space and sums eligible unstarred auto-recordings from the cached scan.
 priv fn disk_stats(folder: str, known: [Item]) -> Option<DiskStats> needs { win.Os, std.Unsafe, std.sys.Fs } {
     let sp = win.disk_space(folder)?
-    let stars = win.load_stars() ?? []
+    let saved_stars = win.load_stars()
+    let missing = saved_stars.is_none()
+    let stars = saved_stars ?? []
     let auto_bytes: u64 = 0
     for item in known {
         if !item.session || !item.video { continue }
@@ -203,5 +205,5 @@ priv fn disk_stats(folder: str, known: [Item]) -> Option<DiskStats> needs { win.
         if stars.any({ k => k == key }) { continue }
         auto_bytes += item.bytes
     }
-    .Some(DiskStats { free: sp.free, total: sp.total, auto_bytes })
+    .Some(DiskStats { free: sp.free, total: sp.total, auto_bytes, stars_missing: missing })
 }

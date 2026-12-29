@@ -1,7 +1,7 @@
 /// What the window knows, and what happens when something is pressed.
 namespace library
 
-@derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds }
+@derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds, Performance }
 
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
@@ -162,6 +162,8 @@ pub enum Msg {
     SignOutNow
     StaySignedIn
     ForgetKey
+    /// Takes a fresh performance snapshot.
+    RefreshPerformance
 }
 
 /// Stands for a recording where others have a clip's length.
@@ -255,6 +257,7 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
     pub free: u64 = 0
     pub total: u64 = 0
     pub auto_bytes: u64 = 0
+    pub stars_missing: bool = false
 }
 
 /// Active "Copy for Discord" export shown in the bottom progress strip.
@@ -408,6 +411,12 @@ pub struct State {
     pub connect: bool = false
     /// Last fetched drive free space and auto-recording usage for the Settings headroom meter.
     pub disk: Option<DiskStats> = .None
+    /// When the disk snapshot arrived, and whether one is on its way.
+    pub disk_at: i64 = 0
+    pub disk_waiting: bool = false
+    pub disk_stars_missing: bool = false
+    /// The performance snapshot and its short on-demand sampler.
+    pub perf: Perf = Perf {}
     pub quitting: bool = false
 }
 
@@ -426,6 +435,7 @@ pub fn State.folder(s: State) -> str needs { win.Os, std.Unsafe } {
 
 /// Asks the worker thread to measure drive space and eligible auto-recording usage.
 pub fn State.ask_disk(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    s.disk_waiting = true
     s.waiting += 1
     d.add(.Disk(s.folder()))
 }
@@ -504,6 +514,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
+            if s.page == .Performance { s.leave_performance() }
             let last = if s.open is .Some(o) { o.item.path.clone() } else { "" }
             s.close_clip()
             // Another one was opened from there.
@@ -514,8 +525,10 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             // Listed before the page is first drawn, so nothing moves when they arrive.
             if page == .Settings { s.listen(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d) }
             if page == .Builds { s.look_for_builds(d) }
+            if page == .Performance { s.start_performance(d) }
             s.keep_sample()
         }
+        .RefreshPerformance => s.refresh_performance(d)
         .Toggle(index) => s.toggle(index)
         .SelectTo(index) => s.select_to(index)
         .SelectAll => { s.selected = []; for i in s.items { s.selected.push(i.path.clone()) } }
@@ -1025,6 +1038,7 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
 
 /// How long the window may sleep when nobody touches it, in milliseconds.
 pub fn State.patience(s: State) -> u64 {
+    if s.perf_wait() is .Some(ms) { return ms }
     if s.open is .Some(o) { if o.playing { return 0 }; if o.next.is_some() { return 8 } }
     if s.sample is .Some(p) { if p.open.playing { return 0 } }
     if s.skim_soon { return 8 }
@@ -1039,6 +1053,7 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube, l: Lens) needs { win.Os, win.F
     if s.open is .Some(o) { if o.playing { win.next_refresh() } }
     if s.sample is .Some(p) { if p.open.playing { win.next_refresh() } }
     s.now = win.now()
+    s.watch_performance()
     if s.step_sample() { s.dirty = true }
     if full_key(s.window) { if s.can_fill() || s.full.on { s.set_full(!s.full.on) } else { let _ = ui.WindowHost.toggle_fullscreen(s.host) } }
     s.watch_pointer()
@@ -1152,7 +1167,13 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.asked = .None
             if s.page == .Settings { s.ask_disk(d) }
         }
-        .Disk(stats) => { s.disk = stats; s.dirty = true }
+        .Disk(stats) => {
+            s.disk_stars_missing = if stats is .Some(disk) { disk.stars_missing } else { false }
+            s.disk = stats
+            s.disk_at = s.now
+            s.disk_waiting = false
+            s.dirty = true
+        }
         .Thumb { path, picture } => {
             let left: Vec<Thumb> = []
             for t in s.thumbs { if t.path == path { s.forget(t) } else { left.push(t.clone()) } }

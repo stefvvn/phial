@@ -1,0 +1,72 @@
+/// Read-only process counters for the performance snapshot: working set and process CPU time
+/// from Windows. No handles survive the call.
+namespace win
+
+/// PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ.
+priv const PROCESS_ACCESS: u32 = 0x1410
+/// ALL_PROCESSOR_GROUPS.
+priv const ALL_GROUPS: u32 = 0xffff
+/// PROCESS_MEMORY_COUNTERS on 64-bit Windows.
+priv const MEMORY_COUNTERS: u64 = 72
+/// WorkingSetSize is the second SIZE_T after the two DWORDs at the start.
+priv const WORKING_SET: u64 = 16
+
+/// One process at a moment. `cpu` is kernel plus user time in 100 ns units; `created` identifies
+/// the process so a restarted recorder is not mixed into the same series.
+@derive(Copy, Eq) pub struct ProcSample {
+    pub ok: bool = false,
+    pub pid: u32 = 0,
+    pub created: u64 = 0,
+    pub cpu: u64 = 0,
+    pub memory: u64 = 0,
+}
+
+/// Both processes and the monotonic timestamp. `at` is in 100 ns units, like `now`.
+@derive(Copy, Eq) pub struct SysSample {
+    pub at: i64 = 0,
+    pub cpus: u32 = 0,
+    pub recorder: ProcSample = ProcSample {},
+    pub library: ProcSample = ProcSample {},
+}
+
+/// Only hold a handle for the duration of each read.
+pub fn performance_sample() -> SysSample needs { Os, std.Unsafe } {
+    let library = read_process(Api.current_process(), Api.process_id())
+    let recorder = ProcSample {}
+    let hwnd = recorder_window()
+    if hwnd != 0 {
+        let pid: u32 = 0
+        let _ = Api.window_process(hwnd, mut pid)
+        if pid != 0 {
+            let process = Api.open_process(PROCESS_ACCESS, 0, pid)
+            if process != 0 {
+                recorder = read_process(process, pid)
+                let _ = Api.close(process)
+            }
+        }
+    }
+    SysSample { at: now(), cpus: Api.processors(ALL_GROUPS), recorder, library }
+}
+
+priv fn read_process(process: u64, pid: u32) -> ProcSample needs { Os, std.Unsafe } {
+    if process == 0 { return ProcSample {} }
+    let times = zalloc(32)
+    defer Api.mem_free(times)
+    if Api.process_times(process, times, times + 8, times + 16, times + 24) == 0 { return ProcSample {} }
+    let created = rd64(times, 0)
+    let cpu = rd64(times, 16) + rd64(times, 24)
+    let counters = zalloc(MEMORY_COUNTERS)
+    defer Api.mem_free(counters)
+    wr32(counters, 0, MEMORY_COUNTERS.to_u32())
+    let memory = if Api.process_memory(process, counters, MEMORY_COUNTERS.to_u32()) != 0 { rd64(counters, WORKING_SET) } else { 0 }
+    ProcSample { ok: true, pid, created, cpu, memory }
+}
+
+test "sampling reads this process's working set and creation time" {
+    provide { std.Unsafe } { provide { Api, Call } {
+        let a = performance_sample()
+        assert a.cpus > 0 && a.library.ok && a.library.pid == Api.process_id() && a.library.memory > 0 && a.library.created != 0
+        let b = performance_sample()
+        assert b.at >= a.at && b.library.ok && b.library.created == a.library.created && b.library.cpu >= a.library.cpu
+    } }
+}

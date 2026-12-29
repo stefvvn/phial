@@ -38,6 +38,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
                 .Clip => if s.open is .Some(o) { opened(s, o, mut v) }
                 .Settings => settings(s, mut v)
                 .Builds => builds(s, mut v)
+                .Performance => performance(s, mut v)
             }
         } }
         let raised = if s.uploading.is_some() || s.discord.is_some() { lift(s, mut v) } else { 0.0 }
@@ -334,7 +335,7 @@ priv fn headline(s: State, from: f32, end: f32, mut v: ui.View<Msg>) -> [f32; 4]
         offer_all(mut v, tail.view_of())
         return if r.running { [0.0, last, 0.0, 0.0] } else { [0.0, from + used, from + used + start_w + APART, last] }
     }
-    icon_button(mut v, "back", "Back to all clips", "arrow.left", .Go(.Clips))
+    icon_button(mut v, "back", if s.page == .Performance { "Back to Recording" } else { "Back to all clips" }, "arrow.left", if s.page == .Performance { .Go(.Settings) } else { .Go(.Clips) })
     let at = from + BUTTON_H + APART
     // Next to a clip there is little room, and the good news can wait.
     let quiet = s.open.is_some() && good
@@ -348,7 +349,7 @@ priv fn headline(s: State, from: f32, end: f32, mut v: ui.View<Msg>) -> [f32; 4]
     if played is .Some(m) { if s.open is .Some(o) { match_header(s, o.item, m, room, mut v) } }
     else if wow_played is .Some(wm) { if s.open is .Some(o) { wow_header(s, o.item, wm, room, mut v) } }
     else {
-        let title = if s.open is .Some(o) { fitted(mut v, o.item.heading(), 15.0, ui.FACE_SEMIBOLD, if room < 260.0 { room } else { room * 0.6 }) } else if s.page == .Builds { "Builds" } else { "Settings" }
+        let title = if s.open is .Some(o) { fitted(mut v, o.item.heading(), 15.0, ui.FACE_SEMIBOLD, if room < 260.0 { room } else { room * 0.6 }) } else if s.page == .Builds { "Builds" } else if s.page == .Performance { "Performance" } else { "Settings" }
         let used = v.measure_text(title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)) + 12.0
         v.text("title", title, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
         if s.open is .Some(o) { if room - used >= 80.0 { v.text("when", fitted(mut v, facts(o.item, s), 13.0, ui.FACE_REGULAR, room - used), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted))) } }
@@ -852,6 +853,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                         choices(mut v, "display", "Desktop to record", ["Follow me", "1", "2", "3", "4"][0..n], [0u32, 1, 2, 3, 4][0..n], c.display, { n => .Display(n) })
                     }
                     size_row(s, mut v)
+                    performance_link(mut v)
                 }
                 section(mut v, "files", "Files", "") { mut v =>
                     files_row(s, mut v)

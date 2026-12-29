@@ -16,6 +16,7 @@
 
 ## Added since forking
 
+- **Performance snapshot** ? Settings > Recording measures recorder and library memory, CPU, replay size and submitted frames per second. Refresh takes another pair of readings. Storage forecasts use the target bitrate.
 - **Recording controls** ? Resolution, FPS, bitrate and video codec stay visible for every quality preset. Switching between Low, Standard and High preserves H.264 or HEVC.
 - **Local diagnostics** ? Settings > About shows the recorder status and target settings. Copy diagnostics copies those lines to the clipboard. No report is uploaded.
 

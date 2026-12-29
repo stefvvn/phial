@@ -1,0 +1,807 @@
+/// A performance snapshot of the running recorder: what is held, what it costs, and what the
+/// current settings would take. It reads the existing v0.1.28 status page, process counters on
+/// demand, and the drive snapshot behind Settings. It never samples while the page is closed.
+namespace library
+
+/// Settings that forecasts and format labels are made from. `w` and `h` are the target size.
+@derive(Copy, Eq) pub struct PerfConfig {
+    pub seconds: u32 = 120,
+    pub height: u32 = 1080,
+    pub fps: u32 = 60,
+    pub mbps: u32 = 15,
+    pub hevc: bool = false,
+    pub display: u32 = 0,
+    pub auto_record: bool = false,
+    pub record_space: u32 = 100,
+    pub w: u32 = 1920,
+    pub h: u32 = 1080,
+}
+
+/// What the existing status page reports. No field here proves a writer acknowledged a file.
+pub struct PerfStatus {
+    pub available: bool = false,
+    pub running: bool = false,
+    pub failed: bool = false,
+    pub state: u64 = 0,
+    pub source: str = "",
+    pub game: bool = false,
+    pub replay_seconds: u64 = 0,
+    pub replay_bytes: u64 = 0,
+    pub frames: u64 = 0,
+    pub width: u32 = 0,
+    pub height: u32 = 0,
+    pub recording: i64 = 0,
+    pub error: str = "",
+}
+
+@derive(Copy, Eq) pub enum CaptureKind { Offline, Starting, Buffering, Ready, Recording, Failed }
+
+/// Everything the detail page draws, taken once (plus a second sample one second later for rates).
+pub struct PerfSnapshot {
+    pub stamp: str = "",
+    pub config: PerfConfig = PerfConfig {},
+    pub status: PerfStatus = PerfStatus {},
+    pub kind: CaptureKind = .Offline,
+    pub capture_title: str = "",
+    pub capture_detail: str = "",
+    pub replay_title: str = "",
+    pub replay_detail: str = "",
+    pub memory_title: str = "",
+    pub memory_detail: str = "",
+    pub cpu_title: str = "",
+    pub cpu_detail: str = "",
+    pub delivery_title: str = "",
+    pub delivery_detail: str = "",
+    pub estimate_title: str = "",
+    pub estimate_detail: str = "",
+    pub failure: str = "",
+    pub stale: str = "",
+    pub pending: bool = false,
+    pub interrupted: bool = false,
+}
+
+/// One sample: status page, process counters and the monotonic time they belong to.
+pub struct PerfPoint {
+    pub at: i64 = 0,
+    pub stamp: str = "",
+    pub status: PerfStatus = PerfStatus {},
+    pub sys: win.SysSample = win.SysSample {},
+    pub folder: str = "",
+    pub config: PerfConfig = PerfConfig {},
+}
+
+/// The sampler and the last snapshot. No process handles are kept between samples.
+pub struct Perf {
+    pub active: bool = false,
+    pub baseline: Option<PerfPoint> = .None,
+    pub snapshot: Option<PerfSnapshot> = .None,
+    pub pending: bool = false,
+    pub due: i64 = 0,
+    pub interrupted: bool = false,
+}
+
+priv const PERF_MAX_GAP: i64 = 5 * clip.SECOND
+priv const DISK_STALE: i64 = 15 * clip.SECOND
+priv const PERF_ROW_H: f32 = 66.0
+priv const PERF_ROW_NARROW_H: f32 = 86.0
+priv const PERF_LABEL_W: f32 = 150.0
+
+/// Settings as the forecast needs them.
+pub fn perf_config(s: clip.Settings, screen_w: u32, screen_h: u32) -> PerfConfig {
+    let (w, h) = s.size(screen_w, screen_h)
+    PerfConfig {
+        seconds: s.seconds, height: s.height, fps: s.fps, mbps: s.mbps, hevc: s.hevc
+        display: s.display, auto_record: s.auto_record, record_space: s.record_space, w, h
+    }
+}
+
+/// Reads the status page once. Older recorders expose only these fields, so no field says that
+/// a file is growing or that settings were acknowledged.
+pub fn read_performance_status() -> PerfStatus needs { win.Os, std.Unsafe } {
+    let r = PerfStatus {}
+    r.running = win.recorder_window() != 0
+    if win.Page.open() is .Some(p) {
+        r.available = true
+        r.state = p.get(.State)
+        r.failed = r.state == win.STATE_FAILED
+        r.source = p.text(.Source)
+        r.game = p.get(.Game) != 0
+        r.replay_seconds = p.get(.Seconds)
+        r.replay_bytes = p.get(.Bytes)
+        r.frames = p.get(.Frames)
+        r.width = p.get(.Width).to_u32()
+        r.height = p.get(.Height).to_u32()
+        r.recording = p.get(.Recording).to_i64()
+        r.error = if r.failed { p.text(.Error) } else { "" }
+        p.close()
+    }
+    r
+}
+
+/// Local wall-clock time of a sample, for the date shown with a result.
+pub fn wall_stamp() -> str needs { win.Os, std.Unsafe } {
+    let t: Vec<u16> = Vec.filled(8, 0u16)
+    win.Api.local_time(mut t.view_of_mut())
+    "${t[0]}-${p_two(t[1])}-${p_two(t[3])} ${p_two(t[4])}:${p_two(t[5])}:${p_two(t[6])}"
+}
+
+priv fn p_two(n: u16) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// `728` to `12 min 08 s`, `3661` to `1 h 01 min`.
+pub fn duration_words(seconds: u64) -> str {
+    if seconds < 60 { "${seconds} s" }
+    else if seconds < 3600 { "${seconds / 60} min ${p_two((seconds % 60).to_u16())} s" }
+    else { "${seconds / 3600} h ${p_two(((seconds % 3600) / 60).to_u16())} min" }
+}
+
+/// One decimal of an integer count of tenths.
+pub fn tenths_text(tenths: u64) -> str { "${tenths / 10}.${tenths % 10}" }
+
+/// Video size estimate from the lightweight draft-settings formula, before audio.
+pub fn video_mb(mbps: u32, seconds: u32) -> u64 { mbps.to_u64() * seconds.to_u64() / 8 }
+
+/// Gigabytes per hour in tenths: `Mbps × 0.45`, rounded half up.
+pub fn gb_hour_tenths(mbps: u32) -> u64 { (mbps.to_u64() * 45 + 5) / 10 }
+
+/// Target video write rate in tenths of a decimal MB per second.
+pub fn target_mb_s_tenths(mbps: u32) -> u64 { (mbps.to_u64() * 10 + 4) / 8 }
+
+/// CPU percentage from process CPU time over actual monotonic elapsed time, normalized by the
+/// number of active logical processors. Rejects zero or long intervals, reversed counters and
+/// a missing processor count.
+pub fn cpu_percent(cpu_before: u64, cpu_after: u64, at_before: i64, at_after: i64, cpus: u32) -> Option<f64> {
+    if cpus == 0 || at_after <= at_before || cpu_after < cpu_before { return .None }
+    let elapsed = at_after - at_before
+    if elapsed > PERF_MAX_GAP { return .None }
+    let used = cpu_after - cpu_before
+    .Some(100.0 * used.to_f64() / (elapsed.to_f64() * cpus.to_f64()))
+}
+
+/// Formatted CPU share, with a tenth of a percent unless it is too small to round to one.
+pub fn cpu_text(v: f64) -> str {
+    if !std.f64.is_finite(v) || v < 0.0 { return "Unavailable" }
+    if v > 0.0 && v < 0.1 { return "<0.1%" }
+    "${std.text.fmt_f64_fixed(v, 1)}%"
+}
+
+priv fn cpu_label(v: Option<f64>, pending: bool) -> str {
+    if pending { "Measuring…" }
+    else if v is .Some(x) { cpu_text(x) }
+    else { "Unavailable" }
+}
+
+/// A counter rate per second from two 100 ns monotonic timestamps. Rejects reversed counters,
+/// zero intervals and long pauses.
+pub fn rate_per_second(before: u64, after: u64, elapsed_ticks: i64) -> Option<f64> {
+    if elapsed_ticks <= 0 || elapsed_ticks > PERF_MAX_GAP || after < before { return .None }
+    .Some((after - before).to_f64() * clip.SECOND.to_f64() / elapsed_ticks.to_f64())
+}
+
+/// Whether the existing status page missed its ring update while the buffer was still growing:
+/// the encoder submitted more frames, but both summed replay counters stayed exactly the same.
+/// An unchanged full buffer is normal on a still desktop, so it is not called stale.
+pub fn replay_stale(before: PerfStatus, after: PerfStatus, target_seconds: u32) -> bool {
+    if !before.available || !after.available || !before.running || !after.running { return false }
+    if before.state != win.STATE_RECORDING || after.state != win.STATE_RECORDING { return false }
+    let growing = before.replay_seconds + 1 < target_seconds.to_u64()
+    growing && after.frames > before.frames && after.replay_bytes == before.replay_bytes && after.replay_seconds == before.replay_seconds
+}
+
+/// Whether two samples still belong to the same series. Restarts, format or destination changes
+/// and recording changes start a new series, while frame and ring counters naturally move.
+pub fn same_series(before: PerfStatus, sb: win.SysSample, after: PerfStatus, sa: win.SysSample, cb: PerfConfig, ca: PerfConfig, folder_before: str, folder_after: str) -> bool {
+    before.available == after.available && before.running == after.running && before.failed == after.failed
+        && before.state == after.state && before.source == after.source && before.game == after.game
+        && before.width == after.width && before.height == after.height && before.recording == after.recording
+        && sb.recorder.ok == sa.recorder.ok && sb.recorder.pid == sa.recorder.pid && sb.recorder.created == sa.recorder.created
+        && cb == ca && folder_before == folder_after
+}
+
+priv fn format_detail(st: PerfStatus, c: PerfConfig) -> str {
+    let dims = if st.width > 0 && st.height > 0 { "${st.width} × ${st.height} active" } else { "${c.w} × ${c.h} expected" }
+    let codec = if c.hevc { "HEVC" } else { "H.264" }
+    "${dims} · ${codec} · target ${c.fps} FPS · MP4 (classic)"
+}
+
+/// Builds a snapshot from one sample, or from the first and its one-second follow-up.
+pub fn build_snapshot(base: PerfStatus, follow: Option<PerfStatus>, sb: win.SysSample, sf: Option<win.SysSample>, c: PerfConfig, pending: bool, stamp: str, interrupted: bool, now: i64) -> PerfSnapshot {
+    let has_follow = follow.is_some()
+    let current = if follow is .Some(f) { f } else { base }
+    let sys = if sf is .Some(after) { after } else { sb }
+    let r = PerfSnapshot { stamp: stamp.clone(), config: c, status: current.clone(), pending, interrupted }
+    let format = format_detail(current, c)
+    let active = current.available && current.running
+    let source = if current.source.len() > 0 { current.source } else { "capture" }
+    if !active {
+        r.kind = .Offline
+        r.capture_title = "Phial is off"
+        r.capture_detail = "No recorder status."
+    } else if current.failed || current.state == win.STATE_FAILED {
+        r.kind = .Failed
+        r.capture_title = if current.error.len() > 0 { "Recorder failed: ${current.error}" } else { "Recorder failed" }
+        r.capture_detail = "Capture is not running."
+        r.failure = if current.error.len() > 0 { "Recorder failed: ${current.error}" } else { "The recorder reported a failure." }
+    } else if current.state == win.STATE_RECORDING {
+        if current.recording > 0 {
+            r.kind = .Recording
+            let secs = if now > current.recording { ((now - current.recording) / clip.SECOND).to_u64() } else { 0u64 }
+            let what = if source == "Desktop" { "Recording the desktop" } else { "Recording ${source}" }
+            r.capture_title = "${what} · ${duration_words(secs)}"
+            r.capture_detail = format
+        } else if current.replay_bytes > 0 || current.replay_seconds > 0 {
+            r.kind = .Ready
+            r.capture_title = "Replay ready · ${source}"
+            r.capture_detail = format
+        } else {
+            r.kind = .Buffering
+            r.capture_title = "Buffering · ${source}"
+            r.capture_detail = format
+        }
+    } else if current.source.len() == 0 && current.width == 0 && current.height == 0 {
+        r.kind = .Starting
+        r.capture_title = "Starting"
+        r.capture_detail = "Waiting for capture and the encoder."
+    } else {
+        r.kind = .Buffering
+        r.capture_title = "Buffering · ${source}"
+        r.capture_detail = format
+    }
+
+    let stale_ring = if follow is .Some(f) { replay_stale(base, f, c.seconds) } else { false }
+    if !active {
+        r.replay_title = "No replay status"
+        r.replay_detail = "Phial is off."
+    } else {
+        r.replay_title = "${current.replay_seconds} s ready of ${c.seconds} s"
+        let bytes = if current.replay_bytes == 0 { "No encoded bytes yet" } else { "${size_name(current.replay_bytes)} encoded video and audio (summed tracks)" }
+        r.replay_detail = if stale_ring { "${bytes} · stale ring snapshot" } else { bytes }
+    }
+    if stale_ring { r.stale = "Replay snapshot may be stale: the encoder ran but the ring figures did not change." }
+
+    let rec_mem: Option<u64> = if sys.recorder.ok && sys.recorder.memory > 0 { .Some(sys.recorder.memory) } else { .None }
+    let lib_mem: Option<u64> = if sys.library.ok && sys.library.memory > 0 { .Some(sys.library.memory) } else { .None }
+    let rec_mem_text = if rec_mem is .Some(v) { size_name(v) } else { "Unavailable" }
+    let lib_mem_text = if lib_mem is .Some(v) { size_name(v) } else { "Unavailable" }
+    r.memory_title = "Recorder ${rec_mem_text} · Library ${lib_mem_text}"
+    r.memory_detail = "Working set includes shared pages and replay memory."
+
+    let rec_cpu: Option<f64> = .None
+    let lib_cpu: Option<f64> = .None
+    let elapsed = 0.0f64
+    if !pending && has_follow && sf is .Some(after) {
+        if after.at > sb.at { elapsed = (after.at - sb.at).to_f64() / clip.SECOND.to_f64() }
+        if sb.recorder.ok && after.recorder.ok && sb.recorder.pid == after.recorder.pid && sb.recorder.created == after.recorder.created && sb.recorder.pid != 0 {
+            rec_cpu = cpu_percent(sb.recorder.cpu, after.recorder.cpu, sb.at, after.at, after.cpus)
+        }
+        if sb.library.ok && after.library.ok && sb.library.created == after.library.created && sb.library.created != 0 {
+            lib_cpu = cpu_percent(sb.library.cpu, after.library.cpu, sb.at, after.at, after.cpus)
+        }
+    }
+    r.cpu_title = "Recorder CPU ${cpu_label(rec_cpu, pending)} · Library CPU ${cpu_label(lib_cpu, pending)}"
+    if pending {
+        r.cpu_detail = "The second sample one second later fills CPU and Submitted FPS."
+    } else if sys.cpus > 0 {
+        r.cpu_detail = "All ${sys.cpus} logical processors · ${std.text.fmt_f64_fixed(elapsed, 1)} s interval · encode engine not measured"
+    } else {
+        r.cpu_detail = "Logical processor count unavailable · encode engine not measured"
+    }
+
+    let fps: Option<f64> = .None
+    if !pending && has_follow && sf is .Some(after) && active && base.available && base.running && base.state == win.STATE_RECORDING && current.state == win.STATE_RECORDING {
+        fps = rate_per_second(base.frames, current.frames, after.at - sb.at)
+    }
+    r.delivery_title = if pending { "Submitted FPS: measuring…" } else if fps is .Some(v) { "${std.text.fmt_f64_fixed(v, 1)} submitted FPS" } else { "Submitted FPS: unavailable" }
+    r.delivery_detail = "Includes deliberate repeats · not game FPS · encoded output not reported"
+
+    let mb = video_mb(c.mbps, c.seconds)
+    r.estimate_title = "${c.mbps} Mbps · ~${mb} MB for ${c.seconds} s · ~${tenths_text(gb_hour_tenths(c.mbps))} GB/h"
+    r.estimate_detail = "Video before audio · encoder may request up to 1.5× target, so size can vary"
+    r
+}
+
+/// Seconds until a byte allowance is used at the target video rate, or none without a rate.
+pub fn forecast_seconds(bytes: u64, mbps: u32) -> Option<f64> {
+    if mbps == 0 { return .None }
+    let rate = mbps.to_f64() * 125_000.0
+    .Some(bytes.to_f64() / rate)
+}
+
+/// A duration for a forecast, in its largest sensible unit.
+pub fn forecast_words(seconds: f64) -> str {
+    if !std.f64.is_finite(seconds) || seconds <= 0.0 { return "now" }
+    if seconds < 60.0 { "${std.num.max(seconds.to_u64(), 1)} s" }
+    else if seconds < 3600.0 { "${(seconds / 60.0).to_u64()} min" }
+    else if seconds < 86400.0 { "${std.text.fmt_f64_fixed(seconds / 3600.0, 1)} h" }
+    else { "${std.text.fmt_f64_fixed(seconds / 86400.0, 1)} days" }
+}
+
+/// Recording drive title and forecast from the cached disk snapshot and policy. Manual
+/// recordings get headroom above the protected floor only; automatic recordings also get the
+/// effective cap forecast, labelled until cleanup. The file being written is not reported by
+/// this recorder version and is noted as not counted.
+pub fn drive_lines(c: PerfConfig, disk: Option<DiskStats>, disk_at: i64, now: i64, waiting: bool, stars_missing: bool) -> (str, str) {
+    let .Some(d) = disk else {
+        let title = if waiting { "Measuring drive space…" } else { "Drive space unavailable" }
+        let detail = if waiting { "Asking Windows for free space in the clips folder." } else { "Windows did not report free space for the clips folder." }
+        return (title, detail)
+    }
+    if d.total == 0 { return ("Drive space unavailable", "Windows did not report the drive size.") }
+    let title = "${size_name(d.free)} free · target ~${tenths_text(target_mb_s_tenths(c.mbps))} MB/s"
+    if disk_at > 0 && now - disk_at > DISK_STALE {
+        return (title, "Drive snapshot is stale · Refresh for a current forecast")
+    }
+    let floor = clip.reserve_floor(d.total)
+    let above = if d.free > floor { d.free - floor } else { 0 }
+    if c.auto_record && stars_missing {
+        return (title, "Starred clips could not be read; automatic cleanup forecast unavailable")
+    }
+    if c.auto_record {
+        if c.record_space == 0 {
+            let detail = if above == 0 { "No automatic cap · at or below the protected floor" } else { "No automatic cap · about ${forecast_words(forecast_seconds(above, c.mbps) ?? 0.0)} above the protected floor at target rate" }
+            return (title, detail)
+        }
+        let eff = clip.effective_record_cap(c.record_space, d.free, d.total, d.auto_bytes)
+        let cap_left = if eff > d.auto_bytes { eff - d.auto_bytes } else { 0 }
+        let left = std.num.min(cap_left, above)
+        let secs = forecast_seconds(left, c.mbps)
+        let detail = if secs is .Some(t) && t > 0.0 {
+            "About ${forecast_words(t)} until cleanup at target rate (current file not counted)"
+        } else {
+            "Cleanup pressure now at target rate (current file not counted)"
+        }
+        return (title, detail)
+    }
+    let secs = forecast_seconds(above, c.mbps)
+    let detail = if secs is .Some(t) && t > 0.0 {
+        "About ${forecast_words(t)} above the ${size_name(floor)} protected floor at target rate"
+    } else {
+        "At or below the ${size_name(floor)} protected floor"
+    }
+    (title, detail)
+}
+
+/// Low disk space or an auto cap already at its limit. Failures outrank this in `warning_text`.
+pub fn disk_warning(disk: Option<DiskStats>, c: PerfConfig) -> str {
+    let .Some(d) = disk else { return "" }
+    if d.total == 0 { return "" }
+    let floor = clip.reserve_floor(d.total)
+    if d.free <= floor { return "Low disk space: ${size_name(d.free)} free, at or below the ${size_name(floor)} protected floor." }
+    if c.auto_record && c.record_space != 0 {
+        let eff = clip.effective_record_cap(c.record_space, d.free, d.total, d.auto_bytes)
+        if eff <= d.auto_bytes { return "Automatic recordings are at their cleanup cap on this drive." }
+    }
+    ""
+}
+
+/// One compact warning: recorder failure first, low disk second, stale or interrupted data last.
+pub fn warning_text(snap: PerfSnapshot, c: PerfConfig, disk: Option<DiskStats>) -> str {
+    if snap.failure.len() > 0 { return snap.failure.clone() }
+    let low = disk_warning(disk, c)
+    if low.len() > 0 { return low }
+    if snap.stale.len() > 0 { return snap.stale.clone() }
+    if snap.interrupted { return "Snapshot was interrupted when the window was minimized. Refresh for a new snapshot." }
+    ""
+}
+
+/// Whether the compact warning offers opening Recording as its action.
+pub fn warning_opens_recording(snap: PerfSnapshot, c: PerfConfig, disk: Option<DiskStats>) -> bool {
+    snap.failure.len() > 0 || disk_warning(disk, c).len() > 0
+}
+
+/// The active status page, its processes and the folder/format at one moment.
+priv fn State.perf_point(mut s: State) -> PerfPoint needs { win.Os, std.Unsafe } {
+    let at = win.now()
+    let status = read_performance_status()
+    let sys = win.performance_sample()
+    PerfPoint {
+        at, stamp: wall_stamp(), status, sys, folder: s.folder()
+        config: perf_config(s.settings, s.screen_w, s.screen_h)
+    }
+}
+
+/// Takes the first sample and schedules the second one second later.
+pub fn State.start_performance(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    s.perf = Perf {}
+    s.perf.active = true
+    let point = s.perf_point()
+    let due = point.at + clip.SECOND
+    let snap = build_snapshot(point.status, .None, point.sys, .None, point.config, true, point.stamp, false, point.at)
+    s.perf.baseline = .Some(point)
+    s.perf.snapshot = .Some(snap)
+    s.perf.pending = true
+    s.perf.due = due
+    s.ask_disk(d)
+    s.dirty = true
+}
+
+/// Refresh repeats the two-sample snapshot.
+pub fn State.refresh_performance(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    s.start_performance(d)
+}
+
+/// Once per turn: takes the one-second follow-up, or ends the sampler when its page is gone
+/// or the window is minimized. Does nothing after the snapshot has settled.
+pub fn State.watch_performance(mut s: State) needs { win.Os, std.Unsafe } {
+    if s.page != .Performance {
+        if s.perf.active { s.leave_performance() }
+        return
+    }
+    if !s.perf.active || !s.perf.pending { return }
+    if s.window != 0 && win.Api.is_iconic(s.window) != 0 {
+        if s.perf.active { s.interrupt_performance() }
+        return
+    }
+    if s.now < s.perf.due { return }
+    let .Some(base) = s.perf.baseline.clone() else { return }
+    let follow = s.perf_point()
+    if !same_series(base.status, base.sys, follow.status, follow.sys, base.config, follow.config, base.folder, follow.folder) {
+        let due = follow.at + clip.SECOND
+        let snap = build_snapshot(follow.status, .None, follow.sys, .None, follow.config, true, follow.stamp, false, follow.at)
+        s.perf.baseline = .Some(follow)
+        s.perf.snapshot = .Some(snap)
+        s.perf.pending = true
+        s.perf.due = due
+        s.dirty = true
+        return
+    }
+    let snap = build_snapshot(base.status, .Some(follow.status), base.sys, .Some(follow.sys), follow.config, false, follow.stamp, false, follow.at)
+    s.perf.snapshot = .Some(snap)
+    s.perf.baseline = .None
+    s.perf.pending = false
+    s.perf.due = 0
+    s.perf.interrupted = false
+    s.dirty = true
+}
+
+/// No more follow-up samples after leaving this page.
+pub fn State.leave_performance(mut s: State) {
+    s.perf.active = false
+    s.perf.pending = false
+    s.perf.due = 0
+}
+
+/// Minimizing ends the run. An unfinished snapshot keeps its timestamp and asks for Refresh.
+pub fn State.interrupt_performance(mut s: State) needs { win.Os } {
+    let was_pending = s.perf.pending
+    let base = s.perf.baseline.clone()
+    s.leave_performance()
+    if was_pending {
+        if base is .Some(b) {
+            let snap = build_snapshot(b.status, .None, b.sys, .None, b.config, false, b.stamp, true, b.at)
+            s.perf.snapshot = .Some(snap)
+            s.perf.interrupted = true
+            s.dirty = true
+        }
+    }
+}
+
+/// How long the window may sleep while a snapshot still needs its second sample or disk reply.
+pub fn State.perf_wait(s: State) -> Option<u64> {
+    if s.page != .Performance || !s.perf.active { return .None }
+    if s.perf.pending {
+        let left = if s.perf.due > s.now { (s.perf.due - s.now) / 10_000 } else { 0 }
+        return .Some(std.num.clamp(left, 20, 500).to_u64())
+    }
+    if s.disk_waiting { return .Some(250) }
+    .None
+}
+
+// ---- Drawing ----------------------------------------------------------------------------------
+
+/// Entry in Settings > Recording, beside the size estimate.
+pub fn performance_link(mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    v.row("performance_link", ui.Box { align: .Center, h: .Fixed(48.0), gap: 10.0, pad: ROW }) { mut v =>
+        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("title", "Performance snapshot", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+            v.text("note", "Replay held, memory, CPU, drive and target estimates", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
+        v.space()
+        button(mut v, "open", "Open snapshot", .Glass, .Go(.Performance))
+    }
+}
+
+priv fn perf_row(mut v: ui.View<Msg>, key: str, inner: f32, narrow: bool, label: str, primary: str, secondary: str) needs { Skin } {
+    let t = look()
+    let panel = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0), ..glass(12.0) })
+    if narrow {
+        let room = std.num.max(inner - 32.0, 80.0)
+        v.col(key, ui.Box { h: .Fixed(PERF_ROW_NARROW_H), gap: 2.0, justify: .Center, style: panel }) { mut v =>
+            v.text("label", fitted(mut v, label, 11.5, ui.FACE_SEMIBOLD, room), v.style(text_style(11.5, ui.FACE_SEMIBOLD, t.subtle)))
+            v.text("primary", fitted(mut v, primary, 13.5, ui.FACE_MEDIUM, room), v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
+            v.text("secondary", fitted(mut v, secondary, 12.0, ui.FACE_REGULAR, room), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+        }
+    } else {
+        let room = std.num.max(inner - 32.0 - PERF_LABEL_W - 12.0, 80.0)
+        v.row(key, ui.Box { h: .Fixed(PERF_ROW_H), align: .Center, gap: 12.0, style: panel }) { mut v =>
+            v.row("label_box", ui.Box { w: .Fixed(PERF_LABEL_W) }) { mut v =>
+                v.text("label", fitted(mut v, label, 12.0, ui.FACE_SEMIBOLD, PERF_LABEL_W - 4.0), v.style(text_style(12.0, ui.FACE_SEMIBOLD, t.subtle)))
+            }
+            v.col("words", ui.Box { h: .Fixed(46.0), gap: 3.0, justify: .Center }) { mut v =>
+                v.text("primary", fitted(mut v, primary, 13.5, ui.FACE_MEDIUM, room), v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
+                v.text("secondary", fitted(mut v, secondary, 12.0, ui.FACE_REGULAR, room), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+            }
+        }
+    }
+}
+
+/// Full-width detail page under Settings > Recording > Performance.
+pub fn performance(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let side = EDGE
+    let under: f32 = if s.uploading.is_some() { 40.0 + STRIP_ROOM } else { 40.0 }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: under } })
+    let inner = std.num.max(v.width() - side * 2.0, 160.0)
+    let narrow = inner < 760.0
+    v.col("performance_page", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("performance", ui.Box { h: .Fill, gap: 16.0, style: pad }) { mut v =>
+            if s.perf.snapshot is .Some(snap) {
+                let notice = warning_text(snap, snap.config, s.disk)
+                let failure = snap.failure.len() > 0
+                let action = warning_opens_recording(snap, snap.config, s.disk)
+                v.row("top", ui.Box { align: .Center, h: .Fixed(52.0), gap: 12.0 }) { mut v =>
+                    v.col("when", ui.Box { gap: 3.0 }) { mut v =>
+                        v.text("title", "Performance snapshot", v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+                        v.text("stamp", if snap.stamp.len() > 0 { "Taken ${snap.stamp}" } else { "No timestamp" }, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+                    }
+                    v.space()
+                    button(mut v, "refresh", "Refresh", .Blood, .RefreshPerformance)
+                }
+                let drive = drive_lines(snap.config, s.disk, s.disk_at, s.now, s.disk_waiting, s.disk_stars_missing)
+                perf_row(mut v, "capture", inner, narrow, "Capture", snap.capture_title, snap.capture_detail)
+                // The warning slot keeps its height so a late disk reply never moves the rows below it.
+                if notice.len() > 0 {
+                    let ink = if failure { warning() } else { warn_gold() }
+                    let panel = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 }, radius: 10.0, border_w: 1.0, border: .Some(ink), bg: .Some(badge_bg()) })
+                    v.row("performance_warning", ui.Box { h: .Fixed(48.0), align: .Center, gap: 10.0, style: panel }) { mut v =>
+                        let room = std.num.max(inner - 32.0 - if action { button_width(mut v, "Open Recording") + 10.0 } else { 0.0 }, 80.0)
+                        v.text("text", fitted(mut v, notice, 12.5, ui.FACE_MEDIUM, room), v.style(text_style(12.5, ui.FACE_MEDIUM, ink)))
+                        v.space()
+                        if action { button(mut v, "open_recording", "Open Recording", .Glass, .Go(.Settings)) }
+                    }
+                } else {
+                    v.row("performance_warning", ui.Box { h: .Fixed(48.0), align: .Center, pad: ROW }) { mut v =>
+                        v.text("hint", "Refresh takes two readings one second apart.", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+                    }
+                }
+                perf_row(mut v, "replay", inner, narrow, "Replay", snap.replay_title, snap.replay_detail)
+                perf_row(mut v, "memory", inner, narrow, "Memory", snap.memory_title, snap.memory_detail)
+                perf_row(mut v, "processing", inner, narrow, "Processing", snap.cpu_title, snap.cpu_detail)
+                perf_row(mut v, "delivery", inner, narrow, "Delivery", snap.delivery_title, snap.delivery_detail)
+                perf_row(mut v, "drive", inner, narrow, "Recording drive", drive.0, drive.1)
+                perf_row(mut v, "estimate", inner, narrow, "Target estimate", snap.estimate_title, snap.estimate_detail)
+                let note = "The recorder supplies the active resolution. Codec and target FPS reflect your settings."
+                let lines = wrapped(mut v, note, 11.5, inner)
+                for i in 0..lines.len() {
+                    v.row_ix(i, ui.Box { h: .Fixed(18.0) }) { mut v =>
+                        v.text("note", lines[i], v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+                    }
+                }
+            } else {
+                let panel = v.style(ui.Style { pad: ui.Insets.all(22.0), ..glass(14.0) })
+                v.col("empty", ui.Box { h: .Fixed(150.0), gap: 10.0, align: .Center, justify: .Center, style: panel }) { mut v =>
+                    v.text("title", "No snapshot yet", v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+                    v.text("note", "Press Refresh to take one.", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+                    button(mut v, "refresh", "Refresh", .Blood, .RefreshPerformance)
+                }
+            }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Go(.Settings))
+}
+
+test "size and rate forecasts use the lightweight formulas" {
+    assert video_mb(30, 120) == 450 && video_mb(8, 30) == 30
+    assert tenths_text(gb_hour_tenths(30)) == "13.5" && tenths_text(gb_hour_tenths(15)) == "6.8" && tenths_text(gb_hour_tenths(8)) == "3.6"
+    assert tenths_text(target_mb_s_tenths(30)) == "3.8" && tenths_text(target_mb_s_tenths(15)) == "1.9" && tenths_text(target_mb_s_tenths(8)) == "1.0"
+    assert forecast_seconds(3_750_000, 30) == .Some(1.0)
+    assert forecast_seconds(1_000, 0).is_none()
+}
+
+test "CPU and counter rates reject bad intervals and reversed counters" {
+    let cpu = cpu_percent(0, 1_000_000, 0, 10_000_000, 4)
+    assert cpu == .Some(2.5)
+    assert cpu_percent(1_000_000, 0, 0, 10_000_000, 4).is_none()
+    assert cpu_percent(0, 1_000_000, 10, 10, 4).is_none()
+    assert cpu_percent(0, 1_000_000, 0, 10_000_000, 0).is_none()
+    assert cpu_percent(0, 1_000_000, 0, 60_000_000, 4).is_none()
+    assert cpu_text(0.0) == "0.0%" && cpu_text(0.04) == "<0.1%" && cpu_text(0.3) == "0.3%" && cpu_text(42.3) == "42.3%"
+    assert rate_per_second(100, 160, clip.SECOND) == .Some(60.0)
+    assert rate_per_second(160, 100, clip.SECOND).is_none()
+    assert rate_per_second(100, 160, 0).is_none()
+    assert rate_per_second(100, 160, 60_000_000).is_none()
+}
+
+test "duration words and snapshot capture states are honest" {
+    assert duration_words(45) == "45 s" && duration_words(728) == "12 min 08 s" && duration_words(3661) == "1 h 01 min"
+    let c = PerfConfig { seconds: 120, fps: 60, mbps: 30, w: 2560, h: 1440 }
+    let sys = win.SysSample { at: 10 * clip.SECOND, cpus: 8, library: win.ProcSample { ok: true, pid: 2, created: 9, memory: 155_000_000 } }
+    let offline = PerfStatus { available: false, running: false }
+    let snap = build_snapshot(offline, .None, sys, .None, c, false, "2026-12-30 12:00:00", false, 10 * clip.SECOND)
+    assert snap.kind == .Offline && snap.capture_title == "Phial is off" && snap.replay_title == "No replay status"
+    assert snap.delivery_title == "Submitted FPS: unavailable" && snap.memory_title.contains("Unavailable") && snap.memory_title.contains("155 MB")
+    let starting = PerfStatus { available: true, running: true, state: win.STATE_STARTING }
+    let start = build_snapshot(starting, .None, sys, .None, c, false, "", false, 10 * clip.SECOND)
+    assert start.kind == .Starting && start.capture_title == "Starting"
+    let failed = PerfStatus { available: true, running: true, state: win.STATE_FAILED, failed: true, error: "encoder stopped" }
+    let fail = build_snapshot(failed, .None, sys, .None, c, false, "", false, 10 * clip.SECOND)
+    assert fail.kind == .Failed && fail.failure.contains("encoder stopped") && warning_text(fail, c, .None).contains("encoder stopped")
+}
+
+test "a recording snapshot shows held replay, process costs and submitted FPS, and stays frozen" {
+    let c = PerfConfig { seconds: 120, fps: 60, mbps: 30, w: 2560, h: 1440 }
+    let start = 100 * clip.SECOND
+    let base = PerfStatus { available: true, running: true, state: win.STATE_RECORDING, source: "DOOM", game: true, replay_seconds: 120, replay_bytes: 666_000_000, frames: 1000, width: 2560, height: 1440, recording: start }
+    let after = base.clone()
+    after.frames = 1060
+    let sb = win.SysSample { at: start + 728 * clip.SECOND, cpus: 8, recorder: win.ProcSample { ok: true, pid: 7, created: 5, cpu: 1_000_000, memory: 792_000_000 }, library: win.ProcSample { ok: true, pid: 2, created: 9, cpu: 2_000_000, memory: 155_000_000 } }
+    let sa = win.SysSample { at: sb.at + clip.SECOND, cpus: 8, recorder: win.ProcSample { ok: true, pid: 7, created: 5, cpu: 1_400_000, memory: 793_000_000 }, library: win.ProcSample { ok: true, pid: 2, created: 9, cpu: 2_240_000, memory: 156_000_000 } }
+    let snap = build_snapshot(base, .Some(after), sb, .Some(sa), c, false, "2026-12-30 12:00:00", false, sb.at)
+    assert snap.kind == .Recording && snap.capture_title == "Recording DOOM · 12 min 08 s"
+    assert snap.capture_detail.contains("2560 × 1440 active") && snap.capture_detail.contains("H.264") && snap.capture_detail.contains("target 60 FPS") && snap.capture_detail.contains("MP4 (classic)")
+    assert snap.replay_title == "120 s ready of 120 s" && snap.replay_detail.contains("666 MB") && snap.replay_detail.contains("summed tracks")
+    assert snap.memory_title.contains("793 MB") && snap.memory_title.contains("156 MB") && snap.memory_detail.contains("shared pages")
+    assert snap.cpu_title == "Recorder CPU 0.5% · Library CPU 0.3%"
+    assert snap.delivery_title == "60.0 submitted FPS" && snap.delivery_detail.contains("not game FPS")
+    assert snap.estimate_title.contains("30 Mbps") && snap.estimate_title.contains("450 MB") && snap.estimate_title.contains("13.5 GB/h")
+    // While pending, rates say so instead of showing zero.
+    let pending = build_snapshot(base, .None, sb, .None, c, true, "2026-12-30 12:00:00", false, sb.at)
+    assert pending.cpu_title.contains("Measuring") && pending.delivery_title.contains("measuring")
+}
+
+test "series reset on format, recording or restart" {
+    let c = PerfConfig { seconds: 120, fps: 60, mbps: 30, w: 2560, h: 1440 }
+    let sb = win.SysSample { at: clip.SECOND, recorder: win.ProcSample { ok: true, pid: 7, created: 5 } }
+    let sa = win.SysSample { at: 2 * clip.SECOND, recorder: win.ProcSample { ok: true, pid: 7, created: 5 } }
+    let a = PerfStatus { available: true, running: true, state: win.STATE_RECORDING, source: "DOOM", width: 2560, height: 1440, replay_seconds: 50, replay_bytes: 100, frames: 10 }
+    let b = a.clone()
+    b.frames = 70
+    assert same_series(a, sb, b, sa, c, c, "C:\\clips", "C:\\clips")
+    assert !same_series(a, sb, b, sa, c, PerfConfig { fps: 30, ..c }, "C:\\clips", "C:\\clips")
+    assert !same_series(a, sb, b, sa, c, c, "C:\\clips", "D:\\clips")
+    let changed = b.clone()
+    changed.width = 1920
+    assert !same_series(a, sb, changed, sa, c, c, "C:\\clips", "C:\\clips")
+    let restarted = b.clone()
+    let sb2 = win.SysSample { at: clip.SECOND, recorder: win.ProcSample { ok: true, pid: 8, created: 6 } }
+    assert !same_series(a, sb, restarted, sb2, c, c, "C:\\clips", "C:\\clips")
+    // A missed ring snapshot while the buffer grows is marked stale.
+    let stale = build_snapshot(a, .Some(b.clone()), sb, .Some(sa), c, false, "", false, sa.at)
+    assert stale.stale.len() > 0 && stale.replay_detail.contains("stale")
+    assert replay_stale(a, b, c.seconds)
+    let uphill = b.clone()
+    uphill.replay_bytes = 120
+    assert !replay_stale(a, uphill, c.seconds)
+    // An unchanged full buffer is normal on a still desktop.
+    let full = a.clone()
+    full.replay_seconds = 120
+    let still = full.clone()
+    still.frames = 70
+    assert !replay_stale(full, still, c.seconds)
+}
+
+test "drive forecasts separate manual headroom from automatic cleanup" {
+    let gb = 1_000_000_000u64
+    let disk = DiskStats { free: 100 * gb, total: 1000 * gb, auto_bytes: 20 * gb }
+    let manual = PerfConfig { mbps: 15, auto_record: false, record_space: 100 }
+    let (title, detail) = drive_lines(manual, .Some(disk), 100, 100, false, false)
+    assert title.contains("100.0 GB free") && title.contains("1.9 MB/s")
+    assert detail.contains("above the 25.0 GB protected floor") && detail.contains("target rate") && !detail.contains("until cleanup")
+    let auto = PerfConfig { mbps: 30, auto_record: true, record_space: 100 }
+    let (_, cleanup) = drive_lines(auto, .Some(disk), 100, 100, false, false)
+    assert cleanup.contains("until cleanup") && cleanup.contains("current file not counted")
+    let no_cap = PerfConfig { mbps: 30, auto_record: true, record_space: 0 }
+    let (_, unlimited) = drive_lines(no_cap, .Some(disk), 100, 100, false, false)
+    assert unlimited.contains("No automatic cap")
+    let (_, unknown_stars) = drive_lines(auto, .Some(disk), 100, 100, false, true)
+    assert unknown_stars.contains("Starred clips could not be read")
+    let (_, stale) = drive_lines(manual, .Some(disk), 100, 100 + 20 * clip.SECOND, false, false)
+    assert stale.contains("stale")
+    let (waiting, _) = drive_lines(manual, .None, 0, 100, true, false)
+    assert waiting.contains("Measuring")
+}
+
+test "warnings order failure, low disk, stale data and interruptions" {
+    let gb = 1_000_000_000u64
+    let c = PerfConfig { mbps: 30, auto_record: false }
+    let low = DiskStats { free: 1 * gb, total: 100 * gb, auto_bytes: 0 }
+    let snap = PerfSnapshot { failure: "Recorder failed: boom", stale: "Replay snapshot may be stale." }
+    let w1 = warning_text(snap, c, .Some(low))
+    assert w1.contains("boom") && warning_opens_recording(snap, c, .Some(low))
+    snap.failure = ""
+    let w2 = warning_text(snap, c, .Some(low))
+    assert w2.contains("Low disk space") && warning_opens_recording(snap, c, .Some(low))
+    let w3 = warning_text(snap, c, .None)
+    assert w3.contains("stale") && !warning_opens_recording(snap, c, .None)
+    snap.stale = ""
+    snap.interrupted = true
+    assert warning_text(snap, c, .None).contains("minimized")
+}
+
+test "the sampler waits only while a follow-up is pending and stops when the page leaves" {
+    let s = State { host: 0, settings: clip.Settings {}, page: .Performance, now: 1_000_000, perf: Perf { active: true, pending: true, due: 1_500_000 } }
+    assert s.perf_wait() == .Some(50)
+    s.perf.due = 1_000_000_000
+    assert s.perf_wait() == .Some(500)
+    s.perf.pending = false
+    assert s.perf_wait() is .None
+    s.disk_waiting = true
+    assert s.perf_wait() == .Some(250)
+    s.disk_waiting = false
+    s.page = .Settings
+    s.perf.pending = true
+    assert s.perf_wait() is .None
+    s.leave_performance()
+    assert !s.perf.active && !s.perf.pending && s.perf.due == 0
+}
+
+// ---- Drawn without a window -------------------------------------------------------------------
+
+priv struct PerfDrawn { s: State, said: Vec<Msg> = [] }
+
+priv fn perf_show(d: PerfDrawn, mut v: ui.View<Msg>) { let _ = draw(d.s, mut v) }
+priv fn perf_hear(mut d: PerfDrawn, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if !(m is .Tell { .. }) { d.said.push(m) }
+    c
+}
+
+priv fn perf_redraw(d: PerfDrawn, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(d, mut sh, ui.OutlineText {}, perf_show)
+}
+
+priv fn perf_scene(d: PerfDrawn, size: [f32; 2]) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(4096, size[0], size[1])
+    scene.prefer(.Instant)
+    perf_redraw(d, mut scene)
+    scene
+}
+
+priv fn perf_press(mut d: PerfDrawn, mut scene: ui.Scene<Msg>, at: [f32; 2]) {
+    scene.input_with(mut d, .Move { x: at[0], y: at[1] }, perf_show, perf_hear)
+    perf_redraw(d, mut scene)
+    scene.input_with(mut d, .Down { x: at[0], y: at[1] }, perf_show, perf_hear)
+    scene.input_with(mut d, .Up { x: at[0], y: at[1] }, perf_show, perf_hear)
+}
+
+priv fn perf_test_snapshot() -> PerfSnapshot {
+    let c = PerfConfig { seconds: 120, fps: 60, mbps: 30, w: 1920, h: 1080 }
+    let sys = win.SysSample { at: clip.SECOND, cpus: 8, recorder: win.ProcSample { ok: true, pid: 7, created: 5, memory: 792_000_000 }, library: win.ProcSample { ok: true, pid: 2, created: 9, memory: 155_000_000 } }
+    let st = PerfStatus { available: true, running: true, state: win.STATE_RECORDING, source: "DOOM", replay_seconds: 120, replay_bytes: 666_000_000, frames: 1000, width: 1920, height: 1080, recording: clip.SECOND }
+    build_snapshot(st, .None, sys, .None, c, false, "2026-12-30 12:00:00", false, 10 * clip.SECOND)
+}
+
+test "the performance page fits every theme, keeps stable rows and returns to Recording" {
+    let snap = perf_test_snapshot()
+    for theme in 0u32..clip.THEMES {
+        let d = PerfDrawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Performance, perf: Perf { snapshot: .Some(snap.clone()), active: true } } }
+        d.s.settings.set_theme(theme)
+        let w = perf_scene(d, [760.0, 1250.0])
+        let list = ui.key("window").child("root").child("performance_page").child("performance")
+        for key in ["capture", "replay", "memory", "processing", "delivery", "drive", "estimate"] {
+            let .Some(r) = w.rect_of(list.child(key)) else { assert false; return }
+            assert r.w > 100.0 && r.x >= EDGE - 0.5 && r.x + r.w <= 760.0 - EDGE + 0.5
+        }
+        let .Some(top) = w.rect_of(list.child("top").child("refresh").child("hit")) else { assert false; return }
+        perf_press(mut d, mut w, [top.x + top.w / 2.0, top.y + top.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .RefreshPerformance
+        d.said = []
+        let .Some(back) = w.rect_of(ui.key("window").child("root").child("header").child("back").child("hit")) else { assert false; return }
+        perf_press(mut d, mut w, [back.x + back.w / 2.0, back.y + back.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Go(.Settings)
+        d.said = []
+        w.input_with(mut d, .Key { key: .Escape }, perf_show, perf_hear)
+        assert d.said.len() == 1 && d.said[0] is .Go(.Settings)
+    }
+}
+
+test "the recording page offers the performance snapshot beside the size estimate" {
+    let d = PerfDrawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings } }
+    let w = perf_scene(d, [760.0, 980.0])
+    let link = ui.key("window").child("root").child("settings_page").child("settings_0").child("recording").child("box").child("performance_link")
+    assert w.rect_of(link) is .Some(_)
+    let .Some(hit) = w.rect_of(link.child("open").child("hit")) else { assert false; return }
+    perf_press(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Go(.Performance)
+}
