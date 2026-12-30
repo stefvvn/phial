@@ -13,22 +13,40 @@ pub fn sound_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
     // Ahead of everything that is not sound, as Windows does for what plays it.
     let task: u32 = 0
     let _ = win.Api.sound_thread(win.wide("Pro Audio"), mut task)
+    // What was said already of each, so a failure that lasts is said once.
+    let told = ["", "", ""]
     while !quitting(s) {
         // Clips without sound are better than no clips: try again until it works.
-        let _ = try { listen(s)?; true } catch { win.Error { .. } => false }
+        let failed: Option<win.Error> = try { listen(s, mut told)?; Option<win.Error>.None } catch { win.Error { what, hr } => .Some(win.Error { what, hr }) }
+        if failed is .Some(e) {
+            tell_once(s, mut told[0], .Sound, "Could not ${e.text()}", s.control.try_with({ mut c => c.source.clone() }) ?? "Desktop")
+        } else { told[0] = "" }
         rest(s, 1000)
     }
 }
 
 /// A device that is recorded while `wanted`, reopened when it changes or fails.
-pub struct Input_ { output: bool, listener: Option<win.Listener> = .None }
+pub struct Input_ { pub output: bool, pub listener: Option<win.Listener> = .None, pub trouble: str = "" }
 
 pub fn Input_.check(mut i: Input_, wanted: bool, device: str) needs { win.Os, win.Opened, std.Unsafe } {
+    i.trouble = ""
     let id = if wanted { win.current_device(i.output, device) } else { "" }
+    if wanted {
+        if id.len() == 0 {
+            i.trouble = if i.output { "Could not record what you hear" } else { "No microphone is connected" }
+        } else if !i.output && device.len() > 0 && id != device {
+            i.trouble = "The microphone you picked is not connected, so Phial uses the one Windows uses until it is back."
+        }
+    }
     let same = if i.listener is .Some(l) { l.device == id } else { id.len() == 0 }
     if same { return }
     i.shut()
-    if id.len() > 0 { i.listener = try { .Some(win.Listener.open(i.output, device)?) } catch { win.Error { .. } => .None } }
+    if id.len() > 0 {
+        i.listener = try { .Some(win.Listener.open(i.output, device)?) } catch { win.Error { .. } => .None }
+        if i.listener is .None && i.trouble.len() == 0 {
+            i.trouble = if i.output { "Could not record what you hear" } else { "Could not open the microphone" }
+        }
+    }
 }
 
 /// Does `work` with the device, if it is open, and closes it if that fails.
@@ -69,7 +87,7 @@ pub fn Input_.shut(mut i: Input_) needs { win.Os, std.Unsafe } {
     i.listener = .None
 }
 
-priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.Error } {
+priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Unsafe } fails { win.Error } {
     let encoder = win.Aac.open()?
     defer encoder.close()
     // For the game and the microphone apart, when that is wanted.
@@ -96,6 +114,7 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
     let game_mix = win.Mix.new(start_now)
     let mic_mix = win.Mix.new(start_now)
     let checked: i64 = 0
+    let source = "Desktop"
     // One of Phial's own sounds comes before this time.
     let lively: i64 = 0
     let timer = win.Api.create_timer(0, 0, 2, 0x1f_0003)
@@ -114,9 +133,10 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             let now = win.now()
             if now - checked >= 2 * clip.SECOND {
                 checked = now
-                let (sound, mic, sep, split, device, percent, hearing, stop, ptt, key) = s.control.with { mut c =>
-                    (c.settings.sound, c.game_settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit, c.settings.push_to_talk, c.settings.talk_key)
+                let (sound, mic, sep, split, device, percent, hearing, stop, ptt, key, now_source) = s.control.with { mut c =>
+                    (c.settings.sound, c.game_settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit, c.settings.push_to_talk, c.settings.talk_key, c.source.clone())
                 }
+                source = now_source
                 if stop { break }
                 if ptt != push_to_talk || key != talk_key {
                     push_to_talk = ptt
@@ -139,7 +159,9 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                 }
                 separate = want_sep && game_enc.is_some() && mic_enc.is_some()
                 output.check(sound, "")
+                tell_once(s, mut told[1], .Sound, output.trouble, source)
                 microphone.check(mic, device)
+                tell_once(s, mut told[2], .Sound, microphone.trouble, source)
                 if own.is_none() && sound { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
             }
             let gating = push_to_talk && talk_key != 0

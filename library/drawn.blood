@@ -824,6 +824,63 @@ priv fn listed(path: str, game: str, saved: i64, video: bool, taped: bool) -> It
     Item { path: path.clone(), source: game.clone(), video, taped, bytes: 1, saved, seconds: 20.0, marks: [], place: "", auto: "", focus: .None }
 }
 
+test "what Phial knows of your games fits at 760 and 1120, and each row opens its lines" {
+    let keys = ["lol", "cs2", "wow", "other"]
+    for size in [[760.0f32, 1200.0], [1120.0, 1200.0]] {
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, settings_tab: 1
+            recorder: Recorder { running: true, heard_cs: .Some(0), heard_lol: .Some(1_800_000_000_000_000_000), heard_wow: .Some(0) }
+        } }
+        let box_id = ui.key("window").child("root").child("settings_page").child("settings_1").child("known").child("box")
+        let w = drawn_at(d, size)
+        let .Some(box_) = w.rect_of(box_id) else { assert false; return }
+        assert box_.x >= 0.0 && box_.x + box_.w <= size[0] + 0.5 && box_.y >= 0.0 && box_.y + box_.h <= size[1] + 0.5
+        assert w.rect_of(ui.key("window").child("root").child("settings_page").child("settings_1").child("games").child("box").child("wow_hint")).is_none()
+        // Every row is one line with its name, what is marked, its state and a hit to open it.
+        for i in 0..4 {
+            let row = box_id.child(keys[i])
+            let .Some(head) = w.rect_of(row.child("head")) else { assert false; return }
+            assert head.x >= box_.x - 0.5 && head.x + head.w <= box_.x + box_.w + 0.5 && head.y >= box_.y - 0.5 && head.y + head.h <= size[1] + 0.5
+            for part in [row.child("head").child("face").child("name_box").child("name"), row.child("head").child("face").child("brief").child("text"), row.child("head").child("face").child("state").child("text")] {
+                let .Some(r) = w.rect_of(part) else { assert false; return }
+                assert r.x >= box_.x + ROW.left - 0.5 && r.x + r.w <= box_.x + box_.w - ROW.right + 0.5 && r.y >= 0.0 && r.y + r.h <= size[1] + 0.5
+            }
+            assert w.rect_of(row.child("open")).is_none()
+            let .Some(hit) = w.rect_of(row.child("head").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+        }
+        assert d.said.len() == 4
+        for i in 0..4 {
+            let .Known { index } = d.said[i] else { assert false; return }
+            assert index == i
+        }
+        // Each row opens its own three or four lines and closes the others.
+        for i in 0..4 {
+            d.s.known_open = .Some(i)
+            let w = drawn_at(d, size)
+            for j in 0..4 {
+                let row = box_id.child(keys[j])
+                if j == i {
+                    let .Some(open_box) = w.rect_of(row.child("open")) else { assert false; return }
+                    assert open_box.x >= box_.x - 0.5 && open_box.x + open_box.w <= box_.x + box_.w + 0.5 && open_box.y + open_box.h <= size[1] + 0.5
+                    let count: u64 = if keys[i] == "other" { 3 } else { 4 }
+                    for line in 0..count {
+                        let .Some(r) = w.rect_of(row.child("open").child("line_${line}")) else { assert false; return }
+                        assert r.x >= 0.0 && r.x + r.w <= size[0] - EDGE + 0.5 && r.y >= open_box.y - 0.5 && r.y + r.h <= open_box.y + open_box.h + 0.5
+                    }
+                    assert w.rect_of(row.child("open").child("line_${count}")).is_none()
+                } else { assert w.rect_of(row.child("open")).is_none() }
+            }
+        }
+        // With no new recorder behind it, the last-heard line is left out.
+        d.s.recorder = Recorder {}
+        d.s.known_open = .Some(0)
+        let w = drawn_at(d, size)
+        assert w.rect_of(box_id.child("lol").child("open").child("line_2")).is_some()
+        assert w.rect_of(box_id.child("lol").child("open").child("line_3")).is_none()
+    }
+}
+
 test "the list groups by day or by session, and its name lines fit at 760 and 1280" {
     let day: i64 = 20_000
     let base = day * 86_400_000_000_000
@@ -1500,6 +1557,127 @@ test "the recap panel fits at 760 and 1120 with 0, 2 and 60 moments and draws on
             assert d.said.len() == 1 && d.said[0] is .RecapClose
         }
     } }
+}
+
+test "the join panel fits at 760 and 1120 with 2, 8 and 60 clips and its keys press" {
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] { for n in [2u64, 8, 60] {
+        let rows: Vec<JoinRow> = []
+        for i in 0..n {
+            let game = if i % 2 == 0 { "DOOM" } else { "Halo" }
+            rows.push(JoinRow {
+                path: "a${i}.mp4", heading: "A long heading of clip ${i} that must fit", game: game.clone()
+                from: 0.0, to: 20.0, bytes: 100_000_000, seconds: 20.0
+            })
+        }
+        let behind = listed("z.mp4", "DOOM", 1, true, false)
+        let d = Drawn { s: State {
+            host: 0, scanned: true, settings: clip.Settings {}, page: .Clips
+            all_items: [behind.clone()], items: [behind], selected: ["z.mp4".clone()]
+            joining: .Some(Joining { rows: rows.clone(), first: rows.clone() })
+        } }
+        let w = drawn_at(d, size)
+        let panel = ui.key("window").child("question").child("place").child("panel")
+        let .Some(p) = w.rect_of(panel) else { assert false; return }
+        assert p.x >= -0.5 && p.x + p.w <= size[0] + 0.5 && p.y >= -0.5 && p.y + p.h <= size[1] + 0.5
+        let .Some(summary) = w.rect_of(panel.child("summary")) else { assert false; return }
+        assert summary.x >= p.x - 0.5 && summary.x + summary.w <= p.x + p.w + 0.5
+        for key in ["reverse", "again"] {
+            let .Some(hit) = w.rect_of(panel.child("order").child(key).child("hit")) else { assert false; return }
+            assert hit.x >= p.x - 0.5 && hit.x + hit.w <= p.x + p.w + 0.5 && hit.y >= p.y && hit.y + hit.h <= p.y + p.h
+        }
+        let .Some(cancel) = w.rect_of(panel.child("answers").child("cancel").child("hit")) else { assert false; return }
+        let .Some(join) = w.rect_of(panel.child("answers").child("join_key").child("join").child("hit")) else { assert false; return }
+        assert cancel.x >= p.x && join.x + join.w <= p.x + p.w + 0.5 && join.x >= cancel.x + cancel.w - 0.5
+        let .Some(list) = w.rect_of(panel.child("list")) else { assert false; return }
+        let shown = 0u64
+        for i in 0..n {
+            if w.rect_of(panel.child("list").child("clip").index(i)) is .Some(row) {
+                shown += 1
+                assert row.x >= list.x - 0.5 && row.x + row.w <= list.x + list.w + 0.5
+                for part in ["number", "heading", "game", "length"] {
+                    let .Some(r) = w.rect_of(panel.child("list").child("clip").index(i).child(part).child("text")) else { assert false; return }
+                    assert r.x >= row.x - 0.5 && r.x + r.w <= row.x + row.w + 0.5
+                }
+                for key in ["up", "down", "out"] {
+                    let .Some(r) = w.rect_of(panel.child("list").child("clip").index(i).child("keys").child(key).child("hit")) else { assert false; return }
+                    assert r.x >= row.x - 0.5 && r.x + r.w <= row.x + row.w + 0.5 && r.y >= row.y - 0.5 && r.y + r.h <= row.y + row.h + 0.5
+                }
+            }
+        }
+        assert shown > 0 && shown <= ((JOIN_LIST_H / JOIN_ROW_H).to_u64() + 2)
+        if n == 60 {
+            assert shown < n && w.rect_of(panel.child("list").child("clip").index(59)).is_none()
+        }
+        // The order keys and each row's keys send what they say.
+        let .Some(newest) = w.rect_of(panel.child("order").child("reverse").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [newest.x + newest.w / 2.0, newest.y + newest.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .JoinReverse
+        let .Some(again) = w.rect_of(panel.child("order").child("again").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [again.x + again.w / 2.0, again.y + again.h / 2.0])
+        assert d.said.len() == 2 && d.said[1] is .JoinAgain
+        for (key, want) in [("up", true), ("down", false)] {
+            d.said.clear()
+            let .Some(hit) = w.rect_of(panel.child("list").child("clip").index(0).child("keys").child(key).child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+            let .JoinMove { path, up } = d.said[0] else { assert false; return }
+            assert path == "a0.mp4" && up == want
+        }
+        d.said.clear()
+        let .Some(out) = w.rect_of(panel.child("list").child("clip").index(0).child("keys").child("out").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [out.x + out.w / 2.0, out.y + out.h / 2.0])
+        let .JoinLeave { path } = d.said[0] else { assert false; return }
+        assert path == "a0.mp4"
+        d.said.clear()
+        press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .JoinClose
+        d.said.clear()
+        press_at(mut d, mut w, [join.x + join.w / 2.0, join.y + join.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .JoinStart
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && d.said[0] is .JoinClose
+        // The list's keys behind the panel are not heard.
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Down }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Key { key: .Delete }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, show_drawn, hear_drawn)
+        assert d.said.is_empty()
+        if n == 60 {
+            let d2 = Drawn { s: State {
+                host: 0, scanned: true, settings: clip.Settings {}, page: .Clips
+                joining: .Some(Joining { rows: rows.clone(), first: rows.clone(), scroll: 60.0 * JOIN_ROW_H - JOIN_LIST_H })
+            } }
+            let w2 = drawn_at(d2, size)
+            assert w2.rect_of(panel.child("list").child("clip").index(59)).is_some()
+            assert w2.rect_of(panel.child("list").child("clip").index(0)).is_none()
+            let .Some(list2) = w2.rect_of(panel.child("list")) else { assert false; return }
+            w2.input_with(mut d2, .Wheel { x: list2.x + list2.w / 2.0, y: list2.y + list2.h / 2.0, dy: 120.0 }, show_drawn, hear_drawn)
+            assert d2.said.any({ m => m is .JoinScroll { by } && by == 120.0 })
+        }
+    } }
+}
+
+test "the join panel says why Join is dimmed when fewer than two clips are left" {
+    for n in [0u64, 1] {
+        let rows: Vec<JoinRow> = []
+        for i in 0..n {
+            rows.push(JoinRow {
+                path: "a${i}.mp4", heading: "Clip ${i}", game: "DOOM"
+                from: 0.0, to: 20.0, bytes: 100_000_000, seconds: 20.0
+            })
+        }
+        let d = Drawn { s: State {
+            host: 0, scanned: true, settings: clip.Settings {}, page: .Clips
+            joining: .Some(Joining { rows: rows.clone(), first: rows.clone() })
+        } }
+        let w = drawn_at(d, [760.0, 560.0])
+        let panel = ui.key("window").child("question").child("place").child("panel")
+        let .Some(why) = w.rect_of(panel.child("why").child("text")) else { assert false; return }
+        assert why.x >= 0.0 && why.x + why.w <= 760.0
+        let .Some(join) = w.rect_of(panel.child("answers").child("join_key").child("join").child("hit")) else { assert false; return }
+        assert join.x + join.w <= 760.0
+        assert join_why(n).len() > 0
+    }
 }
 
 test "the export strip shows a join and its Cancel sends CancelExport" {

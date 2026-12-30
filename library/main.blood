@@ -98,6 +98,7 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
         s.waiting += 1
     }
     s.now = win.now()
+    s.reload_troubles()
     // Ready before it is first drawn.
     if welcome { s.enter_welcome(d) }
     if s.tries_builds() { s.look_for_builds(d) }

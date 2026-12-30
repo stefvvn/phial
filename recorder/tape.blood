@@ -20,6 +20,8 @@ pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             let _ = win.Api.wait(s.tape_wake, 0xffff_ffff)
             continue
         }
+        // Its game: when it ends that may be closed already.
+        let game = s.control.with({ mut c => c.source.clone() })
         let result = try { Result<Option<i64>, str>.Ok(film(s, reel)?) } catch {
             SaveError { why } => .Err(why)
             std.sys.IoError { .. } => .Err("The recording could not be written to ${folder(s)}")
@@ -40,8 +42,10 @@ pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
         }
         if reel.session { tidy(s, 0) }
         if why.len() > 0 {
-            s.page.set_text(.Error, why)
+            s.page.set_text(.Error, why.clone())
             s.page.set(.Trouble, s.page.get(.Trouble) + 1)
+            let kind = clip.kind_for(.Recording, why.clone())
+            note_trouble(s, kind, why, game)
             // The sound of its end, for who is looking at a game.
             if running { let _ = win.ask(win.ASK_SOUND, 0, 3) }
         }

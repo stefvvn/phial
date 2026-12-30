@@ -1,0 +1,94 @@
+/// The join panel: the selected videos in the order they will play, with keys to move, leave out,
+/// turn around or start over before joining.
+namespace library
+
+/// The width of the panel in a window as narrow as 760 px, where it still fits with its margins.
+priv const JOIN_W: f32 = 620.0
+
+pub fn join_panel(j: Joining, s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let w = std.num.min(std.num.max(v.width() - EDGE * 2.0, 340.0), JOIN_W)
+    question_width(mut v, w, "Join into one video", .JoinClose) { mut v => join_body(j, s, w, mut v) }
+}
+
+priv fn join_body(j: Joining, s: State, w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let row_w = w - 60.0
+    let count = j.rows.len()
+    let total = join_total(j.rows.view_of())
+    let bytes = join_bytes(j.rows.view_of())
+    let line = if count == 0 { "0 clips · 0:00" } else { "${counted(count, "clip")} · ${clock(total)} · about ${size_name(bytes)}" }
+    v.text("summary", fitted(mut v, line, 12.5, ui.FACE_REGULAR, w - 44.0), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+    let why = join_why(count)
+    v.row("why", ui.Box { h: .Fixed(16.0) }) { mut v =>
+        if why.len() > 0 { v.text("text", fitted(mut v, why, 12.0, ui.FACE_REGULAR, w - 44.0), v.style(text_style(12.0, ui.FACE_REGULAR, warning()))) }
+    }
+    v.row("order", ui.Box { h: .Fixed(BUTTON_H), align: .Center, gap: 8.0 }) { mut v =>
+        button(mut v, "reverse", "Reverse order", .Glass, .JoinReverse)
+        button(mut v, "again", "Start over", .Glass, .JoinAgain)
+    }
+    let n = j.rows.len()
+    if n == 0 {
+        v.row("empty", ui.Box { h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+            v.text("text", "No clips left", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+        }
+    } else {
+        let tall = std.num.min(n.to_f32() * JOIN_ROW_H, JOIN_LIST_H)
+        let most = std.num.max(n.to_f32() * JOIN_ROW_H - JOIN_LIST_H, 0.0)
+        let scroll = std.num.clamp(j.scroll, 0.0, most)
+        let first = std.num.min((scroll / JOIN_ROW_H).to_u64(), n)
+        let end = std.num.min(((scroll + tall) / JOIN_ROW_H).to_u64() + 1, n)
+        let list_style = v.style(ui.Style { clip_children: true, radius: 8.0 })
+        v.list("list", ui.Box { h: .Fixed(tall), style: list_style }, ui.ListAt { first, end, anchor: first, top: 0.0 - (scroll - first.to_f32() * JOIN_ROW_H), sticky: .None, count: n }) { mut v =>
+            for i in first..end { join_row(j, i, row_w, mut v) }
+        }
+        v.on_input({ move e => match e.kind {
+            .Wheel { dy, .. } => .Send(.JoinScroll { by: dy }),
+            _ => .Pass
+        } })
+    }
+    v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.space()
+        button(mut v, "cancel", "Cancel", .Glass, .JoinClose)
+        let off = why.len() > 0
+        v.stack("join_key", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: if off { 0.4 } else { 1.0 } }) }) { mut v =>
+            button(mut v, "join", "Join", .Blood, .JoinStart)
+        }
+    }
+    if why.len() == 0 { v.key(.Enter, ui.Mods {}, .JoinStart) }
+}
+
+priv fn join_row(j: Joining, i: u64, room: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let row = j.rows[i]
+    let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let gap = 8.0
+    let inner = room - 16.0
+    let num_w = v.measure_text("60.", font) + 4.0
+    let time_w = v.measure_text("1:23:45", font) + 4.0
+    let game_w = std.num.clamp(room * 0.22, 64.0, 130.0)
+    let key_font = ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
+    let up_w = v.measure_text("Up", key_font) + 16.0
+    let down_w = v.measure_text("Down", key_font) + 16.0
+    let out_w = v.measure_text("Leave out", key_font) + 16.0
+    let keys_w = up_w + down_w + out_w + 12.0
+    let heading_w = std.num.max(inner - num_w - game_w - time_w - keys_w - gap * 4.0, 40.0)
+    v.row_at("clip", i, ui.Box { h: .Fixed(JOIN_ROW_H), align: .Center, gap, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.row("number", ui.Box { w: .Fixed(num_w), h: .Fill, align: .Center }) { mut v =>
+            v.text("text", "${i + 1}.", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+        }
+        v.row("heading", ui.Box { w: .Fixed(heading_w), h: .Fill, align: .Center }) { mut v =>
+            v.text("text", fitted(mut v, row.heading.clone(), 12.0, ui.FACE_MEDIUM, heading_w), v.style(text_style(12.0, ui.FACE_MEDIUM, t.text)))
+        }
+        v.row("game", ui.Box { w: .Fixed(game_w), h: .Fill, align: .Center }) { mut v =>
+            v.text("text", fitted(mut v, row.game.clone(), 12.0, ui.FACE_REGULAR, game_w), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+        }
+        v.row("length", ui.Box { w: .Fixed(time_w), h: .Fill, align: .Center, justify: .End }) { mut v =>
+            v.text("text", clock(join_length(row)), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+        }
+        v.row("keys", ui.Box { w: .Fixed(keys_w), h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            quiet_button(mut v, "up", "Up", .JoinMove { path: row.path.clone(), up: true })
+            quiet_button(mut v, "down", "Down", .JoinMove { path: row.path.clone(), up: false })
+            quiet_button(mut v, "out", "Leave out", .JoinLeave { path: row.path.clone() })
+        }
+    }
+}

@@ -54,6 +54,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if s.naming is .Some(n) { seen.name = naming(n, mut v) }
         if s.tagging is .Some(t) { seen.tag = tagging(t, s, mut v) }
         if s.recapping is .Some(r) { recap(r, s, mut v) }
+        if s.joining is .Some(j) { join_panel(j, s, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
         if s.asking is .Some(a) { seen.title = ask_upload(a, mut v) }
         if s.asking_smaller is .Some(a) { smaller_question(a, mut v) }
@@ -585,7 +586,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
         if o.upright is .Some(_) { upright_actions(room_w, mut v) } else if o.cover is .Some(c) { cover_actions(c, room_w, mut v) } else { controls(s, o, fit, room_w, mut v) }
     }
     // They belong to the name or title while one is typed, and to what is asked.
-    if s.naming.is_some() || s.upload_asks() || s.smaller_asks() { return }
+    if s.naming.is_some() || s.upload_asks() || s.smaller_asks() || s.joining_asks() { return }
     if o.upright.is_some() { v.key(.Escape, ui.Mods {}, .CancelUpright) }
     else if o.cover.is_some() { v.key(.Escape, ui.Mods {}, .CancelCover) }
     else { v.key(.Escape, ui.Mods {}, if o.details && banded && o.item.summary.is_some() { .MatchDetails } else { .Go(.Clips) }) }
@@ -1655,13 +1656,63 @@ priv fn storage_section(s: State, st: clip.Storage, mut v: ui.View<Msg>) needs {
     }
 }
 
-/// Shown in Settings when WoW has been running without writing a combat log.
-priv fn wow_log_hint(mut v: ui.View<Msg>) needs { Skin } {
-    let hint_bg = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), radius: 8.0, border_w: 1.0, border: .Some(look().border), bg: .Some(badge_bg()) })
-    v.row("wow_hint", ui.Box { pad: ROW }) { mut v =>
-        v.row("box", ui.Box { h: .Hug, align: .Center, style: hint_bg }) { mut v =>
-            v.text("text", "World of Warcraft is running, but no combat log is being written yet — type /combatlog in-game to enable boss & PvP markers.", v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
+priv const KNOWN_ROW_H: f32 = 44.0
+priv const KNOWN_NAME_W: f32 = 150.0
+priv const KNOWN_STATE_W: f32 = 148.0
+
+/// What Phial knows of each game: what is marked, what a recording follows, what it needs and
+/// when it was last heard from. Pressing a row opens a few lines under it.
+priv fn known_row(s: State, index: u64, k: clip.Known, inner: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let open = s.known_open == .Some(index)
+    let state = clip.known_state(k.clone(), s.settings.marks, s.recorder.wow_log_missing)
+    let heard = match k.key {
+        "lol" => s.recorder.heard_lol
+        "cs2" => s.recorder.heard_cs
+        "wow" => s.recorder.heard_wow
+        _ => Option<u64>.None
+    }
+    let (brief, warns) = clip.known_brief(k.clone(), s.settings.marks, s.recorder.wow_log_missing)
+    let ink = if warns { warn_gold() } else if k.hears && s.settings.marks { t.text } else { t.muted }
+    let brief_w = std.num.max(inner - KNOWN_NAME_W - KNOWN_STATE_W - 36.0, 60.0)
+    v.col(k.key.clone(), ui.Box { gap: 0.0 }) { mut v =>
+        v.stack("head", ui.Box { h: .Fixed(KNOWN_ROW_H) }) { mut v =>
+            let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
+            v.button_box("hit", "${k.name}: ${state}", .Fill, .Fill, hit, .Known { index })
+            v.row("face", ui.Box { h: .Fill, align: .Center, gap: 12.0, pad: ROW }) { mut v =>
+                v.decorative()
+                v.row("name_box", ui.Box { w: .Fixed(KNOWN_NAME_W), h: .Fill, align: .Center }) { mut v =>
+                    v.decorative()
+                    v.text("name", fitted(mut v, k.name.clone(), 13.0, ui.FACE_MEDIUM, KNOWN_NAME_W), v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+                }
+                v.row("brief", ui.Box { w: .Fixed(brief_w), h: .Fill, align: .Center }) { mut v =>
+                    v.decorative()
+                    v.text("text", fitted(mut v, brief, 12.5, ui.FACE_REGULAR, brief_w), v.style(text_style(12.5, ui.FACE_REGULAR, if warns { warn_gold() } else { t.muted })))
+                }
+                v.space()
+                v.row("state", ui.Box { w: .Fixed(KNOWN_STATE_W), h: .Fill, align: .Center, justify: .End }) { mut v =>
+                    v.decorative()
+                    v.text("text", fitted(mut v, state.clone(), 12.0, ui.FACE_MEDIUM, KNOWN_STATE_W), v.style(text_style(12.0, ui.FACE_MEDIUM, ink)))
+                }
+            }
         }
+        if open {
+            let at: Option<str> = if heard is .Some(ns) { .Some(if ns == 0 { "" } else { when(ns.to_i64(), s) }) } else { .None }
+            let lines = clip.known_lines(k.clone(), at)
+            v.col("open", ui.Box { gap: 2.0, style: v.style(ui.Style { pad: ui.Insets { left: ROW.left, top: 2.0, right: ROW.right, bottom: 8.0 } }) }) { mut v =>
+                for i in 0..lines.len() {
+                    v.text("line_${i}", fitted(mut v, lines[i].clone(), 12.0, ui.FACE_REGULAR, inner), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+                }
+            }
+        }
+    }
+}
+
+priv fn known_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let inner = std.num.max(std.num.min(v.width() - EDGE * 2.0, 720.0) - ROW.left - ROW.right - 4.0, 200.0)
+    section(mut v, "known", "What Phial knows of your games", "") { mut v =>
+        let all = clip.known()
+        for i in 0..all.len() { known_row(s, i, all[i], inner, mut v) }
     }
 }
 
@@ -1741,11 +1792,11 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                         choices(mut v, "auto_limit", "Most clips of one game", ["3", "5", "10", "No limit"], [3, 5, 10, 0], c.auto_limit, { n => .AutoLimit(n) })
                     }
                 }
-                section(mut v, "games", "Games", "Marks work in Counter-Strike, League of Legends and World of Warcraft (with /combatlog on). Counter-Strike tells Phial through a small file in its cfg folder, from the next time the game starts.") { mut v =>
+                section(mut v, "games", "Games", "") { mut v =>
                     switch(mut v, "marks", "Mark kills, deaths and objectives", c.marks, .Set(.Marks))
-                    if s.recorder.wow_log_missing { wow_log_hint(mut v) }
                     switch(mut v, "after", "Open Phial after a game you clipped", c.open_after, .Set(.OpenAfter))
                 }
+                known_section(s, mut v)
                 section(mut v, "profiles", "Settings for one game", "What a game does differently from the rest. Default is what your other settings say. When the quality differs, the replay starts again as the game starts and as it closes. You can also right-click a clip of the game.") { mut v => profiles_section(s, mut v) }
                 if c.not_games.len() > 0 {
                     section(mut v, "not_games", "Not games", "Phial does not record these as games. Right-click a clip to add what it is of.") { mut v =>
@@ -1795,7 +1846,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             }
         }
     }
-    if !s.upload_asks() && !s.smaller_asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
+    if !s.upload_asks() && !s.smaller_asks() && !s.joining_asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
 }
 
 /// The released Phial and the builds to try.

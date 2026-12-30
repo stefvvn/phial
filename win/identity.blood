@@ -133,6 +133,43 @@ priv fn save_tags_at(path: str, all: [clip.TagClip]) -> bool needs { std.sys.Fs 
     } catch { std.sys.IoError { .. } => false }
 }
 
+priv fn troubles_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\troubles.json" }
+
+/// The remembered failures (`clip.Trouble`). Nothing when the file is there but cannot be read:
+/// then it is left alone. A missing file is no failures.
+pub fn load_troubles() -> Option<Vec<clip.Trouble>> needs { Os, std.Unsafe, std.sys.Fs } { load_troubles_at(troubles_path()) }
+
+priv fn load_troubles_at(path: str) -> Option<Vec<clip.Trouble>> needs { std.sys.Fs } {
+    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => return .None }
+    if !there { return .Some([]) }
+    let .Some(text) = text_of(path) else { return .None }
+    clip.read_troubles(text)
+}
+
+/// Whole or not at all, so a crash cannot lose them. False when it did not work.
+pub fn save_troubles(all: [clip.Trouble]) -> bool needs { Os, std.Unsafe, std.sys.Fs } { save_troubles_at(troubles_path(), all) }
+
+priv fn save_troubles_at(path: str, all: [clip.Trouble]) -> bool needs { std.sys.Fs } {
+    let bytes: Vec<u8> = []
+    bytes.push_str(clip.troubles_text(all))
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.write("${path}.part", bytes)?
+        std.sys.Fs.rename("${path}.part", path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Adds one failure to the file, silent when it cannot. A file that cannot be read is left alone.
+pub fn append_trouble(kind: clip.TroubleKind, why: str, game: str) -> bool needs { Os, std.Unsafe, std.sys.Fs } {
+    append_trouble_at(troubles_path(), unix_time(), kind, why, game)
+}
+
+priv fn append_trouble_at(path: str, at: i64, kind: clip.TroubleKind, why: str, game: str) -> bool needs { std.sys.Fs } {
+    let .Some(all) = load_troubles_at(path) else { return false }
+    save_troubles_at(path, clip.add_trouble(all, at, kind, why, game))
+}
+
 /// Before the released Phial gives way to a dev build: that starts with the settings as they are now,
 /// not as they were the last time. Its clips stay.
 pub fn forget_dev_settings() needs { Os, std.Unsafe, std.sys.Fs } {
@@ -201,6 +238,36 @@ test "tags are kept whole in a file, and one that cannot be read is left alone" 
         assert load_tags_at(path).is_none()
         let kept = std.sys.Fs.read_text(path)?
         assert kept == "{\"clips\":["
+    }
+}
+
+test "failures are kept whole in a file, a damaged one is left alone, and no temporary name stays" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_troubles")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\Phial\\troubles.json"
+        // A file that is not there yet reads as no failures.
+        let .Some(empty) = load_troubles_at(path) else { assert false; return }
+        assert empty.len() == 0
+        assert append_trouble_at(path, 1_800_000_000_000_000_000, .Disk, "Could not write to D:\\Secret\\Phial. Is the disk full?", "DOOM")
+        assert append_trouble_at(path, 1_800_000_000_010_000_000, .Disk, "Could not write to D:\\Secret\\Phial. Is the disk full?", "DOOM")
+        let .Some(back) = load_troubles_at(path) else { assert false; return }
+        assert back.len() == 1 && back[0].count == 2 && back[0].kind == "Disk"
+        assert back[0].why == "Could not write to Phial. Is the disk full?" && back[0].game == "DOOM"
+        let parts = try { std.sys.Fs.list(folder_of(path))? } catch { std.sys.IoError { .. } => [] }
+        assert parts.len() == 1 && parts[0].name == "troubles.json"
+        // A damaged file is left alone, and adding does not overwrite it.
+        let broken: Vec<u8> = []
+        broken.push_str("{\"troubles\":[")
+        std.sys.Fs.write(path, broken)?
+        assert load_troubles_at(path).is_none()
+        assert !append_trouble_at(path, 1_800_000_000_020_000_000, .Clip, "Nothing has been recorded yet", "DOOM")
+        let kept = std.sys.Fs.read_text(path)?
+        assert kept == "{\"troubles\":["
+        // Clearing empties the file through the same whole write.
+        assert save_troubles_at(path, [])
+        let .Some(gone) = load_troubles_at(path) else { assert false; return }
+        assert gone.len() == 0
     }
 }
 

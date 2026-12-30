@@ -91,6 +91,8 @@ pub enum Msg {
     Highlights
     /// Switches the active Settings category tab (0..=5).
     SettingsTab { tab: u32 }
+    /// Opens or closes the lines under one of the known games.
+    Known { index: u64 }
     /// Something on the preview of a theme was touched.
     Sample { touch: Touch }
     /// A cap of the bar was pressed, and its place is this far from there. Then it is dragged.
@@ -126,8 +128,17 @@ pub enum Msg {
     CoverRemove { index: u64 }
     /// Saves a recording's highlights, or the open clip's, as one new clip beside it.
     SaveHighlights
-    /// Joins the selected videos, oldest saved first, into one new video beside the first.
+    /// Opens the panel that chooses the order the selected videos are joined in.
     Join
+    /// Closes the join panel, moves a row up or down, leaves one out, turns the order around,
+    /// brings back the first order, scrolls its list, or joins what is left.
+    JoinClose
+    JoinStart
+    JoinMove { path: str, up: bool }
+    JoinLeave { path: str }
+    JoinReverse
+    JoinAgain
+    JoinScroll { by: f32 }
     /// Asks how much smaller to make each selected video.
     MakeSmaller
     /// Picks what the question for making smaller copies asks.
@@ -258,6 +269,12 @@ pub enum Msg {
     RefreshPerformance
     MeasurePerformance
     ChartMetric { index: u64 }
+    /// Shows every failure of the last 7 days on the Performance page, or only the newest three.
+    ShowAllTroubles
+    /// Empties the failures kept in `troubles.json`.
+    ClearTroubles
+    /// Opens the settings place where a failure can be fixed.
+    FixTrouble { what: clip.TroubleFix }
 }
 
 /// Stands for a recording where others have a clip's length.
@@ -381,6 +398,33 @@ pub struct Recapping {
 pub const RECAP_ROW_H: f32 = 38.0
 pub const RECAP_LIST_H: f32 = 240.0
 
+/// One clip in the join panel: where it is, what it is called and of what game, and the part
+/// that will be joined, in seconds of its own file, with what the list knows of its size.
+pub struct JoinRow {
+    pub path: str
+    pub heading: str
+    pub game: str
+    pub from: f64 = 0.0
+    pub to: f64 = 0.0
+    pub bytes: u64 = 0
+    pub seconds: f64 = 0.0
+    /// The picture's size, or 0 by 0 where the list could not read it.
+    pub w: u32 = 0
+    pub h: u32 = 0
+}
+
+/// The join panel: the clips in the order they will play, the first order for Start over,
+/// and how far its list is scrolled.
+pub struct Joining {
+    pub rows: Vec<JoinRow> = []
+    pub first: Vec<JoinRow> = []
+    pub scroll: f32 = 0.0
+}
+
+/// The height of one clip row in the join panel, and how many fit before it scrolls.
+pub const JOIN_ROW_H: f32 = 38.0
+pub const JOIN_LIST_H: f32 = 240.0
+
 /// What waits for a key: a hotkey in the list, or the push-to-talk key.
 @derive(Copy, Eq) pub enum KeyTarget { Hotkey { index: u64 }, Talk }
 
@@ -399,6 +443,16 @@ pub const RECAP_LIST_H: f32 = 240.0
     pub wow_log_missing: bool = false
     /// How many clips were asked for since the recorder started.
     pub asked: u64 = 0
+    /// When each game was last heard from in this run, or None when no new recorder keeps it.
+    pub heard_cs: Option<u64> = .None
+    pub heard_lol: Option<u64> = .None
+    pub heard_wow: Option<u64> = .None
+}
+
+/// The last-heard times to show. Nothing when no recorder runs or an older one keeps no times.
+pub fn heard_slots(running: bool, kept: u64, cs: u64, lol: u64, wow: u64) -> (Option<u64>, Option<u64>, Option<u64>) {
+    if !running || !win.heard_kept(kept) { (Option<u64>.None, Option<u64>.None, Option<u64>.None) }
+    else { (.Some(cs), .Some(lol), .Some(wow)) }
 }
 
 /// Drive space and eligible auto-recording usage, fetched on the worker thread.
@@ -479,6 +533,8 @@ pub struct State {
     pub tagging: Option<Tagging> = .None
     /// The recap panel that is open, if any.
     pub recapping: Option<Recapping> = .None
+    /// The join panel that is open, if any.
+    pub joining: Option<Joining> = .None
     /// The days whose heading offers a Recap key, worked out when the list changes.
     pub recap_days: Vec<i64> = []
     pub scanned: bool = false
@@ -508,6 +564,8 @@ pub struct State {
     pub settings: clip.Settings
     /// Active category tab in Settings: 0 Recording, 1 Auto & Games, 2 Audio, 3 Integrations, 4 Appearance, 5 About.
     pub settings_tab: u32 = 0
+    /// Which game's lines are open under "What Phial knows of your games".
+    pub known_open: Option<u64> = .None
     /// Keep Custom selected after a manual edit, even if the values match a preset.
     pub custom: bool = false
     /// The volume that `Mute` goes back to.
@@ -549,6 +607,13 @@ pub struct State {
     pub saved: u64 = 0
     /// How many recordings went wrong, once that is known.
     pub trouble: Option<u64> = .None
+    /// How many failures were kept in `troubles.json`, to read it again when that changes.
+    pub failures: Option<u64> = .None
+    /// The failures from `troubles.json`, and whether the file could be read.
+    pub troubles: Vec<clip.Trouble> = []
+    pub troubles_ok: bool = true
+    /// Whether all failures of the last 7 days are shown, instead of the newest three.
+    pub troubles_all: bool = false
     /// Seconds between local time and UTC, for the clock on each clip.
     pub zone: i64 = 0
     pub now: i64 = 0
@@ -670,6 +735,15 @@ pub fn State.star_key_of(s: State, path: str) -> str {
     if s.is_other(path) { clip.star_key_other(path) } else { clip.star_key(path) }
 }
 
+/// Reads `troubles.json` again: when the page opens and when the recorder says more went wrong.
+pub fn State.reload_troubles(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    s.today = win.unix_time()
+    match win.load_troubles() {
+        .Some(all) => { s.troubles = all; s.troubles_ok = true }
+        .None => { s.troubles = []; s.troubles_ok = false }
+    }
+}
+
 /// Asks the worker thread to measure drive space and eligible auto-recording usage.
 pub fn State.ask_disk(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     s.disk_waiting = true
@@ -758,6 +832,43 @@ pub fn join_notice(count: u64) -> Option<str> {
     if count > JOIN_MOST { .Some("At most 50 clips can be joined") } else { .None }
 }
 
+/// Why the join panel cannot join what is left, or empty when it can.
+pub fn join_why(count: u64) -> str {
+    if count == 0 { return "No clips are left" }
+    if count == 1 { return "Only one clip is left" }
+    if join_notice(count) is .Some(why) { return why }
+    ""
+}
+
+/// How long one row of the join panel is, from what is kept of its clip.
+pub fn join_length(row: JoinRow) -> f64 { std.num.max(row.to - row.from, 0.0) }
+
+/// Roughly how large one row's part of the joined file will be.
+pub fn join_estimate(row: JoinRow) -> u64 {
+    if row.seconds <= 0.0 { return row.bytes }
+    let share = std.num.clamp(join_length(row) / row.seconds, 0.0, 1.0)
+    (row.bytes.to_f64() * share).to_u64()
+}
+
+/// The whole length of the joined parts, and roughly how large the file will be.
+pub fn join_total(rows: [JoinRow]) -> f64 {
+    let total: f64 = 0.0
+    for row in rows { total += join_length(row) }
+    total
+}
+
+/// Videos of the same size are mostly copied as they are; of different ones, all are made anew at the rate for that.
+pub fn join_bytes(rows: [JoinRow]) -> u64 {
+    if rows.len() > 1 && rows.any({ r => r.w != rows[0].w || r.h != rows[0].h }) && !rows.any({ r => r.w == 0 || r.h == 0 }) {
+        let (w, h) = clip.join_canvas([(r.w, r.h) for r in rows].view_of())
+        let bps = clip.join_video_bps(w, h, 60).to_u64() + clip.UPRIGHT_AUDIO_BPS.to_u64()
+        return (bps.to_f64() * join_total(rows) / 8.0).to_u64()
+    }
+    let total: u64 = 0
+    for row in rows { total += join_estimate(row) }
+    total
+}
+
 /// The selected clips that are videos, oldest saved first. Screenshots are left out.
 pub fn State.join_items(s: State) -> Vec<Item> {
     let paths = s.targets()
@@ -794,6 +905,8 @@ pub fn State.smaller_items(s: State) -> Vec<Item> {
 pub fn State.smaller_count(s: State) -> u64 { s.smaller_items().len() }
 
 pub fn State.smaller_asks(s: State) -> bool { s.asking_smaller.is_some() }
+
+pub fn State.joining_asks(s: State) -> bool { s.joining.is_some() }
 
 /// What the window says when making smaller copies ends.
 pub fn smaller_report(made: u64, total: u64, saved: u64, failed: u64, first_why: str) -> str {
@@ -904,7 +1017,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() { return }
+    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() { return }
     if s.page == .Clip {
         if s.full.on { return }
         if s.open is .Some(o) {
@@ -967,20 +1080,33 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.adding_profile = false
             s.tagging = .None
             s.recapping = .None
+            s.joining = .None
             s.asking_smaller = .None
             s.choosing_tag = false
             s.page = page
             if page == .Clips { if s.narrow.going { s.apply_filter() } else { s.refresh_recap_days() } }
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d); s.refresh_storage() }
+            if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d); s.refresh_storage(); s.reload_troubles() }
             if page == .Builds { s.look_for_builds(d) }
-            if page == .Performance { s.start_performance(d) }
+            if page == .Performance { s.troubles_all = false; s.reload_troubles(); s.start_performance(d) }
             if page == .Welcome { s.enter_welcome(d) }
             s.keep_sample()
         }
         .RefreshPerformance => s.refresh_performance(d)
         .ChartMetric(index) => s.perf.metric = index
+        .ShowAllTroubles => { s.troubles_all = !s.troubles_all; s.dirty = true }
+        .ClearTroubles => {
+            if s.troubles_ok && win.save_troubles([]) {
+                s.troubles = []
+                s.troubles_all = false
+                s.dirty = true
+            }
+        }
+        .FixTrouble { what } => {
+            s.settings_tab = if what == .Microphone { 2 } else { 0 }
+            s.on(d, t, .Go(.Settings))
+        }
         .MeasurePerformance => {
             if s.perf.measuring { s.interrupt_performance() }
             else {
@@ -1015,6 +1141,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
         .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.settings_tab = std.num.min(tab, 5); s.keep_sample() }
+        .Known { index } => s.known_open = if s.known_open == .Some(index) { .None } else { .Some(index) }
         .Trim => {
             let job = if s.open is .Some(o) {
                 if o.trimming { Option<Job>.None }
@@ -1106,7 +1233,14 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                 }
             }
         }
-        .Join => s.start_join(d)
+        .Join => if s.exporting.is_some() { s.say("Another clip is already being saved") } else { s.open_join() }
+        .JoinClose => s.joining = .None
+        .JoinStart => s.start_join(d)
+        .JoinMove { path, up } => s.join_move(path, up)
+        .JoinLeave { path } => s.join_leave(path)
+        .JoinReverse => s.join_reverse()
+        .JoinAgain => s.join_again()
+        .JoinScroll { by } => s.join_scroll(by)
         .MakeSmaller => if s.exporting.is_some() { s.say("Another clip is already being saved") } else { s.open_smaller(d) }
         .PickSmaller { choice } => if std.mem.take(mut s.asking_smaller) is .Some(taken) {
             let a = move taken
@@ -1329,6 +1463,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .SaveReport => s.save_report()
         .SendReport => s.send_report(d)
         .CopyDiagnostics => {
+            s.reload_troubles()
             s.say(if win.copy_text(diagnostic_summary(s)) { "Diagnostics copied" } else { "Could not copy diagnostics. Try again." })
         }
         .Check => { d.add(.Check { asked: true }); s.waiting += 1; s.say("Checking for updates") }
@@ -1564,6 +1699,7 @@ priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsa
     if went {
         s.own_items = [i.clone() for i in s.own_items if !doomed.any({ p => p == i.path })]
         s.other_items = [i.clone() for i in s.other_items if !doomed.any({ p => p == i.path })]
+        s.join_drop(doomed.view_of())
     }
     s.say(if went { gone } else if doomed.len() == 1 { "Could not delete it" } else { "Could not delete all of them" })
     if (if went { next } else if next.is_some() { here } else { Option<Item>.None }) is .Some(i) { s.open_item(d, i, true) }
@@ -2039,6 +2175,7 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
         for i in 0..s.thumbs.len() { if s.thumbs[i].path == path { s.thumbs[i].path = new.clone() } }
         for i in 0..s.cuts.len() { if s.cuts[i].path == path { s.cuts[i].path = new.clone(); s.cut_changed = true } }
         for i in 0..s.selected.len() { if s.selected[i] == path { s.selected[i] = new.clone() } }
+        s.prune_join()
         s.apply_filter()
         // Trying again is about the file under its new name.
         if std.mem.take(mut s.uploading) is .Some(open) {
@@ -2175,7 +2312,7 @@ priv fn State.listen(mut s: State) needs { win.Os, std.Unsafe } {
     if found != s.microphones { s.microphones = found; s.dirty = true }
 }
 
-priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let r = Recorder {}
     if win.Page.open() is .Some(p) {
         r.running = win.recorder_window() != 0
@@ -2189,12 +2326,21 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         let since = p.get(.Recording).to_i64()
         if r.running && since > 0 { r.taping = .Some((std.num.max(s.now - since, 0) / clip.SECOND).to_u64()) }
         let trouble = p.get(.Trouble)
-        if r.running && s.trouble.is_some() && s.trouble != .Some(trouble) { s.say(p.text(.Error)); s.dirty = true }
+        let failures = p.get(.Troubles)
+        let trouble_moved = s.trouble.is_some() && s.trouble != .Some(trouble)
+        let failures_moved = s.failures.is_some() && s.failures != .Some(failures)
+        if r.running && trouble_moved { s.say(p.text(.Error)); s.dirty = true }
         s.trouble = .Some(trouble)
+        s.failures = .Some(failures)
         r.wow_log_missing = r.running && (p.get(.WowLog) & win.WOW_LOG_MISSING) != 0
         r.asked = p.get(.Asked)
+        let (cs, lol, wow) = heard_slots(r.running, p.get(.HeardTimes), p.get(.HeardCs), p.get(.HeardLol), p.get(.HeardWow))
+        r.heard_cs = cs
+        r.heard_lol = lol
+        r.heard_wow = wow
         let saved = p.get(.Saved)
         p.close()
+        if trouble_moved || failures_moved { s.reload_troubles(); s.dirty = true }
         if saved != s.saved { s.saved = saved; s.rescan(d) }
         if s.page == .Welcome && !s.welcome_heard && r.running {
             // A recorder that started again begins its counts at zero.
@@ -2225,6 +2371,7 @@ priv fn State.adopt_items(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.
         else { .Equal }
     })
     s.all_items = merged
+    s.prune_join()
     s.refresh_recap_days()
     s.apply_filter()
     s.scanned = true
@@ -2618,6 +2765,7 @@ priv fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui
     s.choosing_game = false
     s.choosing_tag = false
     s.tagging = .None
+    s.joining = .None
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         s.pulse.release()
@@ -2936,18 +3084,151 @@ priv fn State.start_discord(mut s: State, d: Desk, targets: Vec<str>) needs { wi
     }
 }
 
-/// Starts joining the selected videos, oldest saved first, into one new video beside the first.
+/// Opens the panel that lists the selected videos in the order they will be joined, oldest
+/// saved first, with what is kept of each.
+priv fn State.open_join(mut s: State) {
+    let items = s.join_items()
+    if items.len() < 2 { return }
+    let rows: Vec<JoinRow> = Vec.with_capacity(items.len())
+    for item in items {
+        let (from, to) = cut_of(s.cuts, item.path, item.seconds) ?? (0.0, item.seconds)
+        rows.push(JoinRow {
+            path: item.path.clone(), heading: item.heading(), game: item.source.clone()
+            from, to, bytes: item.bytes, seconds: item.seconds, w: item.w, h: item.h
+        })
+    }
+    s.joining = .Some(Joining { rows: rows.clone(), first: rows })
+    s.dirty = true
+}
+
+/// Drops rows of the join panel whose clip is no longer in the list, also from the first order.
+/// A clip that is gone is left out and never replaced by another.
+priv fn State.prune_join(mut s: State) {
+    let .Some(open) = std.mem.take(mut s.joining) else { return }
+    let j = move open
+    let rows: Vec<JoinRow> = []
+    for row in j.rows {
+        if s.all_items.any({ i => i.path == row.path && i.video }) { rows.push(row.clone()) }
+    }
+    let first: Vec<JoinRow> = []
+    for row in j.first {
+        if s.all_items.any({ i => i.path == row.path && i.video }) { first.push(row.clone()) }
+    }
+    j.rows = rows
+    j.first = first
+    s.joining = .Some(move j)
+}
+
+/// Drops these paths from the join panel, for clips that were deleted.
+priv fn State.join_drop(mut s: State, gone: [str]) {
+    let .Some(open) = std.mem.take(mut s.joining) else { return }
+    let j = move open
+    let rows: Vec<JoinRow> = []
+    for row in j.rows { if !gone.any({ p => p == row.path }) { rows.push(row.clone()) } }
+    let first: Vec<JoinRow> = []
+    for row in j.first { if !gone.any({ p => p == row.path }) { first.push(row.clone()) } }
+    j.rows = rows
+    j.first = first
+    s.joining = .Some(move j)
+}
+
+/// The parts of the rows that are still in the list, in their order.
+pub fn State.join_selected_parts(s: State, rows: [JoinRow]) -> Vec<JoinPart> {
+    let out: Vec<JoinPart> = Vec.with_capacity(rows.len())
+    for row in rows {
+        if s.all_items.any({ i => i.path == row.path && i.video }) {
+            out.push(JoinPart { path: row.path.clone(), from: row.from, to: row.to })
+        }
+    }
+    out
+}
+
+/// Moves one row of the join panel up or down by one place.
+priv fn State.join_move(mut s: State, path: str, up: bool) {
+    let .Some(open) = std.mem.take(mut s.joining) else { return }
+    let j = move open
+    let at = Option<u64>.None
+    for i in 0..j.rows.len() { if j.rows[i].path == path { at = .Some(i) } }
+    if at is .Some(i) {
+        if up && i > 0 {
+            let row = j.rows[i].clone()
+            j.rows[i] = j.rows[i - 1].clone()
+            j.rows[i - 1] = row
+        } else if !up && i + 1 < j.rows.len() {
+            let row = j.rows[i].clone()
+            j.rows[i] = j.rows[i + 1].clone()
+            j.rows[i + 1] = row
+        }
+    }
+    s.joining = .Some(move j)
+}
+
+/// Leaves one row out of the join panel; it is no longer shown.
+priv fn State.join_leave(mut s: State, path: str) {
+    let .Some(open) = std.mem.take(mut s.joining) else { return }
+    let j = move open
+    let left: Vec<JoinRow> = []
+    for row in j.rows { if row.path != path { left.push(row.clone()) } }
+    j.rows = left
+    let most = std.num.max(j.rows.len().to_f32() * JOIN_ROW_H - JOIN_LIST_H, 0.0)
+    j.scroll = std.num.clamp(j.scroll, 0.0, most)
+    s.joining = .Some(move j)
+}
+
+/// Turns the order of the join panel around.
+priv fn State.join_reverse(mut s: State) {
+    let .Some(open) = std.mem.take(mut s.joining) else { return }
+    let j = move open
+    let flipped: Vec<JoinRow> = Vec.with_capacity(j.rows.len())
+    let k = j.rows.len()
+    while k > 0 { k -= 1; flipped.push(j.rows[k].clone()) }
+    j.rows = flipped
+    s.joining = .Some(move j)
+}
+
+/// Brings back every clip of the join panel in the first order, oldest saved first.
+priv fn State.join_again(mut s: State) {
+    let .Some(open) = std.mem.take(mut s.joining) else { return }
+    let j = move open
+    j.rows = j.first.clone()
+    j.scroll = 0.0
+    s.joining = .Some(move j)
+}
+
+priv fn State.join_scroll(mut s: State, by: f32) {
+    let .Some(open) = std.mem.take(mut s.joining) else { return }
+    let j = move open
+    let total = j.rows.len().to_f32() * JOIN_ROW_H
+    let most = std.num.max(total - JOIN_LIST_H, 0.0)
+    j.scroll = std.num.clamp(j.scroll + by, 0.0, most)
+    s.joining = .Some(move j)
+}
+
+/// Starts joining what is left in the join panel, in the order it shows, into one new video
+/// beside the first of them.
 priv fn State.start_join(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let count = s.join_count()
-    if count < 2 { return }
-    if join_notice(count) is .Some(why) { s.say(why); return }
-    let parts = s.join_parts()
+    s.prune_join()
+    let .Some(open) = std.mem.take(mut s.joining) else { return }
+    let j = move open
+    let parts = s.join_selected_parts(j.rows.view_of())
+    let count = parts.len()
+    let why = join_why(count)
+    if why.len() > 0 {
+        s.joining = .Some(move j)
+        s.say(why)
+        return
+    }
+    let first_path = parts[0].path
+    let first = Option<Item>.None
+    for i in s.all_items { if i.path == first_path { first = .Some(i.clone()) } }
+    let .Some(item) = first else { s.joining = .Some(move j); return }
     d.begin_export()
-    let folder = s.save_folder(s.join_items()[0])
+    let folder = s.save_folder(item)
     d.add(.Join { parts, folder, name: "" })
     s.waiting += 1
     s.exporting = .Some(ExportWork { title: "Join ${count} clips", kind: .Join })
+    s.dirty = true
 }
 
 /// Opens the clip in upright mode when it is not open, and shows the frame on its page.
@@ -3136,6 +3417,101 @@ test "join takes selected videos oldest saved first and leaves screenshots out" 
     assert parts[1].path == "a.mp4" && parts[1].from == 1.5 && parts[1].to == 4.0
 }
 
+test "the join panel moves, leaves out, turns around and starts over" {
+    let s = State { host: 0, settings: clip.Settings {} }
+    let a = profile_item("a.mp4", "DOOM", "")
+    a.saved = 300; a.seconds = 10.0; a.bytes = 1000; a.name = "Third"
+    let b = profile_item("b.mkv", "Halo", "")
+    b.saved = 100; b.seconds = 20.0; b.bytes = 2000; b.name = "First"
+    let c = profile_item("c.mp4", "Halo", "")
+    c.saved = 200; c.seconds = 30.0; c.bytes = 3000; c.name = "Second"
+    s.all_items = [a.clone(), b.clone(), c.clone()]
+    s.selected = ["a.mp4", "b.mkv", "c.mp4"]
+    s.cuts = [Cut { path: "a.mp4", from: 1.5, to: 4.0 }]
+    s.open_join()
+    let .Some(j) = s.joining else { assert false; return }
+    assert j.rows.len() == 3
+    assert j.rows[0].path == "b.mkv" && j.rows[1].path == "c.mp4" && j.rows[2].path == "a.mp4"
+    assert j.rows[2].heading == "Third" && j.rows[2].game == "DOOM"
+    assert j.rows[2].from == 1.5 && j.rows[2].to == 4.0 && join_length(j.rows[2]) == 2.5
+    assert std.f64.abs(join_total(j.rows.view_of()) - 52.5) < 0.0001
+    assert join_bytes(j.rows.view_of()) == 5250
+    // Of different sizes: made anew for the canvas they share, whatever the files take.
+    let two = [JoinRow { path: "a", heading: "", game: "", to: 10.0, bytes: 1, seconds: 10.0, w: 1920, h: 1080 }, JoinRow { path: "b", heading: "", game: "", to: 10.0, bytes: 1, seconds: 10.0, w: 1280, h: 720 }]
+    let (cw, ch) = clip.join_canvas([(1920u32, 1080u32), (1280, 720)])
+    assert join_bytes(two) == (clip.join_video_bps(cw, ch, 60).to_u64() + clip.UPRIGHT_AUDIO_BPS.to_u64()) * 20 / 8
+    assert join_why(3) == "" && join_why(1) == "Only one clip is left" && join_why(0) == "No clips are left"
+    assert join_why(51) == "At most 50 clips can be joined"
+    s.join_move("b.mkv", false)
+    let .Some(j2) = s.joining else { assert false; return }
+    assert j2.rows[0].path == "c.mp4" && j2.rows[1].path == "b.mkv" && j2.rows[2].path == "a.mp4"
+    s.join_move("b.mkv", true)
+    let .Some(j3) = s.joining else { assert false; return }
+    assert j3.rows[0].path == "b.mkv" && j3.rows[1].path == "c.mp4"
+    s.join_move("b.mkv", true)
+    let .Some(j4) = s.joining else { assert false; return }
+    assert j4.rows[0].path == "b.mkv"
+    s.join_leave("c.mp4")
+    let .Some(j5) = s.joining else { assert false; return }
+    assert j5.rows.len() == 2 && !j5.rows.any({ r => r.path == "c.mp4" })
+    s.join_reverse()
+    let .Some(j6) = s.joining else { assert false; return }
+    assert j6.rows[0].path == "a.mp4" && j6.rows[1].path == "b.mkv"
+    s.join_again()
+    let .Some(j7) = s.joining else { assert false; return }
+    assert j7.rows.len() == 3
+    assert j7.rows[0].path == "b.mkv" && j7.rows[1].path == "c.mp4" && j7.rows[2].path == "a.mp4"
+    s.join_leave("b.mkv")
+    let .Some(j8) = s.joining else { assert false; return }
+    let parts = s.join_selected_parts(j8.rows.view_of())
+    assert parts.len() == 2 && parts[0].path == "c.mp4" && parts[1].path == "a.mp4"
+    assert parts[1].from == 1.5 && parts[1].to == 4.0
+    let many: Vec<JoinRow> = [JoinRow { path: "x${i}.mp4", heading: "x", game: "DOOM" } for i in 0..60u64]
+    s.joining = .Some(Joining { rows: many.clone(), first: many })
+    s.join_scroll(10_000.0)
+    let .Some(j9) = s.joining else { assert false; return }
+    assert j9.scroll == 60.0 * JOIN_ROW_H - JOIN_LIST_H
+    s.join_scroll(-10_000.0)
+    let .Some(j10) = s.joining else { assert false; return }
+    assert j10.scroll == 0.0
+    s.joining = .None
+}
+
+test "a clip gone from the list leaves the join panel and is never replaced" {
+    let s = State { host: 0, settings: clip.Settings {} }
+    let a = profile_item("a.mp4", "DOOM", "")
+    a.saved = 100; a.seconds = 10.0
+    let b = profile_item("b.mp4", "DOOM", "")
+    b.saved = 200; b.seconds = 10.0
+    let c = profile_item("c.mp4", "DOOM", "")
+    c.saved = 300; c.seconds = 10.0
+    s.all_items = [a.clone(), b.clone(), c.clone()]
+    s.selected = ["a.mp4", "b.mp4", "c.mp4"]
+    s.open_join()
+    // b is gone in a rescan: the rows keep their paths, so c does not take b's place.
+    s.all_items = [a.clone(), c.clone()]
+    s.prune_join()
+    let .Some(j) = s.joining else { assert false; return }
+    assert j.rows.len() == 2 && j.rows[0].path == "a.mp4" && j.rows[1].path == "c.mp4"
+    assert j.first.len() == 2 && !j.first.any({ r => r.path == "b.mp4" })
+    let parts = s.join_selected_parts(j.rows.view_of())
+    assert parts.len() == 2 && parts[0].path == "a.mp4" && parts[1].path == "c.mp4"
+    // A renamed clip leaves too, and Start over does not bring back either.
+    let a2 = profile_item("a2.mp4", "DOOM", "")
+    a2.saved = 100; a2.seconds = 10.0
+    s.all_items = [a2, c.clone()]
+    s.prune_join()
+    let .Some(j2) = s.joining else { assert false; return }
+    assert j2.rows.len() == 1 && j2.rows[0].path == "c.mp4" && join_why(j2.rows.len()).len() > 0
+    s.join_again()
+    let .Some(j3) = s.joining else { assert false; return }
+    assert j3.rows.len() == 1 && j3.rows[0].path == "c.mp4"
+    // Deleted clips leave at once as well.
+    s.join_drop(["c.mp4"])
+    let .Some(j4) = s.joining else { assert false; return }
+    assert j4.rows.len() == 0 && j4.first.len() == 0
+}
+
 test "making smaller takes videos and leaves screenshots out" {
     let s = State { host: 0, settings: clip.Settings {} }
     let a = profile_item("a.mp4", "DOOM", "")
@@ -3207,6 +3583,19 @@ test "a request or a saved clip tells the welcome page the recorder heard it" {
     assert welcome_signal(0, 0, 1, 0)
     assert welcome_signal(5, 2, 5, 3)
     assert !welcome_signal(5, 2, 5, 2)
+}
+
+test "an older recorder or none leaves the last-heard line out, and a new one keeps nothing heard at zero" {
+    let none = heard_slots(false, win.HEARD_TIMES, 10, 20, 30)
+    assert none == (Option<u64>.None, Option<u64>.None, Option<u64>.None)
+    let old = heard_slots(true, 0, 10, 20, 30)
+    assert old == (Option<u64>.None, Option<u64>.None, Option<u64>.None)
+    let fresh = heard_slots(true, win.HEARD_TIMES, 0, 0, 0)
+    assert fresh == (Option<u64>.Some(0), Option<u64>.Some(0), Option<u64>.Some(0))
+    let (fc, fl, fw) = fresh
+    assert fc == .Some(0) && fl == .Some(0) && fw == .Some(0)
+    let heard = heard_slots(true, win.HEARD_TIMES, 1, 2, 3)
+    assert heard == (Option<u64>.Some(1), Option<u64>.Some(2), Option<u64>.Some(3))
 }
 
 priv fn profile_item(move path: str, move source: str, move program: str) -> Item {
