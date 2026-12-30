@@ -2,13 +2,15 @@
 /// recording folder, microphone identifier, raw errors or other user strings.
 namespace library
 
+priv fn writer_of(c: clip.Settings) -> clip.Writer { match c.container() { .Hybrid => .HybridMp4, .Classic => .Mp4, .Mkv => .Mkv } }
+
 pub fn diagnostic_lines(s: State) -> Vec<str> {
     let c = s.settings
     let (w, h) = c.size(s.screen_w, s.screen_h)
     let r = clip.Report {
         category: .Other, version: s.version.clone(),
         codec: if c.hevc { .Hevc } else { .H264 },
-        writer: if c.is_hybrid() { .HybridMp4 } else { .Mp4 }, encoder: .Gpu
+        writer: writer_of(c), encoder: .Gpu
     }.clean()
     let version = if r.version.len() > 0 { r.version.clone() } else { "unknown version" }
     let status = if !s.recorder.running { "Offline" } else if s.recorder.failed { "Failed" } else if s.recorder.taping.is_some() { "Recording" } else { "Running" }
@@ -82,7 +84,7 @@ pub fn incident_report(s: State, r: win.Incident) -> clip.Report {
         fps: .Some(s.settings.fps),
         encoder: .Gpu,
         codec: if s.settings.hevc { .Hevc } else { .H264 },
-        writer: if s.settings.is_hybrid() { .HybridMp4 } else { .Mp4 },
+        writer: writer_of(s.settings),
     }.clean()
 }
 

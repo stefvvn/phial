@@ -1,312 +1,313 @@
-/// Real Matroska (MKV) muxing for encoded Phial movies. This is pure code: it hands back
-/// bounded bytes and never touches a file.
+/// Matroska (MKV): a recording or a clip whose frames others can read while it grows.
 ///
-/// The public streaming API, in the order a writer uses it:
+///     EBML | Segment: where things are, Info, Tracks | Void: what Phial knows of it
+///     Void: piece | Cluster | Void: piece | Cluster | Void: note ... | Cues | Void: moov
 ///
-/// ```
-/// let (head, mux) = clip.mkv_start(m)
-/// write(head.bytes)                       // EBML, Segment, SeekHead, Info, Tracks
-/// let clusters: Vec<clip.MkvCluster> = []
-/// for p in m.order() {
-///     let c = m.streams[p.stream].chunks[p.chunk]
-///     let data = if c.silent { [] } else { read source at c.offset for c.bytes }
-///     if !mux.chunk(m, p, data, mut clusters) { fail }
-///     for k in clusters { write(k.header()); write(k.body) } // body without copying
-///     clusters.clear()
-/// }
-/// let end = mux.finish(mut clusters)
-/// for k in clusters { write(k.header()); write(k.body) }
-/// write(end.cues)
-/// for p in end.patches { write(end.patches bytes at p.at) } // seek to p.at, write p.value
-/// ```
-///
-/// `chunk` accepts chunks in `Movie.order` order. It buffers at most one chunk per stream,
-/// splits chunks into frames by `Sample.size`, interleaves the streams in timestamp order and
-/// emits bounded `MkvCluster`s. Timestamps are milliseconds from the earliest picture/sound
-/// (or clip start, whichever is earlier), so MP4 pre-roll is kept without negative times.
-/// Video keyframes start clusters and become `CuePoint`s; at finish the Cues, duration and
-/// SeekHead positions are emitted as bytes plus `MkvPatch`es for the already-written header
-/// (Segment size, Duration and the Cues SeekPosition; apply every patch before renaming).
-/// Memory stays bounded by one buffered chunk per stream, one MkvCluster and the sparse cues.
-/// H.264 and HEVC use their MP4 configuration records unchanged as Matroska CodecPrivate;
-/// AAC's AudioSpecificConfig is CodecPrivate. Phial's stream order is track number 1..4:
-/// video, mixed audio, optional Game, optional Voice. Game and Voice are non-default tracks.
+/// Players skip what is in a `Void`. The one in front of a cluster says which frames are in it, to the tick, so that a
+/// recording can still be finished after the power went out. The last one holds the same `moov` as an MP4 has, with
+/// where each frame is, so everything that reads Phial's MP4 files reads these too: marks, trims, lists.
+/// `Tape` in `tape.blood` keeps count of what is in the file, and `Weave` puts the frames of all streams in order.
 namespace clip
 
-priv const MKV_TICKS_PER_MS: i64 = 10_000
-/// `MkvCluster.header()` always writes a 4-byte ID, 4-byte size and a 10-byte Timestamp.
-priv const MKV_CLUSTER_HEAD: u64 = 18
-priv const MKV_SILENT: [u8; 6] = [0x21, 0x10, 0, 0, 0, 0x1c]
+/// How long an AAC frame lasts, in 100 ns units.
+priv const AAC: i64 = 1024 * SECOND / 48_000
+/// So long pictures wait for sound that is late. After that there was none, and silence takes its place.
+priv const PATIENCE: i64 = 3 * SECOND
+/// What the table of a cluster starts with.
+pub const CLUSTER_TABLE: str = "clus"
+/// What the first `Void` starts with.
+priv const ABOUT: str = "tape"
+priv const VOID_HEAD: u64 = 9
+/// The bytes in front of the first block of a cluster, and those in front of each frame.
+priv const CLUSTER_START: u64 = 18
+priv const BLOCK_START: u64 = 9
 
-/// The bytes before the first Cluster, and where the 8-byte Duration value sits in them.
-pub struct MkvHead {
-    pub bytes: Vec<u8> = []
-    /// Absolute file offset of the f64 Duration payload written in Info.
-    pub duration_at: u64 = 0
+@derive(Copy, Eq) priv struct Waiting { at: i64, size: u32, key: bool, quiet: bool }
+
+/// The frames of one stream that are not in the file yet.
+priv struct Lane { frames: Vec<Waiting> = [], data: Vec<u8> = [], next: u64 = 0, byte: u64 = 0, clock: i64 = 0, begun: bool = false, heard: i64 = 0 }
+
+/// Puts the frames of all streams in the order of their time, one cluster for each picture group. It holds a group
+/// until the sound that belongs beside it is there.
+pub struct Weave {
+    lanes: Vec<Lane> = []
+    /// When the picture groups start that are waiting.
+    groups: Vec<i64> = []
+    /// The first picture. Times in the file count from it.
+    origin: Option<i64> = .None
 }
 
-/// A seek-and-write fix-up for bytes already written by `MkvHead`. `value` is 8 bytes, big-endian.
-pub struct MkvPatch {
-    pub at: u64 = 0
-    pub value: Vec<u8> = []
-}
+pub fn weave(streams: u64) -> Weave { Weave { lanes: [Lane {} for _ in 0..streams] } }
 
-/// What finish produces after the last Cluster: the Cues element and header patches.
-pub struct MkvEnd {
-    pub cues: Vec<u8> = []
-    pub patches: Vec<MkvPatch> = []
-    pub duration_ms: u64 = 0
-    /// Total file length after header, clusters and cues.
-    pub bytes: u64 = 0
-}
-
-@derive(Copy, Eq) priv struct MkvCue { time: u64, cluster: u64 }
-
-priv struct MkvPending {
-    active: bool = false,
-    chunk: u64 = 0,
-    sample: u64 = 0,
-    offset: u64 = 0,
-    silent: bool = false,
-    data: Vec<u8> = [],
-}
-
-/// Streaming Matroska writer state. Make it with `mkv_start`, feed every chunk with `chunk`,
-/// then call `finish`.
-pub struct MkvMux {
-    tracks: u64 = 0,
-    origin: i64 = 0,
-    at: u64 = 0,
-    segment_at: u64 = 0,
-    segment_size_at: u64 = 0,
-    duration_at: u64 = 0,
-    cues_patch_at: u64 = 0,
-    duration_ms: u64 = 0,
-    cluster: MkvCluster = MkvCluster {}
-    cluster_at: u64 = 0,
-    cluster_video: bool = false,
-    last_ms: u64 = 0,
-    has_time: bool = false,
-    cues: Vec<MkvCue> = [],
-    next: Vec<u64> = [],
-    pending: Vec<MkvPending> = [],
-}
-
-/// The EBML header, streaming Segment header, Info, Tracks and mux state for `m`.
-pub fn mkv_start(m: Movie) -> (MkvHead, MkvMux) {
-    let origin = mkv_origin(m)
-    let span = if m.to > origin { m.to - origin } else { 0 }
-    let duration_ms = mkv_round_ms(span)
-    let (info, info_duration_at) = mkv_info(duration_ms)
-    let tracks = mkv_tracks(m)
-    let (probe, cues_off) = mkv_seek_head(0, 0, 0)
-    let info_pos = probe.len()
-    let tracks_pos = info_pos + info.len()
-    let (seekhead, _) = mkv_seek_head(info_pos, tracks_pos, 0)
+/// Takes a block of stream number `which`, and says what goes into the file now, which may be nothing.
+pub fn Weave.add(mut w: Weave, which: u64, samples: [Sample], data: [u8], quiet: bool) -> Vec<u8> {
     let out: Vec<u8> = []
-    out.push_bytes(mkv_ebml())
+    if which >= w.lanes.len() || samples.len() == 0 { return out }
+    let at: u64 = 0
+    for i in 0..samples.len() {
+        let s = samples[i]
+        if at + s.size.to_u64() > data.len() { break }
+        at += s.size.to_u64()
+        w.lanes[which].frames.push(Waiting { at: s.at, size: s.size, key: which > 0 || i == 0, quiet })
+        w.lanes[which].heard = s.at + AAC
+    }
+    w.lanes[which].data.push_bytes(data[0..at])
+    if which == 0 {
+        if w.origin.is_none() {
+            w.origin = .Some(samples[0].at)
+            for i in 0..w.lanes.len() { w.lanes[i].clock = samples[0].at }
+        }
+        w.groups.push(samples[0].at)
+    }
+    while w.groups.len() > 1 {
+        let edge = w.groups[1]
+        let late = w.lanes[1..w.lanes.len()].any({ l => l.heard < edge })
+        if late && w.groups[w.groups.len() - 1] - edge < PATIENCE { break }
+        w.flush(edge, mut out)
+        w.groups = w.groups[1..w.groups.len()].to_vec()
+    }
+    out
+}
+
+/// What is left, up to `to`.
+pub fn Weave.rest(mut w: Weave, to: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let last: Option<i64> = .None
+    for f in w.lanes[0].frames { last = .Some(f.at + SECOND / 60) }
+    let edge = std.num.min(to, last ?? w.lanes[0].clock)
+    if w.origin.is_some() {
+        // Each group that waited still gets a cluster of its own.
+        for i in 1..w.groups.len() { let next = w.groups[i]; if next < edge { w.flush(next, mut out) } }
+        w.flush(edge, mut out)
+    }
+    for i in 0..w.lanes.len() { w.lanes[i].frames.clear(); w.lanes[i].data.clear(); w.lanes[i].next = 0; w.lanes[i].byte = 0 }
+    w.groups.clear()
+    out
+}
+
+/// The next frame of a lane before `edge`. Where sound is missing it is a silent one.
+priv fn Lane.peek(mut l: Lane, sound: bool, edge: i64) -> Option<Waiting> {
+    if !sound { return if l.next < l.frames.len() { if l.frames[l.next].at < edge { Option<Waiting>.Some(l.frames[l.next]) } else { .None } } else { .None } }
+    // Sound from before the first picture, or that was given up on.
+    while l.next < l.frames.len() && l.frames[l.next].at < (if l.begun { l.clock - AAC } else { l.clock }) { l.byte += l.frames[l.next].size.to_u64(); l.next += 1 }
+    let there = l.next < l.frames.len() && l.frames[l.next].at < edge
+    let until = if there { l.frames[l.next].at } else { edge }
+    if until - l.clock >= AAC * 3 / 2 { return .Some(Waiting { at: l.clock, size: 0, key: true, quiet: true }) }
+    if there { .Some(l.frames[l.next]) } else { .None }
+}
+
+/// Writes everything before `edge`.
+priv fn Weave.flush(mut w: Weave, edge: i64, mut out: Vec<u8>) {
+    let origin = w.origin ?? 0
+    let c = MkvCluster {}
+    let table: Vec<u8> = []
+    let hush = silence(1)
+    loop {
+        let first: Option<(u64, Waiting)> = .None
+        for i in 0..w.lanes.len() {
+            let .Some(f) = w.lanes[i].peek(i > 0, edge) else { continue }
+            if first is .Some((_, best)) { if best.at <= f.at { continue } }
+            first = .Some((i, f))
+        }
+        let .Some((i, f)) = first else { break }
+        let ms = file_ms(f.at, origin)
+        let from = w.lanes[i].byte
+        // One that Phial fills in has no bytes of its own.
+        let filled = f.size == 0
+        let packet = if filled { hush[0..hush.len()] } else { w.lanes[i].data[from..from + f.size.to_u64()] }
+        if c.body.len() == 0 { c.start_ms = ms }
+        if !c.append((i + 1).to_u8(), ms, f.key, packet) {
+            close_cluster(std.mem.take(mut c), std.mem.take(mut table), mut out)
+            c.start_ms = ms
+            let _ = c.append((i + 1).to_u8(), ms, f.key, packet)
+        }
+        table.push(i.to_u8() | (if f.key { 0x40u8 } else { 0u8 }) | (if f.quiet { 0x80u8 } else { 0u8 }))
+        table.push_u64_be(f.at.to_u64())
+        table.push_u32_be(packet.len().to_u32())
+        w.lanes[i].begun = true
+        w.lanes[i].clock = f.at + if i == 0 { SECOND / 60 } else { AAC }
+        if !filled { w.lanes[i].byte = from + f.size.to_u64(); w.lanes[i].next += 1 }
+    }
+    close_cluster(c, table, mut out)
+    for i in 0..w.lanes.len() {
+        w.lanes[i].frames = w.lanes[i].frames[w.lanes[i].next..w.lanes[i].frames.len()].to_vec()
+        w.lanes[i].data = w.lanes[i].data[w.lanes[i].byte..w.lanes[i].data.len()].to_vec()
+        w.lanes[i].next = 0
+        w.lanes[i].byte = 0
+    }
+}
+
+/// Milliseconds from `origin`, as times are in the file.
+pub fn file_ms(at: i64, origin: i64) -> u64 { ((std.num.max(at - origin, 0) + 5_000) / 10_000).to_u64() }
+
+/// A cluster behind the table of its frames.
+priv fn close_cluster(c: MkvCluster, table: Vec<u8>, mut out: Vec<u8>) {
+    if c.body.len() == 0 { return }
+    let b: Vec<u8> = Vec.with_capacity(table.len() + 16)
+    let at = open_box(mut b, CLUSTER_TABLE)
+    b.push_u32_be((table.len() / 13).to_u32())
+    b.push_u32_be((CLUSTER_START + c.body.len()).to_u32())
+    b.push_bytes(table)
+    close_box(mut b, at)
+    out.push_bytes(padded(b))
+    out.push_bytes(c.header())
+    out.push_bytes(c.body)
+}
+
+/// `inside` where players do not look.
+pub fn padded(inside: [u8]) -> Vec<u8> {
+    let o: Vec<u8> = Vec.with_capacity(inside.len() + VOID_HEAD)
+    o.push(0xec)
+    o.push_u64_be(0x0100_0000_0000_0000 | inside.len())
+    o.push_bytes(inside)
+    o
+}
+
+/// The box in a `Void` that `d` starts with, as `box_at` says it, and how long all of it is. It starts behind `VOID_HEAD`.
+pub fn unpadded(d: [u8]) -> Option<(str, u64, u64)> {
+    if d.len() < VOID_HEAD + 8 || d[0] != 0xec || d[1] != 1 { return .None }
+    let whole = VOID_HEAD + (be64(d, 1) & 0x00ff_ffff_ffff_ffff)
+    let .Some((kind, head, size)) = box_at(d, VOID_HEAD) else { return .None }
+    if head != 8 || size + VOID_HEAD != whole { return .None }
+    .Some((kind, size, whole))
+}
+
+/// What the frames of a cluster are, from its table `d` behind the head of its box: which stream each is of, its time, its
+/// size, where it is in the file, and whether it stands on its own and is silence. `at` is where the cluster starts.
+/// Nothing when it does not add up.
+pub fn cluster_frames(d: [u8], at: u64, streams: u64) -> Option<Vec<(u64, Sample, u64, bool, bool)>> {
+    let n = be32(d, 0).to_u64()
+    let end = at + be32(d, 4).to_u64()
+    if n == 0 || d.len() != 8 + n * 13 { return .None }
+    let out: Vec<(u64, Sample, u64, bool, bool)> = Vec.with_capacity(n)
+    let place = at + CLUSTER_START
+    for i in 0..n {
+        let k = 8 + i * 13
+        let which = (d[k] & 0x3f).to_u64()
+        let size = be32(d, k + 9)
+        if which >= streams { return .None }
+        out.push((which, Sample { at: be64(d, k + 1).to_i64(), size }, place + BLOCK_START, d[k] & 0x40 != 0, d[k] & 0x80 != 0))
+        place += BLOCK_START + size.to_u64()
+    }
+    if place == end { .Some(out) } else { .None }
+}
+
+/// What is known of a file once it is whole: how long it plays, how long the segment is, where the cues are in that, and
+/// where the `moov` is in the file.
+@derive(Copy, Eq) pub struct Whole { pub ms: u64, pub segment: u64, pub cues: u64, pub index: u64 }
+
+/// What an MKV starts with. `about` is what Phial says of it in every format, and `every` how many nanoseconds a picture
+/// lasts. Without that Windows shows HEVC a picture or two too early after a jump. It is as long with `whole` as without.
+pub fn mkv_head(streams: [Stream], about: [u8], every: u32, whole: Option<Whole>) -> Vec<u8> {
+    let end = whole ?? Whole { ms: 0, segment: 0, cues: 0, index: 0 }
+    let tracks = mkv_tracks(streams, every)
+    let info = mkv_info(if whole is .Some(w) { Option<u64>.Some(w.ms) } else { Option<u64>.None })
+    let start = mkv_seek_head(0, 0, 0).len()
+    let out: Vec<u8> = mkv_ebml()
     out.push_u32_be(0x1853_8067)
-    // Eight-byte VINT with every value bit set: unknown Segment size, valid for streaming.
-    out.push_bytes([0x01u8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])
-    let segment_at = out.len()
-    out.push_bytes(seekhead)
+    // Until it is whole nobody knows how long it is, which Matroska allows.
+    out.push_u64_be(0x0100_0000_0000_0000 | (if whole.is_some() { end.segment } else { 0x00ff_ffff_ffff_ffff }))
+    out.push_bytes(mkv_seek_head(start, start + info.len(), end.cues))
     out.push_bytes(info)
     out.push_bytes(tracks)
-    let duration_at = segment_at + info_pos + info_duration_at
-    let head = MkvHead { bytes: out, duration_at }
-    let pending: Vec<MkvPending> = []
-    let next: Vec<u64> = []
-    for _ in 0..m.streams.len() {
-        pending.push(MkvPending {})
-        next.push(0)
-    }
-    let mux = MkvMux {
-        tracks: m.streams.len()
-        origin
-        at: head.bytes.len()
-        segment_at
-        segment_size_at: segment_at - 8
-        duration_at
-        cues_patch_at: segment_at + cues_off
-        duration_ms
-        pending
-        next
-    }
-    (head, mux)
+    let b: Vec<u8> = []
+    let at = open_box(mut b, ABOUT)
+    b.push_u64_be(end.index)
+    // For sound that is missing in the index.
+    b.push_bytes(silence(QUIET))
+    b.push_u32_be(every)
+    b.push_bytes(about)
+    close_box(mut b, at)
+    out.push_bytes(padded(b))
+    out
 }
 
-/// Feeds one chunk of `m` in `m.order()` order. For a `silent` chunk `data` may be empty;
-/// otherwise `data` must hold exactly the chunk's sample bytes. Newly completed clusters are
-/// appended to `out` without copying their payloads; the caller writes them and clears `out`.
-/// False means this chunk did not fit the movie metadata/order (or a frame was invalid).
-pub fn MkvMux.chunk(mut w: MkvMux, m: Movie, p: Place, data: [u8], mut out: Vec<MkvCluster>) -> bool {
-    if m.streams.len() != w.tracks || p.stream >= w.tracks { return false }
-    if p.stream >= m.streams.len() || p.chunk >= m.streams[p.stream].chunks.len() { return false }
-    let si = p.stream
-    if p.chunk != w.next[si] || w.pending[si].active { return false }
-    let c = m.streams[si].chunks[p.chunk]
-    let total: u64 = 0
-    for f in c.samples { total += f.size.to_u64() }
-    let silent = c.silent
-    if !silent && data.len() != total { return false }
-    w.next[si] = p.chunk + 1
-    if c.samples.len() == 0 { return w.drain(m, mut out) }
-    w.pending[si].active = true
-    w.pending[si].chunk = p.chunk
-    w.pending[si].sample = 0
-    w.pending[si].offset = 0
-    w.pending[si].silent = silent
-    if silent { w.pending[si].data = [] } else { w.pending[si].data = data.to_vec() }
-    w.drain(m, mut out)
+/// How many nanoseconds a picture lasts, from how far apart most are.
+pub fn picture_every(samples: [Sample]) -> u32 {
+    let gaps: Vec<i64> = []
+    for i in 1..samples.len() { let gap = samples[i].at - samples[i - 1].at; if gap > 10_000 && gap < SECOND { gaps.push(gap) } }
+    if gaps.len() == 0 { return 16_666_667 }
+    gaps.sort_by_key({ g => g })
+    (gaps[gaps.len() / 2] * 100).to_u32()
 }
 
-/// Flushes the last cluster and appends Cues. Call after every chunk; `out` receives the final
-/// cluster if one was open. Apply `patches` to the file after writing `out` and `cues`.
-pub fn MkvMux.finish(mut w: MkvMux, mut out: Vec<MkvCluster>) -> MkvEnd {
-    w.flush(mut out)
-    let duration_ms = if w.has_time && w.last_ms > w.duration_ms { w.last_ms } else { w.duration_ms }
-    let cues = mkv_cues(w.cues)
-    let cues_pos = w.at - w.segment_at
-    let total = w.at + cues.len()
-    let patches: Vec<MkvPatch> = []
-    patches.push(MkvPatch { at: w.segment_size_at, value: mkv_vint8(total - w.segment_at) })
-    patches.push(MkvPatch { at: w.duration_at, value: mkv_u64_bytes(duration_ms.to_f64().to_bits()) })
-    if cues.len() > 0 {
-        patches.push(MkvPatch { at: w.cues_patch_at, value: mkv_u64_bytes(cues_pos) })
-    }
-    w.at = total
-    MkvEnd { cues, patches, duration_ms, bytes: total }
+/// Where the segment's content starts in a file that starts with `d`, or 0.
+pub fn mkv_segment(d: [u8]) -> u64 {
+    let .Some((id, head, size)) = ebml_at(d, 0) else { return 0 }
+    if id != 0x1a45_dfa3 { return 0 }
+    let .Some((id, inner, _)) = ebml_at(d, head + size) else { return 0 }
+    if id == 0x1853_8067 { head + size + inner } else { 0 }
 }
 
-priv fn mkv_origin(m: Movie) -> i64 {
-    let origin = m.from
-    for s in m.streams {
-        for c in s.chunks {
-            if c.samples.len() > 0 && c.samples[0].at < origin { origin = c.samples[0].at }
-        }
-    }
-    origin
-}
+/// What is known of an MKV of Phial's: what it says of it in every format, where there is silence, where the `moov` is or 0,
+/// where the pieces start, and how many nanoseconds a picture lasts.
+pub struct MkvAbout { pub told: Vec<u8>, pub silent: u64, pub index: u64, pub end: u64, pub every: u32 }
 
-priv fn mkv_round_ms(ticks: i64) -> u64 {
-    if ticks <= 0 { return 0 }
-    let ms = (ticks + MKV_TICKS_PER_MS / 2) / MKV_TICKS_PER_MS
-    if ms <= 0 { 1 } else { ms.to_u64() }
-}
-
-priv fn MkvMux.drain(mut w: MkvMux, m: Movie, mut out: Vec<MkvCluster>) -> bool {
-    loop {
-        let best: Option<u64> = .None
-        let best_at: i64 = 0
-        let best_ready = false
-        for si in 0..w.tracks {
-            if si >= m.streams.len() { continue }
-            let has = false
-            let at: i64 = 0
-            let ready = false
-            if w.pending[si].active {
-                let ci = w.pending[si].chunk
-                if ci < m.streams[si].chunks.len() {
-                    let c = m.streams[si].chunks[ci]
-                    let idx = w.pending[si].sample
-                    if idx < c.samples.len() {
-                        at = c.samples[idx].at
-                        has = true
-                        ready = true
-                    }
-                }
-            } else {
-                let ci = w.next[si]
-                while ci < m.streams[si].chunks.len() {
-                    let c = m.streams[si].chunks[ci]
-                    if c.samples.len() > 0 {
-                        at = c.samples[0].at
-                        has = true
-                        break
-                    }
-                    ci += 1
-                }
+/// Reads it from the start of a file.
+pub fn mkv_about(d: [u8]) -> Option<MkvAbout> {
+    let at = mkv_segment(d)
+    if at == 0 { return .None }
+    for _ in 0..8 {
+        let .Some((id, head, size)) = ebml_at(d, at) else { return .None }
+        if at + head + size > d.len() { return .None }
+        if id == 0xec {
+            if unpadded(d[at..at + head + size]) is .Some((kind, _, _)) {
+                let from = at + VOID_HEAD + 8
+                let silent = from + 8
+                let about = silent + QUIET * 6 + 4
+                let end = at + head + size
+                if kind == ABOUT && about <= end { return .Some(MkvAbout { told: d[about..end].to_vec(), silent, index: be64(d, from), end, every: be32(d, about - 4) }) }
             }
-            if !has { continue }
-            if best is .Some(b) {
-                if at > best_at || (at == best_at && si >= b) { continue }
-            }
-            best = .Some(si)
-            best_at = at
-            best_ready = ready
         }
-        let .Some(si) = best else { return true }
-        if !best_ready { return true }
-        let ci = w.pending[si].chunk
-        let idx = w.pending[si].sample
-        let c = m.streams[si].chunks[ci]
-        let sample = c.samples[idx]
-        let size = sample.size.to_u64()
-        let silent = w.pending[si].silent
-        let off = w.pending[si].offset
-        let key = if m.streams[si].media == .Video { idx == 0 } else { true }
-        let track = (si + 1).to_u8()
-        let data = std.mem.take(mut w.pending[si].data)
-        let ok = if silent {
-            w.emit(track, sample.at, key, MKV_SILENT, mut out)
-        } else if off + size > data.len() {
-            false
-        } else {
-            w.emit(track, sample.at, key, data[off..off + size], mut out)
-        }
-        if !ok {
-            w.pending[si].data = data
-            return false
-        }
-        w.pending[si].sample += 1
-        if !silent { w.pending[si].offset += size }
-        if w.pending[si].sample >= m.streams[si].chunks[ci].samples.len() {
-            w.pending[si].active = false
-            w.pending[si].sample = 0
-            w.pending[si].offset = 0
-            w.pending[si].silent = false
-        } else {
-            w.pending[si].data = data
-        }
+        at += head + size
     }
+    .None
 }
 
-priv fn MkvMux.emit(mut w: MkvMux, track: u8, at: i64, key: bool, packet: [u8], mut out: Vec<MkvCluster>) -> bool {
-    if track == 0 || track.to_u64() > w.tracks || packet.len() == 0 || at < w.origin { return false }
-    let ms = ((at - w.origin).to_u64() + 5_000) / 10_000
-    if w.has_time && ms < w.last_ms { return false }
-    let video = track == 1
-    let video_key = video && key
-    // A new picture group starts a new cluster; early sound before the first key stays with it.
-    if video_key && w.cluster_video { w.flush(mut out) }
-    if w.cluster.body.len() == 0 {
-        w.cluster.start_ms = ms
-        w.cluster_at = w.at
-        w.cluster_video = false
+/// How many seconds an MKV of another program plays that starts with `d`, or 0.
+pub fn mkv_seconds(d: [u8]) -> f64 {
+    let at = mkv_segment(d)
+    if at == 0 { return 0.0 }
+    for _ in 0..8 {
+        let .Some((id, head, size)) = ebml_at(d, at) else { return 0.0 }
+        if id != 0x1549_a966 { at += head + size; continue }
+        let tick = 1_000_000.0
+        let long = 0.0
+        let k = at + head
+        while k < at + head + size {
+            let .Some((what, h, n)) = ebml_at(d, k) else { break }
+            if k + h + n > d.len() { break }
+            if what == 0x2ad7_b1 { let v: u64 = 0; for i in 0..std.num.min(n, 8) { v = v << 8 | d[k + h + i].to_u64() }; tick = v.to_f64() }
+            if what == 0x4489 { long = if n == 8 { std.f64.from_bits(be64(d, k + h)) } else if n == 4 { std.f32.from_bits(be32(d, k + h)).to_f64() } else { 0.0 } }
+            k += h + n
+        }
+        let seconds = long * tick / 1_000_000_000.0
+        return if seconds > 0.0 && seconds < 10_000_000.0 { seconds } else { 0.0 }
     }
-    if !w.cluster.append(track, ms, key, packet) {
-        if w.cluster.body.len() == 0 { return false }
-        w.flush(mut out)
-        w.cluster.start_ms = ms
-        w.cluster_at = w.at
-        w.cluster_video = false
-        if !w.cluster.append(track, ms, key, packet) { return false }
-    }
-    if video { w.cluster_video = true }
-    if video_key { w.cues.push(MkvCue { time: ms, cluster: w.cluster_at - w.segment_at }) }
-    if !w.has_time || ms > w.last_ms { w.last_ms = ms; w.has_time = true }
-    true
+    0.0
 }
 
-priv fn MkvMux.flush(mut w: MkvMux, mut out: Vec<MkvCluster>) {
-    if w.cluster.body.len() == 0 { return }
-    let c = std.mem.take(mut w.cluster)
-    w.at += MKV_CLUSTER_HEAD + c.body.len()
-    out.push(move c)
-    w.cluster_video = false
+// ---- EBML ------------------------------------------------------------------------------------
+
+/// The element at `at`: what it is, how long its head is, and how long what is in it.
+pub fn ebml_at(d: [u8], at: u64) -> Option<(u32, u64, u64)> {
+    if at >= d.len() { return .None }
+    let n = ebml_width(d[at])
+    if n > 4 || at + n >= d.len() { return .None }
+    let id: u32 = 0
+    for i in 0..n { id = id << 8 | d[at + i].to_u32() }
+    let m = ebml_width(d[at + n])
+    if m > 8 || at + n + m > d.len() { return .None }
+    let size = d[at + n].to_u64() & ((1u64 << (8 - m)) - 1)
+    for i in 1..m { size = size << 8 | d[at + n + i].to_u64() }
+    .Some((id, n + m, size))
 }
 
-// ---- EBML writing ----------------------------------------------------------------------------
+/// How many bytes a number has that starts with `b`; 9 when it is none.
+priv fn ebml_width(b: u8) -> u64 {
+    for i in 0..8u64 { if b.to_u64() & (0x80 >> i) != 0 { return i + 1 } }
+    9
+}
 
 priv fn mkv_ebml() -> Vec<u8> {
     let body: Vec<u8> = []
@@ -322,25 +323,22 @@ priv fn mkv_ebml() -> Vec<u8> {
     out
 }
 
-/// Info with TimestampScale 1 ms, Phial as muxer/writer, and a Duration double. Also returns
-/// the offset of the Duration value relative to the start of the Info element.
-priv fn mkv_info(duration_ms: u64) -> (Vec<u8>, u64) {
+/// Times are in milliseconds. A file that is not whole says nothing of its length, in as many bytes.
+priv fn mkv_info(ms: Option<u64>) -> Vec<u8> {
     let body: Vec<u8> = []
     ebml_uint(mut body, 0x2AD7_B1, 1_000_000)
     ebml_str(mut body, 0x4D80, "Phial")
     ebml_str(mut body, 0x5741, "Phial")
-    let value_in_body = body.len() + 3
-    ebml_float(mut body, 0x4489, duration_ms.to_f64())
+    if ms is .Some(n) { ebml_float(mut body, 0x4489, n.to_f64()) } else { ebml_gap(mut body, 9) }
     let out: Vec<u8> = []
-    let head = ebml_head_size(0x1549_A966, body.len())
     ebml_elem(mut out, 0x1549_A966, body)
-    (out, head + value_in_body)
+    out
 }
 
-priv fn mkv_tracks(m: Movie) -> Vec<u8> {
+priv fn mkv_tracks(streams: [Stream], every: u32) -> Vec<u8> {
     let body: Vec<u8> = []
-    for si in 0..m.streams.len() {
-        let s = m.streams[si]
+    for si in 0..streams.len() {
+        let s = streams[si]
         let video = s.media == .Video
         let entry: Vec<u8> = []
         let num = si + 1
@@ -348,10 +346,12 @@ priv fn mkv_tracks(m: Movie) -> Vec<u8> {
         ebml_uint(mut entry, 0x73C5, num)
         ebml_uint(mut entry, 0x83, if video { 1 } else { 2 })
         ebml_uint(mut entry, 0xB9, 1)
-        let is_default = video || !(m.streams.len() > 2 && si >= 2)
+        let is_default = video || !(streams.len() > 2 && si >= 2)
         ebml_uint(mut entry, 0x88, if is_default { 1 } else { 0 })
         ebml_uint(mut entry, 0x55AA, 0)
         ebml_uint(mut entry, 0x9C, 0)
+        // Not English, which it would be otherwise.
+        ebml_str(mut entry, 0x22B59C, "und")
         if s.name.len() > 0 {
             ebml_str(mut entry, 0x536E, s.name)
         } else if !video {
@@ -364,6 +364,9 @@ priv fn mkv_tracks(m: Movie) -> Vec<u8> {
         }
         if s.config.len() > 0 { ebml_bytes(mut entry, 0x63A2, s.config) }
         if video {
+            ebml_id(mut entry, 0x23E383)
+            ebml_size(mut entry, 4)
+            entry.push_u32_be(every)
             let v: Vec<u8> = []
             ebml_uint(mut v, 0x9A, 2)
             ebml_uint(mut v, 0xB0, s.width.to_u64())
@@ -389,37 +392,34 @@ priv fn mkv_tracks(m: Movie) -> Vec<u8> {
     out
 }
 
-/// SeekHead with fixed 8-byte SeekPositions for Info, Tracks and Cues. Returns the bytes and the
-/// offset inside them of the Cues SeekPosition value so finish can patch it.
-priv fn mkv_seek_head(info_pos: u64, tracks_pos: u64, cues_pos: u64) -> (Vec<u8>, u64) {
+/// Where things are, counted from the start of the segment. Without cues there is a gap for them.
+priv fn mkv_seek_head(info: u64, tracks: u64, cues: u64) -> Vec<u8> {
     let body: Vec<u8> = []
-    let cues_value_in_body: u64 = 0
-    let entries = [(0x1549_A966u32, info_pos), (0x1654_AE6Bu32, tracks_pos), (0x1C53_BB6Bu32, cues_pos)]
-    for e in entries {
+    for (id, at) in [(0x1549_A966u32, info), (0x1654_AE6Bu32, tracks), (0x1C53_BB6Bu32, cues)] {
+        if id == 0x1C53_BB6B && at == 0 { ebml_gap(mut body, 19); continue }
         let seek: Vec<u8> = []
         let target: Vec<u8> = []
-        ebml_id(mut target, e.0)
+        ebml_id(mut target, id)
         ebml_bytes(mut seek, 0x53AB, target)
-        ebml_uint_fixed(mut seek, 0x53AC, e.1, 8)
-        let start = body.len()
-        if e.0 == 0x1C53_BB6B { cues_value_in_body = start + 3 + 7 + 3 }
+        ebml_id(mut seek, 0x53AC)
+        ebml_size(mut seek, 8)
+        seek.push_u64_be(at)
         ebml_elem(mut body, 0x4DBB, seek)
     }
     let out: Vec<u8> = []
-    let head = ebml_head_size(0x114D_9B74, body.len())
     ebml_elem(mut out, 0x114D_9B74, body)
-    (out, head + cues_value_in_body)
+    out
 }
 
-priv fn mkv_cues(cues: [MkvCue]) -> Vec<u8> {
-    if cues.len() == 0 { return [] }
+/// Where each picture group is: its time in milliseconds, and where its cluster is in the segment.
+pub fn mkv_cues(cues: [(u64, u64)]) -> Vec<u8> {
     let body: Vec<u8> = []
-    for c in cues {
+    for (ms, at) in cues {
         let point: Vec<u8> = []
-        ebml_uint(mut point, 0xB3, c.time)
+        ebml_uint(mut point, 0xB3, ms)
         let pos: Vec<u8> = []
         ebml_uint(mut pos, 0xF7, 1)
-        ebml_uint(mut pos, 0xF1, c.cluster)
+        ebml_uint(mut pos, 0xF1, at)
         ebml_elem(mut point, 0xB7, pos)
         ebml_elem(mut body, 0xBB, point)
     }
@@ -440,8 +440,6 @@ priv fn ebml_size_width(v: u64) -> u64 {
     }
     8
 }
-
-priv fn ebml_head_size(id: u32, body: u64) -> u64 { ebml_id_len(id) + ebml_size_width(body) }
 
 priv fn ebml_id(mut o: Vec<u8>, id: u32) {
     if id > 0x00ff_ffff {
@@ -485,16 +483,6 @@ priv fn ebml_uint(mut o: Vec<u8>, id: u32, v: u64) {
     }
 }
 
-priv fn ebml_uint_fixed(mut o: Vec<u8>, id: u32, v: u64, n: u64) {
-    ebml_id(mut o, id)
-    ebml_size(mut o, n)
-    let i = n
-    while i > 0 {
-        i -= 1
-        o.push((v >> (i * 8)).to_u8())
-    }
-}
-
 priv fn ebml_str(mut o: Vec<u8>, id: u32, s: str) {
     ebml_id(mut o, id)
     ebml_size(mut o, s.len())
@@ -507,454 +495,136 @@ priv fn ebml_bytes(mut o: Vec<u8>, id: u32, bytes: [u8]) {
     o.push_bytes(bytes)
 }
 
+/// Room for something of `n` bytes and its two-byte head.
+priv fn ebml_gap(mut o: Vec<u8>, n: u64) { o.push(0xec); ebml_size(mut o, n); for _ in 0..n { o.push(0) } }
+
 priv fn ebml_float(mut o: Vec<u8>, id: u32, v: f64) {
     ebml_id(mut o, id)
     ebml_size(mut o, 8)
     o.push_u64_be(v.to_bits())
 }
 
-priv fn mkv_u64_bytes(v: u64) -> Vec<u8> {
-    let o: Vec<u8> = []
-    o.push_u64_be(v)
-    o
-}
-
-/// Eight-byte EBML size VINT (marker 0x01 followed by 7 big-endian value bytes).
-priv fn mkv_vint8(v: u64) -> Vec<u8> {
-    let o: Vec<u8> = []
-    o.push(0x01u8)
-    let n = 7u64
-    let i = n
-    while i > 0 {
-        i -= 1
-        o.push((v >> (i * 8)).to_u8())
-    }
-    o
-}
-
 // ---- Tests -----------------------------------------------------------------------------------
 
-priv fn tb_width(b: u8) -> u64 {
-    if b & 0x80 != 0 { 1 } else if b & 0x40 != 0 { 2 } else if b & 0x20 != 0 { 3 } else if b & 0x10 != 0 { 4 } else if b & 0x08 != 0 { 5 } else if b & 0x04 != 0 { 6 } else if b & 0x02 != 0 { 7 } else { 8 }
-}
-
-priv fn tb_elem(d: [u8], at: u64) -> (u32, u64, u64) {
-    if at >= d.len() { return (0, 0, 0) }
-    let n = tb_width(d[at])
-    if at + n > d.len() { return (0, 0, 0) }
-    let id: u32 = 0
-    for i in 0..n { id = id << 8 | d[at + i].to_u32() }
-    let sat = at + n
-    if sat >= d.len() { return (0, 0, 0) }
-    let sn = tb_width(d[sat])
-    if sat + sn > d.len() { return (0, 0, 0) }
-    let mask = if sn == 8 { 0xffu64 } else { (1u64 << (8 - sn)) - 1 }
-    let size = d[sat].to_u64() & mask
-    for i in 1..sn { size = size << 8 | d[sat + i].to_u64() }
-    (id, sat + sn, size)
-}
-
-priv fn tb_kids(d: [u8], start: u64, end: u64) -> Vec<(u32, u64, u64)> {
-    let out: Vec<(u32, u64, u64)> = []
-    let at = start
-    while at < end {
-        let (id, vs, vl) = tb_elem(d, at)
-        if id == 0 || vs + vl > end || vs + vl <= at { break }
-        out.push((id, vs, vl))
-        at = vs + vl
-    }
-    out
-}
-
-priv fn tb_kid(d: [u8], start: u64, end: u64, id: u32) -> (u64, u64) {
-    let at = start
-    while at < end {
-        let (got, vs, vl) = tb_elem(d, at)
-        if got == 0 || vs + vl > end || vs + vl <= at { break }
-        if got == id { return (vs, vl) }
-        at = vs + vl
-    }
-    (0, 0)
-}
-
-priv fn tb_num(d: [u8], at: u64, n: u64) -> u64 {
-    let v = 0u64
-    for i in 0..n { v = v << 8 | d[at + i].to_u64() }
-    v
-}
-
-priv fn tb_f64(d: [u8], at: u64) -> f64 { std.f64.from_bits(tb_num(d, at, 8)) }
-
-priv fn tb_text(d: [u8], at: u64, n: u64) -> str { std.text.from_utf8_lossy(d[at..at + n]) }
-
-priv fn tb_seg(d: [u8]) -> u64 {
-    let (id, vs, vl) = tb_elem(d, 0)
-    if id != 0x1A45_DFA3 { return 0 }
-    let seg = vs + vl
-    if seg + 12 > d.len() || be32(d, seg) != 0x1853_8067 || d[seg + 4] != 0x01 { return 0 }
-    seg + 12
-}
-
-priv fn test_movie(hevc: bool, separate: bool) -> Movie {
-    let t = SECOND
-    let v = Stream { media: .Video, width: 1920, height: 1080, hevc, config: if hevc { b"\x01\x01\x60\x00hvcC".to_vec() } else { b"\x01\x64\x00\x29avcC".to_vec() } }
-    v.chunks.push(Chunk { start: 0, bytes: 4, samples: [Sample { at: 0, size: 2 }, Sample { at: t / 4, size: 2 }] })
-    v.chunks.push(Chunk { start: t / 2, bytes: 4, samples: [Sample { at: t / 2, size: 2 }, Sample { at: 3 * t / 4, size: 2 }] })
-    v.chunks.push(Chunk { start: t, bytes: 4, samples: [Sample { at: t, size: 2 }, Sample { at: 5 * t / 4, size: 2 }] })
-    let a = Stream { media: .Audio, config: b"\x11\x90".to_vec() }
-    a.chunks.push(Chunk { start: 0, bytes: 4, samples: [Sample { at: 0, size: 1 }, Sample { at: t / 4, size: 1 }, Sample { at: t / 2, size: 1 }, Sample { at: 3 * t / 4, size: 1 }] })
-    a.chunks.push(Chunk { start: t, bytes: 2, samples: [Sample { at: t, size: 1 }, Sample { at: 5 * t / 4, size: 1 }] })
-    let m = Movie { streams: [move v, move a], from: t / 4, to: 3 * t / 2 }
-    if separate {
-        let g = Stream { media: .Audio, name: "Game", config: b"\x11\x90".to_vec() }
-        g.chunks.push(Chunk { start: t / 8, bytes: 18, samples: [Sample { at: t / 8, size: 6 }, Sample { at: t / 4, size: 6 }, Sample { at: 3 * t / 8, size: 6 }], silent: true })
-        g.chunks.push(Chunk { start: t + t / 8, bytes: 2, samples: [Sample { at: t + t / 8, size: 1 }, Sample { at: t + t / 4, size: 1 }] })
-        let vo = Stream { media: .Audio, name: "Voice", config: b"\x11\x90".to_vec() }
-        vo.chunks.push(Chunk { start: t / 4, bytes: 3, samples: [Sample { at: t / 4, size: 1 }, Sample { at: t / 2, size: 1 }, Sample { at: 3 * t / 4, size: 1 }] })
-        vo.chunks.push(Chunk { start: t, bytes: 2, samples: [Sample { at: t, size: 1 }, Sample { at: 5 * t / 4, size: 1 }] })
-        m.streams.push(move g)
-        m.streams.push(move vo)
-    }
-    move m
-}
-
-priv fn test_payload(stream: u64, c: Chunk) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for i in 0..c.samples.len() {
-        let b = (stream * 16 + i).to_u8()
-        for _ in 0..c.samples[i].size { out.push(b) }
-    }
-    out
-}
-
-priv fn pack_mkv(m: Movie, read: Place -> Vec<u8>) -> Vec<u8> {
-    let (head, mux) = mkv_start(m)
-    let out: Vec<u8> = []
-    out.push_bytes(head.bytes)
-    let clusters: Vec<MkvCluster> = []
-    for p in m.order() {
-        if !mux.chunk(m, p, read(p), mut clusters) { return [] }
-        for k in move std.mem.take(mut clusters) {
-            out.push_bytes(k.header())
-            out.push_bytes(k.body)
-        }
-    }
-    let end = mux.finish(mut clusters)
-    for k in move std.mem.take(mut clusters) {
-        out.push_bytes(k.header())
-        out.push_bytes(k.body)
-    }
-    out.push_bytes(end.cues)
-    for patch in end.patches {
-        for i in 0..patch.value.len() { out[patch.at + i] = patch.value[i] }
-    }
-    assert out.len() == end.bytes
-    out
-}
-
-test "MKV header names codecs, dimensions, audio and separate default tracks" {
-    let m = test_movie(false, true)
-    let (head, mux) = mkv_start(m)
-    let h = head.bytes.clone()
-    let seg = tb_seg(h)
-    assert seg > 0
-    let (ebml_id, ebml_vs, ebml_vl) = tb_elem(h, 0)
-    assert ebml_id == 0x1A45_DFA3
-    let (doc_vs, doc_vl) = tb_kid(h, ebml_vs, ebml_vs + ebml_vl, 0x4282)
-    assert doc_vl == 8 && tb_text(h, doc_vs, doc_vl) == "matroska"
-    let (ver_vs, ver_vl) = tb_kid(h, ebml_vs, ebml_vs + ebml_vl, 0x4287)
-    assert tb_num(h, ver_vs, ver_vl) == 4
-
-    let (seek_vs, seek_vl) = tb_kid(h, seg, h.len(), 0x114D_9B74)
-    let (info_vs, info_vl) = tb_kid(h, seg, h.len(), 0x1549_A966)
-    let (tracks_vs, tracks_vl) = tb_kid(h, seg, h.len(), 0x1654_AE6B)
-    assert seek_vl > 0 && info_vl > 0 && tracks_vl > 0
-    let (scale_vs, scale_vl) = tb_kid(h, info_vs, info_vs + info_vl, 0x2AD7_B1)
-    assert tb_num(h, scale_vs, scale_vl) == 1_000_000
-    let (dur_vs, dur_vl) = tb_kid(h, info_vs, info_vs + info_vl, 0x4489)
-    assert dur_vl == 8 && std.f64.abs(tb_f64(h, dur_vs) - 1500.0) < 0.001
-    let (mux_vs, mux_vl) = tb_kid(h, info_vs, info_vs + info_vl, 0x4D80)
-    assert tb_text(h, mux_vs, mux_vl) == "Phial"
-
-    let entries = tb_kids(h, tracks_vs, tracks_vs + tracks_vl)
-    assert entries.len() == 4
-    for i in 0..entries.len() {
-        let (eid, evs, evl) = entries[i]
-        assert eid == 0xAE
-        let (num_vs, num_vl) = tb_kid(h, evs, evs + evl, 0xD7)
-        assert tb_num(h, num_vs, num_vl) == i + 1
-        let (type_vs, type_vl) = tb_kid(h, evs, evs + evl, 0x83)
-        assert tb_num(h, type_vs, type_vl) == if i == 0 { 1 } else { 2 }
-        let (def_vs, def_vl) = tb_kid(h, evs, evs + evl, 0x88)
-        assert tb_num(h, def_vs, def_vl) == if i <= 1 { 1 } else { 0 }
-    }
-    let v_vs = entries[0].1
-    let v_vl = entries[0].2
-    let (cid, cl) = tb_kid(h, v_vs, v_vs + v_vl, 0x86)
-    assert tb_text(h, cid, cl) == "V_MPEG4/ISO/AVC"
-    let (cp_vs, cp_vl) = tb_kid(h, v_vs, v_vs + v_vl, 0x63A2)
-    assert cp_vl == 8 && h[cp_vs..cp_vs + cp_vl].to_vec() == m.streams[0].config
-    let (vid_vs, vid_vl) = tb_kid(h, v_vs, v_vs + v_vl, 0xE0)
-    let (pw_vs, pw_vl) = tb_kid(h, vid_vs, vid_vs + vid_vl, 0xB0)
-    let (ph_vs, ph_vl) = tb_kid(h, vid_vs, vid_vs + vid_vl, 0xBA)
-    assert tb_num(h, pw_vs, pw_vl) == 1920 && tb_num(h, ph_vs, ph_vl) == 1080
-    let mix_vs = entries[1].1
-    let mix_vl = entries[1].2
-    let (acode_vs, acode_vl) = tb_kid(h, mix_vs, mix_vs + mix_vl, 0x86)
-    assert tb_text(h, acode_vs, acode_vl) == "A_AAC"
-    let (aconf_vs, aconf_vl) = tb_kid(h, mix_vs, mix_vs + mix_vl, 0x63A2)
-    assert aconf_vl == 2 && h[aconf_vs..aconf_vs + 2] == b"\x11\x90"
-    let (aud_vs, aud_vl) = tb_kid(h, mix_vs, mix_vs + mix_vl, 0xE1)
-    let (sr_vs, sr_vl) = tb_kid(h, aud_vs, aud_vs + aud_vl, 0xB5)
-    let (ch_vs, ch_vl) = tb_kid(h, aud_vs, aud_vs + aud_vl, 0x9F)
-    assert sr_vl == 8 && std.f64.abs(tb_f64(h, sr_vs) - 48_000.0) < 0.001 && tb_num(h, ch_vs, ch_vl) == 2
-    let (gname_vs, gname_vl) = tb_kid(h, entries[2].1, entries[2].1 + entries[2].2, 0x536E)
-    let (vname_vs, vname_vl) = tb_kid(h, entries[3].1, entries[3].1 + entries[3].2, 0x536E)
-    assert tb_text(h, gname_vs, gname_vl) == "Game" && tb_text(h, vname_vs, vname_vl) == "Voice"
-
-    let (head2, mux2) = mkv_start(test_movie(true, false))
-    let h2 = head2.bytes.clone()
-    let seg2 = tb_seg(h2)
-    let (tr_vs, tr_vl) = tb_kid(h2, seg2, h2.len(), 0x1654_AE6B)
-    let entries2 = tb_kids(h2, tr_vs, tr_vs + tr_vl)
-    let (hcid, hcl) = tb_kid(h2, entries2[0].1, entries2[0].1 + entries2[0].2, 0x86)
-    assert entries2.len() == 2 && tb_text(h2, hcid, hcl) == "V_MPEGH/ISO/HEVC"
-    let (hcp_vs, hcp_vl) = tb_kid(h2, entries2[0].1, entries2[0].1 + entries2[0].2, 0x63A2)
-    assert hcp_vl == 8 && h2[hcp_vs..hcp_vs + 8] == b"\x01\x01\x60\x00hvcC"
-    let clusters: Vec<MkvCluster> = []
-    let end = mux.finish(mut clusters)
-    let end2 = mux2.finish(mut clusters)
-    assert end.bytes == h.len() && end2.bytes == h2.len()
-}
-
-test "streaming chunks interleave, align to common origin and cue keyframes" {
-    let m = test_movie(false, true)
-    let read_m = m.clone()
-    let mkv = pack_mkv(m, { p =>
-        let c = read_m.streams[p.stream].chunks[p.chunk]
-        if c.silent { [] } else { test_payload(p.stream, c) }
-    })
-    assert mkv.len() > 0
-    let seg = tb_seg(mkv)
-    let clusters: Vec<(u64, u64, u64)> = []
-    let clue = (0u64, 0u64, 0u64)
-    let at = seg
-    while at < mkv.len() {
-        let (id, vs, vl) = tb_elem(mkv, at)
-        if id == 0 { break }
-        if id == 0x1F43_B675 { clusters.push((at, vs, vl)) }
-        if id == 0x1C53_BB6B { clue = (at, vs, vl) }
-        at = vs + vl
-    }
-    assert clusters.len() == 3 && clue.2 > 0
-
-    let blocks: Vec<(u64, u8, bool, u64, u64)> = []
-    let cluster_times: Vec<u64> = []
-    for c in clusters {
-        let kids = tb_kids(mkv, c.1, c.1 + c.2)
-        assert kids.len() >= 2 && kids[0].0 == 0xE7
-        let start = tb_num(mkv, kids[0].1, kids[0].2)
-        cluster_times.push(start)
-        for i in 1..kids.len() {
-            let (id, vs, vl) = kids[i]
-            assert id == 0xA3 && vl >= 4
-            let track = mkv[vs] & 0x7f
-            let raw = mkv[vs + 1].to_u32() << 8 | mkv[vs + 2].to_u32()
-            let delta = if raw >= 0x8000 { raw.to_i64() - 65536 } else { raw.to_i64() }
-            let key = mkv[vs + 3] & 0x80 != 0
-            blocks.push((start.to_i64().to_u64() + delta.to_u64(), track, key, vs + 4, vl - 4))
-        }
-    }
-    assert cluster_times == [0u64, 500, 1000]
-    assert blocks.len() == 22
-    let prev_time: i64 = -1
-    let prev_track: u8 = 0
-    let keys: u64 = 0
-    let silent_seen = false
-    for b in blocks {
-        let (time, track, key, ps, pl) = b
-        assert time.to_i64() >= prev_time
-        if time.to_i64() == prev_time { assert track > prev_track }
-        prev_time = time.to_i64()
-        prev_track = track
-        if track == 1 {
-            assert pl == 2
-            if key { assert time == 0 || time == 500 || time == 1000; keys += 1 }
-        } else {
-            assert key
-        }
-        if track == 3 && (time == 125 || time == 250 || time == 375) {
-            assert pl == 6 && mkv[ps..ps + 6] == b"\x21\x10\x00\x00\x00\x1c"
-            silent_seen = true
-        }
-    }
-    assert keys == 3 && silent_seen
-    // Ties at 250 ms keep track order 1,2,3,4.
-    let at250: Vec<u8> = []
-    for b in blocks {
-        if b.0 == 250 && b.1 <= 4 { at250.push(b.1) }
-    }
-    assert at250 == [1u8, 2, 3, 4]
-
-    // Cues point at the exact Cluster bytes from Segment data start.
-    let cue_kids = tb_kids(mkv, clue.1, clue.1 + clue.2)
-    assert cue_kids.len() == 3
-    for i in 0..cue_kids.len() {
-        let (cid, cvs, cvl) = cue_kids[i]
-        assert cid == 0xBB
-        let (tv, tl) = tb_kid(mkv, cvs, cvs + cvl, 0xB3)
-        assert tb_num(mkv, tv, tl) == cluster_times[i]
-        let (pv, pl) = tb_kid(mkv, cvs, cvs + cvl, 0xB7)
-        let (trv, trl) = tb_kid(mkv, pv, pv + pl, 0xF7)
-        let (cpv, cpl) = tb_kid(mkv, pv, pv + pl, 0xF1)
-        assert tb_num(mkv, trv, trl) == 1
-        let pos = tb_num(mkv, cpv, cpl)
-        let (actual_id, _, _) = tb_elem(mkv, seg + pos)
-        assert actual_id == 0x1F43_B675
-        assert pos == clusters[i].0 - seg
-    }
-
-    // SeekHead was patched to Info, Tracks and Cues, and Duration was patched in place.
-    let (seek_vs, seek_vl) = tb_kid(mkv, seg, mkv.len(), 0x114D_9B74)
-    let seeks = tb_kids(mkv, seek_vs, seek_vs + seek_vl)
-    assert seeks.len() == 3
-    let expected_ids = [0x1549_A966u32, 0x1654_AE6Bu32, 0x1C53_BB6Bu32]
-    for i in 0..seeks.len() {
-        let (idv, idl) = tb_kid(mkv, seeks[i].1, seeks[i].1 + seeks[i].2, 0x53AB)
-        let (pv, pl) = tb_kid(mkv, seeks[i].1, seeks[i].1 + seeks[i].2, 0x53AC)
-        assert pl == 8 && tb_num(mkv, idv, idl) == expected_ids[i].to_u64()
-        let pos = tb_num(mkv, pv, pl)
-        let (got, _, _) = tb_elem(mkv, seg + pos)
-        assert got == expected_ids[i]
-    }
-    let (info_vs, info_vl) = tb_kid(mkv, seg, mkv.len(), 0x1549_A966)
-    let (dur_vs, dur_vl) = tb_kid(mkv, info_vs, info_vs + info_vl, 0x4489)
-    assert dur_vl == 8 && std.f64.abs(tb_f64(mkv, dur_vs) - 1500.0) < 0.001
-    // Segment size was patched from unknown to the actual segment data length.
-    assert mkv[seg - 8] == 0x01 && tb_num(mkv, seg - 7, 7) == mkv.len() - seg
-}
-
-test "MP4 movie parses back and streams into an equivalent MKV" {
-    let src = test_movie(false, false)
-    let order = src.order()
-    let header = src.header(order)
-    let data: Vec<u8> = []
-    for p in order {
-        let c = src.streams[p.stream].chunks[p.chunk]
-        if c.silent { data.push_bytes(silence(c.samples.len())) } else { data.push_bytes(test_payload(p.stream, c)) }
-    }
-    let file: Vec<u8> = []
-    file.push_bytes(header)
-    file.push_bytes(data)
-    let .Some(f) = box_at(header, 0) else { assert false; return }
-    let .Some(v) = box_at(header, f.2) else { assert false; return }
-    let back = parse(header[f.2 + v.1..f.2 + v.2])?
-    // The MP4 edit list leaves pre-roll at negative times; MKV moves the common origin to 0.
-    assert back.streams[0].chunks[0].start < 0 && back.streams[1].chunks[0].start < 0
-    let read_back = back.clone()
-    let mkv = pack_mkv(back, { p =>
-        let c = read_back.streams[p.stream].chunks[p.chunk]
-        if c.silent { [] } else { file[c.offset..c.offset + c.bytes].to_vec() }
-    })
-    assert mkv.len() > 0
-    let seg = tb_seg(mkv)
-    let top = tb_kids(mkv, seg, mkv.len())
-    let blocks: Vec<(u64, u8, u64, u64)> = []
-    for k in top {
-        if k.0 != 0x1F43_B675 { continue }
-        let kids = tb_kids(mkv, k.1, k.1 + k.2)
-        let start = tb_num(mkv, kids[0].1, kids[0].2)
-        for i in 1..kids.len() {
-            let (id, vs, vl) = kids[i]
-            assert id == 0xA3
-            let track = mkv[vs] & 0x7f
-            let raw = mkv[vs + 1].to_u32() << 8 | mkv[vs + 2].to_u32()
-            let delta = if raw >= 0x8000 { raw.to_i64() - 65536 } else { raw.to_i64() }
-            blocks.push((start.to_i64().to_u64() + delta.to_u64(), track, vs + 4, vl - 4))
-        }
-    }
-    assert blocks.len() == 12
-    let first_v: i64 = -1
-    let first_a: i64 = -1
-    for b in blocks {
-        if b.1 == 1 && first_v < 0 { first_v = b.0.to_i64() }
-        if b.1 == 2 && first_a < 0 { first_a = b.0.to_i64() }
-        assert b.3 == if b.1 == 1 { 2 } else { 1 }
-    }
-    assert first_v == 0 && first_a == 0
-    let (info_vs, info_vl) = tb_kid(mkv, seg, mkv.len(), 0x1549_A966)
-    let (dur_vs, dur_vl) = tb_kid(mkv, info_vs, info_vs + info_vl, 0x4489)
-    assert std.f64.abs(tb_f64(mkv, dur_vs) - (src.to - src.streams[0].chunks[0].start).to_f64() / 10_000.0) < 0.001
-}
-
-test "audio before the first keyframe shares its cluster and cues the keyframe" {
-    let t = SECOND
-    let v = Stream { media: .Video, width: 1280, height: 720, config: b"\x01\x64\x00\x29avcC".to_vec() }
-    v.chunks.push(Chunk { start: t / 100, bytes: 2, samples: [Sample { at: t / 100, size: 2 }] })
-    let a = Stream { media: .Audio, config: b"\x11\x90".to_vec() }
-    a.chunks.push(Chunk { start: 0, bytes: 1, samples: [Sample { at: 0, size: 1 }] })
-    let m = Movie { streams: [move v, move a], from: t / 100, to: t / 10 }
-    let read_m = m.clone()
-    let mkv = pack_mkv(m, { p =>
-        let c = read_m.streams[p.stream].chunks[p.chunk]
-        test_payload(p.stream, c)
-    })
-    let seg = tb_seg(mkv)
-    let top = tb_kids(mkv, seg, mkv.len())
-    let blocks: Vec<(u64, u8, bool)> = []
-    let clusters: Vec<u64> = []
-    let clue = (0u64, 0u64, 0u64)
-    for k in top {
-        if k.0 == 0x1F43_B675 {
-            let kids = tb_kids(mkv, k.1, k.1 + k.2)
-            let start = tb_num(mkv, kids[0].1, kids[0].2)
-            clusters.push(start)
-            for i in 1..kids.len() {
-                let (id, vs, vl) = kids[i]
-                assert id == 0xA3
-                let track = mkv[vs] & 0x7f
-                let raw = mkv[vs + 1].to_u32() << 8 | mkv[vs + 2].to_u32()
-                let delta = if raw >= 0x8000 { raw.to_i64() - 65536 } else { raw.to_i64() }
-                blocks.push((start.to_i64().to_u64() + delta.to_u64(), track, mkv[vs + 3] & 0x80 != 0))
+/// The blocks of a file: which track each is of, its time in milliseconds, whether it stands on its own, and where its
+/// frame is. Reads it as another program would.
+pub fn mkv_blocks(d: [u8]) -> Vec<(u64, u64, bool, u64, u64)> {
+    let out: Vec<(u64, u64, bool, u64, u64)> = []
+    let at = mkv_segment(d)
+    while ebml_at(d, at) is .Some((id, head, size)) {
+        if at + head + size > d.len() { break }
+        if id == 0x1f43_b675 {
+            let start: u64 = 0
+            let k = at + head
+            while k < at + head + size {
+                let .Some((what, h, n)) = ebml_at(d, k) else { break }
+                if what == 0xe7 { start = be64(d, k + h) }
+                if what == 0xa3 { out.push(((d[k + h] & 0x7f).to_u64(), start + (be32(d, k + h) >> 8 & 0xffff).to_u64(), d[k + h + 3] & 0x80 != 0, k + h + 4, n - 4)) }
+                k += h + n
             }
         }
-        if k.0 == 0x1C53_BB6B { clue = (0, k.1, k.2) }
+        at += head + size
     }
-    assert clusters.len() == 1 && clusters[0] == 0
-    assert blocks.len() == 2
-    assert blocks[0].0 == 0 && blocks[0].1 == 2 && blocks[0].2
-    assert blocks[1].0 == 10 && blocks[1].1 == 1 && blocks[1].2
-    let cue_kids = tb_kids(mkv, clue.1, clue.1 + clue.2)
-    assert cue_kids.len() == 1 && cue_kids[0].0 == 0xBB
-    let (tv, tl) = tb_kid(mkv, cue_kids[0].1, cue_kids[0].1 + cue_kids[0].2, 0xB3)
-    assert tb_num(mkv, tv, tl) == 10
-    let (pv, pl) = tb_kid(mkv, cue_kids[0].1, cue_kids[0].1 + cue_kids[0].2, 0xB7)
-    let (cpv, cpl) = tb_kid(mkv, pv, pv + pl, 0xF1)
-    assert tb_elem(mkv, seg + tb_num(mkv, cpv, cpl)).0 == 0x1F43_B675
+    out
 }
 
-test "bad chunks are refused without emitting partial clusters" {
-    let m = test_movie(false, true)
-    let (head, mux) = mkv_start(m)
-    let order = m.order()
-    let clusters: Vec<MkvCluster> = []
-    let first = order[0]
-    // Wrong payload length.
-    assert !mux.chunk(m, first, b"x", mut clusters)
-    // Wrong stream index.
-    assert !mux.chunk(m, Place { stream: 9, chunk: 0 }, b"", mut clusters)
-    // Right chunk, but fed out of order.
-    let later = order[order.len() - 1]
-    assert !mux.chunk(m, later, b"", mut clusters)
-    assert clusters.len() == 0
-    // Silent chunks accept empty data; the silent frame bytes are generated by the muxer.
-    for p in order {
-        let ch = m.streams[p.stream].chunks[p.chunk]
-        let payload: Vec<u8> = if ch.silent { [] } else { test_payload(p.stream, ch) }
-        assert mux.chunk(m, p, payload, mut clusters)
-        clusters.clear()
+/// `count` frames of one byte each from `at` on.
+priv fn some(at: i64, count: i64, every: i64) -> (Vec<Sample>, Vec<u8>) {
+    ([Sample { at: at + i * every, size: 1 } for i in 0..count], [(i % 251).to_u8() for i in 0..count])
+}
+
+priv fn put_in(mut w: Weave, which: u64, at: i64, count: i64, every: i64) -> Vec<u8> {
+    let (samples, data) = some(at, count, every)
+    w.add(which, samples, data, false)
+}
+
+/// A file of what a weave gave, without a head that tells anything.
+priv fn woven(pieces: [u8]) -> Vec<(u64, u64, bool, u64, u64)> {
+    let f = mkv_head([Stream { media: .Video }], [], 1, .None)
+    f.push_bytes(pieces)
+    mkv_blocks(f)
+}
+
+test "sound and picture are written in the order of their time, a cluster for each picture group" {
+    let w = weave(2)
+    let all: Vec<u8> = []
+    // Sound comes from a little before the first picture, and in blocks of its own.
+    for i in 0..4i64 {
+        all.push_bytes(put_in(mut w, 1, 10 * SECOND + i * 47 * AAC - AAC / 2, 47, AAC))
+        all.push_bytes(put_in(mut w, 0, 10 * SECOND + i * SECOND, 60, SECOND / 60))
+        // A group waits until what comes after it is known.
+        assert (all.len() == 0) == (i == 0)
     }
-    let end = mux.finish(mut clusters)
-    assert end.cues.len() > 0 && end.patches.len() == 3 && end.bytes > head.bytes.len()
-    assert end.duration_ms == 1500
+    all.push_bytes(w.rest(14 * SECOND))
+    let blocks = woven(all)
+    let last: u64 = 0
+    let counts = [0u64, 0]
+    for b in blocks { assert b.1 >= last && b.1 < 4000; last = b.1; counts[b.0 - 1] += 1 }
+    assert counts[0] == 240 && counts[1] >= 187
+    assert blocks[0].0 == 1 && blocks[0].1 == 0 && blocks[0].2
+    assert blocks.filter({ b => b.0 == 1 && b.2 }).len() == 4
+    assert w.rest(20 * SECOND).len() == 0
+}
+
+test "where sound is missing there is silence, and none of it is late" {
+    let w = weave(3)
+    let all: Vec<u8> = []
+    for i in 0..8i64 {
+        all.push_bytes(put_in(mut w, 0, i * SECOND, 60, SECOND / 60))
+        // The game is quiet from two to five seconds, and the microphone is turned off after the first.
+        if i < 2 || i > 4 { all.push_bytes(put_in(mut w, 1, i * SECOND, 47, AAC)) }
+        if i < 1 { all.push_bytes(put_in(mut w, 2, i * SECOND, 47, AAC)) }
+        // It does not wait for the microphone for ever.
+        if i == 6 { assert all.len() > 0 }
+    }
+    all.push_bytes(w.rest(8 * SECOND))
+    let blocks = woven(all)
+    for which in 2..4u64 {
+        let last: u64 = 0
+        let n: u64 = 0
+        for b in blocks { if b.0 == which { assert b.1 >= last && b.1 - last <= 43; last = b.1; n += 1 } }
+        assert last > 7930 && n > 365 && n < 380
+    }
+}
+
+test "a long time without pictures does not end a cluster too late" {
+    let w = weave(2)
+    let all: Vec<u8> = []
+    for i in [0i64, 1, 100, 101] {
+        all.push_bytes(put_in(mut w, 0, i * SECOND, 60, SECOND / 60))
+        all.push_bytes(put_in(mut w, 1, i * SECOND, 47, AAC))
+    }
+    all.push_bytes(w.rest(102 * SECOND))
+    let blocks = woven(all)
+    let pictures = blocks.filter({ b => b.0 == 1 })
+    assert pictures.len() == 240 && pictures[120].1 == 100_000 && pictures[120].2 && !pictures[121].2
+    let last: u64 = 0
+    for b in blocks { assert b.1 >= last; last = b.1 }
+}
+
+test "the head is as long before a file is whole as after, and says what it is" {
+    let streams = [Stream { media: .Video, width: 1920, height: 1080, config: b"avc".to_vec() }, Stream { media: .Audio, config: b"\x11\x90".to_vec() }]
+    let grows = mkv_head(streams, b"told", 16_666_700, .None)
+    let whole = mkv_head(streams, b"told", 16_666_700, .Some(Whole { ms: 90_500, segment: 5_000_000_000, cues: 4_999_000_000, index: 4_999_500_000 }))
+    assert grows.len() == whole.len() && mkv_segment(grows) == mkv_segment(whole)
+    let .Some(a) = mkv_about(whole) else { assert false; return }
+    assert a.told == b"told" && a.index == 4_999_500_000 && a.end == whole.len() && a.every == 16_666_700
+    assert whole[a.silent..a.silent + 6].to_vec() == silence(1)
+    let .Some(b) = mkv_about(grows) else { assert false; return }
+    assert b.index == 0 && mkv_seconds(whole) == 90.5 && mkv_seconds(grows) == 0.0
+    // Every element is whole, and they end where the head does.
+    for d in [grows, whole.clone()] {
+        let at = mkv_segment(d)
+        let kinds: Vec<u32> = []
+        while ebml_at(d, at) is .Some((id, head, size)) { kinds.push(id); at += head + size }
+        assert at == d.len() && kinds == [0x114d_9b74u32, 0x1549_a966, 0x1654_ae6b, 0xec]
+    }
+    assert mkv_about(b"something else").is_none() && mkv_segment([]) == 0
+    for cut in 0..whole.len() { assert mkv_about(whole[0..cut]).is_none(); let _ = mkv_seconds(whole[0..cut]) }
+}
+
+test "a picture lasts as long as most do" {
+    let at = [0i64, 166_667, 333_333, 500_000, 1_000_000, 1_166_667]
+    let all: Vec<Sample> = [Sample { at: t, size: 1 } for t in at]
+    assert picture_every(all) == 16_666_700 && picture_every([]) == 16_666_667
 }

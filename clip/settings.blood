@@ -13,7 +13,7 @@ pub struct Settings {
     pub hevc: bool = false
     /// The graphics adapter for the encoder, as `win.Adapter.key`; empty follows the default.
     pub gpu_adapter: str = ""
-    /// How recordings from start to stop grow on the disk: `hybrid_mp4` or `mp4`. Empty is Phial's own choice.
+    /// What recordings and clips are written as: `hybrid_mp4`, `mp4` or `mkv`. Empty is Phial's own choice. See `Container`.
     pub file_format: str = ""
     pub sound: bool = true
     pub microphone: bool = false
@@ -83,7 +83,7 @@ pub struct Settings {
 }
 
 /// Whether a recording can be played by others before it is finished.
-pub fn Settings.is_hybrid(s: Settings) -> bool { s.file_format == "hybrid_mp4" }
+pub fn Settings.container(s: Settings) -> Container { match s.file_format.clone() { "mp4" => .Classic, "mkv" => .Mkv, _ => .Hybrid } }
 
 /// Whether the library shows such marks.
 pub fn Settings.shows(s: Settings, what: What) -> bool {
@@ -207,11 +207,13 @@ test "the selected graphics adapter defaults to automatic and survives presets a
     assert Settings.read(std.json.encode(s)).gpu_adapter == ""
 }
 
-test "the file format is kept beside every preset, and an unknown one is the classic" {
-    assert !Settings.read("{}").is_hybrid() && !Settings.read("{\"file_format\":\"other\"}").is_hybrid()
-    let s = Settings { file_format: "hybrid_mp4" }
-    for preset in [Preset.Low, .Medium, .High, .Custom] { s.use_preset(preset); assert s.is_hybrid() }
-    assert Settings.read(std.json.encode(s)).is_hybrid()
+test "the file format is kept beside every preset, and is hybrid until another is chosen" {
+    assert Settings {}.container() == .Hybrid && Settings.read("{}").container() == .Hybrid && Settings.read("{\"file_format\":\"other\"}").container() == .Hybrid
+    for (name, format) in [("hybrid_mp4", Container.Hybrid), ("mp4", Container.Classic), ("mkv", Container.Mkv)] {
+        let s = Settings { file_format: name.clone() }
+        for preset in [Preset.Low, .Medium, .High, .Custom] { s.use_preset(preset); assert s.container() == format }
+        assert Settings.read(std.json.encode(s)).container() == format && format.name() == name
+    }
 }
 
 test "presets are recognised and new installations start with the middle one" {

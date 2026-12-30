@@ -1,9 +1,10 @@
-"""Measures whether recording stays smooth while clips are saved: python tools/smooth.py [LOAD]
+"""Measures whether recording stays smooth while clips are saved: python tools/smooth.py [LOAD] [FORMAT]
 
 Starts out/Phial.exe with settings of its own, shows a moving picture in a window and plays a steady
 tone. It makes a recording, presses for three clips that overlap meanwhile, then saves one that spans
 them all, and looks at that one and at the recording.
-LOAD is how many processes keep the processor busy; as many as there are cores is a hard test.
+LOAD is how many processes keep the processor busy; as many as there are cores is a hard test. FORMAT is hybrid_mp4, mp4
+or mkv.
 Needs ffmpeg, ffplay and numpy. It puts the settings back and leaves nothing behind.
 
 Good: 60 frames a second, no late frames, answers within a second, and no odd sound. Other programs
@@ -13,6 +14,7 @@ import ctypes, glob, json, mmap, os, shutil, struct, subprocess, sys, tempfile, 
 import numpy as np
 
 load = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+file_format = sys.argv[2] if len(sys.argv) > 2 else ""
 SECONDS = 14
 HIGH = 0x80
 CLIP = 0x8001
@@ -31,7 +33,7 @@ name = "Phial Dev" if os.path.exists("out/dev.json") else "Phial"
 settings = os.path.join(os.environ["APPDATA"], name, "settings.json")
 before = open(settings, "rb").read() if os.path.exists(settings) else None
 os.makedirs(os.path.dirname(settings), exist_ok=True)
-json.dump({"seconds": 120, "autostart": False, "hotkeys": [], "folder": work}, open(settings, "w"))
+json.dump({"seconds": 120, "autostart": False, "hotkeys": [], "folder": work, "file_format": file_format}, open(settings, "w"))
 out = lambda *a: subprocess.run(a, capture_output=True).stdout
 started = []
 
@@ -88,10 +90,10 @@ try:
     [t.join() for t in threads]
     time.sleep(3)
     press(3, SECONDS).join()
-    clip = max(glob.glob(work + "/*/*.mp4"), key=os.path.getmtime)
+    clip = max(glob.glob(work + "/*/*.m[pk][4v]"), key=os.path.getmtime)
     user.PostMessageW(recorder(), RECORD, 0, 2)
     time.sleep(5)
-    recording = max(glob.glob(work + "/*/*.mp4"), key=os.path.getmtime)
+    recording = max(glob.glob(work + "/*/*.m[pk][4v]"), key=os.path.getmtime)
     if recording == clip:
         sys.exit("The recording was not finished.")
     print("answered after", [waits[k] for k in sorted(waits)], "s")

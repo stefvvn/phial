@@ -12,7 +12,8 @@ priv const TICKS: i64 = 10_000_000
 
 /// A block's frames, without their bytes. Those start at `offset` in the file they
 /// are read from, or in block number `block` of a ring. A `silent` one has them in `silence`.
-pub struct Chunk { pub start: i64, pub samples: Vec<Sample>, pub bytes: u64, pub offset: u64 = 0, pub block: u64 = 0, pub silent: bool = false }
+/// `places` is how far behind `offset` each frame starts, when they do not follow each other, as in MKV.
+pub struct Chunk { pub start: i64, pub samples: Vec<Sample>, pub bytes: u64, pub offset: u64 = 0, pub block: u64 = 0, pub silent: bool = false, pub places: Vec<u32> = [] }
 
 /// An AAC frame of silence, and how many of them one chunk has at most: a second.
 priv const SILENT: [u8; 6] = [0x21, 0x10, 0, 0, 0, 0x1c]
@@ -119,7 +120,7 @@ priv fn write_header(m: Movie, order: Vec<Place>, base: u64, total: u64, wide: b
     let offsets: Vec<Vec<u64>> = [[0u64 for _ in s.chunks] for s in m.streams]
     let at = base
     for p in order { offsets[p.stream][p.chunk] = at; at += m.streams[p.stream].chunks[p.chunk].bytes }
-    m.index(offsets, wide, mut o)
+    m.index(offsets, wide, false, mut o)
 
     o.push_u32_be(1)
     o.push_str("mdat")
@@ -127,8 +128,9 @@ priv fn write_header(m: Movie, order: Vec<Place>, base: u64, total: u64, wide: b
     o
 }
 
-/// The `moov` box: all about the clip but its frames, whose chunks are at `offsets` in the file.
-pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>) {
+/// The `moov` box: all about the clip but its frames, whose chunks are at `offsets` in the file. With `apart` it also says
+/// where each frame of a chunk is, which only Phial reads.
+pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, apart: bool, mut o: Vec<u8>) {
     let length = scale(m.to - m.from, VIDEO_RATE).to_u32()
     let moov = open_box(mut o, "moov")
     let b = open_box(mut o, "mvhd")
@@ -143,7 +145,7 @@ pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>)
     o.push_u32_be(m.streams.len().to_u32() + 1)
     close_box(mut o, b)
     notes(mut o, m)
-    for i in 0..m.streams.len() { track(mut o, m, m.streams[i], i.to_u32() + 1, length, offsets[i], wide) }
+    for i in 0..m.streams.len() { track(mut o, m, m.streams[i], i.to_u32() + 1, length, offsets[i], wide, apart) }
     close_box(mut o, moov)
 }
 
@@ -193,6 +195,8 @@ priv fn notes(mut o: Vec<u8>, m: Movie) {
 }
 
 priv const MILLISECOND: i64 = 10_000
+/// Where each frame is in its chunk, in a film that is an MKV.
+priv const PLACES: str = "plac"
 
 /// The marks and the place from the start of a `moov` body, timed from the start of the clip.
 pub fn read_notes(moov: [u8]) -> (Vec<Mark>, str) {
@@ -245,7 +249,7 @@ pub fn read_focus(moov: [u8]) -> Option<(i64, i64)> {
 
 priv fn matrix(mut o: Vec<u8>) { for v in [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000] { o.push_u32_be(v) } }
 
-priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets: Vec<u64>, wide: bool) {
+priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets: Vec<u64>, wide: bool, apart: bool) {
     let video = s.media == .Video
     let rate = if video { VIDEO_RATE } else { s.rate.to_i64() }
     let start = if s.chunks.len() > 0 { s.chunks[0].start } else { m.from }
@@ -392,6 +396,14 @@ priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets
     o.push_u32_be(offsets.len().to_u32())
     for v in offsets { if wide { o.push_u64_be(v) } else { o.push_u32_be(v.to_u32()) } }
     close_box(mut o, b)
+    if apart {
+        let b = open_box(mut o, PLACES)
+        for c in s.chunks {
+            let at: u32 = 0
+            for i in 0..c.samples.len() { o.push_u32_be(if c.places.len() > 0 { c.places[i] } else { at }); at += c.samples[i].size }
+        }
+        close_box(mut o, b)
+    }
     close_box(mut o, stbl)
     close_box(mut o, minf)
     close_box(mut o, mdia)
@@ -584,6 +596,8 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let runs = std.num.min(be32(stsc, 4).to_u64(), (stsc.len() - 8) / 12)
     let run: u64 = 0
     let next: u64 = 0
+    let apart = child(stbl, PLACES)
+    if apart.len() > 0 && apart.len() < samples.len() * 4 { fail BadMovie { why: "it does not say where its frames are" } }
     for i in 0..be32(table, 4).to_u64() {
         while run + 1 < runs && be32(stsc, 8 + (run + 1) * 12).to_u64() <= i + 1 { run += 1 }
         let n = be32(stsc, 8 + run * 12 + 4).to_u64()
@@ -591,6 +605,7 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
         if n == 0 || 8 + i * (if wide { 8 } else { 4 }) >= table.len() { break }
         let c = Chunk { start: samples[next].at, samples: samples[next..next + n].to_vec(), bytes: 0, offset: if wide { be64(table, 8 + i * 8) } else { be32(table, 8 + i * 4).to_u64() } }
         for f in c.samples { c.bytes += f.size.to_u64() }
+        if apart.len() > 0 { c.places = [be32(apart, (next + k) * 4) for k in 0..n] }
         s.chunks.push(move c)
         next += n
     }
@@ -626,6 +641,7 @@ pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
             while c.samples.len() > 0 && c.samples[c.samples.len() - 1].at >= to {
                 c.bytes -= c.samples[c.samples.len() - 1].size.to_u64()
                 c.samples.truncate(c.samples.len() - 1)
+                if c.places.len() > 0 { c.places.truncate(c.samples.len()) }
             }
             if c.samples.len() > 0 { stream.chunks.push(move c) }
         }
@@ -695,12 +711,13 @@ priv fn Movie.align(mut m: Movie) {
             let skip: u64 = 0
             while skip < c.samples.len() && c.samples[skip].at + 1024 * TICKS / 48_000 <= start {
                 let size = c.samples[skip].size.to_u64()
-                c.offset += size
+                if c.places.len() == 0 { c.offset += size }
                 c.bytes -= size
                 skip += 1
             }
             if skip == c.samples.len() { continue }
             c.start = c.samples[skip].at
+            if c.places.len() > 0 { c.places = c.places[skip..c.places.len()].to_vec() }
             c.samples = c.samples[skip..c.samples.len()].to_vec()
             let at = scale(c.start, rate)
             // At the start the picture must not be first; later, whatever is nearest.

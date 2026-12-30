@@ -684,7 +684,7 @@ priv fn Tube.carry(t: Tube, mut u: Uploader, mut p: clip.Unsent) -> End needs { 
         }
         if p.session.len() == 0 {
             let body = std.bytes.of_str(clip.video_json(p.title, p.privacy))
-            let headers = "Authorization: Bearer ${u.access}\r\nContent-Type: application/json; charset=UTF-8\r\nX-Upload-Content-Length: ${p.size}\r\nX-Upload-Content-Type: video/mp4\r\n"
+            let headers = "Authorization: Bearer ${u.access}\r\nContent-Type: application/json; charset=UTF-8\r\nX-Upload-Content-Length: ${p.size}\r\nX-Upload-Content-Type: video/*\r\n"
             let answer = t.exchange(u, u.g.api_host, u.g.api_port, "POST", "/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,paidProductPlacementDetails", headers, body.view_of())
             let .Some(reply) = move answer else {
                 if t.again(u, mut tries, .None, p.session, false) is .Some(end) { return end }
@@ -773,7 +773,7 @@ priv enum Streamed {
 priv fn Tube.stream(t: Tube, u: Uploader, host: str, port: u32, path: str, file: u64, from: u64, size: u64, mut buf: Vec<u8>) -> Streamed needs { win.Os, std.Unsafe } {
     let at: i64 = 0
     if win.Api.seek_file(file, from.to_i64(), mut at, 0) == 0 { return .Short }
-    let headers = "Authorization: Bearer ${u.access}\r\nContent-Type: video/mp4\r\n"
+    let headers = "Authorization: Bearer ${u.access}\r\nContent-Type: video/*\r\n"
     if from > 0 { headers.push("Content-Range: ${clip.content_range(from, size)}\r\n") }
     let .Some(r) = u.web.request("PUT", host, port, path) else { return .Lost }
     defer r.done()

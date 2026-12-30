@@ -41,7 +41,7 @@ pub fn scan(folder: str, known: Vec<Item>) -> Vec<Item> needs { std.sys.Fs } {
         if !(d.kind is .Dir) { continue }
         for f in entries("${folder}\\${d.name}") {
             let low = std.text.ascii_lower_str(f.name)
-            let video = low.ends_with(".mp4")
+            let video = clip.is_film(low)
             if !video && !low.ends_with(".png") { continue }
             let path = "${folder}\\${d.name}\\${f.name}"
             let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
@@ -68,9 +68,16 @@ priv fn read_part(fd: std.os.Fd, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs 
 }
 
 /// The `moov` box: where it is and what `box_at` says of it. It is second in clips, and last in
-/// recordings, after all the frames. Then `taped` is true.
+/// recordings, after all the frames. Then `taped` is true. An MKV says where it has one, and which of both it is.
 priv fn find_moov(fd: std.os.Fd, mut taped: bool) -> Option<(u64, (str, u64, u64))> needs { std.sys.Fs } fails { std.sys.IoError } {
     let at: u64 = 0
+    let start = read_part(fd, 0, 16)?
+    if clip.ebml_at(start, 0) is .Some((0x1a45_dfa3, _, _)) {
+        let .Some(t) = clip.Tape.open(read_part(fd, 0, 4096)?) else { return .None }
+        taped = !t.short
+        at = t.index
+        if at == 0 { return .None }
+    }
     for _ in 0..8 {
         let .Some(b) = clip.box_at(read_part(fd, at, 16)?, 0) else { return .None }
         if b.0 == "moov" { return .Some((at, b)) }
@@ -86,7 +93,11 @@ priv fn measure(mut item: Item) needs { std.sys.Fs } {
     let head = try {
         let fd = std.sys.Fs.open(item.path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
-        let .Some(moov) = find_moov(fd, mut taped)? else { return }
+        let .Some(moov) = find_moov(fd, mut taped)? else {
+            // Another program's.
+            if clip.is_mkv(item.path) { item.seconds = clip.mkv_seconds(read_part(fd, 0, 65_536)?) }
+            return
+        }
         read_part(fd, moov.0, MOST_NOTES)?
     } catch { std.sys.IoError { .. } => return }
     let at: u64 = 8
@@ -156,10 +167,63 @@ priv fn read_moov(file: std.os.Fd) -> Vec<u8> needs { std.sys.Fs } fails { clip.
     read_part(file, at + moov.1, moov.2 - moov.1)?
 }
 
+/// The frames of a chunk, one behind the other.
+priv fn frames_of(file: std.os.Fd, c: clip.Chunk) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if c.silent { return clip.silence(c.samples.len()) }
+    if c.places.len() == 0 { return read_part(file, c.offset, c.bytes)? }
+    let n = c.samples.len() - 1
+    let span = c.places[n].to_u64() + c.samples[n].size.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(c.bytes)
+    // Sound is a small part of what is between its first frame and its last.
+    let near = span < c.bytes * 4
+    let all: Vec<u8> = if near { read_part(file, c.offset, span)? } else { [] }
+    for i in 0..n + 1 {
+        let at = c.places[i].to_u64()
+        let size = c.samples[i].size.to_u64()
+        if near && at + size > all.len() { fail std.sys.io_of(5, "") }
+        if near { out.push_bytes(all[at..at + size]) } else { out.push_bytes(read_part(file, c.offset + at, size)?) }
+    }
+    out
+}
+
+/// Writes what is left of a film as `part`, as an MKV or an MP4.
+priv fn write_film(source: std.os.Fd, m: clip.Movie, part: str, mkv: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.sys.Fs.open(part, .Truncate)?
+    defer std.sys.Fs.close_quiet(move out)
+    if !mkv {
+        let order = m.order()
+        std.sys.Fs.write_all(out, m.header(order))?
+        for p in order { std.sys.Fs.write_all(out, frames_of(source, m.streams[p.stream].chunks[p.chunk])?)? }
+        return
+    }
+    let head = clip.clip_head(m)
+    let .Some(opened) = clip.Tape.open(head) else { fail std.sys.io_of(5, part) }
+    let t = move opened
+    std.sys.Fs.write_all(out, head)?
+    for p in m.order() {
+        let c = m.streams[p.stream].chunks[p.chunk]
+        let ready = t.weave_in(p.stream, c.samples, frames_of(source, c)?, c.silent)
+        std.sys.Fs.write_all(out, ready)?
+        let _ = t.take_all(ready)
+    }
+    let ready = t.weave_rest(m.to)
+    std.sys.Fs.write_all(out, ready)?
+    let _ = t.take_all(ready)
+    t.tell(m)
+    let .Some(e) = (move t).finish(m.to) else { fail std.sys.io_of(5, part) }
+    std.sys.Fs.write_all(out, e.moov)?
+    let done: u64 = 0
+    while done < e.length.len() {
+        let n = std.sys.Fs.write_at(out, e.at + done, e.length[done..e.length.len()])?
+        if n == 0 { fail std.sys.io_of(5, part) }
+        done += n
+    }
+}
+
 pub struct TrimError { pub why: str }
 
 /// Saves the part of a clip from `from` to `to` seconds as a new clip beside it, keeping only the
-/// game, the microphone or both.
+/// game, the microphone or both. An MKV stays one.
 pub fn trim(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool) -> str needs { std.sys.Fs } fails { TrimError } {
     try { trim_file(path, from, to, keep_game, keep_voice)? } catch {
         clip.BadMovie { why } => fail TrimError { why: "This file cannot be trimmed: ${why}" }
@@ -173,127 +237,20 @@ priv fn trim_file(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bo
     let whole = clip.parse(read_moov(source)?)?
     let m = whole.cut((from * 10_000_000.0).to_i64(), (to * 10_000_000.0).to_i64()).with_audio(keep_game, keep_voice)
     if m.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
-    let order = m.order()
 
     let base = path[0..path.len() - 4].clone()
-    let new = "${base} trim.mp4"
+    let ending = if clip.is_mkv(path) { ".mkv" } else { ".mp4" }
+    let new = "${base} trim${ending}"
     let n: u64 = 2
-    while std.sys.Fs.exists(new)? { new = "${base} trim ${n}.mp4"; n += 1 }
+    while std.sys.Fs.exists(new)? { new = "${base} trim ${n}${ending}"; n += 1 }
     let part = "${new}.part"
-    let done = try {
-        let out = std.sys.Fs.open(part, .Truncate)?
-        defer std.sys.Fs.close_quiet(move out)
-        std.sys.Fs.write_all(out, m.header(order))?
-        for p in order {
-            let c = m.streams[p.stream].chunks[p.chunk]
-            std.sys.Fs.write_all(out, if c.silent { clip.silence(c.samples.len()) } else { read_part(source, c.offset, c.bytes)? })?
-        }
-        true
-    } catch { std.sys.IoError { .. } => false }
+    let done = try { write_film(source, m, part, clip.is_mkv(path))?; true } catch { std.sys.IoError { .. } => false }
     if !done {
         let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false }
         fail std.sys.io_of(5, part)
     }
     std.sys.Fs.rename(part, new)?
     new
-}
-
-pub struct MkvError { pub why: str }
-
-/// Copies the whole clip as a Matroska file beside it, without encoding again. The source is
-/// never changed, and a failed copy leaves nothing behind.
-pub fn save_mkv(path: str) -> str needs { std.sys.Fs, win.Os } fails { MkvError } {
-    let result = try {
-        Result<str, MkvError>.Ok(write_mkv(path)?)
-    } catch {
-        clip.BadMovie { why } => .Err(MkvError { why: "This file cannot be saved as MKV: ${why}" })
-        MkvError { why } => .Err(MkvError { why })
-        std.sys.IoError { .. } => .Err(MkvError { why: "Could not write the MKV copy" })
-    }
-    match result { .Ok(saved) => saved, .Err(e) => fail e }
-}
-
-priv fn write_mkv(path: str) -> str needs { std.sys.Fs, win.Os } fails { clip.BadMovie, MkvError, std.sys.IoError } {
-    let source = std.sys.Fs.open(path, .Read)?
-    defer std.sys.Fs.close_quiet(move source)
-    let m = clip.parse(read_moov(source)?)?
-    if m.streams.len() == 0 || m.streams[0].media != .Video || m.streams[0].chunks.len() == 0 {
-        fail clip.BadMovie { why: "there is no video to save" }
-    }
-    let folder = win.folder_of(path)
-    let base = if folder.len() > 0 { "${folder}\\${clip.stem_of(path)}" } else { clip.stem_of(path) }
-    let new = "${base}.mkv"
-    let n: u64 = 2
-    while std.sys.Fs.exists(new)? || std.sys.Fs.exists("${new}.part")? { new = "${base} (${n}).mkv"; n += 1 }
-    let part = "${new}.part"
-    let disk = if folder.len() > 0 { "${folder}\\" } else { "." }
-    if win.room(disk) < mkv_need(m) {
-        fail MkvError { why: "There is not enough room on the disk for an MKV copy" }
-    }
-    let failed: Option<str> = try {
-        write_mkv_part(source, m, part)?
-        Option<str>.None
-    } catch {
-        MkvError { why } => .Some(why)
-        std.sys.IoError { .. } => .Some("Could not write the MKV copy")
-    }
-    if failed is .Some(why) {
-        let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false }
-        fail MkvError { why }
-    }
-    let renamed = try { std.sys.Fs.rename(part, new)?; true } catch { std.sys.IoError { .. } => false }
-    if !renamed {
-        let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false }
-        fail MkvError { why: "Could not finish the MKV copy" }
-    }
-    new
-}
-
-/// An upper bound for the bytes the MKV copy needs: block headers, the frames themselves and a
-/// little room for the header and cues.
-priv fn mkv_need(m: clip.Movie) -> u64 {
-    let need: u64 = 1_048_576
-    for s in m.streams {
-        for c in s.chunks {
-            if c.silent { need += c.samples.len() * 15 } else { need += c.bytes + c.samples.len() * 9 }
-        }
-    }
-    need
-}
-
-priv fn write_mkv_part(source: std.os.Fd, m: clip.Movie, part: str) needs { std.sys.Fs } fails { MkvError, std.sys.IoError } {
-    let out = std.sys.Fs.open(part, .Truncate)?
-    defer std.sys.Fs.close_quiet(move out)
-    let (head, mux) = clip.mkv_start(m)
-    std.sys.Fs.write_all(out, head.bytes)?
-    let clusters: Vec<clip.MkvCluster> = []
-    for p in m.order() {
-        let c = m.streams[p.stream].chunks[p.chunk]
-        let data: Vec<u8> = if c.silent { [] } else { read_part(source, c.offset, c.bytes)? }
-        if !mux.chunk(m, p, data, mut clusters) {
-            fail MkvError { why: "This file cannot be saved as MKV: its frames do not fit its index" }
-        }
-        for k in std.mem.take(mut clusters) {
-            std.sys.Fs.write_all(out, k.header())?
-            std.sys.Fs.write_all(out, k.body)?
-        }
-    }
-    let end = mux.finish(mut clusters)
-    for k in std.mem.take(mut clusters) {
-        std.sys.Fs.write_all(out, k.header())?
-        std.sys.Fs.write_all(out, k.body)?
-    }
-    std.sys.Fs.write_all(out, end.cues)?
-    for patch in end.patches { put_mkv(out, patch.at, patch.value)? }
-}
-
-priv fn put_mkv(file: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let done: u64 = 0
-    while done < bytes.len() {
-        let n = std.sys.Fs.write_at(file, at + done, bytes[done..bytes.len()])?
-        if n == 0 { fail std.sys.io_of(5, "") }
-        done += n
-    }
 }
 
 /// Losslessly trims `path` directly to `dst` (used by Discord export's fast path).
@@ -303,18 +260,8 @@ priv fn trim_to(path: str, dst: str, from: f64, to: f64, keep_game: bool, keep_v
     let whole = clip.parse(read_moov(source)?)?
     let m = whole.cut((from * 10_000_000.0).to_i64(), (to * 10_000_000.0).to_i64()).with_audio(keep_game, keep_voice)
     if m.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
-    let order = m.order()
     let part = "${dst}.part"
-    let done = try {
-        let out = std.sys.Fs.open(part, .Truncate)?
-        defer std.sys.Fs.close_quiet(move out)
-        std.sys.Fs.write_all(out, m.header(order))?
-        for p in order {
-            let c = m.streams[p.stream].chunks[p.chunk]
-            std.sys.Fs.write_all(out, if c.silent { clip.silence(c.samples.len()) } else { read_part(source, c.offset, c.bytes)? })?
-        }
-        true
-    } catch { std.sys.IoError { .. } => false }
+    let done = try { write_film(source, m, part, false)?; true } catch { std.sys.IoError { .. } => false }
     if !done {
         let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false }
         fail std.sys.io_of(5, part)
@@ -348,7 +295,8 @@ pub fn export_discord(
     let clamped_from = std.num.clamp(from, 0.0, total_sec)
     let clamped_to = if to > clamped_from + 0.1 { std.num.min(to, total_sec) } else { total_sec }
     let dur = std.num.max(clamped_to - clamped_from, 0.2)
-    let trimmed = clamped_from > 0.05 || clamped_to + 0.05 < total_sec
+    // Discord shows no MKV, so its frames go into an MP4 at least.
+    let trimmed = clamped_from > 0.05 || clamped_to + 0.05 < total_sec || clip.is_mkv(path)
     let remixed = info.multi_audio && (!keep_game || !keep_voice)
     let has_audio = !info.multi_audio || keep_game || keep_voice
     let src_fps = if info.frame_sec > 0.001 { std.f64.round(1.0 / info.frame_sec).to_u32() } else { 60 }
@@ -460,118 +408,68 @@ priv fn prune_discord_cache(dir: str, newest: str, keep: u64) needs { std.sys.Fs
     }
 }
 
-// ---- MKV copy tests --------------------------------------------------------------------------
-
-priv fn mkv_test_movie() -> clip.Movie {
+/// A film of six seconds with a picture of its own for each second, on the disk. Three sounds.
+priv fn film_on_disk(path: str, mkv: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
     let t = clip.SECOND
-    let v = clip.Stream { media: .Video, width: 320, height: 180, hevc: false, config: b"\x01\x64\x00\x29avcC".to_vec() }
-    v.chunks.push(clip.Chunk { start: 0, bytes: 4, samples: [clip.Sample { at: 0, size: 2 }, clip.Sample { at: t / 4, size: 2 }] })
-    v.chunks.push(clip.Chunk { start: t / 2, bytes: 4, samples: [clip.Sample { at: t / 2, size: 2 }, clip.Sample { at: 3 * t / 4, size: 2 }] })
-    let a = clip.Stream { media: .Audio, config: b"\x11\x90".to_vec() }
-    a.chunks.push(clip.Chunk { start: 0, bytes: 4, samples: [clip.Sample { at: 0, size: 1 }, clip.Sample { at: t / 4, size: 1 }, clip.Sample { at: t / 2, size: 1 }, clip.Sample { at: 3 * t / 4, size: 1 }] })
-    a.chunks.push(clip.Chunk { start: t, bytes: 2, samples: [clip.Sample { at: t, size: 1 }, clip.Sample { at: 5 * t / 4, size: 1 }] })
-    clip.Movie { streams: [move v, move a], from: 0, to: 3 * t / 2 }
-}
-
-priv fn mkv_test_payload(stream: u64, c: clip.Chunk) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for i in 0..c.samples.len() {
-        let b = (stream * 16 + i).to_u8()
-        for _ in 0..c.samples[i].size { out.push(b) }
-    }
-    out
-}
-
-priv fn write_test_mp4(path: str, m: clip.Movie) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let order = m.order()
-    let file: Vec<u8> = []
-    file.push_bytes(m.header(order))
-    for p in order {
-        let c = m.streams[p.stream].chunks[p.chunk]
-        file.push_bytes(mkv_test_payload(p.stream, c))
-    }
-    std.sys.Fs.write(path, file.clone())?
-    file
-}
-
-priv fn expected_mkv(m: clip.Movie) -> Vec<u8> {
-    let (head, mux) = clip.mkv_start(m)
-    let expected: Vec<u8> = []
-    expected.push_bytes(head.bytes)
-    let clusters: Vec<clip.MkvCluster> = []
-    for p in m.order() {
-        let c = m.streams[p.stream].chunks[p.chunk]
-        let data = mkv_test_payload(p.stream, c)
-        assert mux.chunk(m, p, data, mut clusters)
-        for k in std.mem.take(mut clusters) {
-            expected.push_bytes(k.header())
-            expected.push_bytes(k.body)
+    let m = clip.Movie { from: t / 2, to: 6 * t, marks: [clip.Mark { at: 2 * t, what: .Kill }], place: "Mirage", auto: "3 kills" }
+    m.streams.push(clip.Stream { media: .Video, width: 320, height: 180, config: b"\x01\x64\x00\x29avcC".to_vec() })
+    for name in ["Phial", "Game", "Voice"] { m.streams.push(clip.Stream { media: .Audio, name: name.clone(), config: b"\x11\x90".to_vec() }) }
+    let raw: Vec<u8> = []
+    for i in 0..6i64 {
+        for k in 0..4u64 {
+            let (n, every) = if k == 0 { (60i64, t / 60) } else { (47i64, 1024 * t / 48_000) }
+            let c = clip.Chunk { start: i * t, samples: [], bytes: n.to_u64() * 40, offset: raw.len() }
+            for j in 0..n { c.samples.push(clip.Sample { at: i * t + j * every, size: 40 }); for _ in 0..40u64 { raw.push((i * 16).to_u8() + k.to_u8()) } }
+            m.streams[k].chunks.push(move c)
         }
     }
-    let end = mux.finish(mut clusters)
-    for k in std.mem.take(mut clusters) {
-        expected.push_bytes(k.header())
-        expected.push_bytes(k.body)
-    }
-    expected.push_bytes(end.cues)
-    for patch in end.patches {
-        for i in 0..patch.value.len() { expected[patch.at + i] = patch.value[i] }
-    }
-    expected
+    std.sys.Fs.write("${path}.raw", raw)?
+    let source = std.sys.Fs.open("${path}.raw", .Read)?
+    defer std.sys.Fs.close_quiet(move source)
+    write_film(source, m, path, mkv)?
 }
 
-test "save_mkv copies a clip beside it, never overwrites, and leaves the source alone" {
-    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host } {
-        let td = try { std.r#test.TempDir.with_prefix("phial_mkv")? } catch { std.sys.IoError { .. } => { assert false; return } }
+test "an MKV is listed, opened and trimmed as an MP4 is" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_films")? } catch { std.sys.IoError { .. } => { assert false; return } }
         defer std.r#test.TempDir.close_quiet(move td)
-        let src = try { td.join("clip.mp4")? } catch { std.sys.IoError { .. } => { assert false; return } }
-        let m = mkv_test_movie()
-        let original = try { write_test_mp4(src, m.clone())? } catch { std.sys.IoError { .. } => { assert false; return } }
-        // The copy is made from what the file says, as a clip is opened from its moov.
-        let at: u64 = 0
-        let moov: Vec<u8> = []
-        while clip.box_at(original, at) is .Some((kind, head, size)) {
-            if kind == "moov" { moov = original[at + head..at + size].to_vec(); break }
-            at += size
+        let root = td.path().clone()
+        let ok = try {
+            std.sys.Fs.make_dir_all("${root}\\DOOM")?
+            film_on_disk("${root}\\DOOM\\a.mp4", false)?
+            film_on_disk("${root}\\DOOM\\b.MKV", true)?
+            // Another program's, of which only the length is known.
+            std.sys.Fs.write("${root}\\DOOM\\c.mkv", b"\x1a\x45\xdf\xa3\x80\x18\x53\x80\x67\x92\x15\x49\xa9\x66\x8d\x44\x89\x88\x40\xc3\x88\x00\x00\x00\x00\x00\xec\x80".to_vec())?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok
+        let all = scan(root, [])
+        assert all.len() == 3
+        for i in all {
+            assert i.video && !i.taped && !i.session
+            if i.path.ends_with("c.mkv") { assert i.seconds == 10.0 && i.marks.len() == 0; continue }
+            assert i.seconds == 5.5 && i.marks == [clip.Mark { at: 3 * clip.SECOND / 2, what: .Kill }] && i.place == "Mirage" && i.auto == "3 kills"
+            let a = about(i.path)
+            assert a.w == 320 && a.h == 180 && a.lead == 0.5 && a.multi_audio && !a.hevc
         }
-        let parsed = try { clip.parse(moov)? } catch { clip.BadMovie { .. } => { assert false; return } }
-        let expected = expected_mkv(parsed)
-        let dir = win.folder_of(src)
-        let first = try { save_mkv(src)? } catch { MkvError { .. } => { assert false; return } }
-        assert first == "${dir}\\clip.mkv"
-        let got = try { std.sys.Fs.read(first)? } catch { std.sys.IoError { .. } => { assert false; return } }
-        assert got == expected
-        let same = try { std.sys.Fs.read(src)? } catch { std.sys.IoError { .. } => { assert false; return } }
-        assert same == original
-        let second = try { save_mkv(src)? } catch { MkvError { .. } => { assert false; return } }
-        let third = try { save_mkv(src)? } catch { MkvError { .. } => { assert false; return } }
-        assert second == "${dir}\\clip (2).mkv"
-        assert third == "${dir}\\clip (3).mkv"
-        let again = try { std.sys.Fs.read(src)? } catch { std.sys.IoError { .. } => { assert false; return } }
-        assert again == original
-        for e in entries(dir) { assert !e.name.ends_with(".part") }
-    } }
-}
-
-test "save_mkv refuses a damaged or short clip and leaves no part behind" {
-    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host } {
-        let td = try { std.r#test.TempDir.with_prefix("phial_mkv_bad")? } catch { std.sys.IoError { .. } => { assert false; return } }
-        defer std.r#test.TempDir.close_quiet(move td)
-        let dir = td.path()
-        // Not a clip at all.
-        let bad = try { td.join("bad.mp4")? } catch { std.sys.IoError { .. } => { assert false; return } }
-        try { std.sys.Fs.write(bad, b"not a clip".to_vec())? } catch { std.sys.IoError { .. } => { assert false; return } }
-        let bad_why = try { save_mkv(bad)?; "" } catch { MkvError { why } => why }
-        assert bad_why.contains("MKV")
-        // Valid index, but the frames stop early, so the muxer refuses a chunk.
-        let short = try { td.join("short.mp4")? } catch { std.sys.IoError { .. } => { assert false; return } }
-        let full = try { write_test_mp4(short, mkv_test_movie())? } catch { std.sys.IoError { .. } => { assert false; return } }
-        try { std.sys.Fs.write(short, full[0..full.len() - 3].to_vec())? } catch { std.sys.IoError { .. } => { assert false; return } }
-        let short_why = try { save_mkv(short)?; "" } catch { MkvError { why } => why }
-        assert short_why.contains("MKV")
-        let names: Vec<str> = []
-        for e in entries(dir) { names.push(e.name.clone()) }
-        assert names.len() == 2
-        for name in names { assert name.ends_with(".mp4") }
-    } }
+        for (name, ending) in [("a.mp4", ".mp4"), ("b.MKV", ".mkv")] {
+            for (game, voice) in [(true, true), (true, false), (false, false)] {
+                let new = try { trim("${root}\\DOOM\\${name}", 1.0, 3.0, game, voice)? } catch { TrimError { .. } => "" }
+                assert new.ends_with(ending) && new.contains(" trim")
+                let a = about(new)
+                assert a.lead == 0.5 && a.w == 320 && a.multi_audio == (game && voice)
+                let n = try { trim_to(new, "${root}\\out.mp4", 0.0, 1.0, true, true)? } catch { clip.BadMovie { .. } => 0u64, std.sys.IoError { .. } => 0u64 }
+                let out = try { std.sys.Fs.read("${root}\\out.mp4")? } catch { std.sys.IoError { .. } => [] }
+                assert n > 0 && n == out.len()
+                let .Some((kind, _, _)) = clip.box_at(out, 0) else { assert false; return }
+                assert kind == "ftyp"
+                // The first picture is of the second after the trim starts, and the sound that was kept is beside it.
+                let .Some(m) = (try { let fd = std.sys.Fs.open("${root}\\out.mp4", .Read)?; defer std.sys.Fs.close_quiet(move fd); Option<clip.Movie>.Some(clip.parse(read_moov(fd)?)?) } catch { clip.BadMovie { .. } => .None, std.sys.IoError { .. } => .None }) else { assert false; return }
+                assert m.streams.len() == if !game { 1 } else if voice { 4 } else { 2 }
+                assert out[m.streams[0].chunks[0].offset] == 16
+                if m.streams.len() == 2 { assert m.streams[1].chunks.any({ c => out[c.offset] == 18 }) }
+            }
+        }
+        for e in entries("${root}\\DOOM") { assert !e.name.ends_with(".part") }
+    }
 }

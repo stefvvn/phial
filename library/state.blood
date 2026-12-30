@@ -86,8 +86,6 @@ pub enum Msg {
     MarkTo
     Trim
     Copy
-    /// Saves a copy of the open video as MKV beside it, for other programs.
-    SaveMkv
     /// Compresses/prepares a video clip under Discord's file-size limit and copies it to the clipboard.
     CopyDiscord
     CancelDiscord
@@ -310,8 +308,6 @@ pub struct State {
     pub asked: Option<(u64, u64)> = .None
     pub thumbs: Vec<Thumb> = []
     pub open: Option<Opened> = .None
-    /// The clip whose MKV copy is being saved, if one is.
-    pub mkv: Option<str> = .None
     /// The clip that is not there, on which a theme is shown.
     pub sample: Option<Sample> = .None
     /// The picture of the place that is pointed at, and whether something about it will change soon.
@@ -598,14 +594,6 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             let copied = if targets.len() == 1 { "Copied" } else { "Copied ${targets.len()} files" }
             s.say(if win.copy_files(targets, png) { copied } else { "Windows would not let the clipboard go. Try again." })
         }
-        .SaveMkv => {
-            if s.mkv.is_some() { s.say("Already saving a copy as MKV") }
-            else if s.open is .Some(o) { if o.item.video {
-                s.mkv = .Some(o.item.path.clone())
-                d.add(.Mkv { path: o.item.path.clone() })
-                s.waiting += 1
-            } }
-        }
         .CopyDiscord => s.start_discord(d, targets)
         .CancelDiscord => {
             if s.discord is .Some(w) {
@@ -786,7 +774,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .Fps(v) => { s.custom = true; s.settings.fps = v }
         .Mbps(v) => { s.custom = true; s.settings.mbps = v }
         .Hevc(v) => s.settings.hevc = v
-        .FileFormat(v) => s.settings.file_format = if v == 1 { "hybrid_mp4" } else { "mp4" }
+        .FileFormat(v) => s.settings.file_format = FORMATS[std.num.min(v.to_u64(), 2)].name()
         .Gpu(v) => {
             if v == 0 { s.settings.gpu_adapter = "" }
             else {
@@ -1292,7 +1280,6 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             }
         }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
-        .MkvSaved { path } => { s.mkv = .None; s.say("Saved a copy as MKV"); win.reveal(path) }
         .Discord { path, bytes, stats } => {
             s.last_export = .Some(stats)
             s.discord = .None
@@ -1331,7 +1318,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             let _ = win.ask(win.ASK_RELOAD, 0, 0)
         }
         .ModelFailed(why) => { s.model_loading = false; s.say(why) }
-        .Failed(why) => { s.updating = false; s.eager = false; s.discord = .None; s.mkv = .None; s.with_open({ mut o => o.trimming = false }); s.say(why) }
+        .Failed(why) => { s.updating = false; s.eager = false; s.discord = .None; s.with_open({ mut o => o.trimming = false }); s.say(why) }
     }
 }
 

@@ -142,10 +142,11 @@ priv fn write_clip(s: Shared, movie: clip.Movie) -> str needs { win.Os, std.Unsa
     if m.streams.len() > 1 { if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) } }
     m.drop_quiet()
     let order = m.order()
-    let path = new_path(s, ".mp4")?
+    let container = s.control.with { mut c => c.settings.container() }
+    let path = new_path(s, container.ending())?
     // Under another name until it is whole, so the library never shows half a clip.
     let part = "${path}.part"
-    let failed = try { write_file(s, m, order, part)?; Option<SaveError>.None } catch {
+    let failed = try { write_file(s, m, order, part, container)?; Option<SaveError>.None } catch {
         SaveError { why } => .Some(SaveError { why })
         std.sys.IoError { .. } => .Some(SaveError { why: "Could not write to ${folder(s)}. Is the disk full?" })
     }
@@ -157,29 +158,37 @@ priv fn write_clip(s: Shared, movie: clip.Movie) -> str needs { win.Os, std.Unsa
     path
 }
 
-priv fn write_file(s: Shared, m: clip.Movie, order: Vec<clip.Place>, part: str) needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+priv fn write_file(s: Shared, m: clip.Movie, order: Vec<clip.Place>, part: str, container: clip.Container) needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
     let file = std.sys.Fs.open(part, .Truncate)?
     defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, m.header(order))?
-    let bytes: Vec<u8> = []
-    for p in order {
-        let c = m.streams[p.stream].chunks[p.chunk]
-        bytes.clear()
-        let there = if c.silent { bytes = clip.silence(c.samples.len()); true } else {
-            s.ring.with { mut r =>
-                match p.stream {
-                    0 => copy_block(r.video, c, mut bytes)
-                    1 => copy_block(r.audio, c, mut bytes)
-                    2 => copy_block(r.game_audio, c, mut bytes)
-                    _ => copy_block(r.mic_audio, c, mut bytes)
-                }
-            }
-        }
-        if !there { fail SaveError { why: "The recording restarted while the clip was being saved" } }
-        std.sys.Fs.write_all(file, bytes)?
-        // The game may need the disk too, and nobody waits for this.
-        if p.stream == 0 { win.Api.sleep(3) }
+    let gone = "The recording restarted while the clip was being saved"
+    if container == .Mkv {
+        if !write_mkv(file, m, { p => frames_of(s, m, p) })? { fail SaveError { why: gone } }
+        return
     }
+    std.sys.Fs.write_all(file, m.header(order))?
+    for p in order {
+        let .Some(bytes) = frames_of(s, m, p) else { fail SaveError { why: gone } }
+        std.sys.Fs.write_all(file, bytes)?
+    }
+}
+
+/// The frames of a chunk, out of the ring. Nothing when they are not there any more.
+priv fn frames_of(s: Shared, m: clip.Movie, p: clip.Place) -> Option<Vec<u8>> needs { win.Os, std.Unsafe } {
+    let c = m.streams[p.stream].chunks[p.chunk]
+    if c.silent { return .Some(clip.silence(c.samples.len())) }
+    // The game may need the disk too, and nobody waits for this.
+    if p.stream == 0 { win.Api.sleep(3) }
+    let bytes: Vec<u8> = []
+    let there = s.ring.with { mut r =>
+        match p.stream {
+            0 => copy_block(r.video, c, mut bytes)
+            1 => copy_block(r.audio, c, mut bytes)
+            2 => copy_block(r.game_audio, c, mut bytes)
+            _ => copy_block(r.mic_audio, c, mut bytes)
+        }
+    }
+    if there { .Some(bytes) } else { .None }
 }
 
 /// Copies a chunk's bytes out of the block it came from.

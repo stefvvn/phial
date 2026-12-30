@@ -124,7 +124,7 @@ saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.
   auto-clip task only thinks about it.
 
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows
-as `Phial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the
+as `Phial <time>.mp4.part` (or `.mkv.part`) in the clips folder, gets its index and its name at the end, and is finished at the
 next start if Phial was killed. Unlike a clip's, its `moov` is last. As in a clip, the game and the microphone have
 tracks of their own behind the mixed one, `Game` and `Voice`. Whether they do is settled when it starts: a microphone
 that is turned on later is only in the mixed track, and one that is turned off leaves silence.
@@ -153,16 +153,19 @@ and the file keeps its name.
 
 The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is there of it so far:
 
-- **Hybrid MP4** (`file_format` in the settings, `Tape.hybrid`): the same pieces as a classic recording, but each is a
-  fragment that others can play, and what only Phial reads is in `free` boxes. At the end 16 bytes become an `mdat`
-  around all of it, in front of an ordinary index. Finishing and mending are one code for both formats. After any change
-  to it run `python tools/hybrid.py`, which needs ffmpeg and opens no window. Classic stays the default until hybrid
-  recordings were made and watched for real, on the screen and with `tools/smooth.py`.
+- **File formats** (`file_format` in the settings, `clip.Container`): hybrid MP4 unless another was chosen. After any change
+  to one run `python tools/hybrid.py`, which needs ffmpeg and opens no window. Finishing and mending are one code for all.
+- **Hybrid MP4**: the same pieces as a classic recording, but each is a fragment that others can play, and what only Phial
+  reads is in `free` boxes. At the end 16 bytes become an `mdat` around all of it, in front of an ordinary index.
 - **Graphics card** (`gpu_adapter`, `win/adapters.blood`): remembered by name and hardware numbers, never by its place in
   the list. A missing one never stops the recorder: it takes the automatic one, and the settings say so. A change waits
   until the recordings that are open are finished.
-- **MKV** (`clip/mkv.blood`): writes a finished film as Matroska. `save_mkv` in `library/files.blood` makes such a copy
-  beside an open clip, always of the whole clip and never over another file. Recording straight to MKV is not there.
+- **MKV** (`clip/mkv.blood`): for recordings and for clips. Frames of all streams are in the order of their time, a cluster
+  for each picture group, so a group waits in memory for the sound beside it. In a `Void` at the end is the same `moov` as
+  an MP4 has, with where each frame is (`plac`): so the window lists, trims and exports an MKV with the code for MP4s.
+  What is trimmed from an MKV is one; Discord gets an MP4. An MKV of another program is listed and played, not trimmed.
+- **Sounds in Windows' player**: it lists those of an MP4 from the last to the first, and those of an MKV as they are
+  (`listed_at` in `win/player.blood`, `as_in_file` in `win/discord.blood`).
 - **Crashes**: a Blood program catches its own crash, says so where a program with a window has nothing, and ends, so
   Windows' log stays empty. `win.keep_faults` gives each program a small file for it at the start, in
   `%LOCALAPPDATA%\Phial\crashes` (`win/faults.blood`, read by `clip/faults.blood`). What Windows had to end itself is

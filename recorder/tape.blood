@@ -6,7 +6,7 @@ namespace recorder
 priv const ROOM: u64 = 500_000_000
 /// A growing file is in Phial's folder itself, where the library does not look for clips.
 priv const NAME: str = "Phial "
-priv const ENDING: str = ".mp4.part"
+priv const GROWING: str = ".part"
 
 pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
@@ -93,7 +93,7 @@ priv fn film(s: Shared, reel: Reel) -> Option<i64> needs { win.Os, std.Unsafe, s
     std.sys.Fs.make_dir_all(root)?
     if reel.session { tidy(s, 0) }
     if win.room(root) < ROOM { fail SaveError { why: "The recording ended because the disk is full" } }
-    let hybrid = s.control.with { mut c => c.settings.is_hybrid() }
+    let container = s.control.with { mut c => c.settings.container() }
     let first = Option<(Reached, Vec<u8>)>.None
     while first.is_none() {
         first = s.ring.with { mut r =>
@@ -101,8 +101,9 @@ priv fn film(s: Shared, reel: Reel) -> Option<i64> needs { win.Os, std.Unsafe, s
                 let (video, audio, game, voice) = r.covering_all(from)
                 let split = has_split(r)
                 let at = Reached { video, audio, game, voice, split, starts: r.starts }
-                if hybrid { at.origin = .Some(first_start(r, at)) }
-                .Some((at, clip.tape_head(r.format, win.AAC_CONFIG, from, reel.session, split, hybrid)))
+                if container == .Hybrid { at.origin = .Some(first_start(r, at)) }
+                let every: u32 = if r.video.blocks.get(video - r.video.first) is .Some(b) { clip.picture_every(b.samples) } else { clip.picture_every([]) }
+                .Some((at, clip.tape_head(r.format, win.AAC_CONFIG, from, reel.session, split, container, every)))
             }
         }
         if first.is_some() { break }
@@ -115,16 +116,16 @@ priv fn film(s: Shared, reel: Reel) -> Option<i64> needs { win.Os, std.Unsafe, s
     let .Some((reached, head)) = move first else { return .None }
     s.control.with { mut c => c.split = reached.split }
     let stamp = win.time_stamp()
-    let part = "${root}\\${NAME}${stamp}${ENDING}"
+    let part = "${root}\\${NAME}${stamp}${container.ending()}${GROWING}"
     let made = write_tape(s, part, head, reached, from)?
-    if made.source.len() > 0 { file_away(s, root, part, made.source, stamp)? } else { std.sys.Fs.remove(part)? }
+    if made.source.len() > 0 { file_away(s, root, part, made.source, stamp, container.ending())? } else { std.sys.Fs.remove(part)? }
     if made.why.len() > 0 { fail SaveError { why: made.why.clone() } }
     made.next
 }
 
 /// Gives a finished recording its place among the clips.
-priv fn file_away(s: Shared, root: str, part: str, source: str, stamp: str) needs { std.Unsafe, std.sys.Fs } fails { std.sys.IoError } {
-    let path = path_for(root, source, stamp, ".mp4")?
+priv fn file_away(s: Shared, root: str, part: str, source: str, stamp: str, ending: str) needs { std.Unsafe, std.sys.Fs } fails { std.sys.IoError } {
+    let path = path_for(root, source, stamp, ending)?
     std.sys.Fs.rename(part, path)?
     announce(s, path)
 }
@@ -150,6 +151,9 @@ priv fn write_tape(s: Shared, part: str, head: Vec<u8>, move reached: Reached, f
         SaveError { why: w } => why = w
         std.sys.IoError { .. } => why = "The recording ended because it could not be written to ${folder(s)}"
     }
+    // Pictures that waited for their sound.
+    let stop = if why.len() > 0 { clip.NO_HOLD } else { end_of(s) ?? clip.NO_HOLD }
+    try { settle(file, mut t, stop)? } catch { std.sys.IoError { .. } => if why.len() == 0 { why = "The recording ended because it could not be written to ${folder(s)}" } }
     let end = if why.len() > 0 || next.is_some() { t.end() } else { end_of(s) ?? t.end() }
     // Without the desktop that was shown last.
     if t.session { end = std.num.min(end, t.end()) }
@@ -189,10 +193,15 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
             let turns = if t.session { Option<Vec<clip.Turn>>.Some(s.control.with({ mut c => c.turns.clone() })) } else { Option<Vec<clip.Turn>>.None }
             let piece = s.ring.with { mut r => next_piece(mut r, mut at, to.is_some(), turns, mut bytes) }
             if piece == .Skipped { continue }
-            if piece == .Restarted { return .Some(std.num.max(t.end(), from)) }
+            if piece == .Restarted { settle(file, mut t, clip.NO_HOLD)?; return .Some(std.num.max(t.end(), from)) }
             if piece == .Nothing { break }
+            if t.container == .Mkv {
+                // It may wait for what belongs beside it.
+                bytes = t.weave_piece(bytes)
+                if bytes.len() == 0 { continue }
+            }
             put(file, t.size, bytes)?
-            t.take(bytes)
+            let _ = t.take_all(bytes)
             s.page.set(.WriterBytes, t.size)
             // The game may need the disk too, and nobody waits for this.
             win.Api.sleep(3)
@@ -257,7 +266,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
         }
 
         if to.is_some() { return .None }
-        if t.end() - from > clip.LONGEST { return .Some(t.end()) }
+        if t.end() - from > clip.LONGEST { settle(file, mut t, clip.NO_HOLD)?; return .Some(t.end()) }
         if t.session && (win.now() - tidied > TIDY || (t.size > tidied_at && t.size - tidied_at >= TIDY_BYTES)) { tidied = win.now(); tidied_at = t.size; tidy(s, t.size) }
         if win.room(folder(s)) < ROOM { fail SaveError { why: "The recording ended because the disk is full" } }
         let _ = win.Api.wait(s.tape_wake, 500)
@@ -346,14 +355,39 @@ test "all sound goes into the file in order of time, the game's and the micropho
 /// Writes the index behind the frames. False when there are none.
 priv fn finish(file: std.os.Fd, move t: clip.Tape, to: i64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let size = t.size
-    let hybrid = t.hybrid
+    let container = t.container
     let .Some(e) = (move t).finish(to) else { return false }
     std.sys.Fs.truncate(file, size)?
     put(file, size, e.moov)?
     // From the next write on others only see the index, so it has to be on the disk by then.
-    if hybrid { std.sys.Fs.sync(file, .Stable)? }
+    if container != .Classic { std.sys.Fs.sync(file, .Stable)? }
     put(file, e.at, e.length)?
     true
+}
+
+/// Writes what still waits for its turn in an MKV, up to `to`.
+priv fn settle(file: std.os.Fd, mut t: clip.Tape, to: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rest = t.weave_rest(to)
+    put(file, t.size, rest)?
+    let _ = t.take_all(rest)
+}
+
+/// Writes a clip as MKV: its frames are what `next` gives, and the index comes at the end.
+pub fn write_mkv(file: std.os.Fd, m: clip.Movie, next: |clip.Place| -> Option<Vec<u8>>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let head = clip.clip_head(m)
+    let .Some(opened) = clip.Tape.open(head) else { return false }
+    let t = move opened
+    put(file, 0, head)?
+    for p in m.order() {
+        let c = m.streams[p.stream].chunks[p.chunk]
+        let .Some(data) = next(p) else { return false }
+        let ready = t.weave_in(p.stream, c.samples, data, c.silent)
+        put(file, t.size, ready)?
+        let _ = t.take_all(ready)
+    }
+    settle(file, mut t, m.to)?
+    t.tell(m)
+    finish(file, move t, m.to)?
 }
 
 /// Writes a piece without frames behind the others.
@@ -376,17 +410,23 @@ priv fn put(file: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { 
 priv fn mend(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let root = folder(s)
     for f in try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return } {
-        if !f.name.starts_with(NAME) || !f.name.ends_with(ENDING) { continue }
+        let .Some(ending) = grown(f.name) else { continue }
         let part = "${root}\\${f.name}"
         // One that cannot be mended stays: it may be on a disk that is full.
         let repaired = try {
             let source = mend_file(part)?
-            if source.len() > 0 { file_away(s, root, part, source, f.name[NAME.len()..f.name.len() - ENDING.len()])? }
+            if source.len() > 0 { file_away(s, root, part, source, f.name[NAME.len()..f.name.len() - ending.len() - GROWING.len()], ending)? }
             source.len() > 0
         } catch { std.sys.IoError { .. } => false }
         let slot: win.Slot = if repaired { .Repaired } else { .Unfinished }
         s.page.set(slot, s.page.get(slot) + 1)
     }
+}
+
+/// What the recording that grows under this name will end with, or nothing when it is not one of Phial's.
+priv fn grown(name: str) -> Option<str> {
+    for c in [clip.Container.Classic, .Mkv] { if name.starts_with(NAME) && name.ends_with("${c.ending()}${GROWING}") { return .Some(c.ending()) } }
+    .None
 }
 
 /// What was played in the recording, or empty when there is nothing to mend.
@@ -408,7 +448,7 @@ priv fn mend_file(part: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 
 test "a recording that was cut off is mended on the disk, whatever its format, and also twice" {
     provide { std.sys.Host } {
-        for hybrid in [false, true] {
+        for container in [clip.Container.Classic, .Hybrid, .Mkv] {
             let r = clip.Ring { window: 60 * clip.SECOND, format: clip.Format { width: 1920, height: 1080, params: [b"\x67\x64\x00\x29sps".to_vec(), b"\x68pps".to_vec()] } }
             for i in 0..600i64 {
                 let at = i * clip.SECOND / 60
@@ -423,34 +463,38 @@ test "a recording that was cut off is mended on the disk, whatever its format, a
             let origin = first_start(r, at)
             // The keyframe before it is at two seconds, and the sound may start before that.
             assert origin <= 2 * clip.SECOND
-            if hybrid { at.origin = .Some(origin) }
-            let part = "phial-mend-${if hybrid { "hybrid" } else { "classic" }}.tmp"
+            if container == .Hybrid { at.origin = .Some(origin) }
+            let part = "phial-mend-${container.name()}.tmp"
             defer { let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false } }
-            let whole = clip.tape_head(r.format, win.AAC_CONFIG, from, false, true, hybrid)
+            let whole = clip.tape_head(r.format, win.AAC_CONFIG, from, false, true, container, 16_666_700)
+            let .Some(growing) = clip.Tape.open(whole) else { assert false; return }
+            let g = move growing
             loop {
                 let out: Vec<u8> = []
                 if next_piece(mut r, mut at, true, .None, mut out) != .Here { break }
                 // Nothing in the file is earlier than what its times count from.
                 assert r.tape >= origin
-                whole.push_bytes(out)
+                whole.push_bytes(if container == .Mkv { g.weave_piece(out) } else { out })
             }
+            whole.push_bytes(g.weave_rest(clip.NO_HOLD))
             std.sys.Fs.write(part, whole[0..whole.len() - 40].to_vec())?
             assert mend_file(part)? == "Desktop"
             let once = std.sys.Fs.read(part)?
             assert mend_file(part)? == "Desktop" && std.sys.Fs.read(part)? == once
             // The last piece was not whole, so its sound is silence.
-            let box: u64 = 0
+            let box: u64 = if clip.mkv_about(once) is .Some(a) { a.index } else { 0 }
             let kinds: Vec<str> = []
             while clip.box_at(once, box) is .Some((kind, head, size)) {
                 kinds.push(kind.clone())
                 if kind == "moov" {
                     let m = clip.parse(once[box + head..box + size])?
-                    assert m.streams.len() == 4 && m.streams[0].chunks.len() == 8
+                    assert m.streams.len() == 4
                     for s in m.streams { for c in s.chunks { if !c.silent && s.media == .Video { assert once[c.offset..c.offset + 7] == b"picture" } } }
+                    assert m.streams[0].chunks.len() >= if container == .Mkv { 7 } else { 8 }
                 }
                 box += size
             }
-            assert box == once.len() && kinds == ["ftyp", "free", "mdat", "moov"]
+            assert box == once.len() && kinds == if container == .Mkv { ["moov"] } else { ["ftyp", "free", "mdat", "moov"] }
         }
     }
 }

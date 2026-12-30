@@ -623,6 +623,9 @@ priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// The file formats in the order they are offered.
+pub const FORMATS: [clip.Container; 3] = [.Hybrid, .Classic, .Mkv]
+
 /// Three qualities to pick from, and everything they are made of for those who want it.
 priv fn quality(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
@@ -638,9 +641,14 @@ priv fn quality(s: State, mut v: ui.View<Msg>) needs { Skin } {
     choices(mut v, "mbps", "Bitrate in Mbps, which sets the size", ["8", "15", "20", "30", "50", "80"], [8, 15, 20, 30, 50, 80], c.mbps, { n => .Mbps(n) })
     gpu(s, mut v)
     choices(mut v, "codec", "Video codec", ["H.264", "HEVC (H.265)"], [0, 1], if c.hevc { 1 } else { 0 }, { n => .Hevc(n == 1) })
-    choices(mut v, "file", "File format of recordings", ["MP4", "Hybrid MP4"], [0, 1], if c.is_hybrid() { 1 } else { 0 }, { n => .FileFormat(n) })
+    let container = c.container()
+    choices(mut v, "file", "File format", ["Hybrid MP4", "MP4", "MKV"], [0, 1, 2], match container { .Hybrid => 0, .Classic => 1, .Mkv => 2 }, { n => .FileFormat(n) })
     v.row("file_note", ui.Box { h: .Fixed(28.0), pad: ROW }) { mut v =>
-        let why = if c.is_hybrid() { "Other players can open the recording even if the computer goes off in the middle. New: check one before you rely on it." } else { "If the computer goes off in the middle, Phial repairs the recording at its next start." }
+        let why = match container {
+            .Hybrid => "An ordinary MP4 that other players can open even if the computer goes off while recording."
+            .Classic => "If the computer goes off while recording, Phial has to repair the file at its next start."
+            .Mkv => "Clips and recordings are saved as .mkv. Some editors do not open it. Copy for Discord still makes an MP4."
+        }
         v.text("why", why, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
     }
 }

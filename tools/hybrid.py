@@ -1,10 +1,10 @@
-"""Checks hybrid recordings with real media: python tools/hybrid.py
+"""Checks hybrid and MKV recordings with real media: python tools/hybrid.py
 
 ffmpeg makes ten seconds of H.264 and of HEVC with three sounds. The writer of recordings (`clip/tape.blood`) takes
-them in the pieces the recorder writes, and leaves these of each: one that is still growing and was cut off in
-the middle of a piece, that one finished as Phial does at its next start, one that was stopped as usual, and that one as MKV. ffmpeg
-then has to find the frames of the source in all of them, and Windows has to open the finished ones and show pictures
-from anywhere in them. Needs ffmpeg and ffprobe. It opens no window, and leaves its files in out/hybrid.
+them in the pieces the recorder writes, and leaves these of each, as hybrid MP4 and as MKV: one that is still growing and
+was cut off in the middle of a piece, that one finished as Phial does at its next start, and one that was stopped as
+usual. ffmpeg then has to find the frames of the source in all of them, and Windows has to open the finished ones and show
+pictures from anywhere in them. Needs ffmpeg and ffprobe. It opens no window, and leaves its files in out/hybrid.
 """
 import json, pathlib, shutil, struct, subprocess, sys
 
@@ -16,15 +16,6 @@ PROBE = r'''
 /// Takes the frames of a film in the pieces the recorder writes. Made by tools/hybrid.py.
 namespace probe
 
-fn moov_of(d: [u8]) -> [u8] {
-    let at: u64 = 0
-    while clip.box_at(d, at) is .Some((kind, head, size)) {
-        if kind == "moov" { return d[at + head..at + size] }
-        at += size
-    }
-    d[0..0]
-}
-
 fn finished(whole: [u8], move t: clip.Tape) -> Vec<u8> {
     let f = whole[0..t.size].to_vec()
     let end = t.end()
@@ -34,28 +25,7 @@ fn finished(whole: [u8], move t: clip.Tape) -> Vec<u8> {
     f
 }
 
-/// The same film as Matroska.
-fn as_mkv(d: [u8]) -> Vec<u8> {
-    let m = try { clip.parse(moov_of(d))? } catch { clip.BadMovie { .. } => return [] }
-    let (head, started) = clip.mkv_start(m)
-    let mux = move started
-    let out = head.bytes.clone()
-    let ready: Vec<clip.MkvCluster> = []
-    for p in m.order() {
-        let c = m.streams[p.stream].chunks[p.chunk]
-        let data: Vec<u8> = if c.silent { [] } else { d[c.offset..c.offset + c.bytes].to_vec() }
-        if !mux.chunk(m, p, data, mut ready) { return [] }
-        for k in ready { out.push_bytes(k.header()); out.push_bytes(k.body) }
-        ready.clear()
-    }
-    let end = mux.finish(mut ready)
-    for k in ready { out.push_bytes(k.header()); out.push_bytes(k.body) }
-    out.push_bytes(end.cues)
-    for p in end.patches { for i in 0..p.value.len() { out[p.at + i] = p.value[i] } }
-    out
-}
-
-fn make(name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn make(name: str, container: clip.Container) needs { std.sys.Fs } fails { std.sys.IoError } {
     let d = std.sys.Fs.read("${name}.mp4")?
     // What tools/hybrid.py found in it: the size, the parameter sets, and of each stream its packets.
     let x = std.sys.Fs.read("${name}.index")?
@@ -66,7 +36,7 @@ fn make(name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
         f.params.push(x[at + 4..at + 4 + n].to_vec())
         at += 4 + n
     }
-    let file = clip.tape_head(f, b"\x11\x90", 0, false, true, true)
+    let file = clip.tape_head(f, b"\x11\x90", 0, false, true, container, 16_666_667)
     let .Some(opened) = clip.Tape.open(file) else { return }
     let t = move opened
     // Blocks as in the ring: pictures from one keyframe to the next, sound in seconds.
@@ -92,8 +62,8 @@ fn make(name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for (part, b) in blocks {
         count += 1
         let piece: Vec<u8> = []
-        clip.hybrid_piece(part, b, 0, count, mut piece)
-        let _ = t.take(piece)
+        if container == .Mkv { clip.tape_piece(part, b, mut piece); piece = t.weave_piece(piece) } else { clip.hybrid_piece(part, b, 0, count, mut piece) }
+        let _ = t.take_all(piece)
         file.push_bytes(piece)
         if count % 5 == 0 {
             let note = t.dressed(clip.tape_note("Probe", "", []))
@@ -101,11 +71,13 @@ fn make(name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
             file.push_bytes(note)
         }
     }
-    let done = finished(file, t)
-    std.sys.Fs.write("${name}-done.mkv", as_mkv(done))?
-    std.sys.Fs.write("${name}-done.mp4", done)?
+    let rest = t.weave_rest(clip.NO_HOLD)
+    let _ = t.take_all(rest)
+    file.push_bytes(rest)
+    let end = container.ending()
+    std.sys.Fs.write("${name}-done${end}", finished(file, t))?
     let cut = file[0..file.len() * 7 / 10].to_vec()
-    std.sys.Fs.write("${name}-cut.mp4", cut.clone())?
+    std.sys.Fs.write("${name}-cut${end}", cut.clone())?
     let .Some(left) = clip.Tape.open(cut) else { return }
     let t = move left
     loop {
@@ -113,12 +85,12 @@ fn make(name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
         if t.size + next.1 > cut.len() { break }
         if !t.take(cut[t.size..t.size + next.0]) { break }
     }
-    std.sys.Fs.write("${name}-mended.mp4", finished(cut, t))?
+    std.sys.Fs.write("${name}-mended${end}", finished(cut, t))?
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        try { make("h264")?; make("hevc")?; 0 } catch { std.sys.IoError { .. } => 3 }
+        try { for c in [clip.Container.Hybrid, .Mkv] { make("h264", c)?; make("hevc", c)? }; 0 } catch { std.sys.IoError { .. } => 3 }
     }
 }
 '''
@@ -208,7 +180,7 @@ def main():
     ok = lambda good: "ok" if good else "WRONG"
     for name in ("h264", "hevc"):
         source = [frames(f"{name}.mp4", i) for i in range(4)]
-        for kind, ending in (("cut", "mp4"), ("mended", "mp4"), ("done", "mp4"), ("done", "mkv")):
+        for kind, ending in [(k, e) for e in ("mp4", "mkv") for k in ("cut", "mended", "done")]:
             file = f"{name}-{kind}.{ending}"
             tell = []
             for i in range(4):
@@ -223,7 +195,7 @@ def main():
                 wrong += not good
                 tell.append(f"{len(got)}/{len(source[i])} {ok(good)}")
             print(f"{file:18} frames {', '.join(tell)}")
-    names = [f"{n}-{k}" for n in ("h264", "hevc") for k in ("done.mp4", "mended.mp4", "done.mkv")]
+    names = [f"{n}-{k}" for n in ("h264", "hevc") for k in ("done.mp4", "mended.mp4", "done.mkv", "mended.mkv")]
     script = work / "windows.ps1"
     script.write_text(WINDOWS)
     out = run("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, *[work / n for n in names])
