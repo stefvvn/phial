@@ -52,7 +52,107 @@ class OverwatchTests(unittest.TestCase):
         play[16:41, 202:270] = [0, 130, 240]
         kill = scene((600, 516))
         samples = [win, win, kill, kill, play, play, kill, kill]
-        self.assertEqual(list(ow.events(samples)), [(0, "victory"), (1, "play")])
+        self.assertEqual(
+            list(ow.events(samples)), [(0, "match_end"), (0, "victory"), (1, "play")]
+        )
+
+    def test_rounds_and_intermission(self):
+        match = ow.Match()
+        cues = [
+            "selection",
+            "preparation",
+            "round_start",
+            None,
+            "round_start",
+            "round_end",
+            None,
+            "selection",
+            "preparation",
+            "round_start",
+            "round_end",
+            "victory",
+            "play",
+        ]
+        marks = [mark for cue in cues for _ in range(4) for mark in match.advance(cue)]
+        self.assertEqual(
+            marks,
+            [
+                "match_start",
+                "preparation",
+                "round_start",
+                "round_end",
+                "preparation",
+                "round_start",
+                "round_end",
+                "match_end",
+                "victory",
+                "play",
+            ],
+        )
+
+    def test_scoreboard_or_one_false_frame_cannot_end_round(self):
+        match = ow.Match()
+        for cue in ["selection", None, "round_start", "round_start"]:
+            match.advance(cue)
+        for cue in [
+            "round_end",
+            None,
+            None,
+            "victory",
+            None,
+            "preparation",
+            "preparation",
+        ]:
+            self.assertFalse(match.advance(cue))
+        self.assertEqual(match.phase, "active")
+        match.advance("victory")
+        self.assertEqual(
+            match.advance("victory"), ["round_end", "match_end", "victory"]
+        )
+
+    def test_english_hud_and_defeat_after_round_complete(self):
+        selection = scene()
+        selection[170:217, 30:95] = [0, 140, 220]
+        selection[175:187, 45:195] = 255
+        selection[640:677, 575:705] = [0, 120, 235]
+
+        def strip(words, timer=True):
+            frame = scene()
+            for x, width in words:
+                frame[29:37, x : x + width] = 255
+            if timer:
+                frame[28:39, 690:710] = [0, 150, 220]
+            return frame
+
+        prepare = strip([(567, 42), (613, 13), (630, 38)])
+        attack = strip([(564, 38), (606, 53), (663, 7)])
+        payload = strip([(562, 38), (603, 17), (625, 47)])
+        complete = strip([(593, 38), (635, 51)], False)
+        loss = scene()
+        loss[310:405, 490:790:2] = [50, 30, 230]
+        samples = [selection, prepare, attack, loss, payload, complete, loss]
+        detected = list(ow.events(frame for frame in samples for _ in range(2)))
+        self.assertEqual(
+            detected,
+            [
+                (0, "match_start"),
+                (0.5, "preparation"),
+                (1, "round_start"),
+                (2.5, "round_end"),
+                (3, "match_end"),
+                (3, "defeat"),
+            ],
+        )
+
+    def test_no_invented_end_on_truncated_recording(self):
+        match = ow.Match()
+        self.assertFalse(match.advance("preparation"))
+        self.assertEqual(match.advance("preparation"), ["match_start", "preparation"])
+        self.assertFalse(match.advance("round_start"))
+        self.assertEqual(match.advance("round_start"), ["round_start"])
+        for _ in range(60):
+            self.assertFalse(match.advance(None))
+        self.assertEqual(match.phase, "active")
 
     def test_one_label_cannot_cover_two_marks(self):
         marks = [(1, "kill"), (1.25, "kill")]

@@ -17,7 +17,22 @@ The first sample was a 1440p win with an English HUD. It was used to choose cuto
 
 The experiment centres a 16:9 area after scaling by height. It checks synthetic skull and warning shapes, the colour behind them and agreement between samples. A line can shift down when another arrives. Width helps exclude long messages about destroyed objects, so long player names and short object messages can fool it. Dark bars, orange headings and the health display help reject other viewpoints. The health check is only a brightness heuristic. A gold banner ends scoring and the replay heading marks the replay even if the banner was missed.
 
-Defeat, assists, match starts and recording boundaries remain open. The next samples should include a loss, different heroes and HUD settings, and a visible final scoreboard. Keep the cutoffs fixed for that comparison. Decoding files here says nothing about the cost of live capture.
+## Match and round labels
+
+The offline state machine expects one match per file. Each change needs two consecutive samples. The timestamp is the first of the two. Include a separate CSV row for each event, even when two share a time.
+
+| Event | First visible cue |
+| --- | --- |
+| `match_start` | Team assembly countdown and hero button, or preparation if selection is missing |
+| `preparation` | Timed preparation notice |
+| `round_start` | Active objective and clock |
+| `round_end` | Round Complete, or the result if that notice was missed |
+| `match_end` | Result banner, falling back to the replay if the result was missed |
+| `victory` or `defeat` | Gold victory banner or a candidate red defeat banner after Round Complete |
+
+Menus and queueing share the initial state. A scoreboard or a missing HUD does not end a round. Changing objectives during play keeps the round open. After Round Complete, another selection, preparation or active objective can begin the next round. A file that begins during play can only give the first observed objective time. The end of a file alone never implies a result.
+
+Only one attacking round ending in victory has been checked on video. The English word spacing, red defeat banner and transitions between rounds need more footage. Defeat and multiple rounds have synthetic tests only. Assists and automatic recording remain open. The next samples should include a loss, different heroes and HUD settings, and a visible final scoreboard. Keep the cutoffs fixed for that comparison. Decoding files here says nothing about the cost of live capture.
 
 **Player outcome** — An Overwatch recording has the same marks as one of League of Legends or Counter-Strike: eliminations, deaths, the play of the game, and how the match ended. Auto clips save a multikill, and a recording follows each match.
 

@@ -121,32 +121,132 @@ def victory(frame):
     return all(0.18 < block.mean() / 255 < 0.75 for block in np.hsplit(yellow, 5))
 
 
+def objective(frame):
+    """Read the word spacing of the English objective strip at 720p."""
+    if frame[21:26, 595:685].mean() > 105:
+        return None
+    ink = frame[29:37, 560:690].min(axis=2) > 150
+    if ink.sum() < 180:
+        return None
+    columns = np.flatnonzero(ink.any(axis=0))
+    words = np.split(columns, np.flatnonzero(np.diff(columns) > 3) + 1)
+    widths = [int(w[-1] - w[0] + 1) for w in words if len(w) > 2]
+    # ROUND COMPLETE is centred and has no countdown alongside it.
+    if (
+        30 <= columns[0] <= 36
+        and 122 <= columns[-1] <= 128
+        and len(widths) == 2
+        and 35 <= widths[0] <= 42
+    ):
+        return "round_end"
+    timer = cv.inRange(frame[28:39, 680:725], (0, 85, 145), (160, 225, 255))
+    if cv.countNonZero(timer) < 25 or len(widths) < 2:
+        return None
+    # PREPARE TO ATTACK / DEFEND shifts when the clock drops below 10s.
+    if 39 <= widths[0] <= 45 and 10 <= widths[1] <= 15:
+        return "preparation"
+    # ATTACK / DEFEND OBJECTIVE or ESCORT THE PAYLOAD.
+    if 34 <= widths[0] <= 42 and (widths[1] >= 46 or 16 <= widths[1] <= 21):
+        return "round_start"
+    return None
+
+
+def assembling(frame):
+    # The team countdown and the bottom hero button appear together.
+    orange = cv.inRange(frame[170:217, 30:95], (0, 110, 190), (155, 225, 255))
+    if cv.countNonZero(orange) < 200:
+        return False
+    button = cv.inRange(frame[640:677, 575:705], (0, 45, 170), (145, 180, 255))
+    return (
+        cv.countNonZero(button) > 2000
+        and (frame[175:187, 45:195].min(axis=2) > 190).sum() > 400
+    )
+
+
+def defeat(frame):
+    # Provisional until checked on a loss. Require red lettering against
+    # a contrasting background, excluding a full-screen damage flash.
+    red = cv.inRange(frame[310:405, 490:790], (0, 0, 185), (150, 125, 255))
+    return all(0.18 < block.mean() / 255 < 0.75 for block in np.hsplit(red, 5))
+
+
+class Match:
+    """A single match. Missing HUD frames never end a round."""
+
+    def __init__(self):
+        self.phase = "queue"
+        self.previous = None
+
+    def cue(self, frame):
+        if replay(frame):
+            return "play"
+        if self.phase == "post_match":
+            return None
+        if victory(frame):
+            return "victory"
+        if self.phase == "intermission" and defeat(frame):
+            return "defeat"
+        if self.phase in ("queue", "intermission") and assembling(frame):
+            return "selection"
+        return objective(frame)
+
+    def advance(self, cue):
+        confirmed = cue and cue == self.previous
+        self.previous = cue
+        if not confirmed or self.phase == "replay":
+            return []
+        if self.phase == "post_match" and cue != "play":
+            return []
+        if cue in ("victory", "defeat", "play"):
+            marks = []
+            if self.phase != "post_match":
+                if self.phase == "active":
+                    marks.append("round_end")
+                marks.append("match_end")
+            self.phase = "replay" if cue == "play" else "post_match"
+            return marks + [cue]
+        if cue == "selection" and self.phase in ("queue", "intermission"):
+            first = self.phase == "queue"
+            self.phase = "selection"
+            return ["match_start"] if first else []
+        if cue == "preparation" and self.phase in (
+            "queue",
+            "selection",
+            "intermission",
+        ):
+            first = self.phase == "queue"
+            self.phase = "preparation"
+            return (["match_start"] if first else []) + ["preparation"]
+        if cue == "round_start" and self.phase in (
+            "queue",
+            "selection",
+            "preparation",
+            "intermission",
+        ):
+            self.phase = "active"
+            return ["round_start"]
+        if cue == "round_end" and self.phase == "active":
+            self.phase = "intermission"
+            return ["round_end"]
+        return []
+
+
 def events(samples):
     # The icon's horizontal position identifies a line as it moves down.
     # Match each old line once so even two equal-width names can stack.
     tracks = []
-    won = playing = finished = played = False
+    match = Match()
     death_tick = -1000
     for tick, frame in enumerate(samples):
-        if played:
+        if match.phase == "replay":
             continue
-        if replay(frame):
-            if playing:
-                yield (tick - 1) / FPS, "play"
-                played = True
-            playing = True
+        cue = match.cue(frame)
+        for mark in match.advance(cue):
+            yield (tick - 1) / FPS, mark
+        if match.phase not in ("active", "queue") or cue == "play":
+            tracks.clear()
+            death_tick = -1000
             continue
-        playing = False
-        if finished:
-            continue
-        if victory(frame):
-            if won:
-                yield (tick - 1) / FPS, "victory"
-                finished = True
-                continue
-            won = True
-        else:
-            won = False
         current = []
         for kind, x in notices(frame, tick - death_tick <= 10 * FPS):
             candidates = [t for t in tracks if t[0] == kind and abs(x - t[1]) <= 2]
