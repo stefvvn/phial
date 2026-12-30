@@ -54,6 +54,21 @@ pub fn Input_.drain_to(mut i: Input_, mut ear: clip.Ear) needs { win.Os, std.Uns
     i.using({ mut l => try { l.drain_to(mut ear)?; true } catch { win.Error { .. } => false } })
 }
 
+/// The same, with `talk` gating the microphone's samples before they are mixed.
+priv fn Input_.drain_talk(mut i: Input_, mut mix: win.Mix, mut talk: clip.Talk) needs { win.Os, std.Unsafe } {
+    i.using({ mut l => try { l.drain_talk(mut mix, mut talk)?; true } catch { win.Error { .. } => false } })
+}
+
+/// The same, and `ear` hears the same gated sound.
+priv fn Input_.drain_heard_talk(mut i: Input_, mut mix: win.Mix, mut ear: clip.Ear, mut talk: clip.Talk) needs { win.Os, std.Unsafe } {
+    i.using({ mut l => try { l.drain_heard_talk(mut mix, mut ear, mut talk)?; true } catch { win.Error { .. } => false } })
+}
+
+/// Only `ear` hears it, through `talk`.
+pub fn Input_.drain_to_talk(mut i: Input_, mut ear: clip.Ear, mut talk: clip.Talk) needs { win.Os, std.Unsafe } {
+    i.using({ mut l => try { l.drain_to_talk(mut ear, mut talk)?; true } catch { win.Error { .. } => false } })
+}
+
 pub fn Input_.shut(mut i: Input_) needs { win.Os, std.Unsafe } {
     if i.listener is .Some(l) { l.close() }
     i.listener = .None
@@ -75,6 +90,10 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
     // How loud the microphone is, and is to become. Auto Clips hears it as it comes in.
     let mic_loud: Option<f32> = .None
     let mic_wanted: f32 = 1.0
+    // Push to talk, when it is on with a key, and what the gate has heard of the key.
+    let push_to_talk = false
+    let talk_key: u32 = 0
+    let talk = clip.Talk {}
     // What Phial plays itself, which does not belong in clips.
     let own: Option<win.Listener> = .None
     let echo = win.Echo {}
@@ -100,10 +119,15 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             let now = win.now()
             if now - checked >= 2 * clip.SECOND {
                 checked = now
-                let (sound, mic, sep, split, device, percent, hearing, stop) = s.control.with { mut c =>
-                    (c.settings.sound, c.game_settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit)
+                let (sound, mic, sep, split, device, percent, hearing, stop, ptt, key) = s.control.with { mut c =>
+                    (c.settings.sound, c.game_settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit, c.settings.push_to_talk, c.settings.talk_key)
                 }
                 if stop { break }
+                if ptt != push_to_talk || key != talk_key {
+                    push_to_talk = ptt
+                    talk_key = key
+                    talk = clip.Talk {}
+                }
                 voices = hearing
                 listens = hearing && mic
                 mic_wanted = percent.to_f32() / 100.0
@@ -123,8 +147,18 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                 microphone.check(mic, device)
                 if own.is_none() && sound { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
             }
+            let gating = push_to_talk && talk_key != 0
+            // Look at the one key often while it gates the microphone, so a word does not lose its start.
+            let polling = gating && microphone.listener.is_some()
+            if polling { talk.look(now, win.key_held(talk_key)) }
             output.drain(mut game_mix)
-            if listens { microphone.drain_heard(mut mic_mix, mut ear) } else { microphone.drain(mut mic_mix) }
+            if listens {
+                if gating { microphone.drain_heard_talk(mut mic_mix, mut ear, mut talk) }
+                else { microphone.drain_heard(mut mic_mix, mut ear) }
+            } else {
+                if gating { microphone.drain_talk(mut mic_mix, mut talk) }
+                else { microphone.drain(mut mic_mix) }
+            }
             if voices {
                 // Never waiting for the other task. What that does not take in 2 seconds is lost.
                 let _ = s.auto.try_with { mut f =>
@@ -186,9 +220,9 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                     done_wave.clear()
                 }
             }
-            // Windows keeps what Phial plays for a moment only.
-            if win.now() < lively || echo.busy() {
-                let wait: i64 = -40_000
+            // Windows keeps what Phial plays for a moment only, and push to talk looks at its key often.
+            if win.now() < lively || echo.busy() || polling {
+                let wait: i64 = if polling { -50_000 } else { -40_000 }
                 let _ = win.Api.set_timer(timer, mut wait, 0, 0, 0, 0)
                 let _ = win.Api.wait(timer, 100)
             } else if win.Api.wait(s.sound_wake, 50) == 0 { lively = win.now() + clip.SECOND / 2 }

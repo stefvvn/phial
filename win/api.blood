@@ -71,6 +71,7 @@ pub shareable extern service Api {
     fn register_hotkey(hwnd: u64, id: i32, with: u32, key: u32) -> i32 = "RegisterHotKey";
     fn unregister_hotkey(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey";
     fn key_state(key: i32) -> i16 = "GetKeyState";
+    fn async_key_state(key: i32) -> i16 = "GetAsyncKeyState";
     fn kill_window_timer(hwnd: u64, id: u64) -> i32 = "KillTimer";
     fn set_window_timer(hwnd: u64, id: u64, ms: u32, proc_: u64) -> u64 = "SetTimer";
     fn foreground_window() -> u64 = "GetForegroundWindow";

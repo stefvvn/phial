@@ -15,6 +15,10 @@ priv struct Voices {
     /// The process of the voice chat program, or 0.
     program: u32 = 0
     ear: clip.Ear = clip.Ear {}
+    /// Push to talk as last read, and the gate for the microphone this task opened itself.
+    ptt: bool = false
+    talk_key: u32 = 0
+    talk: clip.Talk = clip.Talk {}
     // One each, as each has a loudness of its own.
     mic_raised: clip.RaisedVoice
     chat_raised: clip.RaisedVoice
@@ -29,6 +33,7 @@ priv fn Voices.rest(mut v: Voices, s: Shared) needs { win.Os, std.Unsafe } {
     v.mic.shut()
     s.auto.with { mut f => f.chat.shut() }
     v.program = 0
+    v.talk = clip.Talk {}
     v.mic_raised.rest()
     v.chat_raised.rest()
     v.mix.clear()
@@ -75,11 +80,16 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
     let looked = Option<u64>.None
 
     while !quitting(s) {
-        let (on, voice, events, rules, recorded, device, game, check) = s.control.with { mut c =>
+        let (on, voice, events, rules, recorded, device, game, check, ptt, talk_key) = s.control.with { mut c =>
             let k = c.settings
             let eff = c.game_settings
             c.hearing_voices = eff.auto_clip && k.auto_voice && c.game != 0 && model.is_some()
-            (eff.auto_clip, eff.auto_clip && k.auto_voice, k.auto_events, clip.Rules { limit: eff.auto_limit, longest: k.seconds, sensitivity: k.auto_sensitivity }, eff.microphone, k.microphone_id.clone(), c.game, c.model_check)
+            (eff.auto_clip, eff.auto_clip && k.auto_voice, k.auto_events, clip.Rules { limit: eff.auto_limit, longest: k.seconds, sensitivity: k.auto_sensitivity }, eff.microphone, k.microphone_id.clone(), c.game, c.model_check, k.push_to_talk, k.talk_key)
+        }
+        if ptt != voices.ptt || talk_key != voices.talk_key {
+            voices.ptt = ptt
+            voices.talk_key = talk_key
+            voices.talk = clip.Talk {}
         }
         engine.rules = rules
         engine.session(game)
@@ -116,9 +126,15 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
         if model is .Some(net) {
             let now = win.now()
             voices.check(s, now, recorded, device)
+            let gating = voices.ptt && voices.talk_key != 0
             let mic = Option<Vec<f32>>.None
             if recorded { mic = .Some(heard) } else if voices.mic.listener.is_some() {
-                voices.mic.drain_to(mut voices.ear)
+                if gating {
+                    voices.talk.look(now, win.key_held(voices.talk_key))
+                    voices.mic.drain_to_talk(mut voices.ear, mut voices.talk)
+                } else {
+                    voices.mic.drain_to(mut voices.ear)
+                }
                 mic = .Some(std.mem.take(mut voices.ear.heard))
             }
             for share in voices.hear(mic, chat, chat_on) { if share is .Some(x) { note(s, engine.on_raised(now, x)) } }

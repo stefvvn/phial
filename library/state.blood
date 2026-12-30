@@ -9,7 +9,7 @@ namespace library
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
-    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice, CrashReports,
+    Sound, Microphone, MicrophoneVolume { v: u32 }, PushToTalk, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice, CrashReports,
     /// A game's own value for one of its switches: 0 as everywhere, 1 on, 2 off. Field 0 record, 1 clips, 2 microphone.
     ProfileFlag { index: u64, field: u32, choice: u32 },
     /// A game's own limit on auto clips: `PROFILE_INHERIT` as everywhere, or the number.
@@ -129,6 +129,8 @@ pub enum Msg {
     Set { change: Change }
     /// Waits for the keys of a hotkey, or stops waiting.
     ChooseKey { index: u64 }
+    /// Waits for the single key of push to talk, or stops waiting.
+    ChooseTalkKey
     AddKey
     /// Records the microphone at this place in the list, or Windows' default.
     PickMicrophone { index: Option<u64> }
@@ -268,6 +270,9 @@ pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 
 pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
 
+/// What waits for a key: a hotkey in the list, or the push-to-talk key.
+@derive(Copy, Eq) pub enum KeyTarget { Hotkey { index: u64 }, Talk }
+
 /// The recorder, as its status page shows it.
 @derive(Eq) pub struct Recorder {
     pub running: bool = false, pub failed: bool = false, pub text: str = ""
@@ -359,8 +364,8 @@ pub struct State {
     pub cuts: Vec<Cut> = []
     /// Whether `cuts` has changed since it was saved.
     pub cut_changed: bool = false
-    /// The hotkey that waits for its keys, and since when the recorder has let go of them.
-    pub choosing: Option<u64> = .None
+    /// The key that waits to be chosen, and since when the recorder has let go of the hotkeys.
+    pub choosing: Option<KeyTarget> = .None
     pub let_go: i64 = 0
     pub displays: u32 = 1
     /// The main display's size.
@@ -614,7 +619,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
     s.menu = .None
     // What is done with keys shows the controls too.
     if s.full.on && !(msg is .HoverTimeline { .. }) { s.full.stirred = win.now() }
-    if s.choosing.is_some() && !(msg is .ChooseKey { .. }) { s.stop_choosing() }
+    if s.choosing.is_some() && !(msg is .ChooseKey { .. } || msg is .ChooseTalkKey) { s.stop_choosing() }
     match msg {
         .Skim { .. } | .Tell { .. } => {}
         .Top(key) => if key == .Maximize && is_bare(s.window) { let _ = ui.WindowHost.toggle_fullscreen(s.host) } else { press_top(s.window, key) }
@@ -782,16 +787,21 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .DeleteNow => s.delete(d)
         .Set(change) => s.change(d, change)
         .ChooseKey(index) => {
-            let same = s.choosing == .Some(index)
+            let same = s.choosing == .Some(.Hotkey { index })
             s.stop_choosing()
-            if !same { s.start_choosing(index) }
+            if !same { s.start_choosing(.Hotkey { index }) }
+        }
+        .ChooseTalkKey => {
+            let same = s.choosing == .Some(.Talk)
+            s.stop_choosing()
+            if !same { s.start_choosing(.Talk) }
         }
         .AddKey => {
             // Another length than the ones there are.
             let seconds: u32 = 30
             for n in [30u32, 60, 120, 10] { if !s.settings.hotkeys.any({ h => h.seconds == n && h.saves() }) { seconds = n; break } }
             s.settings.hotkeys.push(clip.Hotkey { seconds })
-            s.start_choosing(s.settings.hotkeys.len() - 1)
+            s.start_choosing(.Hotkey { index: s.settings.hotkeys.len() - 1 })
         }
         .PickMicrophone(index) => {
             s.settings.microphone_id = if index is .Some(i) { if i < s.microphones.len() { s.microphones[i].id.clone() } else { "" } } else { "" }
@@ -930,6 +940,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .Sound => s.settings.sound = !s.settings.sound
         .Microphone => s.settings.microphone = !s.settings.microphone
         .MicrophoneVolume(v) => { s.settings.microphone_volume = v; s.settle_soon(.None); return }
+        .PushToTalk => s.settings.push_to_talk = !s.settings.push_to_talk
         .SeparateAudio => s.settings.separate_audio = !s.settings.separate_audio
         .ClipSound => { s.settings.clip_sound = !s.settings.clip_sound; s.settle_soon(.Some(0)); return }
         .ScreenshotSound => { s.settings.screenshot_sound = !s.settings.screenshot_sound; s.settle_soon(.Some(1)); return }
@@ -1028,43 +1039,55 @@ priv fn State.drop_hotkey(mut s: State, index: u64) {
     s.settings.hotkeys = left
 }
 
-priv fn State.start_choosing(mut s: State, index: u64) needs { win.Os } {
-    s.choosing = .Some(index)
+priv fn State.start_choosing(mut s: State, what: KeyTarget) needs { win.Os } {
+    s.choosing = .Some(what)
     s.let_go = 0
-    choose_key(s.window, true)
+    choose_key(s.window, true, what is .Talk)
 }
 
 /// Stops waiting for keys. A hotkey that never got any goes.
 priv fn State.stop_choosing(mut s: State) needs { win.Os } {
-    let .Some(index) = s.choosing else { return }
+    let .Some(what) = s.choosing else { return }
     s.choosing = .None
     s.dirty = true
-    choose_key(s.window, false)
-    if index < s.settings.hotkeys.len() && s.settings.hotkeys[index].key == 0 { s.drop_hotkey(index) }
+    choose_key(s.window, false, false)
+    match what {
+        .Hotkey { index } => if index < s.settings.hotkeys.len() && s.settings.hotkeys[index].key == 0 { s.drop_hotkey(index) }
+        .Talk => {}
+    }
     let _ = win.ask(win.ASK_KEYS, 0, 0)
 }
 
-/// Takes the keys that were pressed for a hotkey.
+/// Takes the keys that were pressed for a hotkey, or the single key of push to talk.
 priv fn State.choose(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let .Some(index) = s.choosing else { return }
+    let .Some(what) = s.choosing else { return }
     // The recorder takes its hotkeys back by itself if this window is gone.
     if s.now - s.let_go > clip.SECOND { s.let_go = s.now; let _ = win.ask(win.ASK_KEYS, 0, 3000) }
     match chosen_key(s.window) {
         .Waiting => {}
         .GaveUp => s.stop_choosing()
         .Keys { key, with } => {
-            if index >= s.settings.hotkeys.len() { s.stop_choosing(); return }
             s.dirty = true
-            let h = s.settings.hotkeys[index]
-            h.key = key
-            h.with = with
-            if h.typed() { s.say("${h.name()} would stop working in every other program. Hold Ctrl or Alt with it."); return }
-            for i in 0..s.settings.hotkeys.len() {
-                if i != index && s.settings.hotkeys[i].same(h) { s.say("${h.name()} is one of your hotkeys already"); return }
+            match what {
+                .Talk => {
+                    if key != 0 { s.settings.talk_key = key }
+                    s.stop_choosing()
+                    s.save_settings()
+                }
+                .Hotkey { index } => {
+                    if index >= s.settings.hotkeys.len() { s.stop_choosing(); return }
+                    let h = s.settings.hotkeys[index]
+                    h.key = key
+                    h.with = with
+                    if h.typed() { s.say("${h.name()} would stop working in every other program. Hold Ctrl or Alt with it."); return }
+                    for i in 0..s.settings.hotkeys.len() {
+                        if i != index && s.settings.hotkeys[i].same(h) { s.say("${h.name()} is one of your hotkeys already"); return }
+                    }
+                    s.settings.hotkeys[index] = h
+                    s.stop_choosing()
+                    s.save_settings()
+                }
             }
-            s.settings.hotkeys[index] = h
-            s.stop_choosing()
-            s.save_settings()
         }
     }
 }

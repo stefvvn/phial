@@ -99,6 +99,9 @@ pub fn set_unknown(attrs: u64, key: Guid, v: u64) -> i32 needs { Os, std.Unsafe 
 /// Two 32-bit halves in one attribute, as frame sizes and rates are stored.
 pub fn pair(hi: u32, lo: u32) -> u64 { hi.to_u64() << 32 | lo.to_u64() }
 
+/// Whether a key or mouse button is held down now, without taking it from other programs.
+pub fn key_held(key: u32) -> bool needs { Os } { Api.async_key_state(key.to_i32()) < 0 }
+
 /// Windows' performance counter in 100 ns units, the clock of captured frames and audio.
 pub fn now() -> i64 needs { Os } {
     let c: i64 = 0

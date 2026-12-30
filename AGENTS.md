@@ -126,6 +126,12 @@ saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.
 - Windows keeps only some 30 ms of another program's sound. So the sound task collects voice chat too, and the
   auto-clip task only thinks about it.
 
+With "Only while a key is held" on and a key chosen (`push_to_talk`, `talk_key` in the settings), the microphone is
+heard only while that key is down and for 200 ms after: `clip/talk.blood` opens over 10 ms, holds the tail and closes
+over 60 ms, and the recorder passes the microphone through it before mixing, for the waveform and for what auto clips
+hear. The sound task reads the one key with `GetAsyncKeyState`, timed with `win.now()` and `win.sample_time`, so no key
+is taken from the game.
+
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows
 as `Phial <time>.mp4.part` (or `.mkv.part`) in the clips folder, gets its index and its name at the end, and is finished at the
 next start if Phial was killed. Unlike a clip's, its `moov` is last. As in a clip, the game and the microphone have

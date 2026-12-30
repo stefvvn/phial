@@ -23,6 +23,10 @@ pub struct Settings {
     pub microphone_id: str = ""
     /// How loud the microphone is in clips and recordings, in percent of how it comes in. Up to 200.
     pub microphone_volume: u32 = 100
+    /// Only record the microphone while a key is held, and for a moment after.
+    pub push_to_talk: bool = false
+    /// The key held for that, as Windows' virtual-key code; 0 is none chosen.
+    pub talk_key: u32 = 0
     /// 0 follows the active window; otherwise a display, counting from 1.
     pub display: u32 = 0
     /// Where clips go; empty is `Videos\Phial`.
@@ -159,6 +163,7 @@ pub fn Settings.read(text: str) -> Settings {
     if s.auto_limit > 20 { s.auto_limit = 20 }
     if s.auto_sensitivity > 2 { s.auto_sensitivity = 1 }
     if s.mark_style > 3 { s.mark_style = 0 }
+    if s.talk_key > 0xff { s.talk_key = 0 }
     if s.crash_seen < 0 { s.crash_seen = 0 }
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
     let clean: Vec<Profile> = []
@@ -290,6 +295,17 @@ test "the microphone is as loud as it comes in until it is turned up or down" {
     assert s.microphone_volume == 200
     s.microphone_volume = 0
     assert Settings.read(std.json.encode(s)).microphone_volume == 0
+}
+
+test "push to talk is off until chosen, and an old settings file keeps working" {
+    let old = Settings.read("{\"microphone\":true}")
+    assert old.microphone && !old.push_to_talk && old.talk_key == 0
+    let s = Settings {}
+    s.push_to_talk = true
+    s.talk_key = 0x56
+    let again = Settings.read(std.json.encode(s))
+    assert again.push_to_talk && again.talk_key == 0x56
+    assert Settings.read("{\"push_to_talk\":true,\"talk_key\":999}").talk_key == 0
 }
 
 test "sizes keep the display's shape" {

@@ -29,16 +29,27 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Os, std.U
         // The toolkit does not wake for this button, but for a pointer that moved.
         let _ = win.Api.call_window_proc(old, hwnd, 0x200, 0, l)
     }
-    if win.Api.get_prop(hwnd, CHOOSING) != 0 {
+    let choosing = win.Api.get_prop(hwnd, CHOOSING)
+    if choosing != 0 {
         // Another window was picked.
         if msg == 0x8 { let _ = win.Api.set_prop(hwnd, CHOSEN, GAVE_UP) }
+        // For push to talk the middle button and the two side buttons count as keys.
+        if choosing == 2 && (msg == 0x207 || msg == 0x20b || msg == 0x208 || msg == 0x20c) {
+            if msg == 0x207 {
+                let _ = win.Api.set_prop(hwnd, CHOSEN, 1 << 32 | 0x04u64)
+            } else if msg == 0x20b {
+                let key = if (w >> 16) & 0xffff == 2 { 0x06u64 } else { 0x05u64 }
+                let _ = win.Api.set_prop(hwnd, CHOSEN, 1 << 32 | key)
+            }
+            return 0
+        }
         if msg >= 0x100 && msg <= 0x109 {
             let key = w.to_u32()
             // Print Screen is only heard when it is let go.
             let pressed = msg == 0x100 || msg == 0x104 || (msg == 0x101 || msg == 0x105) && key == 0x2c
             if pressed && key == 0x1b { let _ = win.Api.set_prop(hwnd, CHOSEN, GAVE_UP) }
             else if pressed && !clip.is_modifier(key) {
-                let with = held(0x12, clip.ALT) | held(0x11, clip.CTRL) | held(0x10, clip.SHIFT) | held(0x5b, clip.WIN) | held(0x5c, clip.WIN)
+                let with = if choosing == 2 { 0 } else { held(0x12, clip.ALT) | held(0x11, clip.CTRL) | held(0x10, clip.SHIFT) | held(0x5b, clip.WIN) | held(0x5c, clip.WIN) }
                 let _ = win.Api.set_prop(hwnd, CHOSEN, 1 << 32 | with.to_u64() << 16 | (key & 0xffff).to_u64())
             }
             return 0
@@ -52,10 +63,11 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Os, std.U
 
 priv fn held(key: i32, bit: u32) -> u32 needs { win.Api } { if win.Api.key_state(key) < 0 { bit } else { 0 } }
 
-/// Keeps the keys from the toolkit while a hotkey is being chosen.
-pub fn choose_key(hwnd: u64, on: bool) needs { win.Os } {
+/// Keeps the keys from the toolkit while a key is being chosen. `talk` allows the mouse's middle
+/// and side buttons, and stores the key alone.
+pub fn choose_key(hwnd: u64, on: bool, talk: bool) needs { win.Os } {
     let _ = win.Api.remove_prop(hwnd, CHOSEN)
-    if on { let _ = win.Api.set_prop(hwnd, CHOOSING, 1) } else { let _ = win.Api.remove_prop(hwnd, CHOOSING) }
+    if on { let _ = win.Api.set_prop(hwnd, CHOOSING, if talk { 2 } else { 1 }) } else { let _ = win.Api.remove_prop(hwnd, CHOOSING) }
 }
 
 @derive(Copy) pub enum Choice { Waiting, GaveUp, Keys { key: u32, with: u32 } }

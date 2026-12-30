@@ -625,7 +625,7 @@ pub fn short(seconds: u32) -> str { if seconds % 60 == 0 { "${seconds / 60} min"
 priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let h = s.settings.hotkeys[k]
-    let choosing = s.choosing == .Some(k)
+    let choosing = s.choosing == .Some(.Hotkey { index: k })
     let labels: Vec<str> = ["Record", "Marker", "Screenshot"]
     let values: Vec<u32> = [RECORD, MARK, 0]
     for n in [10u32, 30, 60, 120, 300, 600] { if n <= s.settings.seconds { labels.push(short(n)); values.push(n) } }
@@ -777,6 +777,30 @@ priv fn sound_row(mut v: ui.View<Msg>, key: str, title: str, on: bool, volume: u
             v.space()
             volume_bar(mut v, "slider", volume, 150.0, on, { n => .Set(change(n)) })
             v.row("percent", ui.Box { w: .Fixed(38.0) }) { mut v => v.text("n", "${volume}%", v.style(text_style(12.5, ui.FACE_REGULAR, if on { t.text } else { t.subtle }))) }
+        }
+    }
+}
+
+/// Push to talk, under the microphone's rows: a switch, and when it is on the key and what it does.
+priv fn push_to_talk(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let choosing = s.choosing == .Some(.Talk)
+    v.col("push_to_talk", ui.Box { gap: 2.0 }) { mut v =>
+        switch(mut v, "talk", "Only while a key is held", c.push_to_talk, .Set(.PushToTalk))
+        if c.push_to_talk {
+            v.row("talk_key", ui.Box { align: .Center, h: .Fixed(48.0), gap: 10.0, pad: ROW }) { mut v =>
+                v.text("title", "Key", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+                v.space()
+                v.text("name", if c.talk_key == 0 { "Not chosen" } else { clip.key_name(c.talk_key) }, v.style(text_style(13.0, ui.FACE_MEDIUM, if c.talk_key == 0 { t.subtle } else { t.text })))
+                keycap(mut v, if choosing { "Press a key" } else if c.talk_key == 0 { "Choose" } else { "Change" }, choosing, .ChooseTalkKey)
+            }
+            v.col("talk_notes", ui.Box { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 8.0 }, gap: 2.0 }) { mut v =>
+                if c.talk_key == 0 {
+                    v.text("no_key", "No key is chosen, so the microphone is recorded all the time until you choose one.", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+                }
+                v.text("game", "Phial only reads the key: the key still reaches the game.", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+            }
         }
     }
 }
@@ -1138,6 +1162,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                         microphone_volume(mut v, c.microphone_volume)
                         switch(mut v, "sep_audio", "Keep the microphone on a track of its own", c.separate_audio, .Set(.SeparateAudio))
                         microphones(s, mut v)
+                        push_to_talk(s, mut v)
                     }
                     sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
                     sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })

@@ -967,3 +967,53 @@ test "About shows the crash report, its switches, Send and Save" {
     press_at(mut d, mut w, [sw.x + sw.w / 2.0, sw.y + sw.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .Set(.CrashNotice)
 }
+
+test "push to talk sits under the microphone, and its rows fit with a key or without one" {
+    let page = ui.key("window").child("root").child("settings_page")
+    let box = page.child("settings_2").child("sound").child("box")
+    // Only while the microphone is recorded.
+    let off = Drawn { s: State { host: 0, settings: clip.Settings { microphone: false, push_to_talk: true, talk_key: 0x56, hotkeys: [] }, page: .Settings, settings_tab: 2 } }
+    let w = drawn_at(off, [760.0f32, 1200.0])
+    assert w.rect_of(box.child("push_to_talk")).is_none()
+    // With the microphone on, the switch is there; the key row only when it is on.
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { microphone: true, hotkeys: [] }, page: .Settings, settings_tab: 2 } }
+    let w = drawn_at(d, [760.0f32, 1200.0])
+    let .Some(sw) = w.rect_of(box.child("push_to_talk").child("talk").child("action")) else { assert false; return }
+    assert w.rect_of(box.child("push_to_talk").child("talk_key")).is_none()
+    press_at(mut d, mut w, [sw.x + sw.w / 2.0, sw.y + sw.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Set(.PushToTalk)
+
+    // On with no key: the key row says so, and all of it fits at both widths.
+    d.said.clear()
+    d.s.settings.push_to_talk = true
+    for size in [[760.0f32, 1200.0], [1280.0, 900.0]] {
+        let w = drawn_at(d, size)
+        for id in [box.child("push_to_talk").child("talk_key"), box.child("push_to_talk").child("talk_notes")] {
+            let .Some(r) = w.rect_of(id) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= size[0] + 0.5 && r.y >= 0.0 && r.y + r.h <= size[1]
+        }
+        for key in ["name", "title"] {
+            let .Some(r) = w.rect_of(box.child("push_to_talk").child("talk_key").child(key)) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= size[0] + 0.5
+        }
+        for key in ["no_key", "game"] {
+            let .Some(r) = w.rect_of(box.child("push_to_talk").child("talk_notes").child(key)) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= size[0] + 0.5
+        }
+        let .Some(pick) = w.rect_of(box.child("push_to_talk").child("talk_key").child("keys").child("hit")) else { assert false; return }
+        assert pick.x + pick.w <= size[0] - EDGE + 0.5
+    }
+
+    // With a key chosen: its name is there, the note about recording all the time is gone, and
+    // pressing the key button asks for another.
+    d.s.settings.talk_key = 0x05
+    let w = drawn_at(d, [760.0f32, 1200.0])
+    assert w.rect_of(box.child("push_to_talk").child("talk_notes").child("no_key")).is_none()
+    let .Some(note) = w.rect_of(box.child("push_to_talk").child("talk_notes").child("game")) else { assert false; return }
+    assert note.x + note.w <= 760.0 - EDGE + 0.5
+    let .Some(name) = w.rect_of(box.child("push_to_talk").child("talk_key").child("name")) else { assert false; return }
+    assert name.x >= 0.0 && name.x + name.w <= 760.0 - EDGE + 0.5
+    let .Some(pick) = w.rect_of(box.child("push_to_talk").child("talk_key").child("keys").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [pick.x + pick.w / 2.0, pick.y + pick.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .ChooseTalkKey
+}

@@ -366,6 +366,55 @@ pub fn Listener.drain_to(mut l: Listener, mut ear: clip.Ear) needs { Os, std.Uns
     }
 }
 
+/// Adds everything the device has recorded to `mix`, passing it through `talk` first.
+pub fn Listener.drain_talk(mut l: Listener, mut mix: Mix, mut talk: clip.Talk) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        let (from, to) = l.place(p)
+        if !p.silent {
+            let pcm = l.heard(p, from, to)
+            talk.apply(sample_time(l.next), mut pcm)
+            mix.add(l.next, pcm)
+        } else { talk.skip(sample_time(l.next), p.frames) }
+        l.next += p.frames.to_i64()
+        l.done(p)?
+    }
+}
+
+/// The same, and `ear` hears the same gated sound.
+pub fn Listener.drain_heard_talk(mut l: Listener, mut mix: Mix, mut ear: clip.Ear, mut talk: clip.Talk) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        let (from, to) = l.place(p)
+        if p.silent {
+            ear.silence(p.frames)
+            talk.skip(sample_time(l.next), p.frames)
+        } else {
+            let pcm = l.heard(p, from, to)
+            talk.apply(sample_time(l.next), mut pcm)
+            ear.hear(pcm)
+            mix.add(l.next, pcm)
+        }
+        l.next += p.frames.to_i64()
+        l.done(p)?
+    }
+}
+
+/// Only `ear` hears it, passed through `talk` first, and it goes into no clip.
+pub fn Listener.drain_to_talk(mut l: Listener, mut ear: clip.Ear, mut talk: clip.Talk) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        let _ = l.place(p)
+        if p.silent {
+            ear.silence(p.frames)
+            talk.skip(sample_time(l.next), p.frames)
+        } else {
+            let pcm = l.heard(p, 1.0, 1.0)
+            talk.apply(sample_time(l.next), mut pcm)
+            ear.hear(pcm)
+        }
+        l.next += p.frames.to_i64()
+        l.done(p)?
+    }
+}
+
 /// Follows Windows' volume, for a piece from `at`. The piece was recorded before now, so a volume that went
 /// down counts only for what comes after: too quiet for a moment is better than far too loud.
 priv fn Listener.follow(mut l: Listener, at: i64) needs { Os, std.Unsafe } {

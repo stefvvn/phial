@@ -37,6 +37,7 @@
 - **On the disk**: a view in Settings > Recording of what Phial's files take by game, how much is safe, and what the automatic clean-up would remove next
 - **Settings for each game**: one game can differ from the rest in automatic recording, auto clips, the microphone and how many auto clips it keeps, under Settings > Auto & Games
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume
+- **Push to talk**: under Settings > Audio, the microphone is recorded only while a held key is down and for a moment after, and the key still reaches the game
 - **Not a game**: right-click a clip of a player or another program that Phial took for a game, and it is recorded as the desktop from then on. Settings lists what you picked.
 - **Clips that say what they are**: until you name one, it is headed with what happened and where, such as *Triple kill · Mirage* or *Dragon steal · Ahri*. The files keep their names.
 - **Search, stars, and renaming** in the clip library: find clips by name, game (`cs2`, `lol`), day (`dec 24`, `yesterday`), or what happened
