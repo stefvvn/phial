@@ -1314,6 +1314,125 @@ test "the menu offers Join into one video for two or more videos and leaves scre
     assert w2.rect_of(panel.child("join")).is_none()
 }
 
+/// One moment for the recap panel tests.
+priv fn recap_moment(i: u64, day: i64) -> clip.RecapMoment {
+    let at = day * 86_400_000_000_000 + (20 * 3600 + i.to_i64() * 60) * 1_000_000_000
+    let game = if i % 2 == 0 { "DOOM" } else { "Halo" }
+    clip.RecapMoment {
+        path: "${game}\\a${i}.mp4", source: game.clone(), from: 0, to: 15 * clip.SECOND
+        at, start: at, end: at + 15 * clip.SECOND, why: "3 kills", worth: (100 - i).to_u32()
+        pinned: i == 0, starred: i == 0, day
+    }
+}
+
+test "a day with two moments has a quiet Recap key at every width, and one moment does not" {
+    let day: i64 = 20_644
+    let base = day * 86_400_000_000_000
+    let a = listed("DOOM\\a.mp4", "DOOM", base + 1_000_000_000, true, false)
+    let b = listed("DOOM\\b.mp4", "DOOM", base + 2_000_000_000, true, false)
+    let alone = listed("DOOM\\c.mp4", "DOOM", base + 86_400_000_000_000 + 1_000_000_000, true, false)
+    let items: Vec<Item> = [a.clone(), b.clone(), alone.clone()]
+    for size in [[760.0f32, 600.0], [1120.0, 800.0]] {
+        let d = Drawn { s: State { host: 0, scanned: true, today: base, all_items: items.clone(), items: items.clone(), settings: clip.Settings {} } }
+        d.s.refresh_recap_days()
+        let w = drawn_at(d, size)
+        let rows = ui.key("window").child("root").child("clips").child("rows")
+        let .Some(r0) = w.rect_of(rows.child("day").index(0)) else { assert false; return }
+        let .Some(key) = w.rect_of(rows.child("day").index(0).child("recap").child("hit")) else { assert false; return }
+        assert key.x >= r0.x - 0.5 && key.x + key.w <= r0.x + r0.w + 0.5
+        assert key.y >= r0.y - 0.5 && key.y + key.h <= r0.y + r0.h + 0.5
+        assert key.x + key.w <= size[0] - EDGE + 0.5 && key.w > 20.0
+        // The second day has one moment, so it has no Recap key.
+        assert w.rect_of(rows.child("day").index(2).child("recap")).is_none()
+        // Pressing it asks for that day.
+        press_at(mut d, mut w, [key.x + key.w / 2.0, key.y + key.h / 2.0])
+        assert d.said.len() == 1
+        let .Recap { day: asked } = d.said[0] else { assert false; return }
+        assert asked == day
+        // The heading is exactly as high as when no day has a key, and the cards do not move.
+        let plain = Drawn { s: State { host: 0, scanned: true, today: base, all_items: items.clone(), items: items.clone(), settings: clip.Settings {} } }
+        let wo = drawn_at(plain, size)
+        let .Some(p0) = wo.rect_of(rows.child("day").index(0)) else { assert false; return }
+        let .Some(card) = w.rect_of(rows.child("line").index(0)) else { assert false; return }
+        let .Some(card_plain) = wo.rect_of(rows.child("line").index(0)) else { assert false; return }
+        assert r0.h == p0.h && r0.y == p0.y && card.y == card_plain.y && card.h == card_plain.h
+    }
+}
+
+test "the recap panel fits at 760 and 1120 with 0, 2 and 60 moments and draws only what is on show" {
+    let day: i64 = 20_644
+    let today = day * 86_400_000_000_000
+    for size in [[760.0f32, 610.0], [1120.0, 790.0]] { for n in [0u64, 2, 60] {
+        let all: Vec<clip.RecapMoment> = []
+        for i in 0..n { all.push(recap_moment(i, day)) }
+        let d = Drawn { s: State {
+            host: 0, scanned: true, today, settings: clip.Settings {}
+            recapping: .Some(Recapping { day, length: 1, all: all.clone(), chosen: all.clone() })
+        } }
+        let w = drawn_at(d, size)
+        let panel = ui.key("window").child("question").child("place").child("panel")
+        let .Some(p) = w.rect_of(panel) else { assert false; return }
+        assert p.x >= -0.5 && p.x + p.w <= size[0] + 0.5 && p.y >= -0.5 && p.y + p.h <= size[1] + 0.5
+        let .Some(summary) = w.rect_of(panel.child("summary")) else { assert false; return }
+        assert summary.x >= p.x - 0.5 && summary.x + summary.w <= p.x + p.w + 0.5
+        let .Some(title) = w.rect_of(panel.child("title")) else { assert false; return }
+        assert title.x >= p.x && title.x + title.w <= p.x + p.w + 0.5
+        for label in ["1 min", "2 min", "5 min", "Everything"] {
+            let .Some(chip) = w.rect_of(panel.child("length").child("track").child(label).child("hit")) else { assert false; return }
+            assert chip.x >= p.x - 0.5 && chip.x + chip.w <= p.x + p.w + 0.5
+        }
+        let .Some(cancel) = w.rect_of(panel.child("answers").child("cancel").child("hit")) else { assert false; return }
+        let .Some(save) = w.rect_of(panel.child("answers").child("save").child("hit")) else { assert false; return }
+        assert cancel.x >= p.x && save.x + save.w <= p.x + p.w + 0.5 && save.x >= cancel.x + cancel.w - 0.5
+        if n == 0 {
+            assert w.rect_of(panel.child("empty")).is_some() && w.rect_of(panel.child("list")).is_none()
+        } else {
+            let .Some(list) = w.rect_of(panel.child("list")) else { assert false; return }
+            assert list.x >= p.x - 0.5 && list.x + list.w <= p.x + p.w + 0.5
+            let shown = 0u64
+            for i in 0..n {
+                if w.rect_of(panel.child("list").child("moment").index(i)) is .Some(row) {
+                    shown += 1
+                    assert row.x >= list.x - 0.5 && row.x + row.w <= list.x + list.w + 0.5
+                }
+            }
+            assert shown > 0 && shown < ((RECAP_LIST_H / RECAP_ROW_H).to_u64() + 2)
+            if n == 60 {
+                assert shown < n && w.rect_of(panel.child("list").child("moment").index(59)).is_none()
+                // Scrolled to the end, the last moment is drawn and the first is not.
+                let d2 = Drawn { s: State {
+                    host: 0, scanned: true, today, settings: clip.Settings {}
+                    recapping: .Some(Recapping { day, length: 1, all: all.clone(), chosen: all.clone(), scroll: 60.0 * RECAP_ROW_H - RECAP_LIST_H })
+                } }
+                let w2 = drawn_at(d2, size)
+                assert w2.rect_of(panel.child("list").child("moment").index(59)).is_some()
+                assert w2.rect_of(panel.child("list").child("moment").index(0)).is_none()
+                // The wheel asks to scroll the list.
+                let .Some(list2) = w2.rect_of(panel.child("list")) else { assert false; return }
+                w2.input_with(mut d2, .Wheel { x: list2.x + list2.w / 2.0, y: list2.y + list2.h / 2.0, dy: 120.0 }, show_drawn, hear_drawn)
+                assert d2.said.any({ m => m is .RecapScroll { by } && by == 120.0 })
+            }
+        }
+        if n > 0 {
+            let .Some(check) = w.rect_of(panel.child("list").child("moment").index(0).child("check").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [check.x + check.w / 2.0, check.y + check.h / 2.0])
+            assert d.said.any({ m => m is .RecapToggle { .. } })
+            let .Some(length) = w.rect_of(panel.child("length").child("track").child("5 min").child("hit")) else { assert false; return }
+            d.said.clear()
+            press_at(mut d, mut w, [length.x + length.w / 2.0, length.y + length.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .RecapLength { choice: 2 }
+            d.said.clear()
+            let .Some(save_hit) = w.rect_of(panel.child("answers").child("save").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [save_hit.x + save_hit.w / 2.0, save_hit.y + save_hit.h / 2.0])
+            if d.said.len() == 0 { assert false; return }
+            assert d.said.any({ m => m is .RecapSave })
+            d.said.clear()
+            w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+            assert d.said.len() == 1 && d.said[0] is .RecapClose
+        }
+    } }
+}
+
 test "the export strip shows a join and its Cancel sends CancelExport" {
     let d = Drawn { s: State {
         host: 0, settings: clip.Settings {}, page: .Clips,

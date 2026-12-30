@@ -51,6 +51,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if s.choosing_tag { tags_menu(s, mut v) }
         if s.naming is .Some(n) { seen.name = naming(n, mut v) }
         if s.tagging is .Some(t) { seen.tag = tagging(t, s, mut v) }
+        if s.recapping is .Some(r) { recap(r, s, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
         if s.asking is .Some(a) { seen.title = ask_upload(a, mut v) }
         if s.stop_asked { ask_stop(mut v) }
@@ -264,6 +265,7 @@ priv fn export_strip(dw: ExportWork, bottom: f32, mut v: ui.View<Msg>) needs { S
                     let status = match dw.kind {
                         .Upright => if dw.cancelling { "Cancelling upright clip…" } else { "Saving upright · ${dw.percent}%" }
                         .Join => if dw.cancelling { "Cancelling join…" } else { "Joining · ${dw.percent}%" }
+                        .Recap => if dw.cancelling { "Cancelling recap…" } else { "Saving recap · ${dw.percent}%" }
                         .Discord => if dw.cancelling { "Cancelling Discord export…" } else { "Preparing for Discord · ${dw.percent}%" }
                     }
                     v.text("status", status, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
@@ -1448,15 +1450,10 @@ pub fn size_name(bytes: u64) -> str {
 
 const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
-/// Days since 1970, local time.
-fn day_of(ns: i64, zone: i64) -> i64 { (ns / 1_000_000_000 + zone) / 86_400 }
+/// Days since 1970, local time. The list's headings and the recap share one function.
+pub fn day_of(ns: i64, zone: i64) -> i64 { clip.day_of(ns, zone) }
 
-priv fn day_name(day: i64, today: i64) -> str {
-    if day == today { return "Today" }
-    if day == today - 1 { return "Yesterday" }
-    let d = std.time.at_offset(std.time.Timestamp { ns: day * 86_400_000_000_000 }, 0).date
-    "${MONTHS[d.month.to_u64() - 1]} ${d.day.to_u64()}"
-}
+pub fn day_name(day: i64, today: i64) -> str { clip.day_name(day, today) }
 
 /// `Today, 10:42 PM`
 priv fn when(saved: i64, s: State) -> str { "${day_name(day_of(saved, s.zone), day_of(s.today, s.zone))}, ${time_name(saved, s.zone)}" }

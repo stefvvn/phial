@@ -227,6 +227,10 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
                     } else {
                         v.row_at("day", line.first, ui.Box { h: .Fixed(line.h), align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
                             v.text("name", day_name(days[line.first], today), v.style(text_style(13.0, ui.FACE_SEMIBOLD, t.muted)))
+                            v.space()
+                            if s.recap_days.any({ d => d == days[line.first] }) {
+                                quiet_button(mut v, "recap", "Recap", .Recap { day: days[line.first] })
+                            }
                         }
                     }
                 } else {
@@ -237,7 +241,7 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if seen.most > 0.0 { bar(seen, scroll, mut v) }
     }
     v.on_input({ move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(dy)), _ => .Pass } })
-    if s.naming.is_some() || s.tagging.is_some() || s.upload_asks() { return seen }
+    if s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.upload_asks() { return seen }
     find_keys(s, mut v)
     let none = ui.Mods {}
     v.key(.Home, none, .Scroll(-1.0e9))

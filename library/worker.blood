@@ -27,7 +27,7 @@ pub enum Job {
     /// Save the kept part of a clip as an upright 1080 by 1920 MP4 beside it.
     Upright { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, focus: f32, seen: [u32; 2], folder: str }
     /// Join selected videos, oldest saved first, into one new video beside the first, or in `folder`.
-    Join { parts: Vec<JoinPart>, folder: str }
+    Join { parts: Vec<JoinPart>, folder: str, name: str }
 }
 
 pub enum Done {
@@ -48,7 +48,7 @@ pub enum Done {
     Upright { path: str, bytes: u64 }
     UprightCancelled
     UprightError { why: str }
-    Joined { path: str, bytes: u64, count: u32 }
+    Joined { path: str, bytes: u64, count: u32, recap: bool }
     JoinCancelled
     JoinError { why: str }
     Checked { release: Option<Release>, asked: bool }
@@ -263,11 +263,12 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
                 }
             } catch { TrimError { why } => Done.UprightError { why } }
         }
-        .Join { parts, folder } => {
+        .Join { parts, folder, name } => {
             d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
+            let recap = name.len() > 0
             try {
-                match export_join(parts, folder, { pct => export_step(d, pct) })? {
-                    .Ready { path, bytes, count } => Done.Joined { path, bytes, count }
+                match export_join(parts, folder, name, { pct => export_step(d, pct) })? {
+                    .Ready { path, bytes, count } => Done.Joined { path, bytes, count, recap }
                     .Cancelled => Done.JoinCancelled
                 }
             } catch { TrimError { why } => Done.JoinError { why } }
