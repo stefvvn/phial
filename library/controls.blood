@@ -77,9 +77,12 @@ priv fn trim_width(o: Opened, long: bool, mut v: ui.View<Msg>) -> f32 {
     save + KEY_GAP + widest(mut v, ["Undo trim", if o.multi_audio { "Reset audio" } else { "Undo trim" }])
 }
 
+priv fn mkv_width(mut v: ui.View<Msg>) -> f32 { widest(mut v, ["Save MKV", "Saving"]) }
+
 /// The most the keys for the file take.
 priv fn file_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
     let w = if o.item.video { discord_most(mut v, s.discord_limit(), fit != .Wide && fit != .Long) + KEY_GAP } else { 0.0 }
+    if o.item.video { w += (if fit == .Wide || fit == .Long { mkv_width(mut v) } else { BUTTON_H }) + KEY_GAP }
     match fit {
         .Small => w + BUTTON_H * 3.0 + KEY_GAP * 2.0
         .Wide | .Long => w + button_width(mut v, "Copy") + button_width(mut v, "Show in folder") + button_width(mut v, "Delete") + KEY_GAP * 2.0
@@ -180,8 +183,21 @@ priv fn discord_key(s: State, o: Opened, compact: bool, mut v: ui.View<Msg>) nee
     if o.item.video { discord_vessel_button(mut v, "discord", live_discord_estimate(s, o), s.discord.is_some(), compact, .CopyDiscord) }
 }
 
+priv fn mkv_key(s: State, o: Opened, compact: bool, mut v: ui.View<Msg>) needs { Skin } {
+    if !o.item.video { return }
+    let busy = s.mkv.is_some()
+    let said = if busy { "Saving a copy as MKV" } else { "Save a copy as MKV for other programs" }
+    if compact {
+        glyph_button(mut v, "mkv", said, if busy { "\u{e895}" } else { "\u{e74e}" }, .SaveMkv)
+    } else {
+        wide_button(mut v, "mkv", if busy { "Saving" } else { "Save MKV" }, .Glass, mkv_width(mut v), .SaveMkv)
+        tell(mut v, said, .SaveMkv)
+    }
+}
+
 priv fn file_actions(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) needs { Skin } {
     discord_key(s, o, fit != .Wide && fit != .Long, mut v)
+    mkv_key(s, o, fit != .Wide && fit != .Long, mut v)
     if fit == .Small { icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy) } else { button(mut v, "copy", "Copy", .Glass, .Copy); tell(mut v, "Copy the file", .Copy) }
     if fit == .Wide || fit == .Long { button(mut v, "show", "Show in folder", .Glass, .Reveal) } else { icon_button(mut v, "show", "Show in folder", "folder", .Reveal) }
     if fit == .Small { icon_button(mut v, "delete", "Delete", "trash", .Delete) } else { button(mut v, "delete", "Delete", .Danger, .Delete); tell(mut v, "Move to the recycle bin", .Delete) }
