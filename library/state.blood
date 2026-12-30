@@ -100,6 +100,8 @@ pub enum Msg {
     UprightFocus { focus: f32 }
     /// Saves a recording's highlights, or the open clip's, as one new clip beside it.
     SaveHighlights
+    /// Joins the selected videos, oldest saved first, into one new video beside the first.
+    Join
     Copy
     /// Compresses/prepares a video clip under Discord's file-size limit and copies it to the clipboard.
     CopyDiscord
@@ -306,7 +308,7 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
     pub stars_missing: bool = false
 }
 
-@derive(Copy, Eq) pub enum ExportKind { Discord, Upright }
+@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join }
 
 /// Active export shown in the bottom progress strip.
 pub struct ExportWork {
@@ -553,6 +555,37 @@ pub fn State.profile_game(s: State, item: Item) -> Option<(str, str)> {
     .None
 }
 
+/// The most clips joined into one video at once.
+pub const JOIN_MOST: u64 = 50
+
+/// Why this many clips cannot be joined, if they cannot.
+pub fn join_notice(count: u64) -> Option<str> {
+    if count > JOIN_MOST { .Some("At most 50 clips can be joined") } else { .None }
+}
+
+/// The selected clips that are videos, oldest saved first. Screenshots are left out.
+pub fn State.join_items(s: State) -> Vec<Item> {
+    let paths = s.targets()
+    let out: Vec<Item> = []
+    for i in s.all_items {
+        if i.video && paths.any({ p => p == i.path }) && !out.any({ x => x.path == i.path }) { out.push(i.clone()) }
+    }
+    out.sort_by_key({ i => i.saved })
+    out
+}
+
+pub fn State.join_count(s: State) -> u64 { s.join_items().len() }
+
+/// The parts of the selected videos to join, oldest saved first, each with its kept trim.
+pub fn State.join_parts(s: State) -> Vec<JoinPart> {
+    let out: Vec<JoinPart> = []
+    for item in s.join_items() {
+        let (from, to) = cut_of(s.cuts, item.path, item.seconds) ?? (0.0, item.seconds)
+        out.push(JoinPart { path: item.path.clone(), from, to })
+    }
+    out
+}
+
 pub const PROFILE_GAMES_MOST: u64 = 8
 
 /// Games from the clips that can be given settings of their own, the most recent first, without
@@ -739,6 +772,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                 }
             }
         }
+        .Join => s.start_join(d)
         .Copy => if targets.len() > 0 {
             let picture = targets.len() == 1 && std.text.ascii_lower_str(targets[0]).ends_with(".png")
             let png: Vec<u8> = if !picture { [] } else { try { std.sys.Fs.read(targets[0])? } catch { std.sys.IoError { .. } => [] } }
@@ -1582,6 +1616,20 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.exporting = .None
             s.say(why)
         }
+        .Joined { bytes, count, .. } => {
+            s.exporting = .None
+            s.say("Joined ${count} clips (${size_name(bytes)})")
+            s.rescan(d)
+            s.dirty = true
+        }
+        .JoinCancelled => {
+            s.exporting = .None
+            s.say("Join cancelled")
+        }
+        .JoinError { why } => {
+            s.exporting = .None
+            s.say(why)
+        }
         .Checked { release, asked } => {
             if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Phial is up to date" }) }
             // Not in the place of one that is being fetched.
@@ -2103,6 +2151,19 @@ priv fn State.start_discord(mut s: State, d: Desk, targets: Vec<str>) needs { wi
     }
 }
 
+/// Starts joining the selected videos, oldest saved first, into one new video beside the first.
+priv fn State.start_join(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    let count = s.join_count()
+    if count < 2 { return }
+    if join_notice(count) is .Some(why) { s.say(why); return }
+    let parts = s.join_parts()
+    d.begin_export()
+    d.add(.Join { parts })
+    s.waiting += 1
+    s.exporting = .Some(ExportWork { title: "Join ${count} clips", kind: .Join })
+}
+
 /// Opens the clip in upright mode when it is not open, and shows the frame on its page.
 priv fn State.start_upright(mut s: State, d: Desk, targets: Vec<str>) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
@@ -2165,6 +2226,33 @@ test "playback speed cycles and steps cleanly" {
     assert step_speed(100, false) == 50 && step_speed(50, false) == 25 && step_speed(25, false) == 25
     assert step_speed(25, true) == 50 && step_speed(100, true) == 200 && step_speed(200, true) == 200
     assert speed_label(25) == "0.25×" && speed_label(50) == "0.5×" && speed_label(100) == "1×" && speed_label(200) == "2×"
+}
+
+test "join takes selected videos oldest saved first and leaves screenshots out" {
+    let s = State { host: 0, settings: clip.Settings {} }
+    let a = profile_item("a.mp4", "DOOM", "")
+    a.saved = 300
+    let b = profile_item("b.MKV", "DOOM", "")
+    b.saved = 100
+    let shot = profile_item("c.png", "DOOM", "")
+    shot.saved = 200
+    shot.video = false
+    s.all_items = [a.clone(), b.clone(), shot.clone()]
+    s.selected = ["a.mp4", "c.png", "b.MKV"]
+    let items = s.join_items()
+    assert items.len() == 2 && items[0].path == "b.MKV" && items[1].path == "a.mp4"
+    assert s.join_count() == 2
+    assert join_notice(50).is_none() && join_notice(51) == .Some("At most 50 clips can be joined")
+    s.selected = ["a.mp4", "c.png"]
+    assert s.join_items().len() == 1
+    // The kept trim of a clip is used when it has one.
+    s.selected = ["a.mp4", "b.MKV"]
+    a.seconds = 10.0
+    s.all_items = [a, b, shot]
+    s.cuts = [Cut { path: "a.mp4", from: 1.5, to: 4.0 }]
+    let parts = s.join_parts()
+    assert parts.len() == 2 && parts[0].path == "b.MKV" && parts[0].from == 0.0 && parts[0].to == 1.0
+    assert parts[1].path == "a.mp4" && parts[1].from == 1.5 && parts[1].to == 4.0
 }
 
 test "a clip goes on when the player takes it to be over too soon" {

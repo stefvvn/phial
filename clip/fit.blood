@@ -1,0 +1,181 @@
+/// Fitting pictures of different shapes inside one canvas, with black bars, for joining clips
+/// that have to be encoded again.
+namespace clip
+
+/// The most a joined clip is made at, in either direction.
+pub const JOIN_MOST_W: u32 = 2560
+pub const JOIN_MOST_H: u32 = 1440
+
+/// The canvas a joined clip is made at, and where one picture sits inside it. All sizes and
+/// positions are even for NV12.
+@derive(Copy, Eq) pub struct Fit {
+    pub width: u32
+    pub height: u32
+    pub picture_w: u32
+    pub picture_h: u32
+    pub left: u32
+    pub top: u32
+}
+
+/// How a decoded picture is made to fit the encoder's frame: cut upright, or fitted inside with bars.
+@derive(Copy, Eq) pub enum Shape { Crop(Upright), Fit(Fit) }
+
+/// The scaled size the decoder is asked for.
+pub fn Shape.scaled(s: Shape) -> (u32, u32) {
+    match s { .Crop(u) => (u.scaled_w, u.scaled_h), .Fit(f) => (f.picture_w, f.picture_h) }
+}
+
+/// The size of the encoder's frame.
+pub fn Shape.output(s: Shape) -> (u32, u32) {
+    match s { .Crop(u) => (u.width, u.height), .Fit(f) => (f.width, f.height) }
+}
+
+priv fn fit_even_ratio(num: u64, den: u64) -> u32 {
+    if den == 0 { return 2 }
+    let n = (num + den) / (den * 2)
+    std.num.max(n * 2, 2).to_u32()
+}
+
+/// The size of the largest clip, at most 2560 by 1440 and both even. A tie takes the wider.
+pub fn join_canvas(sizes: [(u32, u32)]) -> (u32, u32) {
+    let best_w: u32 = 0
+    let best_h: u32 = 0
+    let best_area: u64 = 0
+    for s in sizes {
+        if s.0 == 0 || s.1 == 0 { continue }
+        let area = s.0.to_u64() * s.1.to_u64()
+        if area > best_area || (area == best_area && (s.0 > best_w || (s.0 == best_w && s.1 > best_h))) {
+            best_w = s.0
+            best_h = s.1
+            best_area = area
+        }
+    }
+    if best_area == 0 { return (1920, 1080) }
+    let w = std.num.max(std.num.min(best_w, JOIN_MOST_W) & 0xffff_fffe, 2)
+    let h = std.num.max(std.num.min(best_h, JOIN_MOST_H) & 0xffff_fffe, 2)
+    (w, h)
+}
+
+/// Fits `w` by `h` inside `canvas_w` by `canvas_h`, keeping its shape and centering it.
+pub fn fit_inside(w: u32, h: u32, canvas_w: u32, canvas_h: u32) -> Fit {
+    let cw = std.num.max(canvas_w & 0xffff_fffe, 2)
+    let ch = std.num.max(canvas_h & 0xffff_fffe, 2)
+    if w == 0 || h == 0 {
+        return Fit { width: cw, height: ch, picture_w: cw, picture_h: ch, left: 0, top: 0 }
+    }
+    let picture_w: u32 = 0
+    let picture_h: u32 = 0
+    if w.to_u64() * ch.to_u64() <= h.to_u64() * cw.to_u64() {
+        picture_h = ch
+        picture_w = std.num.min(fit_even_ratio(w.to_u64() * ch.to_u64(), h.to_u64()), cw)
+    } else {
+        picture_w = cw
+        picture_h = std.num.min(fit_even_ratio(h.to_u64() * cw.to_u64(), w.to_u64()), ch)
+    }
+    let left = ((cw - picture_w) / 2) & 0xffff_fffe
+    let top = ((ch - picture_h) / 2) & 0xffff_fffe
+    Fit { width: cw, height: ch, picture_w, picture_h, left, top }
+}
+
+/// The picture of a fit.
+pub fn Fit.frame(f: Fit) -> (u32, u32, u32, u32) { (f.left, f.top, f.picture_w, f.picture_h) }
+
+/// A black NV12 picture: limited-range luma at 16 and neutral colour at 128.
+pub fn black_nv12(w: u64, h: u64) -> Vec<u8> {
+    let total = w * h * 3 / 2
+    let out = Vec.filled<u8>(total, 16)
+    std.slice.fill(mut out.slice_mut(w * h, total), 128u8)
+    out
+}
+
+/// Copies one packed NV12 picture of `picture_w` by `picture_h` into a black `out_w` by
+/// `out_h` canvas at `left`, `top` (all even). `stride` is the bytes between rows and `rows`
+/// the luma rows of the source.
+pub fn pad_nv12(
+    src: [u8], stride: u64, rows: u64,
+    left: u64, top: u64, picture_w: u64, picture_h: u64,
+    out_w: u64, out_h: u64,
+) -> Vec<u8> {
+    let out = black_nv12(out_w, out_h)
+    let luma = out_w * out_h
+    for y in 0..picture_h {
+        let from = y * stride
+        let to = (top + y) * out_w + left
+        let _ = std.slice.copy_bytes(mut out.slice_mut(to, to + picture_w), src[from..from + picture_w])
+    }
+    let src_luma = stride * rows
+    let half_h = picture_h / 2
+    let half_top = top / 2
+    for y in 0..half_h {
+        let from = src_luma + y * stride
+        let to = luma + (half_top + y) * out_w + left
+        let _ = std.slice.copy_bytes(mut out.slice_mut(to, to + picture_w), src[from..from + picture_w])
+    }
+    out
+}
+
+/// The same fit of a packed NV12 picture whose luma plane is `rows` high.
+pub fn Fit.pad_nv12(f: Fit, src: [u8], stride: u64, rows: u64) -> Vec<u8> {
+    pad_nv12(src, stride, rows, f.left.to_u64(), f.top.to_u64(), f.picture_w.to_u64(), f.picture_h.to_u64(), f.width.to_u64(), f.height.to_u64())
+}
+
+test "the canvas is the largest clip, capped at 2560 by 1440 and even" {
+    assert join_canvas([(1920, 1080), (2560, 1440), (1080, 1920)]) == (2560, 1440)
+    assert join_canvas([(3840, 2160), (1280, 720)]) == (2560, 1440)
+    assert join_canvas([(1921, 1081)]) == (1920, 1080)
+    assert join_canvas([(1080, 1920)]) == (1080, 1440)
+    assert join_canvas([(640, 360), (360, 640)]) == (640, 360)
+    assert join_canvas([]) == (1920, 1080)
+}
+
+test "pictures keep their shape, centered with black bars and even edges" {
+    let exact = fit_inside(1920, 1080, 2560, 1440)
+    assert exact.picture_w == 2560 && exact.picture_h == 1440 && exact.left == 0 && exact.top == 0
+    let tall = fit_inside(1080, 1920, 2560, 1440)
+    assert tall.width == 2560 && tall.height == 1440
+    assert tall.picture_w == 810 && tall.picture_h == 1440 && tall.left % 2 == 0 && tall.top == 0
+    assert tall.left == 874 && tall.left + tall.picture_w == 1684
+    let wide = fit_inside(1920, 1080, 1080, 1920)
+    assert wide.picture_w == 1080 && wide.picture_h == 608 && wide.top % 2 == 0 && wide.left == 0
+    assert wide.top == 656 && wide.top + wide.picture_h == 1264
+    for (w, h) in [(853u32, 479u32), (1440, 1080), (640, 360), (1080, 2400)] {
+        let f = fit_inside(w, h, 2560, 1440)
+        assert f.picture_w % 2 == 0 && f.picture_h % 2 == 0 && f.left % 2 == 0 && f.top % 2 == 0
+        assert f.picture_w >= 2 && f.picture_h >= 2 && f.picture_w <= f.width && f.picture_h <= f.height
+        assert f.left + f.picture_w <= f.width && f.top + f.picture_h <= f.height
+        // Within a pixel or so of the source's shape.
+        let want = w.to_f64() / h.to_f64()
+        let got = f.picture_w.to_f64() / f.picture_h.to_f64()
+        assert std.f64.abs(want - got) / want < 0.01
+    }
+}
+
+test "an NV12 picture is padded with black bars at even edges" {
+    // A 4 by 2 picture in a stride of 6, with two extra luma rows.
+    let stride: u64 = 6
+    let rows: u64 = 4
+    let src = Vec.zeroed_u8(stride * rows * 3 / 2)
+    for i in 0..src.len() { src[i] = 90 }
+    for y in 0..2u64 {
+        for x in 0..4u64 { src[y * stride + x] = (y * 10 + x + 1).to_u8() }
+    }
+    let luma = stride * rows
+    for y in 0..1u64 {
+        for x in 0..4u64 { src[luma + y * stride + x] = (y * 10 + x + 101).to_u8() }
+    }
+    let got = pad_nv12(src, stride, rows, 2, 2, 4, 2, 8, 6)
+    assert got.len() == 8 * 6 * 3 / 2
+    // The whole canvas starts black, and the picture is copied where it sits.
+    for i in 0..8u64 * 6 { if i < 2 * 8 + 2 || i >= 4 * 8 || (i % 8) < 2 || (i % 8) >= 6 { assert got[i] == 16 } }
+    for y in 0..2u64 {
+        for x in 0..4u64 { assert got[(2 + y) * 8 + 2 + x] == (y * 10 + x + 1).to_u8() }
+    }
+    let colour: u64 = 8 * 6
+    for i in colour..got.len() { assert got[i] == 128 || (i >= colour + 8 && i < colour + 16 && (i % 8) >= 2 && (i % 8) < 6) }
+    for x in 0..4u64 { assert got[colour + 8 + 2 + x] == (x + 101).to_u8() }
+    // The fit does the same.
+    let f = Fit { width: 8, height: 6, picture_w: 4, picture_h: 2, left: 2, top: 2 }
+    let picture = f.pad_nv12(src, stride, rows)
+    assert picture.len() == got.len() && picture[0] == 16 && picture[(2 + 1) * 8 + 2 + 3] == got[(2 + 1) * 8 + 2 + 3]
+    assert fit_inside(0, 0, 8, 6).width == 8 && fit_inside(0, 0, 8, 6).height == 6
+}

@@ -1130,6 +1130,43 @@ test "the menu offers Save upright only for videos" {
     assert w2.rect_of(panel.child("upright")).is_none()
 }
 
+test "the menu offers Join into one video for two or more videos and leaves screenshots out" {
+    let a = listed("a.mp4", "DOOM", 1_000, true, false)
+    let b = listed("b.mkv", "DOOM", 2_000, true, false)
+    let shot = listed("c.png", "DOOM", 3_000, false, false)
+    let d = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, all_items: [a.clone(), b.clone(), shot.clone()], items: [a.clone(), b.clone(), shot.clone()],
+        selected: ["a.mp4", "b.mkv", "c.png"], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    } }
+    let w = drawn_at(d, [760.0, 540.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let .Some(row) = w.rect_of(panel.child("join")) else { assert false; return }
+    let .Some(all) = w.rect_of(panel) else { assert false; return }
+    assert all.y >= 0.0 && all.y + all.h <= 540.0
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Join
+    // One video and one screenshot is not two videos.
+    let d2 = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, all_items: [a.clone(), shot.clone()], items: [a, shot.clone()],
+        selected: ["a.mp4", "c.png"], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    } }
+    let w2 = drawn_at(d2, [760.0, 540.0])
+    assert w2.rect_of(panel.child("join")).is_none()
+}
+
+test "the export strip shows a join and its Cancel sends CancelExport" {
+    let d = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, page: .Clips,
+        exporting: .Some(ExportWork { title: "Join 3 clips", kind: .Join, percent: 42 })
+    } }
+    let w = drawn_at(d, [900.0, 700.0])
+    let card = ui.key("window").child("export_strip").child("card")
+    assert w.rect_of(card.child("top").child("words").child("status")).is_some()
+    let .Some(cancel) = w.rect_of(card.child("top").child("cancel").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .CancelExport
+}
+
 test "Save highlights is offered for a recording with highlights, fits at every width, and sends its message" {
     // In the clip's menu it is there only for a recording that has highlights.
     let plain = some_clip("a.mp4", true)

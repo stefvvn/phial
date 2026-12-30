@@ -176,6 +176,16 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   to one run `python tools/hybrid.py`, which needs ffmpeg and opens no window. Finishing and mending are one code for all.
 - **Hybrid MP4**: the same pieces as a classic recording, but each is a fragment that others can play, and what only Phial
   reads is in `free` boxes. At the end 16 bytes become an `mdat` around all of it, in front of an ordinary index.
+- **Join clips** (`clip/join.blood`, `clip/fit.blood`, `export_join` in `library/files.blood`): selected videos join in the
+  order they were saved, with their unsaved trims from `cuts.json`, at most 50 at a time and with screenshots left out.
+  With the same picture (codec, size and `config`) and sound layout (tracks, names, rate, channels and `config`), chunks
+  are copied from their own files without encoding; if only the number of sound tracks differs, the mixed track alone is
+  kept. Otherwise each part is encoded through `win/transcode.blood` to one H.264 size (the largest, at most 2560 × 1440,
+  even) and frame rate (the highest, at most 60), other shapes fitted inside with black bars (`clip/fit.blood`) and AAC
+  mixed sound, then joined the same way. Marks, notes and the waveform move with their parts; place, match summary and
+  program stay only when every clip agrees, and the result is never an automatic recording. It is saved as
+  `<first> joined.mp4` (or `.mkv` when every input is MKV and nothing was encoded), under a temporary name and renamed
+  when whole, with the shared export strip and Cancel, a disk room check, and no source ever changed.
 - **Graphics card** (`gpu_adapter`, `win/adapters.blood`): remembered by name and hardware numbers, never by its place in
   the list. A missing one never stops the recorder: it takes the automatic one, and the settings say so. A change waits
   until the recordings that are open are finished.
