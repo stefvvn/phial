@@ -23,7 +23,7 @@ priv fn join_body(j: Joining, s: State, w: f32, mut v: ui.View<Msg>) needs { Ski
         if why.len() > 0 { v.text("text", fitted(mut v, why, 12.0, ui.FACE_REGULAR, w - 44.0), v.style(text_style(12.0, ui.FACE_REGULAR, warning()))) }
     }
     v.row("order", ui.Box { h: .Fixed(BUTTON_H), align: .Center, gap: 8.0 }) { mut v =>
-        button(mut v, "newest", if j.newest { "Oldest first" } else { "Newest first" }, .Glass, .JoinReverse)
+        button(mut v, "reverse", "Reverse order", .Glass, .JoinReverse)
         button(mut v, "again", "Start over", .Glass, .JoinAgain)
     }
     let n = j.rows.len()
@@ -36,7 +36,7 @@ priv fn join_body(j: Joining, s: State, w: f32, mut v: ui.View<Msg>) needs { Ski
         let most = std.num.max(n.to_f32() * JOIN_ROW_H - JOIN_LIST_H, 0.0)
         let scroll = std.num.clamp(j.scroll, 0.0, most)
         let first = std.num.min((scroll / JOIN_ROW_H).to_u64(), n)
-        let end = std.num.min(first + ((scroll + tall) / JOIN_ROW_H).to_u64() + 1, n)
+        let end = std.num.min(((scroll + tall) / JOIN_ROW_H).to_u64() + 1, n)
         let list_style = v.style(ui.Style { clip_children: true, radius: 8.0 })
         v.list("list", ui.Box { h: .Fixed(tall), style: list_style }, ui.ListAt { first, end, anchor: first, top: 0.0 - (scroll - first.to_f32() * JOIN_ROW_H), sticky: .None, count: n }) { mut v =>
             for i in first..end { join_row(j, i, row_w, mut v) }

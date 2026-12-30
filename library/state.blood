@@ -406,14 +406,16 @@ pub struct JoinRow {
     pub to: f64 = 0.0
     pub bytes: u64 = 0
     pub seconds: f64 = 0.0
+    /// The picture's size, or 0 by 0 where the list could not read it.
+    pub w: u32 = 0
+    pub h: u32 = 0
 }
 
 /// The join panel: the clips in the order they will play, the first order for Start over,
-/// whether Newest first was pressed, and how far its list is scrolled.
+/// and how far its list is scrolled.
 pub struct Joining {
     pub rows: Vec<JoinRow> = []
     pub first: Vec<JoinRow> = []
-    pub newest: bool = false
     pub scroll: f32 = 0.0
 }
 
@@ -853,7 +855,13 @@ pub fn join_total(rows: [JoinRow]) -> f64 {
     total
 }
 
+/// Videos of the same size are mostly copied as they are; of different ones, all are made anew at the rate for that.
 pub fn join_bytes(rows: [JoinRow]) -> u64 {
+    if rows.len() > 1 && rows.any({ r => r.w != rows[0].w || r.h != rows[0].h }) && !rows.any({ r => r.w == 0 || r.h == 0 }) {
+        let (w, h) = clip.join_canvas([(r.w, r.h) for r in rows].view_of())
+        let bps = clip.join_video_bps(w, h, 60).to_u64() + clip.UPRIGHT_AUDIO_BPS.to_u64()
+        return (bps.to_f64() * join_total(rows) / 8.0).to_u64()
+    }
     let total: u64 = 0
     for row in rows { total += join_estimate(row) }
     total
@@ -3050,7 +3058,7 @@ priv fn State.open_join(mut s: State) {
         let (from, to) = cut_of(s.cuts, item.path, item.seconds) ?? (0.0, item.seconds)
         rows.push(JoinRow {
             path: item.path.clone(), heading: item.heading(), game: item.source.clone()
-            from, to, bytes: item.bytes, seconds: item.seconds
+            from, to, bytes: item.bytes, seconds: item.seconds, w: item.w, h: item.h
         })
     }
     s.joining = .Some(Joining { rows: rows.clone(), first: rows })
@@ -3139,7 +3147,6 @@ priv fn State.join_reverse(mut s: State) {
     let k = j.rows.len()
     while k > 0 { k -= 1; flipped.push(j.rows[k].clone()) }
     j.rows = flipped
-    j.newest = !j.newest
     s.joining = .Some(move j)
 }
 
@@ -3148,7 +3155,6 @@ priv fn State.join_again(mut s: State) {
     let .Some(open) = std.mem.take(mut s.joining) else { return }
     let j = move open
     j.rows = j.first.clone()
-    j.newest = false
     j.scroll = 0.0
     s.joining = .Some(move j)
 }
@@ -3394,6 +3400,10 @@ test "the join panel moves, leaves out, turns around and starts over" {
     assert j.rows[2].from == 1.5 && j.rows[2].to == 4.0 && join_length(j.rows[2]) == 2.5
     assert std.f64.abs(join_total(j.rows.view_of()) - 52.5) < 0.0001
     assert join_bytes(j.rows.view_of()) == 5250
+    // Of different sizes: made anew for the canvas they share, whatever the files take.
+    let two = [JoinRow { path: "a", heading: "", game: "", to: 10.0, bytes: 1, seconds: 10.0, w: 1920, h: 1080 }, JoinRow { path: "b", heading: "", game: "", to: 10.0, bytes: 1, seconds: 10.0, w: 1280, h: 720 }]
+    let (cw, ch) = clip.join_canvas([(1920u32, 1080u32), (1280, 720)])
+    assert join_bytes(two) == (clip.join_video_bps(cw, ch, 60).to_u64() + clip.UPRIGHT_AUDIO_BPS.to_u64()) * 20 / 8
     assert join_why(3) == "" && join_why(1) == "Only one clip is left" && join_why(0) == "No clips are left"
     assert join_why(51) == "At most 50 clips can be joined"
     s.join_move("b.mkv", false)
@@ -3410,10 +3420,10 @@ test "the join panel moves, leaves out, turns around and starts over" {
     assert j5.rows.len() == 2 && !j5.rows.any({ r => r.path == "c.mp4" })
     s.join_reverse()
     let .Some(j6) = s.joining else { assert false; return }
-    assert j6.newest && j6.rows[0].path == "a.mp4" && j6.rows[1].path == "b.mkv"
+    assert j6.rows[0].path == "a.mp4" && j6.rows[1].path == "b.mkv"
     s.join_again()
     let .Some(j7) = s.joining else { assert false; return }
-    assert !j7.newest && j7.rows.len() == 3
+    assert j7.rows.len() == 3
     assert j7.rows[0].path == "b.mkv" && j7.rows[1].path == "c.mp4" && j7.rows[2].path == "a.mp4"
     s.join_leave("b.mkv")
     let .Some(j8) = s.joining else { assert false; return }

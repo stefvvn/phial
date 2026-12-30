@@ -138,7 +138,7 @@ saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.
 **Join into one video** in the right-click menu of two or more videos first opens a panel (`joining` in
 `library/state.blood`, `library/join_view.blood`): the videos in the order they will play, oldest saved first, each
 with its heading, game and kept length from `cuts.json` (what is kept is what joins), and together their length and
-roughly the size. Small keys move a row up or down or leave it out; **Newest first** turns the order around,
+roughly the size. Small keys move a row up or down or leave it out; **Reverse order** turns the order around,
 **Start over** brings back the first order, and with fewer than two left Join is dimmed and says why. Rows keep paths,
 not places in the list, so a clip deleted, renamed or gone in a rescan leaves the panel and another is never joined in
 its place.
