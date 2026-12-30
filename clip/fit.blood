@@ -2,9 +2,9 @@
 /// that have to be encoded again.
 namespace clip
 
-/// The most a joined clip is made at, in either direction.
-pub const JOIN_MOST_W: u32 = 2560
-pub const JOIN_MOST_H: u32 = 1440
+/// The most a joined clip is made at, along its longer and its shorter side.
+pub const JOIN_MOST_LONG: u32 = 2560
+pub const JOIN_MOST_SHORT: u32 = 1440
 
 /// The canvas a joined clip is made at, and where one picture sits inside it. All sizes and
 /// positions are even for NV12.
@@ -36,7 +36,8 @@ priv fn fit_even_ratio(num: u64, den: u64) -> u32 {
     std.num.max(n * 2, 2).to_u32()
 }
 
-/// The size of the largest clip, at most 2560 by 1440 and both even. A tie takes the wider.
+/// The size of the largest clip, made smaller in its own shape when it is over 2560 by 1440 (or 1440 by 2560),
+/// and both even. A tie takes the wider.
 pub fn join_canvas(sizes: [(u32, u32)]) -> (u32, u32) {
     let best_w: u32 = 0
     let best_h: u32 = 0
@@ -51,9 +52,21 @@ pub fn join_canvas(sizes: [(u32, u32)]) -> (u32, u32) {
         }
     }
     if best_area == 0 { return (1920, 1080) }
-    let w = std.num.max(std.num.min(best_w, JOIN_MOST_W) & 0xffff_fffe, 2)
-    let h = std.num.max(std.num.min(best_h, JOIN_MOST_H) & 0xffff_fffe, 2)
-    (w, h)
+    let long = std.num.max(best_w, best_h).to_u64()
+    let short = std.num.min(best_w, best_h).to_u64()
+    let (most_long, most_short) = (JOIN_MOST_LONG.to_u64(), JOIN_MOST_SHORT.to_u64())
+    if long <= most_long && short <= most_short {
+        return (std.num.max(best_w & 0xffff_fffe, 2), std.num.max(best_h & 0xffff_fffe, 2))
+    }
+    // Whichever side is further over says how much smaller.
+    let (num, den) = if long * most_short >= short * most_long { (most_long, long) } else { (most_short, short) }
+    (fit_even_ratio(best_w.to_u64() * num, den), fit_even_ratio(best_h.to_u64() * num, den))
+}
+
+/// The bit rate of a joined clip: that of an upright one, for as many pixels as it has.
+pub fn join_video_bps(w: u32, h: u32, fps: u32) -> u32 {
+    let full = UPRIGHT_W.to_u64() * UPRIGHT_H.to_u64()
+    std.num.clamp(upright_video_bps(fps).to_u64() * w.to_u64() * h.to_u64() / full, 2_500_000, 30_000_000).to_u32()
 }
 
 /// Fits `w` by `h` inside `canvas_w` by `canvas_h`, keeping its shape and centering it.
@@ -123,7 +136,9 @@ test "the canvas is the largest clip, capped at 2560 by 1440 and even" {
     assert join_canvas([(1920, 1080), (2560, 1440), (1080, 1920)]) == (2560, 1440)
     assert join_canvas([(3840, 2160), (1280, 720)]) == (2560, 1440)
     assert join_canvas([(1921, 1081)]) == (1920, 1080)
-    assert join_canvas([(1080, 1920)]) == (1080, 1440)
+    assert join_canvas([(1080, 1920)]) == (1080, 1920) && join_canvas([(2160, 3840)]) == (1440, 2560)
+    assert join_canvas([(3440, 1440)]) == (2560, 1072) && join_canvas([(1920, 1200), (2560, 1600)]) == (2304, 1440)
+    assert join_video_bps(1920, 1080, 60) == 12_000_000 && join_video_bps(2560, 1440, 60) == 21_333_333 && join_video_bps(320, 180, 30) == 2_500_000
     assert join_canvas([(640, 360), (360, 640)]) == (640, 360)
     assert join_canvas([]) == (1920, 1080)
 }

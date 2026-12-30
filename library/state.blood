@@ -119,6 +119,16 @@ pub enum Msg {
     ToSearch
     Name
     Unname
+    /// Opens the tags of the clip or clips, presses one, types a new one, or closes them.
+    Tags
+    Tag { word: str }
+    TypeTag { change: ui.FieldChange }
+    AddTag
+    CloseTags
+    ToTag
+    /// Opens or closes the tags to narrow the list by, and picks one.
+    TagMenu
+    PickTag { index: Option<u64> }
     /// Says that what a clip is of is no game, or that it is one after all.
     NotGame
     /// Takes this one off the list of what is no game.
@@ -146,6 +156,9 @@ pub enum Msg {
     /// Records the microphone at this place in the list, or Windows' default.
     PickMicrophone { index: Option<u64> }
     PickFolder
+    /// Asks for another folder whose videos are listed, or takes one off the list.
+    AddOtherFolder
+    RemoveOtherFolder { index: u64 }
     OpenFolder
     StreamDeck
     Check
@@ -284,6 +297,9 @@ pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 
 pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
 
+/// The tags panel for one clip or several, the field being typed in, and why the last one was refused.
+pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.TextField {}, pub said: str = "" }
+
 /// What waits for a key: a hotkey in the list, or the push-to-talk key.
 @derive(Copy, Eq) pub enum KeyTarget { Hotkey { index: u64 }, Talk }
 
@@ -306,6 +322,7 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
     pub total: u64 = 0
     pub auto_bytes: u64 = 0
     pub stars_missing: bool = false
+    pub tags_missing: bool = false
 }
 
 @derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join }
@@ -333,6 +350,14 @@ pub struct State {
     pub page: Page = .Clips
     /// Every clip there is, newest first.
     pub all_items: Vec<Item> = []
+    /// Those of Phial's own clips folder and of the other folders, kept apart while scanning.
+    pub own_items: Vec<Item> = []
+    pub other_items: Vec<Item> = []
+    /// What a look into each other folder found, once it answered.
+    pub other_scans: Vec<FolderScan> = []
+    /// Which look into the other folders is the last one asked for.
+    pub other_seq: u64 = 0
+    pub other_waiting: bool = false
     /// Those that are shown.
     pub items: Vec<Item> = []
     /// The sessions the shown clips make, and which one each belongs to, worked out when the list changes.
@@ -341,12 +366,20 @@ pub struct State {
     pub narrow: Narrow = Narrow {}
     /// Whether the list of games is open.
     pub choosing_game: bool = false
+    /// Whether the list of tags to narrow by is open.
+    pub choosing_tag: bool = false
     /// The keys of what has a star.
     pub stars: Vec<str> = []
     /// Whether `stars` could be read. When not, nothing is reclaimable.
     pub stars_ok: bool = true
+    /// What has which tags, by `clip.star_key`.
+    pub tags: Vec<clip.TagClip> = []
+    /// Whether `tags` could be read. When not, they are left alone and nothing is reclaimable.
+    pub tags_ok: bool = true
     /// The clip that is getting a name, and the name so far.
     pub naming: Option<Naming> = .None
+    /// The tags panel that is open, if any.
+    pub tagging: Option<Tagging> = .None
     pub scanned: bool = false
     /// How far down the list of clips is.
     pub scroll: f32 = 0.0
@@ -482,6 +515,7 @@ pub struct State {
     pub disk_at: i64 = 0
     pub disk_waiting: bool = false
     pub disk_stars_missing: bool = false
+    pub disk_tags_missing: bool = false
     /// The performance snapshot and its short on-demand sampler.
     pub perf: Perf = Perf {}
     pub last_export: Option<ExportStats> = .None
@@ -501,6 +535,27 @@ priv const MOST_NEAR: u64 = 200
 
 pub fn State.folder(s: State) -> str needs { win.Os, std.Unsafe } {
     if s.settings.folder.len() > 0 { s.settings.folder.clone() } else { win.clips_folder() }
+}
+
+/// Whether this path belongs to another folder the user added, instead of Phial's own clips folder.
+pub fn State.is_other(s: State, path: str) -> bool {
+    s.settings.other_folders.any({ f => clip.listed_in(path, f) })
+}
+
+/// Where a new file made from this clip goes: beside it when empty. What is made from a clip in
+/// another folder is saved in Phial's own clips folder, never there.
+pub fn State.save_folder(s: State, item: Item) -> str needs { win.Os, std.Unsafe } {
+    if item.other { "${s.folder()}\\${clip.file_name(item.source)}" } else { "" }
+}
+
+/// Whether it is in another folder that has not answered, or is not there now: what is known of it is kept.
+priv fn State.is_unread(s: State, path: str) -> bool {
+    s.settings.other_folders.any({ f => clip.listed_in(path, f) && !s.other_scans.any({ o => o.path == f && o.videos.is_some() }) })
+}
+
+/// What a star of this path is kept under: folder and file for own clips, the whole path for another folder's.
+pub fn State.star_key_of(s: State, path: str) -> str {
+    if s.is_other(path) { clip.star_key_other(path) } else { clip.star_key(path) }
 }
 
 /// Asks the worker thread to measure drive space and eligible auto-recording usage.
@@ -527,7 +582,8 @@ pub fn State.targets(s: State) -> Vec<str> {
 /// What to keep in the settings when a clip is of no game: its program, or what it is called. Nothing when it is
 /// of the desktop, or when the game itself told Phial about it.
 pub fn State.refusal(s: State, item: Item) -> Option<str> {
-    if item.source == "Desktop" || item.summary.is_some() || item.wow_summary.is_some() || clip.is_lol(item.source) { return .None }
+    // The name of a folder of another program says nothing about a game here.
+    if item.other || item.source == "Desktop" || item.summary.is_some() || item.wow_summary.is_some() || clip.is_lol(item.source) { return .None }
     if item.program.len() > 0 { return .Some(item.program.clone()) }
     // A screenshot does not say, but a clip of the same may.
     for i in s.all_items { if i.source == item.source && i.program.len() > 0 { return .Some(i.program.clone()) } }
@@ -537,6 +593,7 @@ pub fn State.refusal(s: State, item: Item) -> Option<str> {
 /// The game a clip is of for settings of its own: its program key and the name shown. Nothing when
 /// the program cannot be told for certain, since a shown name alone may belong to another program.
 pub fn State.profile_game(s: State, item: Item) -> Option<(str, str)> {
+    if item.other { return .None }
     if item.source == "Desktop" { return .None }
     if item.program.len() > 0 {
         let key = clip.game_key(item.program)
@@ -606,7 +663,7 @@ pub fn State.profile_games(s: State) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for i in s.all_items {
         if out.len() >= PROFILE_GAMES_MOST { break }
-        if i.source == "Desktop" { continue }
+        if i.source == "Desktop" || i.other { continue }
         let found = Option<str>.None
         if i.program.len() > 0 {
             let key = clip.game_key(i.program)
@@ -631,7 +688,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.choosing_game || s.upload_asks() { return }
+    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.choosing_game || s.choosing_tag || s.upload_asks() { return }
     if s.page == .Clip {
         if s.full.on { return }
         if s.open is .Some(o) {
@@ -692,6 +749,8 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             if page == .Clips && last.len() > 0 && last != s.opened { s.bring(last) }
             s.selected = []
             s.adding_profile = false
+            s.tagging = .None
+            s.choosing_tag = false
             s.page = page
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
@@ -739,7 +798,10 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Trim => {
             let job = if s.open is .Some(o) {
                 if o.trimming { Option<Job>.None }
-                else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to, keep_game: o.keep_game, keep_voice: o.keep_voice }) }
+                else {
+                    let folder = s.save_folder(o.item)
+                    Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to, keep_game: o.keep_game, keep_voice: o.keep_voice, folder })
+                }
             } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
         }
@@ -804,6 +866,17 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Unname => s.naming = .None
         .ToName | .ToSearch => {}
         .Name => if std.mem.take(mut s.naming) is .Some(n) { s.rename(d, n.path, n.name.value) }
+        .Tags => s.open_tags(targets)
+        .TypeTag(change) => if std.mem.take(mut s.tagging) is .Some(open) {
+            let t = move open
+            let _ = t.field.apply_change(change)
+            t.said = ""
+            s.tagging = .Some(move t)
+        }
+        .AddTag => s.add_tag()
+        .Tag { word } => s.toggle_tag(word)
+        .CloseTags => s.tagging = .None
+        .ToTag => {}
         .NotGame => if targets.len() == 1 {
             let found = Option<str>.None
             for i in s.all_items { if i.path == targets[0] { found = s.refusal(i) } }
@@ -896,7 +969,38 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .PickFolder => {
             let folder = win.pick_folder(win.Api.foreground_window())
-            if folder.len() > 0 { s.settings.folder = folder; s.save_settings(); s.rescan(d); s.ask_disk(d) }
+            if folder.len() > 0 {
+                s.settings.folder = folder.clone()
+                s.settings.other_folders = clip.clean_folders(folder, s.settings.other_folders)
+                s.other_seq += 1
+                s.keep_other_folders(s.settings.other_folders.view_of())
+                s.save_settings()
+                if s.scanned { s.adopt_items(d) }
+                s.rescan(d)
+                s.ask_disk(d)
+            }
+        }
+        .AddOtherFolder => {
+            let folder = win.pick_folder(win.Api.foreground_window())
+            if folder.len() > 0 {
+                let why = clip.folder_add(s.folder(), s.settings.other_folders.view_of(), folder.clone())
+                if why == .Accepted {
+                    s.settings.other_folders.push(clip.tidy_folder(folder))
+                    s.save_settings()
+                    s.say("Added the folder.")
+                    s.ask_others(d)
+                } else { s.say(clip.folder_refusal(why)) }
+            }
+        }
+        .RemoveOtherFolder(index) => if index < s.settings.other_folders.len() {
+            let left: Vec<str> = []
+            for i in 0..s.settings.other_folders.len() { if i != index { left.push(s.settings.other_folders[i].clone()) } }
+            s.settings.other_folders = left
+            s.save_settings()
+            s.keep_other_folders(s.settings.other_folders.view_of())
+            if s.scanned { s.adopt_items(d) }
+            s.say("Removed the folder. Its files were not changed.")
+            s.ask_others(d)
         }
         .OpenFolder => { let f = s.folder(); let _ = try { std.sys.Fs.make_dir_all(f)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(f, "") }
         .StreamDeck => {
@@ -937,14 +1041,23 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                 s.save_settings()
             }
         }
-        .Games => s.choosing_game = !s.choosing_game
+        .Games => { s.choosing_game = !s.choosing_game; s.choosing_tag = false }
         .PickGame(index) => {
             let games = games_of(s.all_items)
             s.choosing_game = false
+            s.choosing_tag = false
             s.narrow.game = if index is .Some(i) { if i < games.len() { games[i].0.clone() } else { "" } } else { "" }
             s.look_again()
         }
-        .Everything => { s.narrow.words.set(""); s.narrow.game = ""; s.narrow.sort = .All; s.look_again() }
+        .TagMenu => { s.choosing_tag = !s.choosing_tag; s.choosing_game = false }
+        .PickTag(index) => {
+            let tags = clip.all_tags(s.tags)
+            s.choosing_tag = false
+            s.choosing_game = false
+            s.narrow.tag = if index is .Some(i) { if i < tags.len() { tags[i].0.clone() } else { "" } } else { "" }
+            s.look_again()
+        }
+        .Everything => { s.narrow.words.set(""); s.narrow.game = ""; s.narrow.tag = ""; s.narrow.sort = .All; s.choosing_tag = false; s.look_again() }
         .Try(pr) => if !s.updating {
             if s.version.len() == 0 { s.say("This copy was not installed, so it cannot change to another build"); return }
             let new = if pr is .Some(n) {
@@ -1096,12 +1209,20 @@ priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsa
     if next.is_some() { s.shut_clip() } else { s.close_clip() }
     for p in doomed { note_cut(mut s.cuts, p, 0.0, 0.0, 0.0) }
     save_cuts(s.cuts)
-    let keys: Vec<str> = [clip.star_key(p) for p in doomed]
+    let keys: Vec<str> = [s.star_key_of(p) for p in doomed]
     if s.stars.any({ k => keys.any({ g => g == k }) }) { s.stars = [k.clone() for k in s.stars if !keys.any({ g => g == k })]; let _ = win.save_stars(s.stars) }
+    if s.tags_ok && s.tags.any({ c => keys.any({ k => k == c.key }) }) {
+        s.tags = clip.remove_keys(s.tags, keys)
+        let _ = win.save_tags(s.tags)
+    }
     if next.is_none() { s.page = .Clips }
     s.selected = []
     let gone = if doomed.len() == 1 { "Moved to the recycle bin" } else { "Moved ${doomed.len()} files to the recycle bin" }
     let went = win.recycle(doomed)
+    if went {
+        s.own_items = [i.clone() for i in s.own_items if !doomed.any({ p => p == i.path })]
+        s.other_items = [i.clone() for i in s.other_items if !doomed.any({ p => p == i.path })]
+    }
     s.say(if went { gone } else if doomed.len() == 1 { "Could not delete it" } else { "Could not delete all of them" })
     if (if went { next } else if next.is_some() { here } else { Option<Item>.None }) is .Some(i) { s.open_item(d, i, true) }
     s.rescan(d)
@@ -1233,10 +1354,36 @@ fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
 
+/// Keeps only the other folders in `kept` in the list's other clips and their counts.
+priv fn State.keep_other_folders(mut s: State, kept: [str]) {
+    s.other_scans = [f.clone() for f in s.other_scans if kept.any({ k => clip.same_folder(k, f.path) })]
+    s.other_items = [i.clone() for i in s.other_items if kept.any({ k => clip.listed_in(i.path, k) })]
+}
+
+/// Asks the other-folder task to look again, making this answer the one that counts.
+priv fn State.ask_others(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.WindowHost } {
+    s.other_seq += 1
+    s.other_waiting = s.settings.other_folders.len() > 0
+    if s.settings.other_folders.len() == 0 {
+        let had = s.other_items.len() > 0 || s.other_scans.len() > 0
+        s.other_items = []
+        s.other_scans = []
+        if had && s.scanned { s.adopt_items(d) }
+        return
+    }
+    d.scan_others(s.settings.other_folders.clone(), s.own_items.clone(), s.other_seq)
+}
+
 pub fn State.starred(s: State, path: str) -> bool {
-    let key = clip.star_key(path)
+    let key = s.star_key_of(path)
     s.stars.any({ k => k == key })
 }
+
+/// The tags of a clip, under the same key stars use.
+pub fn State.tags_for(s: State, path: str) -> Vec<str> { clip.tags_for_key(s.tags, s.star_key_of(path)) }
+
+/// What stars and tags of these are kept under. `clip.star_key` leaves such a key as it is.
+pub fn State.keys_of(s: State, paths: [str]) -> Vec<str> { [s.star_key_of(p) for p in paths] }
 
 /// Works out what all clips take on disk from what the list already knows. Grouping and sorting thousands
 /// takes more than a draw should, so this runs when the settings open or something in it changes under them.
@@ -1244,6 +1391,7 @@ pub fn State.refresh_storage(mut s: State) {
     if s.page != .Settings { return }
     let files: Vec<clip.DiskFile> = []
     for item in s.all_items {
+        if item.other { continue }
         let kind: clip.Kind = if !item.video { .Screenshot } else if item.session { .Session } else if item.taped { .Recording } else { .Clip }
         let key = clip.star_key(item.path)
         files.push(clip.DiskFile {
@@ -1251,6 +1399,7 @@ pub fn State.refresh_storage(mut s: State) {
             bytes: item.bytes,
             kind,
             starred: s.stars.any({ k => k == key }),
+            tagged: clip.tags_for_key(s.tags, key).len() > 0,
             as_saved: clip.as_saved(item.source, clip.stem_of(item.path)),
             saved: item.saved,
         })
@@ -1258,15 +1407,19 @@ pub fn State.refresh_storage(mut s: State) {
     let drive: Option<(u64, u64)> = if s.disk is .Some(d) {
         if d.total > 0 { .Some((d.free, d.total)) } else { .None }
     } else { .None }
-    s.storage = .Some(clip.storage(files, s.stars_ok, s.settings.record_space, drive))
+    s.storage = .Some(clip.storage(files, s.stars_ok, s.tags_ok, s.settings.record_space, drive))
 }
 
 priv fn State.apply_filter(mut s: State) {
     // The last clip of the game may be gone.
     if s.narrow.game.len() > 0 && !s.all_items.any({ i => i.source == s.narrow.game }) { s.narrow.game = "" }
+    if s.narrow.tag.len() > 0 && !clip.all_tags(s.tags).any({ t => clip.same_tag(t.0, s.narrow.tag) }) { s.narrow.tag = "" }
     let kept: Vec<Item> = []
     let look = Look.new(s.narrow.words.value, s.zone, day_of(s.today, s.zone))
-    for i in s.all_items { if s.narrow.keeps(i, s.starred(i.path), look) { kept.push(i.clone()) } }
+    for i in s.all_items {
+        let labels = s.tags_for(i.path)
+        if s.narrow.keeps(i, s.starred(i.path), labels, look) { kept.push(i.clone()) }
+    }
     s.items = kept
     s.refresh_storage()
     s.group_list()
@@ -1292,7 +1445,7 @@ priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, st
     let all = true
     for p in paths { if !s.starred(p) { all = false } }
     let before = s.stars.clone()
-    let keys: Vec<str> = [clip.star_key(p) for p in paths]
+    let keys: Vec<str> = [s.star_key_of(p) for p in paths]
     let left: Vec<str> = [k.clone() for k in s.stars if !keys.any({ g => g == k })]
     if !all { for k in keys { left.push(k.clone()) } }
     s.stars = left
@@ -1301,6 +1454,89 @@ priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, st
     s.stars_ok = true
     if s.narrow.sort == .Starred { s.apply_filter(); s.asked = .None; s.selected = [p.clone() for p in s.selected if s.items.any({ i => i.path == p })] }
     s.refresh_storage()
+}
+
+/// What is said when the tags file could not be read.
+pub const TAGS_UNREAD: str = "Your tags could not be read, so Phial will not change them."
+
+/// Opens the tags panel for these clips, unless the tags file could not be read.
+pub fn State.open_tags(mut s: State, paths: Vec<str>) {
+    if paths.len() == 0 { return }
+    if !s.tags_ok { s.say(TAGS_UNREAD); return }
+    s.tagging = .Some(Tagging { paths: paths.clone() })
+}
+
+priv fn State.add_tag(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let .Some(open) = std.mem.take(mut s.tagging) else { return }
+    let t = move open
+    if !s.tags_ok {
+        t.said = TAGS_UNREAD.clone()
+        s.tagging = .Some(move t)
+        return
+    }
+    let before = s.tags.clone()
+    let next: Option<Vec<clip.TagClip>> = .None
+    let why = ""
+    try { next = .Some(clip.add_tag(s.tags, s.keys_of(t.paths), t.field.value)?) } catch {
+        clip.TagIssue.Empty => why = clip.TagIssue.Empty.why()
+        clip.TagIssue.Long => why = clip.TagIssue.Long.why()
+        clip.TagIssue.Comma => why = clip.TagIssue.Comma.why()
+        clip.TagIssue.ClipFull => why = clip.TagIssue.ClipFull.why()
+        clip.TagIssue.AllFull => why = clip.TagIssue.AllFull.why()
+    }
+    if why.len() > 0 {
+        t.said = why
+        s.tagging = .Some(move t)
+        return
+    }
+    let .Some(added) = move next else { s.tagging = .Some(move t); return }
+    s.tags = move added
+    if !win.save_tags(s.tags) {
+        s.tags = before
+        t.said = "Could not save the tags."
+        s.tagging = .Some(move t)
+        return
+    }
+    t.field.set("")
+    t.said = ""
+    s.tagging = .Some(move t)
+    if s.narrow.tag.len() > 0 { s.apply_filter() }
+}
+
+priv fn State.toggle_tag(mut s: State, word: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let .Some(open) = std.mem.take(mut s.tagging) else { return }
+    let t = move open
+    if !s.tags_ok {
+        t.said = TAGS_UNREAD.clone()
+        s.tagging = .Some(move t)
+        return
+    }
+    let before = s.tags.clone()
+    let next: Option<Vec<clip.TagClip>> = .None
+    let why = ""
+    try { next = .Some(clip.toggle_tag(s.tags, s.keys_of(t.paths), word)?) } catch {
+        clip.TagIssue.Empty => why = clip.TagIssue.Empty.why()
+        clip.TagIssue.Long => why = clip.TagIssue.Long.why()
+        clip.TagIssue.Comma => why = clip.TagIssue.Comma.why()
+        clip.TagIssue.ClipFull => why = clip.TagIssue.ClipFull.why()
+        clip.TagIssue.AllFull => why = clip.TagIssue.AllFull.why()
+    }
+    if why.len() > 0 {
+        t.said = why
+        s.tagging = .Some(move t)
+        return
+    }
+    let .Some(changed) = move next else { s.tagging = .Some(move t); return }
+    s.tags = move changed
+    if !win.save_tags(s.tags) {
+        s.tags = before
+        t.said = "Could not save the tags."
+        s.tagging = .Some(move t)
+        return
+    }
+    t.said = ""
+    s.tagging = .Some(move t)
+    if s.narrow.tag.len() > 0 { s.apply_filter() }
 }
 
 /// Gives a file another name in its folder.
@@ -1315,19 +1551,45 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
     // The player holds the file open.
     let was_open = if s.open is .Some(o) { o.item.path == path } else { false }
     if was_open { s.close_clip() }
+    let before_tags = s.tags.clone()
+    let old_key = s.star_key_of(path)
+    let new_key = s.star_key_of(new)
+    let moved_tags = s.tags_ok && old_key != new_key && clip.tags_for_key(s.tags, old_key).len() > 0
+    // The tags are under the new name before the file is, so the recorder never finds it without.
+    if moved_tags {
+        let copied = clip.copy_tags(s.tags, old_key, new_key)
+        if !win.save_tags(copied) { s.say("Could not save the tags"); return }
+        s.tags = copied
+    }
     let starred = s.starred(path)
     // The star is there before the file is, so the recorder never finds one without the other.
-    if starred { s.stars.push(clip.star_key(new)); let _ = win.save_stars(s.stars) }
+    if starred { s.stars.push(new_key.clone()); let _ = win.save_stars(s.stars) }
     let done = try { std.sys.Fs.rename(path, new)?; true } catch { std.sys.IoError { .. } => false }
     let now = if done { new.clone() } else { path.clone() }
+    if moved_tags {
+        if done {
+            s.tags = clip.remove_keys(s.tags, [old_key.clone()])
+            let _ = win.save_tags(s.tags)
+        } else {
+            s.tags = before_tags
+            let _ = win.save_tags(s.tags)
+        }
+    }
     if starred {
-        let gone = clip.star_key(if done { path } else { new })
+        let gone = if done { old_key.clone() } else { new_key.clone() }
+        let kept = if done { new_key.clone() } else { old_key.clone() }
         // Only its case may have changed.
-        if gone != clip.star_key(now) { s.stars = [k.clone() for k in s.stars if k != gone]; let _ = win.save_stars(s.stars) }
+        if gone != kept { s.stars = [k.clone() for k in s.stars if k != gone]; let _ = win.save_stars(s.stars) }
     }
     if done {
         for i in 0..s.all_items.len() {
             if s.all_items[i].path == path { s.all_items[i].path = new.clone(); s.all_items[i].name = clip.own_name(s.all_items[i].source, clip.stem_of(new)) }
+        }
+        for i in 0..s.own_items.len() {
+            if s.own_items[i].path == path { s.own_items[i].path = new.clone(); s.own_items[i].name = clip.own_name(s.own_items[i].source, clip.stem_of(new)) }
+        }
+        for i in 0..s.other_items.len() {
+            if s.other_items[i].path == path { s.other_items[i].path = new.clone(); s.other_items[i].name = clip.own_name(s.other_items[i].source, clip.stem_of(new)) }
         }
         for i in 0..s.thumbs.len() { if s.thumbs[i].path == path { s.thumbs[i].path = new.clone() } }
         for i in 0..s.cuts.len() { if s.cuts[i].path == path { s.cuts[i].path = new.clone(); s.cut_changed = true } }
@@ -1394,7 +1656,7 @@ pub fn State.patience(s: State) -> u64 {
     if s.skim_soon { return 8 }
     if s.pictures { return 15 }
     if s.told.waits() { return 60 }
-    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else if s.signing || s.sending() { 250 } else { 2000 }
+    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else if s.signing || s.sending() || s.other_waiting { 250 } else { 2000 }
 }
 
 /// Everything that happens without being asked: once per turn of the window's loop.
@@ -1488,34 +1750,59 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
     s.recorder = r
 }
 
+/// Puts Phial's own clips and those of the other folders together, newest first, and shows them.
+priv fn State.adopt_items(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.WindowHost } {
+    // A menu is about a place in the list, which may have moved.
+    s.menu = .None
+    let merged: Vec<Item> = []
+    for i in s.own_items { merged.push(i.clone()) }
+    for i in s.other_items { merged.push(i.clone()) }
+    merged.sort_by({ a, b =>
+        if a.saved > b.saved { .Less }
+        else if a.saved < b.saved { .Greater }
+        else if a.other != b.other { if a.other { .Greater } else { .Less } }
+        else { .Equal }
+    })
+    s.all_items = merged
+    s.apply_filter()
+    s.scanned = true
+    let still: Vec<str> = []
+    for p in s.selected { if s.items.any({ i => i.path == p }) { still.push(p.clone()) } }
+    s.selected = still
+    // An empty list may be a drive that is not there.
+    if s.all_items.len() > 0 {
+        let left: Vec<Cut> = []
+        for c in s.cuts { if s.all_items.any({ i => i.path == c.path }) || s.is_unread(c.path) { left.push(c.clone()) } }
+        if left.len() != s.cuts.len() { s.cuts = left; s.cut_changed = true }
+    }
+    // Forget the thumbnails of files that are gone, and of those that had none: they may now.
+    let keep: Vec<Thumb> = []
+    for t in s.thumbs {
+        // An open match goes on without the pictures that could not be had.
+        if (!t.image.is_none() || s.page == .Clip && is_art(t.path)) && (is_art(t.path) || s.all_items.any({ i => i.path == t.path })) { keep.push(t.clone()) } else { s.forget(t) }
+    }
+    s.thumbs = keep
+    s.asked = .None
+    if s.page == .Settings { s.ask_disk(d) }
+}
+
 /// Uses what the worker finished.
 priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    if s.waiting > 0 && !(done is .Thumb { .. }) { s.waiting -= 1 }
+    if s.waiting > 0 && !(done is .Thumb { .. } | .OtherItems { .. }) { s.waiting -= 1 }
     match move done {
         .Items(items) => {
-            // A menu is about a place in the list, which may have moved.
-            s.menu = .None
-            s.all_items = items
-            s.apply_filter()
-            s.scanned = true
-            let still: Vec<str> = []
-            for p in s.selected { if s.items.any({ i => i.path == p }) { still.push(p.clone()) } }
-            s.selected = still
-            // An empty list may be a drive that is not there.
-            if s.all_items.len() > 0 {
-                let left: Vec<Cut> = []
-                for c in s.cuts { if s.all_items.any({ i => i.path == c.path }) { left.push(c.clone()) } }
-                if left.len() != s.cuts.len() { s.cuts = left; s.cut_changed = true }
+            s.own_items = items
+            s.adopt_items(d)
+            // The scan of the other folders follows once Phial's own are known.
+            s.ask_others(d)
+        }
+        .OtherItems { items, folders, seq } => {
+            if seq == s.other_seq {
+                s.other_waiting = false
+                s.other_items = items
+                s.other_scans = folders
+                s.adopt_items(d)
             }
-            // Forget the thumbnails of files that are gone, and of those that had none: they may now.
-            let keep: Vec<Thumb> = []
-            for t in s.thumbs {
-                // An open match goes on without the pictures that could not be had.
-                if (!t.image.is_none() || s.page == .Clip && is_art(t.path)) && (is_art(t.path) || s.all_items.any({ i => i.path == t.path })) { keep.push(t.clone()) } else { s.forget(t) }
-            }
-            s.thumbs = keep
-            s.asked = .None
-            if s.page == .Settings { s.ask_disk(d) }
         }
         .Crashes(rows) => {
             s.checking_crashes = false
@@ -1544,6 +1831,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         }
         .Disk(stats) => {
             s.disk_stars_missing = if stats is .Some(disk) { disk.stars_missing } else { false }
+            s.disk_tags_missing = if stats is .Some(disk) { disk.tags_missing } else { false }
             s.disk = stats
             s.disk_at = s.now
             s.disk_waiting = false
@@ -1833,6 +2121,8 @@ pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui
 priv fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.filtering = false
     s.choosing_game = false
+    s.choosing_tag = false
+    s.tagging = .None
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         s.pulse.release()
@@ -2159,7 +2449,8 @@ priv fn State.start_join(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     if join_notice(count) is .Some(why) { s.say(why); return }
     let parts = s.join_parts()
     d.begin_export()
-    d.add(.Join { parts })
+    let folder = s.save_folder(s.join_items()[0])
+    d.add(.Join { parts, folder })
     s.waiting += 1
     s.exporting = .Some(ExportWork { title: "Join ${count} clips", kind: .Join })
 }
@@ -2188,15 +2479,15 @@ priv fn State.start_upright(mut s: State, d: Desk, targets: Vec<str>) needs { wi
 /// Starts saving the open clip upright between the trim grips, with the sounds that are kept.
 priv fn State.save_upright(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let job = Option<(str, f64, f64, bool, bool, f32, str, [u32; 2])>.None
+    let job = Option<(str, f64, f64, bool, bool, f32, str, [u32; 2], str)>.None
     if s.open is .Some(o) {
         if o.item.video {
-            if o.upright is .Some(focus) { job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, focus, o.item.heading(), o.whole)) }
+            if o.upright is .Some(focus) { job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, focus, o.item.heading(), o.whole, s.save_folder(o.item))) }
         }
     }
-    let .Some((path, from, to, keep_game, keep_voice, focus, title, seen)) = job else { return }
+    let .Some((path, from, to, keep_game, keep_voice, focus, title, seen, folder)) = job else { return }
     d.begin_export()
-    d.add(.Upright { path, from, to, keep_game, keep_voice, focus, seen })
+    d.add(.Upright { path, from, to, keep_game, keep_voice, focus, seen, folder })
     s.waiting += 1
     s.exporting = .Some(ExportWork { title, kind: .Upright })
     s.with_open({ mut o => o.upright = .None })
@@ -2293,4 +2584,39 @@ test "a game for a profile is keyed by program, or known from the game itself, n
     s.all_items = [doom.clone(), other, profile_item("d.mp4", "Desktop", "")]
     s.settings.profiles = [clip.Profile { program: "doom2", name: "DOOM" }]
     assert s.profile_games() == [("doom", "DOOM")]
+}
+
+test "clips of other folders are kept apart for stars and are never Phial's on disk" {
+    let s = State { host: 0, settings: clip.Settings { other_folders: ["D:\\Medal"], record_space: 0 } }
+    let own = Item { path: "C:\\Clips\\DOOM\\One.mp4", source: "DOOM", video: true, bytes: 100, saved: 10, seconds: 1.0, marks: [], place: "", auto: "", focus: .None }
+    let a = Item { path: "D:\\Medal\\Apex\\One.mp4", source: "Apex", video: true, bytes: 500, saved: 30, seconds: 1.0, marks: [], place: "", auto: "", focus: .None, other: true }
+    let b = Item { path: "E:\\Other\\Apex\\One.mp4", source: "Apex", video: true, bytes: 700, saved: 20, seconds: 1.0, marks: [], place: "", auto: "", focus: .None, other: true }
+    s.all_items = [a.clone(), b.clone(), own.clone()]
+    assert s.star_key_of(own.path) == clip.star_key(own.path)
+    assert s.star_key_of(a.path) != s.star_key_of(b.path)
+    assert s.star_key_of(a.path) != s.star_key_of(own.path)
+    // A star on one named alike does not put one on the other.
+    let was = s.stars.clone()
+    s.stars = [clip.star_key_other(a.path)]
+    // Nor does a tag.
+    s.tags = try { clip.add_tag([], s.keys_of([a.path.clone()]), "Funny")? } catch { _ => [] }
+    assert s.tags_for(a.path) == ["Funny"] && s.tags_for(b.path).len() == 0 && s.tags_for(own.path).len() == 0
+    assert s.starred(a.path) && !s.starred(b.path) && !s.starred(own.path)
+    s.stars = was
+    // What is made from one goes to Phial's own clips folder.
+    s.settings.folder = "C:\\Clips"
+    provide { std.Unsafe } { provide { win.Api, win.Call } { assert s.save_folder(a) == "C:\\Clips\\Apex" && s.save_folder(own) == "" } }
+    // Until its folder has answered nothing that is known of a clip there is forgotten.
+    assert s.is_unread(a.path) && !s.is_unread(own.path) && !s.is_unread(b.path)
+    s.other_scans = [FolderScan { path: "D:\\Medal" }]
+    assert s.is_unread(a.path)
+    s.other_scans = [FolderScan { path: "D:\\Medal", videos: .Some(1) }]
+    assert !s.is_unread(a.path)
+    // Its folder is no game to refuse, or to have settings of its own.
+    assert s.refusal(a).is_none() && s.profile_game(a).is_none() && s.profile_games().len() == 0
+    // What the other folders hold is not counted as Phial's files on disk.
+    s.page = .Settings
+    s.refresh_storage()
+    let .Some(st) = s.storage else { assert false; return }
+    assert st.total == own.bytes && st.games.len() == 1 && st.games[0].game == "DOOM"
 }

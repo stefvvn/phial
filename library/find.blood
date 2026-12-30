@@ -10,10 +10,12 @@ pub struct Narrow {
     pub words: ui.TextField = ui.TextField {}
     /// A game's name, or empty for all of them.
     pub game: str = ""
+    /// One tag, or empty for all of them.
+    pub tag: str = ""
     pub sort: Sort = .All
 }
 
-pub fn Narrow.any(n: Narrow) -> bool { n.words.value.trim().len() > 0 || n.game.len() > 0 || n.sort != .All }
+pub fn Narrow.any(n: Narrow) -> bool { n.words.value.trim().len() > 0 || n.game.len() > 0 || n.tag.len() > 0 || n.sort != .All }
 
 /// What one can look for in a clip: what it is headed with, the game, the map, and what happened.
 priv fn Item.text(i: Item) -> str {
@@ -50,7 +52,7 @@ pub fn Look.new(typed: str, zone: i64, today: i64) -> Look {
 /// called for short, and what kind it is.
 priv struct Tags { month: u64, day: u64, all: Vec<str> }
 
-priv fn Item.tags(i: Item, look: Look) -> Tags {
+priv fn Item.tags(i: Item, look: Look, labels: [str]) -> Tags {
     let day = day_of(i.saved, look.zone)
     let d = std.time.at_offset(std.time.Timestamp { ns: day * 86_400_000_000_000 }, 0).date
     let month = d.month.to_u64()
@@ -62,6 +64,10 @@ priv fn Item.tags(i: Item, look: Look) -> Tags {
     let (letters, short) = short_names(i.source)
     if letters.len() > 1 { all.push(letters) }
     if short.len() > 1 { all.push(short) }
+    // A tag is found by the start of each of its words, as the game's name is.
+    for label in labels {
+        for w in std.text.ascii_lower_str(label).split(" ") { if w.len() > 0 { all.push(w.clone()) } }
+    }
     Tags { month, day: of_month, all }
 }
 
@@ -107,23 +113,24 @@ priv fn day_number(word: str) -> u64 {
     if n <= 31 && (rest == "" || rest == "st" || rest == "nd" || rest == "rd" || rest == "th") { n } else { 0 }
 }
 
-/// Whether every word is somewhere in the clip.
-pub fn Item.has_words(i: Item, look: Look) -> bool {
+/// Whether every word is somewhere in the clip, its game, its kind, its day, or one of its tags.
+pub fn Item.has_words(i: Item, look: Look, labels: [str]) -> bool {
     if look.words.len() == 0 { return true }
     let text = i.text()
-    let tags = Option<Tags>.None
+    let extra = Option<Tags>.None
     for w in look.words {
         if text.contains(w.text) { continue }
-        if tags.is_none() { tags = .Some(i.tags(look)) }
-        let .Some(t) = tags else { return false }
+        if extra.is_none() { extra = .Some(i.tags(look, labels)) }
+        let .Some(t) = extra else { return false }
         if !(if w.day > 0 { t.month == w.month && t.day == w.day } else { t.has(w.text) }) { return false }
     }
     true
 }
 
-pub fn Narrow.keeps(n: Narrow, i: Item, starred: bool, look: Look) -> bool {
+pub fn Narrow.keeps(n: Narrow, i: Item, starred: bool, labels: [str], look: Look) -> bool {
     let kind = match n.sort { .All => true, .Starred => starred, .Recordings => i.taped, .Auto => i.auto.len() > 0 }
-    kind && (n.game.len() == 0 || i.source == n.game) && i.has_words(look)
+    let tag = n.tag.len() == 0 || labels.any({ t => clip.same_tag(t, n.tag) })
+    kind && tag && (n.game.len() == 0 || i.source == n.game) && i.has_words(look, labels)
 }
 
 /// The games there are clips of, the one played last first, and how many clips each has.
@@ -142,11 +149,11 @@ priv fn sample(move source: str, move name: str, move auto: str, taped: bool, ma
 
 test "clips are found by any of their words" {
     let i = sample("League of Legends", "", "Laughter", false, [.Dragon, .Dragon, .Kill])
-    for words in ["", "  ", "league", "LEGENDS drag", "rift", "laugh kill"] { assert i.has_words(typed(words)) }
-    assert !i.has_words(typed("league baron")) && !i.has_words(typed("doom"))
+    for words in ["", "  ", "league", "LEGENDS drag", "rift", "laugh kill"] { assert i.has_words(typed(words), []) }
+    assert !i.has_words(typed("league baron"), []) && !i.has_words(typed("doom"), [])
     let won = i.clone()
     won.summary = .Some(clip.Summary { champion: "Ahri", position: "MIDDLE", result: "Win" })
-    assert won.has_words(typed("ahri mid victory")) && !won.has_words(typed("ahri defeat"))
+    assert won.has_words(typed("ahri mid victory"), []) && !won.has_words(typed("ahri defeat"), [])
     // A recording of a match is headed with the champion, until it has a name.
     assert won.heading() == "Laughter · Ahri"
     won.taped = true
@@ -157,15 +164,32 @@ test "clips are found by any of their words" {
     let wow = sample("World of Warcraft", "", "", true, [.Victory])
     wow.place = "Nerub-ar Palace"
     wow.wow_summary = .Some(clip.WowSummary { kind: "Raid", zone: "Nerub-ar Palace", boss: "Queen Ansurek", difficulty: "Mythic", result: "Kill", pulls: 4, duration: 310 })
-    assert wow.has_words(typed("mythic ansurek kill")) && !wow.has_words(typed("wipe"))
+    assert wow.has_words(typed("mythic ansurek kill"), []) && !wow.has_words(typed("wipe"), [])
     assert wow.heading() == "Queen Ansurek"
 }
 
-test "the list is narrowed by game, star and kind together" {
+test "the list is narrowed by game, kind and tag together" {
     let i = sample("DOOM", "", "", true, [])
-    assert !Narrow {}.any() && Narrow {}.keeps(i, false, typed(""))
-    assert Narrow { sort: .Recordings, game: "DOOM" }.keeps(i, false, typed("")) && !Narrow { sort: .Recordings, game: "Apex" }.keeps(i, false, typed(""))
-    assert !Narrow { sort: .Starred }.keeps(i, false, typed("")) && Narrow { sort: .Starred }.keeps(i, true, typed("")) && !Narrow { sort: .Auto }.keeps(i, true, typed(""))
+    assert !Narrow {}.any() && Narrow {}.keeps(i, false, [], typed(""))
+    assert Narrow { sort: .Recordings, game: "DOOM" }.keeps(i, false, [], typed("")) && !Narrow { sort: .Recordings, game: "Apex" }.keeps(i, false, [], typed(""))
+    assert !Narrow { sort: .Starred }.keeps(i, false, [], typed("")) && Narrow { sort: .Starred }.keeps(i, true, [], typed("")) && !Narrow { sort: .Auto }.keeps(i, true, [], typed(""))
+    assert Narrow { tag: "Funny" }.any() && Narrow { tag: "Funny" }.keeps(i, false, ["funny"], typed(""))
+    assert !Narrow { tag: "Funny" }.keeps(i, false, ["montage"], typed(""))
+    assert Narrow { tag: "Funny", game: "DOOM", sort: .Recordings }.keeps(i, false, ["FUNNY"], typed("")) && !Narrow { tag: "Funny", game: "Apex" }.keeps(i, false, ["funny"], typed(""))
+    // A tag and words both have to match.
+    assert Narrow { tag: "Funny" }.keeps(i, false, ["funny"], typed("doom")) && !Narrow { tag: "Funny" }.keeps(i, false, ["funny"], typed("baron"))
+}
+
+test "clips are found by the start of the words of their tags" {
+    let i = sample("DOOM", "", "", true, [])
+    let tags = ["Funny", "for the montage"]
+    for words in ["funny", "fun", "Mont", "for the mont"] { assert i.has_words(typed(words), tags) }
+    for words in ["unny", "other", "mont age"] { assert !i.has_words(typed(words), tags) }
+    // A tag is not found in the middle of its words, and a clip with no tags is not found by one.
+    assert !i.has_words(typed("age"), tags) && !i.has_words(typed("funny"), [])
+    // Numbers in tags are whole, as everywhere else.
+    let n = sample("DOOM", "", "", true, [])
+    assert n.has_words(typed("2026"), ["clip 2026"]) && !n.has_words(typed("2026"), ["clip 20260"])
 }
 
 test "games are listed once, the last played first" {
@@ -180,27 +204,27 @@ test "clips are found by when they were saved" {
     let i = sample("Counter-Strike 2", "", "", false, [])
     // 2026-12-24 22:42 UTC, a Thursday.
     i.saved = 1_798_152_120 * 1_000_000_000
-    for words in ["dec 24", "December 24, 2026", "24 dec", "dec 24th", "december", "dec", "24", "2026", "2026-12", "2026-12-24", "thursday", "thu", "yesterday", "11:42 pm", "rift dec"] { assert i.has_words(typed(words)) }
-    for words in ["dec 2", "dec 25", "nov 24", "23", "202", "today", "friday", "10:42", "am", "urs", "doom dec 24"] { assert !i.has_words(typed(words)) }
+    for words in ["dec 24", "December 24, 2026", "24 dec", "dec 24th", "december", "dec", "24", "2026", "2026-12", "2026-12-24", "thursday", "thu", "yesterday", "11:42 pm", "rift dec"] { assert i.has_words(typed(words), []) }
+    for words in ["dec 2", "dec 25", "nov 24", "23", "202", "today", "friday", "10:42", "am", "urs", "doom dec 24"] { assert !i.has_words(typed(words), []) }
     // Midnight is where the user is, not in UTC.
     i.saved += 3600 * 1_000_000_000
-    assert i.has_words(typed("dec 25")) && i.has_words(typed("today friday")) && !i.has_words(typed("yesterday"))
+    assert i.has_words(typed("dec 25"), []) && i.has_words(typed("today friday"), []) && !i.has_words(typed("yesterday"), [])
     // A name may look like a day.
     i.name = "May 4 ace"
-    assert i.has_words(typed("may 4")) && !i.has_words(typed("may 5"))
+    assert i.has_words(typed("may 4"), []) && !i.has_words(typed("may 5"), [])
 }
 
 test "games are found by what they are called for short" {
     let i = sample("Counter-Strike 2", "", "", false, [])
-    assert i.has_words(typed("cs2")) && i.has_words(typed("CS")) && !i.has_words(typed("cs3"))
-    assert sample("League of Legends", "", "", false, []).has_words(typed("lol")) && short_names("DOOM") == ("d", "d")
+    assert i.has_words(typed("cs2"), []) && i.has_words(typed("CS"), []) && !i.has_words(typed("cs3"), [])
+    assert sample("League of Legends", "", "", false, []).has_words(typed("lol"), []) && short_names("DOOM") == ("d", "d")
 }
 
 test "kinds are found by their names" {
     let i = sample("DOOM", "", "", false, [])
-    assert i.has_words(typed("clip")) && !i.has_words(typed("recording"))
+    assert i.has_words(typed("clip"), []) && !i.has_words(typed("recording"), [])
     i.taped = true
-    assert i.has_words(typed("recording")) && !i.has_words(typed("clip"))
+    assert i.has_words(typed("recording"), []) && !i.has_words(typed("clip"), [])
     i.video = false
-    assert i.has_words(typed("screenshot"))
+    assert i.has_words(typed("screenshot"), [])
 }

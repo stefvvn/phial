@@ -29,14 +29,18 @@ pub fn main() -> u8 {
 }
 
 priv fn run(update: bool, raise: bool) -> u8 needs { win.Os, Wheel, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
-    let d = Desk { inbox: std.sync.Mutex.new(Inbox {}), wake: win.Api.create_event(0, 0, 0, 0), look: win.Api.create_event(0, 0, 0, 0) }
+    let d = Desk {
+        inbox: std.sync.Mutex.new(Inbox {}), other: std.sync.Mutex.new(OtherInbox {})
+        wake: win.Api.create_event(0, 0, 0, 0), look: win.Api.create_event(0, 0, 0, 0), other_wake: win.Api.create_event(0, 0, 0, 0)
+    }
     let t = Tube.open()
     let l = Lens.open()
     let pulse = win.Pulse.open()
     let code: u8 = 0
-    // PAINTERS and five.
-    scope(max_concurrency = 9) {
+    // PAINTERS and six.
+    scope(max_concurrency = 10) {
         let worker = fork { work(d) }
+        let others = fork { other_work(d) }
         let uploads = fork { tube(t) }
         let skims = fork { skim(l) }
         let pulses = fork { pulse.beat() }
@@ -47,6 +51,7 @@ priv fn run(update: bool, raise: bool) -> u8 needs { win.Os, Wheel, win.Freeing,
         l.quit()
         pulse.quit()
         worker.join_ok()
+        others.join_ok()
         uploads.join_ok()
         skims.join_ok()
         pulses.join_ok()
@@ -55,8 +60,9 @@ priv fn run(update: bool, raise: bool) -> u8 needs { win.Os, Wheel, win.Freeing,
     t.close()
     l.close()
     pulse.close()
-    let Desk { inbox, .. } = move d
+    let Desk { inbox, other, .. } = move d
     let _ = inbox.into_inner()
+    let _ = other.into_inner()
     code
 }
 
@@ -68,12 +74,18 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
     let now = std.sys.Clock.wall()
     let stars = win.load_stars()
     let stars_ok = stars.is_some()
+    let tags = win.load_tags()
+    let tags_ok = tags.is_some()
     let s = State {
-        host: 0, pulse, settings: win.load_settings(), cuts: load_cuts(), stars: stars ?? [], stars_ok, version: installed(), mine: my_build(), today: now.ns
+        host: 0, pulse, settings: win.load_settings(), cuts: load_cuts(), stars: stars ?? [], stars_ok, tags: tags ?? [], tags_ok
+        notice: if tags_ok { "" } else { TAGS_UNREAD.clone() }, notice_until: if tags_ok { 0 } else { win.now() + 5 * clip.SECOND }
+        version: installed(), mine: my_build(), today: now.ns
         displays: win.Api.system_metric(80).to_u32()
         screen_w: win.Api.system_metric(0).to_u32(), screen_h: win.Api.system_metric(1).to_u32()
         zone: try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => 0 }
     }
+    // The clips folder defines what other folders may be added.
+    s.settings.other_folders = clip.clean_folders(s.folder(), s.settings.other_folders)
     d.add(.Scan { folder: s.folder() })
     s.waiting = 1
     // Look for Phial's own crashes once at start, only when the user wants to hear of them or to have them sent.
@@ -95,8 +107,10 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
         }, { mut s, move msg, mut cmds =>
             if msg is .ToSearch { cmds.focus(s.seen.search) }
             if msg is .ToName { cmds.focus(s.seen.name) }
+            if msg is .ToTag { cmds.focus(s.seen.tag) }
             // Its line is there once the window was drawn again.
             if msg is .Rename { cmds.after(std.time.Duration { ns: 40_000_000 }, .ToName) }
+            if msg is .Tags { cmds.after(std.time.Duration { ns: 40_000_000 }, .ToTag) }
             if msg is .ToTitle { cmds.focus(s.seen.title) }
             // The title is there once the window was drawn again.
             if msg is .Upload || msg is .Retry { cmds.after(std.time.Duration { ns: 40_000_000 }, .ToTitle) }

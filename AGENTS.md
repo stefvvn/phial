@@ -34,7 +34,8 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Deleting asks first and goes to the recycle bin. The one exception is `recorder/tidy.blood`, which keeps the
   recordings Phial makes on its own within the room the user set. It runs when `auto_record` or any game's profile
   wants automatic recording, and it may only delete those automatic ones (`sess` in the file), with the name they were
-  saved under and no star, and nothing when the stars cannot be read. A profile never makes anything else deletable.
+  saved under and no star or tag, and nothing when the stars or tags cannot be read. A profile never makes anything
+  else deletable.
 - A recording the user did not start shows the game only: what is on the desktop meanwhile stays out of the file.
 - The window has no title bar of Windows: `library/top.blood` tells Windows where the header can be dragged and where
   the keys are. A new button in the header must be in that sum (`headline`, `selection`), or a press on it drags.
@@ -159,6 +160,29 @@ moment (`Control.soon`), and stopping it then means that this game is not record
 gives a clip is its file's name. Without one the window heads it with what is known of it (`library/heading.blood`),
 and the file keeps its name.
 
+Other folders (`other_folders` in the settings, `clip/folders.blood`, `scan_others` in `library/files.blood`) show
+videos of other programs in place beside Phial's own. Empty, repeated, nested or more than 8 folders are refused with
+the reason in the status line (`folder_add`); paths compare without case, slash direction or a trailing slash
+(`norm_path`). Their own task (`other_work` in `library/worker.blood`) scans up to two subfolders deep, skips
+hidden/system folders and links or junctions, keeps each folder's video count (None when it cannot be read), and
+drops a video byte-for-byte the same as an own clip by size then a cached digest. Videos that did not change are not
+opened again (`Known`), and the trims of clips there are kept while their folder cannot be read (`is_unread`). Phial's own clips are listed first
+while that task is still going, so a slow, missing or offline folder never holds it up or empties it. A clip from
+another folder has no invented events, matches or results: its game is its first subfolder's name or `Videos`. Its
+star is kept under its whole path (`star_key_other`), so another folder's file of the same name never shares it.
+Trimming one saves into its game folder in Phial's own clips folder, never the other folder; `clip/storage.blood`,
+`refresh_storage` and `recorder/tidy.blood` never count or clean its files.
+
+Tags are in `tags.json` beside the settings, by the same folder and file name (`clip/tags.blood`, `win/identity.blood`),
+so they survive renaming a clip and moving all clips, and go with a clip that is deleted. A missing `tags.json` reads as no tags; one that
+cannot be read is kept as it is, said once, and never overwritten with an empty one. A tag is trimmed, has single
+spaces, 1 to 24 characters, no comma, is compared without ASCII case and shown as first typed; a clip has at most 8
+and Phial at most 40 in all. The right-click menu of a clip and of a selection offer "Tags…", which shows the tags
+that exist, most used first, as on, partly on or off, and takes a new one typed in its field. The list can be narrowed
+by one tag when there is any, search finds tags by how their words start, and an open clip shows its tags small in its
+header. A tagged automatic recording is safe like a starred one, and `recorder/tidy.blood` deletes nothing when the
+stars or the tags cannot be read.
+
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
   Without the second step the program has a console and no icon.
@@ -180,12 +204,16 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   order they were saved, with their unsaved trims from `cuts.json`, at most 50 at a time and with screenshots left out.
   With the same picture (codec, size and `config`) and sound layout (tracks, names, rate, channels and `config`), chunks
   are copied from their own files without encoding; if only the number of sound tracks differs, the mixed track alone is
-  kept. Otherwise each part is encoded through `win/transcode.blood` to one H.264 size (the largest, at most 2560 × 1440,
-  even) and frame rate (the highest, at most 60), other shapes fitted inside with black bars (`clip/fit.blood`) and AAC
+  kept. Otherwise each part is encoded through `win/transcode.blood` to one H.264 size (the largest, in its own shape at
+  most 2560 × 1440 or 1440 × 2560, even) and frame rate (the highest, at most 60), other shapes fitted inside with black bars (`clip/fit.blood`) and AAC
   mixed sound, then joined the same way. Marks, notes and the waveform move with their parts; place, match summary and
   program stay only when every clip agrees, and the result is never an automatic recording. It is saved as
   `<first> joined.mp4` (or `.mkv` when every input is MKV and nothing was encoded), under a temporary name and renamed
-  when whole, with the shared export strip and Cancel, a disk room check, and no source ever changed.
+  when whole, with the shared export strip and Cancel, a disk room check, and no source ever changed. A join whose first
+  clip is from another folder is saved in Phial's own (`save_folder`).
+- **MP4s of other programs** (`clip.parse`): their chunks need not start at key frames. `parse` takes them apart at every
+  key frame and marks those that start without one (`Chunk.mid`); only the others are cut at or listed as key frames.
+  What Phial cannot cut right (pictures in another order than shown, other sound than AAC of 1024) is refused.
 - **Graphics card** (`gpu_adapter`, `win/adapters.blood`): remembered by name and hardware numbers, never by its place in
   the list. A missing one never stops the recorder: it takes the automatic one, and the settings say so. A change waits
   until the recordings that are open are finished.

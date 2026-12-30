@@ -8,7 +8,7 @@ pub enum Job {
     Report { all: Vec<Outgoing>, asked: bool }
     Scan { folder: str }
     View { path: str }
-    Trim { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool }
+    Trim { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, folder: str }
     SaveHighlights { path: str, ranges: Vec<clip.Highlight>, keep_game: bool, keep_voice: bool }
     /// Save a copy of a whole clip as Matroska beside it, for other programs.
     /// Look for an update; `asked` when the user wants to hear the answer.
@@ -25,15 +25,17 @@ pub enum Job {
     /// Compress/prepare a clip under Discord's file-size limit and put it in the Discord cache.
     Discord { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, limit_mb: u32 }
     /// Save the kept part of a clip as an upright 1080 by 1920 MP4 beside it.
-    Upright { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, focus: f32, seen: [u32; 2] }
-    /// Join selected videos, oldest saved first, into one new video beside the first.
-    Join { parts: Vec<JoinPart> }
+    Upright { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, focus: f32, seen: [u32; 2], folder: str }
+    /// Join selected videos, oldest saved first, into one new video beside the first, or in `folder`.
+    Join { parts: Vec<JoinPart>, folder: str }
 }
 
 pub enum Done {
     Crashes { rows: Vec<win.Incident> }
     Reported { through: i64, how: clip.Delivery, asked: bool }
     Items { items: Vec<Item> }
+    /// Videos and counts from the other folders, with which ask this answers.
+    OtherItems { items: Vec<Item>, folders: Vec<FolderScan>, seq: u64 }
     Disk { stats: Option<DiskStats> }
     Thumb { path: str, picture: Option<win.Picture> }
     View { path: str, picture: win.Picture }
@@ -65,8 +67,11 @@ pub struct Inbox {
     pub wanted: Vec<str> = [], pub busy: Vec<str> = []
 }
 
-/// `wake` is for the jobs and `look` for the thumbnails.
-pub struct Desk { pub inbox: std.sync.Mutex<Inbox>, pub wake: u64, pub look: u64 }
+pub struct OtherJob { pub folders: Vec<str>, pub own: Vec<Item>, pub seq: u64 }
+pub struct OtherInbox { pub jobs: Vec<OtherJob> = [], pub quit: bool = false }
+
+/// `wake` is for the jobs, `look` for the thumbnails and `other_wake` for the other folders.
+pub struct Desk { pub inbox: std.sync.Mutex<Inbox>, pub other: std.sync.Mutex<OtherInbox>, pub wake: u64, pub look: u64, pub other_wake: u64 }
 
 /// How many thumbnails are made at a time.
 pub const PAINTERS: u64 = 4
@@ -91,8 +96,17 @@ pub fn Desk.want(d: Desk, paths: Vec<str>) needs { win.Os } {
 
 pub fn Desk.quit(d: Desk) needs { win.Os } {
     d.inbox.with { mut i => i.quit = true }
+    d.other.with { mut o => o.quit = true }
     let _ = win.Api.set_event(d.wake)
     let _ = win.Api.set_event(d.look)
+    let _ = win.Api.set_event(d.other_wake)
+}
+
+/// Asks for the other folders to be scanned in a task of their own, so a slow or missing one
+/// never holds up Phial's own clips.
+pub fn Desk.scan_others(d: Desk, move folders: Vec<str>, move own: Vec<Item>, seq: u64) needs { win.Os } {
+    d.other.with { mut o => o.jobs.push(OtherJob { folders, own, seq }) }
+    let _ = win.Api.set_event(d.other_wake)
 }
 
 pub fn Desk.cancel_export(d: Desk) {
@@ -140,6 +154,25 @@ pub fn paint(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     }
 }
 
+/// Scans the other folders until the window closes. It has a task and a cache of its own.
+pub fn other_work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let _ = win.Api.co_initialize(0, 2)
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
+    let known = Known {}
+    loop {
+        let (jobs, quit) = d.other.with { mut o => (std.mem.take(mut o.jobs), o.quit) }
+        if quit { return }
+        if jobs.len() == 0 { let _ = win.Api.wait(d.other_wake, 60_000); continue }
+        // Only the last look asked for counts.
+        for j in jobs[jobs.len() - 1..jobs.len()] {
+            let (items, folders) = scan_others(j.folders.view_of(), j.own.view_of(), mut known, { => !d.other.with({ mut o => o.quit }) })
+            if d.other.with({ mut o => o.quit }) { return }
+            let seq = j.seq
+            d.inbox.with { mut i => i.done.push(.OtherItems { items, folders, seq }) }
+        }
+    }
+}
+
 /// Does the jobs until the window closes.
 pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 2)
@@ -172,7 +205,7 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             } catch { std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
             match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
         }
-        .Trim { path, from, to, keep_game, keep_voice } => try { Done.Trimmed(trim(path, from, to, keep_game, keep_voice)?) } catch { TrimError { why } => .Failed(why) }
+        .Trim { path, from, to, keep_game, keep_voice, folder } => try { Done.Trimmed(trim_into(path, from, to, keep_game, keep_voice, folder)?) } catch { TrimError { why } => .Failed(why) }
         .SaveHighlights { path, ranges, keep_game, keep_voice } => try { Done.HighlightsSaved { path: save_ranges(path, ranges, keep_game, keep_voice)? } } catch { TrimError { why } => .Failed(why) }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
@@ -221,19 +254,19 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
                 TrimError { why } => .DiscordError { why, stats: export_result(start, win.performance_sample(), peak, count, "Failed", 0) }
             }
         }
-        .Upright { path, from, to, keep_game, keep_voice, focus, seen } => {
+        .Upright { path, from, to, keep_game, keep_voice, focus, seen, folder } => {
             d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
             try {
-                match export_upright(path, from, to, keep_game, keep_voice, focus, seen, { pct => export_step(d, pct) })? {
+                match export_upright(path, from, to, keep_game, keep_voice, focus, seen, folder, { pct => export_step(d, pct) })? {
                     .Ready { path, bytes } => Done.Upright { path, bytes }
                     .Cancelled => Done.UprightCancelled
                 }
             } catch { TrimError { why } => Done.UprightError { why } }
         }
-        .Join { parts } => {
+        .Join { parts, folder } => {
             d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
             try {
-                match export_join(parts, { pct => export_step(d, pct) })? {
+                match export_join(parts, folder, { pct => export_step(d, pct) })? {
                     .Ready { path, bytes, count } => Done.Joined { path, bytes, count }
                     .Cancelled => Done.JoinCancelled
                 }
@@ -248,19 +281,23 @@ priv fn note(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.fetched = n; !
 /// Records export progress. False when cancelled or quitting.
 priv fn export_step(d: Desk, pct: u32) -> bool { d.inbox.with { mut i => i.export_pct = pct; !i.quit && !i.export_cancel } }
 
-/// Measures drive free/total space and sums eligible unstarred auto-recordings from the cached scan.
+/// Measures drive free/total space and sums eligible untagged, unstarred automatic recordings from the cached scan.
 priv fn disk_stats(folder: str, known: [Item]) -> Option<DiskStats> needs { win.Os, std.Unsafe, std.sys.Fs } {
     let sp = win.disk_space(folder)?
     let saved_stars = win.load_stars()
     let missing = saved_stars.is_none()
     let stars = saved_stars ?? []
+    let saved_tags = win.load_tags()
+    let missing_tags = saved_tags.is_none()
+    let tags = saved_tags ?? []
     let auto_bytes: u64 = 0
     for item in known {
         if !item.session || !item.video { continue }
         if !clip.as_saved(item.source, clip.stem_of(item.path)) { continue }
         let key = clip.star_key(item.path)
         if stars.any({ k => k == key }) { continue }
+        if clip.tags_for_key(tags, key).len() > 0 { continue }
         auto_bytes += item.bytes
     }
-    .Some(DiskStats { free: sp.free, total: sp.total, auto_bytes, stars_missing: missing })
+    .Some(DiskStats { free: sp.free, total: sp.total, auto_bytes, stars_missing: missing, tags_missing: missing_tags })
 }

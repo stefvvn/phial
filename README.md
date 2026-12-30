@@ -19,6 +19,7 @@
 - **Performance**: Settings > Recording shows what the recorder and the library take of memory and processor, how much replay is held, how fast a recording is written and what the last Discord export took. `Measure 60 s` draws it over a minute. Nothing is measured while the page is closed
 - **Recording controls**: resolution, FPS, bitrate, graphics card, codec and file format stay visible for every quality preset, and a preset leaves the last three as they are
 - **File format** (Settings > Recording): **Hybrid MP4**, an ordinary MP4 that other players can open even if the computer goes off while recording; **MP4**, which Phial repairs itself then; or **MKV**, for recordings and clips alike
+- **Other folders** (Settings > Recording): add folders from Medal, Outplayed or plain video folders and their `.mp4` and `.mkv` videos, also one or two subfolders deep, appear beside your clips. Phial reads them in place: duplicates of your own clips show once, trimming saves into your clips folder, and Phial never changes or deletes their files on its own
 - **Local diagnostics**: after a crash the library says so once, quietly, with a report you can read, save, and send with `Send report`. It says what crashed, where in Phial, and the recording settings: no clips, no names of files or windows. Sending on its own is off until you turn it on under Settings > About
 - **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, faceted crystal app & Stream Deck icons, and Astral Starlight Chime sounds, with live theme switching under Settings > Appearance
 - **Copy for Discord**: one-click size-targeted GPU H.264/AAC export (`10 MB` / `50 MB` / `100 MB` limit, lossless fast-path when small enough) straight to the clipboard for `Ctrl+V`. For long recordings, **Frame 30 s** selects a range around the playhead first.
@@ -43,6 +44,7 @@
 - **Not a game**: right-click a clip of a player or another program that Phial took for a game, and it is recorded as the desktop from then on. Settings lists what you picked.
 - **Clips that say what they are**: until you name one, it is headed with what happened and where, such as *Triple kill · Mirage* or *Dragon steal · Ahri*. The files keep their names.
 - **Search, stars, and renaming** in the clip library: find clips by name, game (`cs2`, `lol`), day (`dec 24`, `yesterday`), or what happened
+- **Tags**: right-click a clip or select several to give them short tags, find them by tag or by how a tag's words start, narrow the list by a tag, and keep tagged automatic recordings out of the clean-up
 - **Group clips by session**: switch between by day and by session in the header to group one stretch of playing a game, with its clips, recordings, screenshots and match results
 - **YouTube uploads**: direct uploads using your own Google OAuth Desktop key
 - **Fork builds & updates**: standalone installer (`Phial-Setup.exe`, unsigned) and updates from this repository
