@@ -269,6 +269,16 @@ canvas with the picture in its place and dark bands around it (not the soft blur
 Fill keeps the sizes, cut and bitrate it had, and the middle of Whole picture is copied as the source has it, so its
 colours do not change (`Shape.Whole` in `win/transcode.blood`, `export_upright` in `library/files.blood`).
 
+"Slow motion…" in the right-click menu of the open clip asks "Half speed" or "Quarter speed" and shows the length of
+the copy, how many pictures a second it will show (and says when it will stutter) and how long before the trim it starts,
+without sound. The copy is of the kept trim and starts at its key frame, as a saved trim does. The frames are not
+encoded again: only their times in the MP4 or MKV are stretched (`clip/slow.blood`, `export_slow` in
+`library/files.blood`), so H.264 and HEVC, MP4 and MKV, B-frames and uneven frame rates keep their pictures. Marks,
+notes and an auto clip's moment move with them; the waveform is left out. The copy is `<name> slow` beside the clip
+(numbered when taken) or in `save_folder` for another folder, written as `.part` first in the worker with the export
+strip and Cancel, and the original is never changed. B-frames of another program's MP4 are kept with their showing
+offset; a cut drops only what is stored after the last picture that shows (`clip/mp4.blood`), and joining encodes them.
+
 "Make smaller" in the right-click menu of one or several videos asks "Half the size", "A quarter", or "1080p" when
 one is over 1080p, with what all the copies will take together from the bytes the list knows. `clip/smaller.blood`
 sets the rate from the bytes, length and sound's share, never above the original, and steps the picture down through
@@ -290,13 +300,10 @@ picture in thirty.
 (`P` goes to the previous moment). It saves the picture on show, at the film's own size, as a PNG in the folder of that
 game's screenshots, or `save_folder` for a clip of another folder (`picture_path`, `clip.stamped_name`); a taken name gets
 a number, it is written as `.part` and renamed when whole, and the message says "Saved the picture" or why not. The time
-is not `o.at` or where a seek is headed: it is the presentation time of the last picture the player read out
-(`Player.shown`, kept with the picture in `Player.fetch`), so a seek not arrived still saves the picture on show, and
-before the first picture the ask waits (`save_picture` in `Opened`). The worker (`win.frame_at`) plays its own silent
-player from just before that tick to the frame of the same tick, then matches it against the film's decoded NV12 from
-the source reader and makes the RGBA again with the nearest chroma and the film's own matrix and range, so the colours
-match ffmpeg and the frame is the one on show, not its neighbour or the key frame before. A film of another folder is
-never changed.
+is not `o.at` or where a seek is headed, but what the player said of the picture it last handed over (`Player.shown`).
+The picture is the last one that began by then (`win.frame_at`). Do not look for the one most like it: in a scene that
+hardly moves that found one up to 100 pictures off. To check it, use a film in which nothing moves but the number of
+the picture.
 
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
@@ -339,7 +346,8 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   one that is too long. Ties are settled the same way every time, at most 50 are kept, and it saves through the join export as `Recap <yyyy-mm-dd>.mp4` in `Recap` under Phial's own clips folder.
 - **MP4s of other programs** (`clip.parse`): their chunks need not start at key frames. `parse` takes them apart at every
   key frame and marks those that start without one (`Chunk.mid`); only the others are cut at or listed as key frames.
-  What Phial cannot cut right (pictures in another order than shown, other sound than AAC of 1024) is refused.
+  Pictures in another order than shown keep their showing offset (`Sample.offset`), and are cut after their whole group.
+  Other sound than AAC of 1024 is refused.
 - **Graphics card** (`gpu_adapter`, `win/adapters.blood`): remembered by name and hardware numbers, never by its place in
   the list. A missing one never stops the recorder: it takes the automatic one, and the settings say so. A change waits
   until the recordings that are open are finished.

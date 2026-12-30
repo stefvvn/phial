@@ -1,51 +1,10 @@
-/// One picture of a film at the time the player showed it: the frame is found with the same player and
-/// tick, and its colours from the film's own decoded NV12, with its matrix and range.
+/// One picture of a film as RGBA, found by its time and made from the film's own decoded picture.
 namespace win
 
 priv const PICTURE_SR_ALL: u64 = 0xffff_fffe
 priv const PICTURE_SR_EOF: u32 = 2
-priv const GRID_W: u64 = 16
-priv const GRID_H: u64 = 9
-priv const SIDE: u64 = 4
-priv const POINTS: u64 = GRID_W * GRID_H * SIDE * SIDE
-
-/// `path` at `tick`, the presentation time of a picture the player handed over, at `w` by `h`, as RGBA.
-/// None when the film cannot be played or no picture came.
-pub fn frame_at(path: str, tick: f64, w: u32, h: u32) -> Option<(u32, u32, Vec<u8>)> needs { Os, Notify, std.Unsafe } {
-    let px = shown_at(path, tick, w, h)?
-    // The picture's identity is the player's; its colours are made again from the decoded film.
-    match nv12_at(path, tick, w, h, px.view_of()) {
-        .Some(colour) => .Some((w, h, colour))
-        .None => .Some((w, h, px))
-    }
-}
-
-/// The picture the media engine hands over once its tick reaches `tick`.
-priv fn shown_at(path: str, tick: f64, w: u32, h: u32) -> Option<Vec<u8>> needs { Os, Notify, std.Unsafe } {
-    let player = try { Option<Player>.Some(Player.open(path, w, h)?) } catch { Error { .. } => Option<Player>.None }
-    let .Some(p) = player else { return .None }
-    p.volume(0.0)
-    let until = now() + 60_000_000
-    while !p.ready() {
-        if p.broken() || now() > until { p.close(); return .None }
-        Api.sleep(2)
-    }
-    p.seek(std.num.max(tick - 0.3, 0.0))
-    p.play(true)
-    let px: Vec<u8> = []
-    let got = false
-    while now() < until && !got {
-        if p.picture(mut px, true) {
-            if p.tick() + 0.0005 >= tick { got = true; break }
-        }
-        if p.broken() { break }
-        Api.sleep(1)
-    }
-    p.play(false)
-    p.close()
-    if !got || px.len() != w.to_u64() * h.to_u64() * 4 { return .None }
-    .Some(px)
-}
+/// The player and the reader may round the time of a picture differently.
+priv const PICTURE_ROUNDING: i64 = 5_000
 
 priv fn abs_i32_picture(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
 
@@ -62,68 +21,6 @@ priv fn nv12_pitch(len: u64, w: u64, h: u64, named: i32) -> u64 {
         }
     }
     w
-}
-
-/// The points, spread evenly over each block of the small grid, whose means tell two frames apart.
-priv fn grid_points(w: u64, h: u64) -> (Vec<u64>, Vec<u64>) {
-    let xs: Vec<u64> = Vec.with_capacity(POINTS)
-    let ys: Vec<u64> = Vec.with_capacity(POINTS)
-    for gy in 0..GRID_H {
-        for gx in 0..GRID_W {
-            for sy in 0..SIDE {
-                for sx in 0..SIDE {
-                    let x = (gx * SIDE + sx) * w / (GRID_W * SIDE)
-                    let y = (gy * SIDE + sy) * h / (GRID_H * SIDE)
-                    xs.push(std.num.min(x, w - 1))
-                    ys.push(std.num.min(y, h - 1))
-                }
-            }
-        }
-    }
-    (xs, ys)
-}
-
-fn luma_of(r: u8, g: u8, b: u8, matrix: u32) -> i64 {
-    let (kr, kb): (f64, f64) = if matrix == 2 { (0.299, 0.114) } else { (0.2126, 0.0722) }
-    (kr * r.to_f64() + (1.0 - kr - kb) * g.to_f64() + kb * b.to_f64()).to_i64()
-}
-
-priv fn signature_rgba(px: [u8], xs: [u64], ys: [u64], w: u64, matrix: u32) -> Vec<i64> {
-    let out: Vec<i64> = Vec.with_capacity(GRID_W * GRID_H)
-    let per = SIDE * SIDE
-    for k in 0..GRID_W * GRID_H {
-        let sum: i64 = 0
-        for j in 0..per {
-            let at = k * per + j
-            let i = (ys[at] * w + xs[at]) * 4
-            sum += luma_of(px[i], px[i + 1], px[i + 2], matrix)
-        }
-        out.push(sum / per.to_i64())
-    }
-    out
-}
-
-priv fn signature_y(ptr: u64, stride: u64, xs: [u64], ys: [u64], full: bool) -> Vec<i64> needs { std.Unsafe } {
-    let out: Vec<i64> = Vec.with_capacity(GRID_W * GRID_H)
-    let per = SIDE * SIDE
-    for k in 0..GRID_W * GRID_H {
-        let sum: i64 = 0
-        for j in 0..per {
-            let at = k * per + j
-            let raw = std.ffi.Ptr.from_raw<u8>(ptr + ys[at] * stride + xs[at]).read().to_i64()
-            sum += if full { raw } else { (std.num.max(raw - 16, 0) * 255 / 219) }
-        }
-        out.push(sum / per.to_i64())
-    }
-    out
-}
-
-priv fn abs_i64(v: i64) -> i64 { if v < 0 { 0 - v } else { v } }
-
-priv fn diff_score(a: [i64], b: [i64]) -> i64 {
-    let sum: i64 = 0
-    for i in 0..a.len() { sum += abs_i64(a[i] - b[i]) }
-    sum
 }
 
 priv fn round_byte(v: f64) -> u8 {
@@ -159,8 +56,9 @@ priv fn nv12_to_rgba(buf: [u8], stride: u64, rows: u64, w: u32, h: u32, matrix: 
     out
 }
 
-/// Decodes the film's own yuv and finds the frame that matches the player's picture; returns it in RGB.
-priv fn nv12_at(path: str, tick: f64, w: u32, h: u32, px: [u8]) -> Option<Vec<u8>> needs { Os, std.Unsafe } {
+/// The picture of `path` that is on show at `tick`, which is what `Player.shown` says: the last one that began by then.
+/// It is `w` by `h`, as RGBA. None when Windows cannot read the film.
+pub fn frame_at(path: str, tick: f64, w: u32, h: u32) -> Option<Vec<u8>> needs { Os, std.Unsafe } {
     let _ = Api.mf_startup(MF_VERSION, 1)
     let module = Api.load_library(wide("mfreadwrite.dll").view_of(), 0, 0x800)
     if module == 0 { return .None }
@@ -234,66 +132,42 @@ priv fn nv12_at(path: str, tick: f64, w: u32, h: u32, px: [u8]) -> Option<Vec<u8
     wr32(scratch, 120, 0)
     let named: i32 = if Call.guid_1(method(vt, IMFAttributes_GetUINT32), vt, [MF_MT_DEFAULT_STRIDE], scratch + 120) >= 0 { rd32(scratch, 120).to_i32() } else { 0 }
 
-    let seek_ticks = (std.num.max(tick - 1.0, 0.0) * 10_000_000.0).to_i64()
+    // It begins at the whole picture before that.
+    let limit = (tick * 10_000_000.0).to_i64() + PICTURE_ROUNDING
     wr64(scratch, 64, 0); wr64(scratch, 72, 0); wr64(scratch, 80, 0)
     wr16(scratch, 64, 20)
-    wr64(scratch, 72, seek_ticks.to_u64())
+    wr64(scratch, 72, std.num.max(limit - 2 * PICTURE_ROUNDING, 0).to_u64())
     let _ = Call.guid_1(method(reader, IMFSourceReader_SetCurrentPosition), reader, [Guid { lo: 0, hi: 0 }], scratch + 64)
 
-    let matrix = if mat == 0 { if w >= 1280 || h >= 720 { 1u32 } else { 2u32 } } else { mat }
-    let full = rng == 1
-    let (xs, ys) = grid_points(w.to_u64(), h.to_u64())
-    let target_sig = signature_rgba(px, xs.view_of(), ys.view_of(), w.to_u64(), matrix)
-    let target_ticks = (tick * 10_000_000.0).to_i64()
-    let limit_ticks = target_ticks + 10_000
-    let low_ticks = target_ticks - 10_000_000
-
-    let best_score: i64 = -1
-    let best_buf: Vec<u8> = []
-    let best_stride: u64 = w.to_u64()
-    let best_rows: u64 = h.to_u64()
-    for _ in 0..6000u32 {
+    let found: u64 = 0
+    for _ in 0..100_000u32 {
         wr32(scratch, 16, 0); wr32(scratch, 24, 0); wr64(scratch, 32, 0); wr64(scratch, 40, 0)
-        let rhr = Call.i6(method(reader, IMFSourceReader_ReadSample), reader, v_idx, 0, scratch + 16, scratch + 24, scratch + 32, scratch + 40)
-        if rhr < 0 { break }
-        let flags = rd32(scratch, 24)
-        let ts = rd64(scratch, 32).to_i64()
+        if Call.i6(method(reader, IMFSourceReader_ReadSample), reader, v_idx, 0, scratch + 16, scratch + 24, scratch + 32, scratch + 40) < 0 { break }
         let sample = rd64(scratch, 40)
-        let eof = flags & PICTURE_SR_EOF != 0
         if sample != 0 {
-            if ts > limit_ticks { release(sample); break }
-            if ts >= low_ticks {
-                let buf: u64 = 0
-                if Call.out2(method(sample, IMFSample_GetBufferByIndex), sample, 0, mut buf) >= 0 && buf != 0 {
-                    wr64(scratch, 136, 0); wr32(scratch, 144, 0); wr32(scratch, 148, 0)
-                    if Call.i3(method(buf, IMFMediaBuffer_Lock), buf, scratch + 136, scratch + 144, scratch + 148) >= 0 {
-                        let ptr = rd64(scratch, 136)
-                        let len = rd32(scratch, 148).to_u64()
-                        let stride = nv12_pitch(len, w.to_u64(), h.to_u64(), named)
-                        let rows = len * 2 / (stride * 3)
-                        if rows >= h.to_u64() && stride * rows * 3 / 2 <= len {
-                            let sig = signature_y(ptr, stride, xs.view_of(), ys.view_of(), full)
-                            let score = diff_score(target_sig.view_of(), sig.view_of())
-                            if best_score < 0 || score < best_score {
-                                best_score = score
-                                best_buf = Vec.zeroed_u8(len)
-                                let _ = Api.copy_out(mut best_buf.view_of_mut(), ptr, len)
-                                best_stride = stride
-                                best_rows = rows
-                            }
-                        }
-                        let _ = Call.i0(method(buf, IMFMediaBuffer_Unlock), buf)
-                    }
-                    release(buf)
-                }
-            }
-            release(sample)
+            // The first one also when it begins later, as in films that do not begin at 0.
+            let late = rd64(scratch, 32).to_i64() > limit
+            if late && found != 0 { release(sample); break }
+            if found != 0 { release(found) }
+            found = sample
+            if late { break }
         }
-        if eof { break }
-        if best_score == 0 && ts >= target_ticks - 100_000 { break }
+        if rd32(scratch, 24) & PICTURE_SR_EOF != 0 { break }
     }
-    if best_score < 0 { return .None }
-    let out = nv12_to_rgba(best_buf.view_of(), best_stride, best_rows, w, h, matrix, full)
-    if out.len() != w.to_u64() * h.to_u64() * 4 { return .None }
-    .Some(out)
+    if found == 0 { return .None }
+    defer release(found)
+    let buf: u64 = 0
+    if Call.out2(method(found, IMFSample_GetBufferByIndex), found, 0, mut buf) < 0 || buf == 0 { return .None }
+    defer release(buf)
+    wr64(scratch, 136, 0); wr32(scratch, 144, 0); wr32(scratch, 148, 0)
+    if Call.i3(method(buf, IMFMediaBuffer_Lock), buf, scratch + 136, scratch + 144, scratch + 148) < 0 { return .None }
+    let len = rd32(scratch, 148).to_u64()
+    let raw = Vec.zeroed_u8(len)
+    let _ = Api.copy_out(mut raw.view_of_mut(), rd64(scratch, 136), len)
+    let _ = Call.i0(method(buf, IMFMediaBuffer_Unlock), buf)
+    let stride = nv12_pitch(len, w.to_u64(), h.to_u64(), named)
+    let rows = len * 2 / (stride * 3)
+    if rows < h.to_u64() || stride * rows * 3 / 2 > len { return .None }
+    let matrix = if mat == 0 { if w >= 1280 || h >= 720 { 1u32 } else { 2u32 } } else { mat }
+    .Some(nv12_to_rgba(raw.view_of(), stride, rows, w, h, matrix, rng == 1))
 }

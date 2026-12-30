@@ -154,7 +154,7 @@ pub fn full(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
             }
         }
     }
-    if !s.choosing_highlights_asks() {
+    if !s.choosing_highlights_asks() && !s.smaller_asks() {
         v.key(.Escape, ui.Mods {}, .Full)
         clip_keys(o, mut v)
     }

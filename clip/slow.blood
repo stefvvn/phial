@@ -1,0 +1,211 @@
+/// A copy of a clip's kept part at half or a quarter of its speed: the same pictures, with their
+/// times in the file stretched and no sound.
+namespace clip
+
+@derive(Copy, Eq) pub enum SlowChoice { Half, Quarter }
+
+/// Below this many pictures a second a copy looks like a slideshow.
+pub const SLOW_STUTTER_FPS: u32 = 24
+
+pub fn SlowChoice.factor(c: SlowChoice) -> i64 { match c { .Half => 2, .Quarter => 4 } }
+pub fn SlowChoice.label(c: SlowChoice) -> str { match c { .Half => "Half speed", .Quarter => "Quarter speed" } }
+
+/// How long the slowed copy of the kept part is, in seconds.
+pub fn slow_length(from: f64, to: f64, choice: SlowChoice) -> f64 {
+    let span = std.num.max(to - from, 0.0)
+    span * choice.factor().to_f64()
+}
+
+/// How many pictures a second the slowed copy shows.
+pub fn slow_fps(fps: u32, choice: SlowChoice) -> u32 {
+    let f = choice.factor().to_u32()
+    std.num.max((fps + f / 2) / f, 1)
+}
+
+/// What the panel says of the pictures, with a plain warning when they are too few.
+pub fn slow_said(fps: u32, choice: SlowChoice) -> str {
+    let got = slow_fps(fps, choice)
+    if got < SLOW_STUTTER_FPS { "${fps} fps becomes ${got}, which will stutter" } else { "${fps} fps becomes ${got}" }
+}
+
+/// Stretches every time in `m` by `choice`, after cutting it to `from` and `to` and dropping its
+/// sound. The cut begins at the key frame at or before `from`, as a saved trim does. Marks, notes
+/// and the moment of an auto clip move with the pictures.
+pub fn slowed(whole: Movie, from: i64, to: i64, choice: SlowChoice) -> Movie {
+    let f = choice.factor()
+    let clean = whole.clone().with_audio(false, false)
+    let begin = std.num.max(key_start(clean, from), clean.from)
+    let m = clean.cut(begin, to)
+    m.from *= f
+    m.to *= f
+    for si in 0..m.streams.len() {
+        for ci in 0..m.streams[si].chunks.len() {
+            let n = m.streams[si].chunks[ci].samples.len()
+            for j in 0..n {
+                m.streams[si].chunks[ci].samples[j].at *= f
+                m.streams[si].chunks[ci].samples[j].offset *= f
+                m.streams[si].chunks[ci].samples[j].dur *= f
+            }
+            if n > 0 { m.streams[si].chunks[ci].start = m.streams[si].chunks[ci].samples[0].at }
+        }
+    }
+    for i in 0..m.marks.len() { m.marks[i].at *= f }
+    for i in 0..m.notes.len() { m.notes[i].at_ms *= f }
+    if m.focus_to > m.focus_from {
+        m.focus_from *= f
+        m.focus_to *= f
+    }
+    m.wave = .None
+    move m
+}
+
+priv fn slow_test_movie() -> Movie {
+    let t = SECOND
+    let m = Movie { from: 0, to: 10 * t, marks: [Mark { at: 4 * t, what: .Kill }], place: "Mirage", auto: "Laughter", focus_from: 3 * t, focus_to: 5 * t }
+    m.streams.push(Stream { media: .Video, width: 1920, height: 1080, config: b"\x01\x64\x00\x29conf".to_vec() })
+    m.streams.push(Stream { media: .Audio, config: b"\x11\x90".to_vec() })
+    for i in 0..10i64 {
+        let start = i * t
+        m.streams[0].chunks.push(Chunk { start, bytes: 60, samples: [Sample { at: start + k * t / 60, size: 1 } for k in 0..60i64] })
+        if i < 9 { m.streams[1].chunks.push(Chunk { start: start + 1000, bytes: 94, samples: [Sample { at: start + 1000 + k * 1024 * t / 48_000, size: 2 } for k in 0..47i64] }) }
+    }
+    move m
+}
+
+test "slowing keeps the pictures without sound and moves every time with them" {
+    let m = slowed(slow_test_movie(), 0, 10 * SECOND, .Half)
+    assert m.streams.len() == 1 && m.streams[0].media == .Video
+    assert m.wave.is_none() && m.from == 0 && m.to == 20 * SECOND
+    assert m.marks == [Mark { at: 8 * SECOND, what: .Kill }]
+    assert m.focus_from == 6 * SECOND && m.focus_to == 10 * SECOND
+    assert m.streams[0].chunks.len() == 10
+    assert m.streams[0].chunks[0].samples[1].at == 2 * (SECOND / 60)
+    assert m.streams[0].chunks[1].start == 2 * SECOND
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let back = parse(h[f.2 + v.1..f.2 + v.2])?
+    assert back.to == 20 * SECOND
+    assert back.marks == [Mark { at: 8 * SECOND, what: .Kill }]
+    assert back.auto == "Laughter" && back.place == "Mirage"
+    assert back.focus_from == 6 * SECOND && back.focus_to == 10 * SECOND
+    assert read_wave_box(h[f.2 + v.1..f.2 + v.2]).is_none()
+}
+
+test "a slowed trim keeps only its marks and notes, moved into the copy" {
+    let m = slow_test_movie()
+    m.notes = [MarkNote { at_ms: 1000, text: "early" }, MarkNote { at_ms: 4000, text: "hit" }, MarkNote { at_ms: 7000, text: "late" }]
+    let part = slowed(m, 3 * SECOND, 6 * SECOND, .Half)
+    assert part.from == 6 * SECOND && part.to == 12 * SECOND
+    assert part.marks == [Mark { at: 8 * SECOND, what: .Kill }]
+    assert part.notes == [MarkNote { at_ms: 2000, text: "early" }, MarkNote { at_ms: 8000, text: "hit" }, MarkNote { at_ms: 14000, text: "late" }]
+    // Focus belongs to the whole moment, and a trim leaves it out as a saved trim does.
+    assert part.focus_to == 0
+    let h = part.header(part.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let body = h[f.2 + v.1..f.2 + v.2]
+    let back = parse(body)?
+    assert back.to == 6 * SECOND
+    assert back.marks == [Mark { at: 2 * SECOND, what: .Kill }]
+    assert back.notes == [MarkNote { at_ms: 2000, text: "hit" }]
+    assert read_auto(body) == "Laughter" && read_focus(body).is_none()
+}
+
+test "a slowed trim starts at the key frame before the grips, as Save trim does" {
+    let m = Movie { from: 0, to: 6 * SECOND }
+    m.streams.push(Stream { media: .Video, width: 1920, height: 1080, config: b"\x01\x64\x00\x29conf".to_vec() })
+    for i in 0..3i64 {
+        let start = i * 2 * SECOND
+        m.streams[0].chunks.push(Chunk { start, bytes: 60, samples: [Sample { at: start + k * SECOND / 30, size: 1 } for k in 0..60i64] })
+    }
+    // The grips are at 3 s to 5 s; the key frame before them is at 2 s.
+    let part = slowed(m.clone(), 3 * SECOND, 5 * SECOND, .Half)
+    assert key_start(m, 3 * SECOND) == 2 * SECOND
+    assert part.from == 4 * SECOND && part.to == 10 * SECOND
+    assert part.streams[0].chunks.len() == 2 && part.streams[0].chunks[0].start == 4 * SECOND
+}
+
+test "the panel's pictures a second and length are plain and round" {
+    assert slow_fps(60, .Half) == 30 && slow_said(60, .Half) == "60 fps becomes 30"
+    assert slow_fps(30, .Quarter) == 8 && slow_said(30, .Quarter) == "30 fps becomes 8, which will stutter"
+    assert slow_fps(60, .Quarter) == 15 && slow_said(60, .Quarter).contains("stutter")
+    assert slow_fps(1, .Quarter) == 1
+    assert slow_fps(120, .Half) == 60
+    assert std.f64.abs(slow_length(3.0, 5.5, .Half) - 5.0) < 0.0001
+    assert std.f64.abs(slow_length(3.0, 5.5, .Quarter) - 10.0) < 0.0001
+    assert SlowChoice.Half.factor() == 2 && SlowChoice.Quarter.factor() == 4
+    assert SlowChoice.Half.label() == "Half speed" && SlowChoice.Quarter.label() == "Quarter speed"
+}
+
+test "a stretched movie keeps B-frame shifts and uneven frame lengths" {
+    let frame = 100_000i64
+    let m = Movie { from: 0, to: 4 * frame }
+    m.streams.push(Stream { media: .Video, width: 320, height: 180, config: b"\x01\x64\x00\x29conf".to_vec() })
+    // Decoding order I, P, B, B; showing order I, B, B, P.
+    let dts = [0i64, frame, 2 * frame, 3 * frame]
+    let cts = [0i64, 3 * frame, frame, 2 * frame]
+    let samples: Vec<Sample> = []
+    for i in 0..4 { samples.push(Sample { at: cts[i], offset: cts[i] - dts[i], dur: frame, size: 10 }) }
+    m.streams[0].chunks.push(Chunk { start: 0, bytes: 40, samples })
+    let part = slowed(m, 0, 4 * frame, .Quarter)
+    assert part.streams[0].chunks[0].samples[1].offset == 2 * frame * 4
+    assert part.streams[0].chunks[0].samples[2].offset == -frame * 4
+    assert part.streams[0].chunks[0].samples[1].dur == 4 * frame
+    let h = part.header(part.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let back = parse(h[f.2 + v.1..f.2 + v.2])?
+    assert back.to == 16 * frame && back.streams[0].chunks.len() == 1
+    assert back.streams[0].chunks[0].samples.len() == 4
+    let got = back.streams[0].chunks[0].samples
+    assert got[1].offset > 0 && got[2].offset < 0 && got[0].at == 0
+    // Showing times are 0, 12, 4 and 8 frames after the stretch, as before it.
+    assert got[1].at == 12 * frame && got[2].at == 4 * frame && got[3].at == 8 * frame
+    // Cut at 6: the picture of 12 stays, because the one of 4 needs it, and the one of 8 goes.
+    let cut = part.clone().cut(0, 6 * frame)
+    assert cut.streams[0].chunks[0].samples.len() == 3 && cut.streams[0].chunks[0].samples[2].at == 4 * frame
+    // The same with each picture in a chunk of its own, as other programs write them.
+    let apart = part.clone()
+    apart.streams[0].chunks = [Chunk { start: f.at, bytes: 10, samples: [f], mid: f.at > 0 } for f in part.streams[0].chunks[0].samples]
+    let cut2 = apart.cut(0, 6 * frame)
+    assert [c.samples[0].at for c in cut2.streams[0].chunks] == [0, 12 * frame, 4 * frame]
+    assert part.has_shifts() && !slow_test_movie().has_shifts()
+}
+
+test "a three hour recording at a quarter fits in 32-bit times and does not drift" {
+    // Every duration stays one run of 6000 ticks at 90 kHz: 15 pictures a second, no added jitter.
+    let m = Movie { from: 0, to: 90 * SECOND / 60 }
+    m.streams.push(Stream { media: .Video, width: 320, height: 180, config: b"\x01\x64\x00\x29conf".to_vec() })
+    let samples: Vec<Sample> = [Sample { at: k * SECOND / 60, size: 1 } for k in 0..90i64]
+    m.streams[0].chunks.push(Chunk { start: 0, bytes: 90, samples })
+    let quarter = slowed(m.clone(), 0, 90 * SECOND / 60, .Quarter)
+    let h = quarter.header(quarter.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let moov = h[f.2 + v.1..f.2 + v.2]
+    let back = parse(moov)?
+    assert back.to == 6 * SECOND
+    let gaps: Vec<i64> = [back.streams[0].chunks[0].samples[k + 1].at - back.streams[0].chunks[0].samples[k].at for k in 0..89u64]
+    for g in gaps { if g < 666_666 || g > 666_667 { assert false; return } }
+    // Find the single stts run in the header.
+    let at: u64 = 0
+    for i in 0..moov.len() - 4 {
+        if moov[i] == 's' && moov[i + 1] == 't' && moov[i + 2] == 't' && moov[i + 3] == 's' {
+            assert be32(moov, i + 8) == 1 && be32(moov, i + 12) == 90 && be32(moov, i + 16) == 6000
+            at = i
+        }
+    }
+    assert at > 0
+    // Three hours at a quarter is twelve hours: still inside an unsigned 32-bit clock at 90 kHz.
+    let long = Movie { from: 0, to: 3 * 3600 * SECOND }
+    long.streams.push(Stream { media: .Video, width: 320, height: 180, config: b"\x01\x64\x00\x29conf".to_vec() })
+    long.streams[0].chunks.push(Chunk { start: 0, bytes: 1, samples: [Sample { at: 0, size: 1 }] })
+    let slow_long = slowed(long, 0, 3 * 3600 * SECOND, .Quarter)
+    assert slow_long.to == 12 * 3600 * SECOND && slow_long.fits_times()
+    let h2 = slow_long.header(slow_long.order())
+    let .Some(f2) = box_at(h2, 0) else { assert false; return }
+    let .Some(v2) = box_at(h2, f2.2) else { assert false; return }
+    let back2 = parse(h2[f2.2 + v2.1..f2.2 + v2.2])?
+    assert back2.to == 12 * 3600 * SECOND
+}

@@ -74,8 +74,27 @@ pub fn tape_head(f: Format, sound: [u8], from: i64, session: bool, split: bool, 
     head_of(streams_of(f.width, f.height, f.hevc, video, sound, split), from, container, (if session { 1u32 } else { 0u32 }) | (if split { 2u32 } else { 0u32 }), every)
 }
 
-/// The bytes the MKV of a clip starts with.
-pub fn clip_head(m: Movie) -> Vec<u8> { head_of([Stream { media: s.media, name: s.name.clone(), width: s.width, height: s.height, hevc: s.hevc, rate: s.rate, channels: s.channels, config: s.config.clone() } for s in m.streams], m.from, .Mkv, if m.streams.len() > 2 { 10 } else { 8 }, if m.streams[0].chunks.len() > 0 { picture_every(m.streams[0].chunks[0].samples) } else { 0 }) }
+/// The bytes the MKV of a clip starts with. The track names are the ones `Tape.open` reads back
+/// from that head, so that the head written when the clip is whole is as long as this one.
+pub fn clip_head(m: Movie) -> Vec<u8> {
+    let streams: Vec<Stream> = []
+    for i in 0..m.streams.len() {
+        let s = m.streams[i]
+        let name = if i < 2 || m.streams.len() <= 2 { "" } else if i == 2 { "Game" } else if i == 3 { "Voice" } else { "" }
+        streams.push(Stream { media: s.media, name, width: s.width, height: s.height, hevc: s.hevc, rate: s.rate, channels: s.channels, config: s.config.clone() })
+    }
+    let samples: Vec<Sample> = []
+    if m.streams.len() > 0 {
+        for c in m.streams[0].chunks {
+            for f in c.samples {
+                samples.push(f)
+                if samples.len() >= 120 { break }
+            }
+            if samples.len() >= 120 { break }
+        }
+    }
+    head_of(streams, m.from, .Mkv, if m.streams.len() > 2 { 10 } else { 8 }, picture_every(samples.view_of()))
+}
 
 /// `flags`: 1 for a recording Phial makes of a whole game, 2 for tracks apart, 4 for hybrid, 8 for a clip.
 priv fn head_of(streams: Vec<Stream>, from: i64, container: Container, flags: u32, every: u32) -> Vec<u8> {
@@ -646,7 +665,7 @@ test "silence is beside the pictures of its time, not at the end of the file" {
 
 /// The pieces of a file that was left behind, as the recorder finds them.
 priv fn reopened(file: [u8]) -> Option<Tape> {
-    let .Some(found) = Tape.open(file[0..std.num.min(file.len(), 4000)]) else { return .None }
+    let .Some(found) = Tape.open(file[0..std.num.min(file.len(), 65_536)]) else { return .None }
     let t = move found
     loop {
         let .Some(next) = tape_next(file[t.size..std.num.min(t.size + PIECE_START, file.len())]) else { break }
