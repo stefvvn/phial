@@ -1390,6 +1390,145 @@ test "the export strip shows a join and its Cancel sends CancelExport" {
     assert d.said.len() == 1 && d.said[0] is .CancelExport
 }
 
+priv fn welcome_state(with_imports: bool, disk: bool) -> State {
+    let imports: Vec<clip.ImportFolder> = []
+    if with_imports {
+        imports.push(clip.ImportFolder { name: "Medal", path: "C:\\Videos\\Medal" })
+        imports.push(clip.ImportFolder { name: "Outplayed", path: "C:\\Videos\\Outplayed" })
+        imports.push(clip.ImportFolder { name: "NVIDIA", path: "C:\\Videos\\NVIDIA" })
+    }
+    State {
+        host: 0, settings: clip.Settings { welcomed: false }, page: .Welcome
+        total_memory: 32_000_000_000
+        adapters: [win.Adapter { key: "Card|1", name: "Card", memory: 8_000_000_000, luid: 1 }]
+        disk: if disk { Option<DiskStats>.Some(DiskStats { free: 500_000_000_000, total: 1_000_000_000_000 }) } else { Option<DiskStats>.None }
+        welcome_imports: imports
+        imports_looked: true
+    }
+}
+
+test "the welcome page fits at 760 and 1120, and each control says what it changes" {
+    let page = ui.key("window").child("root").child("welcome_page").child("welcome")
+    let header = ui.key("window").child("root").child("header")
+    // The page itself fits in the smallest window; only the folders that arrive later add scroll.
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let d = Drawn { s: welcome_state(false, true) }
+        let w = drawn_at(d, size)
+        for id in [
+            header.child("title"), header.child("start_clipping"),
+            page.child("welcome_hotkey").child("box").child("hotkey").child("keys"),
+            page.child("welcome_quality").child("box").child("pick"),
+            page.child("welcome_quality").child("box").child("details"),
+            page.child("welcome_quality").child("box").child("advice"),
+            page.child("welcome_files").child("box").child("folder"),
+            page.child("welcome_files").child("box").child("free"),
+            page.child("welcome_recording").child("box").child("microphone"),
+            page.child("welcome_recording").child("box").child("autostart"),
+            page.child("privacy"),
+        ] {
+            let .Some(r) = w.rect_of(id) else { assert false; return }
+            assert r.x >= -0.5 && r.x + r.w <= size[0] + 0.5 && r.y >= -0.5 && r.y + r.h <= size[1] + 0.5
+        }
+    }
+    for width in [760.0f32, 1120.0] {
+        let size = [width, 1100.0]
+        let d = Drawn { s: welcome_state(true, true) }
+        let w = drawn_at(d, size)
+        let hotkey = page.child("welcome_hotkey").child("box").child("hotkey")
+        let quality = page.child("welcome_quality").child("box")
+        let files = page.child("welcome_files").child("box")
+        let recording = page.child("welcome_recording").child("box")
+        let .Some(start) = w.rect_of(header.child("start_clipping").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [start.x + start.w / 2.0, start.y + start.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .LeaveWelcome
+        d.said.clear()
+        let .Some(keys) = w.rect_of(hotkey.child("keys").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [keys.x + keys.w / 2.0, keys.y + keys.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .ChooseKey { index: 0 }
+        for (name, code) in [("Light", 0u32), ("Good", 1), ("Best", 2)] {
+            d.said.clear()
+            let .Some(hit) = w.rect_of(quality.child("pick").child("track").child(name).child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .Set(_)
+            let .Set(changed) = d.said[0] else { assert false; return }
+            assert changed == Change.WelcomeQuality { v: code }
+        }
+        d.said.clear()
+        let .Some(change) = w.rect_of(files.child("folder").child("change").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [change.x + change.w / 2.0, change.y + change.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .PickFolder
+        d.said.clear()
+        let .Some(open) = w.rect_of(files.child("folder").child("open").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [open.x + open.w / 2.0, open.y + open.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .OpenFolder
+        d.said.clear()
+        let .Some(mic) = w.rect_of(recording.child("microphone").child("action")) else { assert false; return }
+        press_at(mut d, mut w, [mic.x + mic.w / 2.0, mic.y + mic.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Set(.Microphone)
+        d.said.clear()
+        let .Some(auto) = w.rect_of(recording.child("autostart").child("action")) else { assert false; return }
+        press_at(mut d, mut w, [auto.x + auto.w / 2.0, auto.y + auto.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Set(.Autostart)
+        d.said.clear()
+        let .Some(add) = w.rect_of(page.child("welcome_imports").child("box").child("import_0").child("add").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [add.x + add.w / 2.0, add.y + add.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .ImportFolder { index: 0 }
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && d.said[0] is .LeaveWelcome
+    }
+}
+
+test "the welcome page does not move when the folders or free space arrive" {
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let before = Drawn { s: welcome_state(false, false) }
+        let wb = drawn_at(before, size)
+        let after = Drawn { s: welcome_state(true, true) }
+        let wa = drawn_at(after, size)
+        let page = ui.key("window").child("root").child("welcome_page").child("welcome")
+        for id in [
+            ui.key("window").child("root").child("header").child("start_clipping"),
+            page.child("welcome_hotkey").child("box").child("hotkey").child("keys"),
+            page.child("welcome_quality").child("box").child("pick"),
+            page.child("welcome_quality").child("box").child("details").child("option_0"),
+            page.child("welcome_files").child("box").child("folder").child("change"),
+            page.child("welcome_files").child("box").child("free"),
+            page.child("welcome_recording").child("box").child("microphone"),
+            page.child("welcome_recording").child("box").child("autostart"),
+            page.child("privacy"),
+        ] {
+            assert wb.rect_of(id) == wa.rect_of(id)
+        }
+        // The imports come last, in the window's width, and never cover the page above them.
+        let box = page.child("welcome_imports").child("box")
+        let .Some(above) = wa.rect_of(page.child("privacy")) else { assert false; return }
+        for i in 0..3u64 {
+            let .Some(row) = wa.rect_of(box.child("import_${i}")) else { assert false; return }
+            assert row.x >= 0.0 && row.x + row.w <= size[0] + 0.5 && row.y >= above.y + above.h - 0.5
+        }
+    }
+}
+
+test "the header of the welcome page can still be dragged, and About opens it again" {
+    let d = Drawn { s: welcome_state(false, true) }
+    let scene = ui.Scene.open<Msg>(4096, 760.0, 560.0)
+    scene.prefer(.Instant)
+    let seen = Seen {}
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => seen = draw(d.s, mut v) })
+    let .Some(free) = seen.free else { assert false; return }
+    let .Some(start) = scene.rect_of(ui.key("window").child("root").child("header").child("start_clipping").child("hit")) else { assert false; return }
+    assert free[1] > 100.0 && free[1] <= start.x - 4.0 && free[3] >= 0.0
+    // Settings > About shows the welcome page again.
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { welcomed: true }, page: .Settings, settings_tab: 5 } }
+    let w = drawn_at(d, [760.0f32, 1200.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_5").child("about").child("box")
+    let .Some(hit) = w.rect_of(box.child("welcome_page").child("show").child("hit")) else { assert false; return }
+    assert hit.x + hit.w <= 760.0 - EDGE + 0.5
+    press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Go(.Welcome)
+}
+
 test "Save highlights is offered for a recording with highlights, fits at every width, and sends its message" {
     // In the clip's menu it is there only for a recording that has highlights.
     let plain = some_clip("a.mp4", true)

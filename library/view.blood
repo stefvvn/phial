@@ -39,6 +39,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
                 .Settings => settings(s, mut v)
                 .Builds => builds(s, mut v)
                 .Performance => performance(s, mut v)
+                .Welcome => welcome(s, mut v)
             }
         } }
         let raised = if s.uploading.is_some() || s.exporting.is_some() { lift(s, mut v) } else { 0.0 }
@@ -342,6 +343,13 @@ priv fn grouping_switch(s: State, mut v: ui.View<Msg>) needs { Skin } {
 /// What the header says and offers, between `from` and `end`.
 priv fn headline(s: State, from: f32, end: f32, mut v: ui.View<Msg>) -> [f32; 4] needs { Skin } {
     let t = look()
+    if s.page == .Welcome {
+        let bw = button_width(mut v, "Start clipping")
+        v.text("title", "Welcome to Phial", v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+        v.space()
+        button(mut v, "start_clipping", "Start clipping", .Blood, .LeaveWelcome)
+        return [0.0, std.num.max(end - bw - APART, from), 0.0, 0.0]
+    }
     let r = s.recorder
     let good = r.running && !r.failed
     let tail: Vec<Offer> = []
@@ -930,6 +938,166 @@ priv fn files_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// The first page a new user sees: one short page of what Phial has chosen already.
+priv fn welcome(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
+    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 8.0 } })
+    let section_w = std.num.min(v.width() - side * 2.0, 720.0)
+    v.col("welcome_page", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("welcome", ui.Box { h: .Fill, gap: 8.0, style: pad }) { mut v =>
+            section(mut v, "welcome_hotkey", "Save a clip", "") { mut v => welcome_hotkey(s, mut v) }
+            section(mut v, "welcome_quality", "Quality", "") { mut v => welcome_quality(s, section_w, mut v) }
+            section(mut v, "welcome_files", "Where clips go", "") { mut v => welcome_files(s, section_w, mut v) }
+            section(mut v, "welcome_recording", "Recording", "") { mut v => welcome_recording(s, mut v) }
+            welcome_privacy(mut v)
+            if welcome_has_imports(s) {
+                section(mut v, "welcome_imports", "Import clips from other programs", "Phial lists them where they are, and never copies, changes or deletes them.") { mut v => welcome_imports(s, section_w, mut v) }
+            }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .LeaveWelcome)
+}
+
+priv fn welcome_hotkey(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let found = clip.first_clip_hotkey(c.hotkeys)
+    v.row("hotkey", ui.Box { align: .Center, h: .Fixed(38.0), gap: 12.0, pad: ROW }) { mut v =>
+        match found {
+            .Some(k) => {
+                let h = c.hotkeys[k]
+                let choosing = s.choosing == .Some(.Hotkey { index: k })
+                let taken = !choosing && (s.recorder.taken >> k) & 1 == 1
+                keycap(mut v, if choosing { "Press the keys" } else { h.name() }, choosing, .ChooseKey(k))
+                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("saves", if taken { "In use elsewhere. Choose other keys." } else { "Saves the last ${spelled(h.seconds)}" }, v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+                    let line = if s.welcome_heard { "Phial heard it" } else if choosing { "Press the keys to change it" } else { "Press it now to try" }
+                    v.text("line", line, v.style(text_style(12.5, if s.welcome_heard { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if s.welcome_heard { t.text } else { t.muted })))
+                }
+            }
+            .None => {
+                keycap(mut v, "Add", false, .AddKey)
+                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("saves", "No hotkey saves a clip yet.", v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+                    v.text("line", "Choose keys to save one", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+                }
+            }
+        }
+    }
+}
+
+priv fn welcome_quality(s: State, section_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let dedicated: u64 = 0
+    for a in s.adapters { if a.memory > dedicated { dedicated = a.memory } }
+    let rec = clip.recommended_quality(dedicated, s.total_memory)
+    let pick: u64 = match c.welcome_quality() {
+        .Some(q) => q.index().to_u64()
+        .None => 3
+    }
+    v.row("pick", ui.Box { align: .Center, h: .Fixed(32.0), pad: ROW }) { mut v =>
+        chips(mut v, ["Light", "Good", "Best"], pick, { i => .Set(.WelcomeQuality { v: i.to_u32() }) })
+    }
+    welcome_quality_details(s, rec, section_w, mut v)
+    v.row("advice", ui.Box { h: .Fixed(18.0), pad: ROW }) { mut v =>
+        let advice = "Recommended: ${rec.label()} — ${clip.recommendation_why(dedicated, s.total_memory)}"
+        v.text("line", fitted(mut v, advice, 11.5, ui.FACE_REGULAR, section_w - 8.0 - ROW.left - ROW.right), v.style(text_style(11.5, ui.FACE_REGULAR, t.muted)))
+    }
+}
+
+priv fn welcome_quality_details(s: State, rec: clip.WelcomeQuality, section_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let card_w = std.num.max((section_w - 4.0 - ROW.left - ROW.right - 16.0) / 3.0, 120.0)
+    v.row("details", ui.Box { align: .Center, h: .Fixed(32.0), gap: 8.0, pad: ROW }) { mut v =>
+        for q in clip.WELCOME_QUALITIES {
+            let spec = q.video()
+            let opt = clip.Settings { height: spec.0, fps: spec.1, mbps: spec.2, seconds: c.seconds }
+            let clip30 = opt.megabytes(30, s.screen_w, s.screen_h) * 1_000_000
+            let replay = replay_memory(opt, s.screen_w, s.screen_h)
+            let shape = if spec.0 == 0 { "Same as display" } else { "${spec.0}p" }
+            let specs = "${q.label()} · ${shape} ${spec.1} fps · ${spec.2} Mbps"
+            let sizes = "30 s: ${size_name(clip30)} · Replay: ${size_name(replay)}"
+            v.col("option_${q.index()}", ui.Box { w: .Fixed(card_w), h: .Fixed(30.0), gap: 1.0, justify: .Center }) { mut v =>
+                v.text("specs", fitted(mut v, specs, 10.5, ui.FACE_REGULAR, card_w), v.style(text_style(10.5, ui.FACE_REGULAR, if rec == q { t.text } else { t.muted })))
+                v.text("sizes", fitted(mut v, sizes, 11.0, ui.FACE_MEDIUM, card_w), v.style(text_style(11.0, ui.FACE_MEDIUM, t.text)))
+            }
+        }
+    }
+}
+
+priv fn welcome_files(s: State, section_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let folder_label = if c.folder.len() > 0 { c.folder.clone() } else if s.mine is .Some(_) { "Videos\\Phial Dev" } else { "Videos\\Phial" }
+    let open_w = button_width(mut v, "Open")
+    let change_w = button_width(mut v, "Change")
+    v.row("folder", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
+        let room = std.num.max(section_w - 4.0 - ROW.left - ROW.right - open_w - change_w - 32.0, 100.0)
+        v.text("path", middle_fitted(mut v, folder_label, 13.5, ui.FACE_REGULAR, room), v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        button(mut v, "open", "Open", .Glass, .OpenFolder)
+        button(mut v, "change", "Change", .Glass, .PickFolder)
+    }
+    v.row("free", ui.Box { align: .Center, h: .Fixed(18.0), pad: ROW }) { mut v =>
+        let free = if s.disk is .Some(d) && d.total > 0 { "${size_name(d.free)} free" } else if s.disk_waiting { "Checking free space" } else { "Free space is not known" }
+        v.text("line", free, v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+    }
+}
+
+priv fn welcome_recording(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let c = s.settings
+    switch(mut v, "microphone", "Record your microphone", c.microphone, .Set(.Microphone))
+    switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
+}
+
+priv fn welcome_privacy(mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    v.row("privacy", ui.Box { h: .Fixed(22.0), pad: ROW }) { mut v =>
+        v.text("line", "Your clips and microphone stay here unless you upload them. Crash reports go only when you say yes; Phial checks for updates by itself.", v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+    }
+}
+
+priv fn welcome_has_imports(s: State) -> bool {
+    for f in s.welcome_imports {
+        if !s.settings.other_folders.any({ o => clip.same_folder(o, f.path) }) { return true }
+    }
+    false
+}
+
+priv fn welcome_imports(s: State, section_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let add_w = button_width(mut v, "Add")
+    for i in 0..s.welcome_imports.len() {
+        let f = s.welcome_imports[i]
+        let listed = s.settings.other_folders.any({ o => clip.same_folder(o, f.path) })
+        if !listed { welcome_import_row(s, section_w, add_w, i, f, mut v) }
+    }
+}
+
+priv fn welcome_import_row(s: State, section_w: f32, add_w: f32, i: u64, f: clip.ImportFolder, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    v.row("import_${i}", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
+        let room = std.num.max(section_w - 4.0 - ROW.left - ROW.right - add_w - 28.0, 120.0)
+        v.col("what", ui.Box { w: .Fixed(room), gap: 1.0 }) { mut v =>
+            v.text("name", f.name, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+            v.text("path", middle_fitted(mut v, f.path, 11.5, ui.FACE_REGULAR, room), v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+        }
+        v.space()
+        button(mut v, "add", "Add", .Glass, .ImportFolder { index: i })
+    }
+}
+
+priv fn welcome_about_row(mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    v.row("welcome_page", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
+        v.text("title", "Welcome page", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        button(mut v, "show", "Show the welcome page", .Glass, .Go(.Welcome))
+    }
+}
+
 /// A path in the middle of which too much is replaced by an ellipsis, keeping its start and end.
 priv fn middle_fitted(mut v: ui.View<Msg>, text: str, size: f32, face: u8, w: f32) -> str {
     let font = ui.Font.sized(size, face)
@@ -1406,6 +1574,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             } else {
                 section(mut v, "about", "Updates", "") { mut v =>
                     about_row(s, about, mut v)
+                    welcome_about_row(mut v)
                     if s.mine.is_none() { switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds)) }
                 }
                 diagnostics_section(s, mut v)

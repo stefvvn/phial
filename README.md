@@ -16,6 +16,7 @@
 
 ## Added since forking
 
+- **Welcome page**: a new install starts on one short page with the clip hotkey, recommended Light, Good or Best quality with clip size and replay memory, the clips folder and free space, microphone and startup switches, privacy, and folders from Medal, Outplayed, NVIDIA or Xbox Game Bar; existing settings never see it
 - **Performance**: Settings > Recording shows what the recorder and the library take of memory and processor, how much replay is held, how fast a recording is written and what the last Discord export took. `Measure 60 s` draws it over a minute. Nothing is measured while the page is closed
 - **Recording controls**: resolution, FPS, bitrate, graphics card, codec and file format stay visible for every quality preset, and a preset leaves the last three as they are
 - **File format** (Settings > Recording): **Hybrid MP4**, an ordinary MP4 that other players can open even if the computer goes off while recording; **MP4**, which Phial repairs itself then; or **MKV**, for recordings and clips alike

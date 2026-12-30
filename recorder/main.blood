@@ -97,6 +97,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     stay_awake()
     let page = try { win.Page.create()? } catch { win.Error { .. } => return 1 }
     let settings = win.load_settings()
+    let _ = win.ensure_settings(settings.clone())
     set_autostart(settings.autostart)
     let resolved = clip.effective_named(settings, "", "")
     let s = Shared {
@@ -230,7 +231,12 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                     let h = all[w / 4]
                     if h.record { ask_record(s, chimes, 0); shown = tray.follow(s, shown) }
                     else if h.mark { mark(s, chimes) }
-                    else { request(s, chimes, if h.seconds == 0 { .Screenshot(0) } else { .Clip { id: 0, seconds: h.seconds, at: win.now() } }) }
+                    else {
+                        // A nonzero number says a clip was asked for, for those watching the page.
+                        let id = s.page.get(.Request) + 1
+                        s.page.set(.Request, id)
+                        request(s, chimes, if h.seconds == 0 { .Screenshot(id) } else { .Clip { id, seconds: h.seconds, at: win.now() } })
+                    }
                 }
             }
             win.FROM_TRAY => {
@@ -242,8 +248,16 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                     match tray.menu(s.control.with({ mut c => c.video.clone() }), recording) {
                         .Library => open_library("")
                         .Update => open_library("--update")
-                        .Clip(seconds) => request(s, chimes, .Clip { id: 0, seconds, at: win.now() })
-                        .Screenshot => request(s, chimes, .Screenshot(0))
+                        .Clip(seconds) => {
+                            let id = s.page.get(.Request) + 1
+                            s.page.set(.Request, id)
+                            request(s, chimes, .Clip { id, seconds, at: win.now() })
+                        }
+                        .Screenshot => {
+                            let id = s.page.get(.Request) + 1
+                            s.page.set(.Request, id)
+                            request(s, chimes, .Screenshot(id))
+                        }
                         // What the menu said, also when it was open for long.
                         .Record => { ask_record(s, chimes, if recording { 2 } else { 1 }); shown = tray.follow(s, shown) }
                         .Folder => { let dir = folder(s); let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }; win.open_path(dir, "") }

@@ -76,8 +76,11 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
     let stars_ok = stars.is_some()
     let tags = win.load_tags()
     let tags_ok = tags.is_some()
+    let settings = win.load_settings()
+    let welcome = !settings.welcomed
     let s = State {
-        host: 0, pulse, settings: win.load_settings(), cuts: load_cuts(), stars: stars ?? [], stars_ok, tags: tags ?? [], tags_ok
+        host: 0, pulse, settings, cuts: load_cuts(), stars: stars ?? [], stars_ok, tags: tags ?? [], tags_ok
+        page: if welcome { .Welcome } else { .Clips }
         notice: if tags_ok { "" } else { TAGS_UNREAD.clone() }, notice_until: if tags_ok { 0 } else { win.now() + 5 * clip.SECOND }
         version: installed(), mine: my_build(), today: now.ns
         displays: win.Api.system_metric(80).to_u32()
@@ -88,6 +91,7 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
     s.settings.other_folders = clip.clean_folders(s.folder(), s.settings.other_folders)
     d.add(.Scan { folder: s.folder() })
     s.waiting = 1
+    // The welcome page is ready before it is first drawn.
     // Look for Phial's own crashes once at start, only when the user wants to hear of them or to have them sent.
     if s.settings.crash_notice || s.sends_reports() {
         s.checking_crashes = true
@@ -95,6 +99,7 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
         s.waiting += 1
     }
     s.now = win.now()
+    if welcome { s.enter_welcome(d) }
     if s.tries_builds() { s.look_for_builds(d) }
     if update { s.update_now(d) } else { d.add(.Check { asked: false }) }
     // Windows' own icons, for those the toolkit does not have.

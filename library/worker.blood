@@ -28,6 +28,8 @@ pub enum Job {
     Upright { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, focus: f32, seen: [u32; 2], folder: str }
     /// Join selected videos, oldest saved first, into one new video beside the first, or in `folder`.
     Join { parts: Vec<JoinPart>, folder: str }
+    /// Look once at the places Medal, Outplayed, NVIDIA and Xbox Game Bar put videos by default.
+    DefaultFolders { videos: str, own: str, others: Vec<str> }
 }
 
 pub enum Done {
@@ -57,6 +59,7 @@ pub enum Done {
     ModelFailed { why: str }
     Builds { stable: Option<Release>, found: Vec<Build> }
     NoBuilds { why: str }
+    DefaultFolders { folders: Vec<clip.ImportFolder> }
     Failed { why: str }
 }
 
@@ -271,6 +274,10 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
                     .Cancelled => Done.JoinCancelled
                 }
             } catch { TrimError { why } => Done.JoinError { why } }
+        }
+        .DefaultFolders { videos, own, others } => {
+            let folders = default_imports(videos, own, others.view_of(), { => !d.inbox.with({ mut i => i.quit }) })
+            .DefaultFolders { folders }
         }
     }
 }

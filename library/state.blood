@@ -1,12 +1,14 @@
 /// What the window knows, and what happens when something is pressed.
 namespace library
 
-@derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds, Performance }
+@derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds, Performance, Welcome }
 
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
+    /// A welcome quality: 0 Light, 1 Good, 2 Best.
+    WelcomeQuality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
     Sound, Microphone, MicrophoneVolume { v: u32 }, PushToTalk, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice, CrashReports,
@@ -155,6 +157,10 @@ pub enum Msg {
     /// Keeps the whole clip again.
     Whole
     Set { change: Change }
+    /// Leaves the welcome page, by Start clipping or Escape.
+    LeaveWelcome
+    /// Adds one of the folders of other programs offered on the welcome page.
+    ImportFolder { index: u64 }
     /// Waits for the keys of a hotkey, or stops waiting.
     ChooseKey { index: u64 }
     /// Waits for the single key of push to talk, or stops waiting.
@@ -323,6 +329,8 @@ pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.Text
     pub taping: Option<u64> = .None
     /// True when WoW has been running without writing a combat log.
     pub wow_log_missing: bool = false
+    /// The last request number the recorder's page showed.
+    pub request: u64 = 0
 }
 
 /// Drive space and eligible auto-recording usage, fetched on the worker thread.
@@ -435,6 +443,15 @@ pub struct State {
     pub microphones: Vec<win.Microphone> = []
     /// Local graphics adapters for the Selected GPU control, in DXGI's order.
     pub adapters: Vec<win.Adapter> = []
+    /// Total physical memory, when the welcome page asks for it.
+    pub total_memory: u64 = 0
+    /// Other programs' folders found once for the welcome page, and whether they were looked for.
+    pub welcome_imports: Vec<clip.ImportFolder> = []
+    pub imports_looked: bool = false
+    /// Whether the recorder said a clip was asked for or saved since the welcome page opened.
+    pub welcome_heard: bool = false
+    pub welcome_request: u64 = 0
+    pub welcome_saved: u64 = 0
     pub listened: i64 = 0
     /// What the key under the pointer says of itself.
     pub told: Hint = Hint {}
@@ -572,6 +589,32 @@ pub fn State.ask_disk(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     s.disk_waiting = true
     s.waiting += 1
     d.add(.Disk(s.folder()))
+}
+
+/// Whether a change of the recorder's request or saved count means it heard a clip asked for.
+pub fn welcome_signal(request_before: u64, saved_before: u64, request: u64, saved: u64) -> bool {
+    request != request_before || saved != saved_before
+}
+
+/// Gets the welcome page ready before it is drawn: hardware from Windows, free space from the
+/// worker, and once in that worker the folders of other programs. Nothing here opens a microphone.
+pub fn State.enter_welcome(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    s.welcome_heard = false
+    s.welcome_request = s.recorder.request
+    s.welcome_saved = s.saved
+    if win.Page.open() is .Some(p) {
+        s.welcome_request = p.get(.Request)
+        s.welcome_saved = p.get(.Saved)
+        p.close()
+    }
+    s.adapters = win.adapters()
+    s.total_memory = win.total_memory()
+    s.ask_disk(d)
+    if !s.imports_looked {
+        s.imports_looked = true
+        s.waiting += 1
+        d.add(.DefaultFolders { videos: win.known_folder(win.FOLDER_VIDEOS), own: s.folder(), others: s.settings.other_folders.clone() })
+    }
 }
 
 fn State.say(mut s: State, text: str) { s.notice = text.clone(); s.notice_until = s.now + 5 * clip.SECOND }
@@ -766,6 +809,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d); s.refresh_storage() }
             if page == .Builds { s.look_for_builds(d) }
             if page == .Performance { s.start_performance(d) }
+            if page == .Welcome { s.enter_welcome(d) }
             s.keep_sample()
         }
         .RefreshPerformance => s.refresh_performance(d)
@@ -955,6 +999,27 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Keep => s.doomed = []
         .DeleteNow => s.delete(d)
         .Set(change) => s.change(d, change)
+        .LeaveWelcome => {
+            if s.settings.welcomed { s.on(d, t, .Go(.Clips)) }
+            else {
+                s.settings.welcomed = true
+                s.save_settings()
+                s.on(d, t, .Go(.Clips))
+            }
+        }
+        .ImportFolder(index) => if index < s.welcome_imports.len() {
+            let folder = s.welcome_imports[index].path.clone()
+            let why = clip.folder_add(s.folder(), s.settings.other_folders.view_of(), folder.clone())
+            if why == .Accepted {
+                s.settings.other_folders.push(clip.tidy_folder(folder))
+                let left: Vec<clip.ImportFolder> = []
+                for i in 0..s.welcome_imports.len() { if i != index { left.push(s.welcome_imports[i].clone()) } }
+                s.welcome_imports = left
+                s.save_settings()
+                s.say("Added the folder.")
+                s.ask_others(d)
+            } else { s.say(clip.folder_refusal(why)) }
+        }
         .ChooseKey(index) => {
             let same = s.choosing == .Some(.Hotkey { index })
             s.stop_choosing()
@@ -1123,6 +1188,10 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .Quality(v) => {
             s.custom = v > 2
             s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom })
+        }
+        .WelcomeQuality(v) => {
+            s.custom = false
+            s.settings.use_welcome_quality(clip.welcome_quality_of(v))
         }
         .Marks => s.settings.marks = !s.settings.marks
         .OpenAfter => s.settings.open_after = !s.settings.open_after
@@ -1375,15 +1444,7 @@ pub fn State.settle_now(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 }
 
 fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let path = win.settings_path()
-    let done = try {
-        std.sys.Fs.make_dir_all(win.folder_of(path))?
-        let bytes: Vec<u8> = []
-        bytes.push_str(std.json.encode(s.settings))
-        std.sys.Fs.write(path, bytes)?
-        true
-    } catch { std.sys.IoError { .. } => false }
-    if done { let _ = win.ask(win.ASK_RELOAD, 0, 0) } else { s.say("Could not save the settings") }
+    if win.save_settings(s.settings.clone()) { let _ = win.ask(win.ASK_RELOAD, 0, 0) } else { s.say("Could not save the settings") }
 }
 
 priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
@@ -1777,9 +1838,20 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         if r.running && s.trouble.is_some() && s.trouble != .Some(trouble) { s.say(p.text(.Error)); s.dirty = true }
         s.trouble = .Some(trouble)
         r.wow_log_missing = r.running && (p.get(.WowLog) & win.WOW_LOG_MISSING) != 0
+        r.request = p.get(.Request)
         let saved = p.get(.Saved)
         p.close()
         if saved != s.saved { s.saved = saved; s.rescan(d) }
+        if s.page == .Welcome && !s.welcome_heard && r.running {
+            // A recorder that started again begins its counts at zero.
+            if r.request < s.welcome_request || saved < s.welcome_saved {
+                s.welcome_request = r.request
+                s.welcome_saved = saved
+            } else if welcome_signal(s.welcome_request, s.welcome_saved, r.request, saved) {
+                s.welcome_heard = true
+                s.dirty = true
+            }
+        }
     }
     if s.recorder != r { s.dirty = true }
     s.recorder = r
@@ -1838,6 +1910,10 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 s.other_scans = folders
                 s.adopt_items(d)
             }
+        }
+        .DefaultFolders { folders } => {
+            s.welcome_imports = folders
+            s.dirty = true
         }
         .Crashes(rows) => {
             s.checking_crashes = false
@@ -2592,6 +2668,13 @@ test "quick-frame window centers around playhead and clamps to clip bounds" {
     assert frame_window(5.0, 600.0, 30.0) == (0.0, 30.0)
     assert frame_window(595.0, 600.0, 30.0) == (570.0, 600.0)
     assert frame_window(8.0, 20.0, 30.0) == (0.0, 20.0)
+}
+
+test "a request or a saved clip tells the welcome page the recorder heard it" {
+    assert !welcome_signal(0, 0, 0, 0)
+    assert welcome_signal(0, 0, 1, 0)
+    assert welcome_signal(5, 2, 5, 3)
+    assert !welcome_signal(5, 2, 5, 2)
 }
 
 priv fn profile_item(move path: str, move source: str, move program: str) -> Item {
