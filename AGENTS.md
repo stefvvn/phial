@@ -149,6 +149,13 @@ over 60 ms, and the recorder passes the microphone through it before mixing, for
 hear. The sound task reads the one key with `GetAsyncKeyState` as often as it comes by anyway, so no key is taken from
 the game. A press counts from the look before it (`Talk.glance`), as the sound since then is still to come.
 
+Settings > Auto & Games has "What Phial knows of your games": one row each for League of Legends, Counter-Strike 2,
+World of Warcraft and every other game, with what is marked, what a recording follows and what it needs in the pure
+table `clip/known.blood`. A row opens to short lines and the time the recorder last heard from that game in this run
+(`HeardCs`, `HeardLol`, `HeardWow`, after `Troubles` on the shared page; `HeardTimes` says the recorder keeps them, so an
+older recorder shows no line). When WoW writes no log the row says what to do. `clip/known.blood`'s
+test checks every kind of mark against what the parsers produce.
+
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows
 as `Phial <time>.mp4.part` (or `.mkv.part`) in the clips folder, gets its index and its name at the end, and is finished at the
 next start if Phial was killed. Unlike a clip's, its `moov` is last. As in a clip, the game and the microphone have
@@ -293,6 +300,14 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   crashes after that. What is sent is what `Report.text` shows, so a new field goes in both. The key in the source can
   only send. Sending uses no SDK, and the recorder has no part in it. Keep paths, raw errors, window titles, the text
   behind a failure and device identifiers out of reports.
+- **Last failures** (`clip/troubles.blood`, `troubles.json` beside the settings, `library/performance.blood`): failures
+  to save a clip, screenshot or recording, capture or sound are kept at most 20, newest first, with their time, kind,
+  reason and game, but never a whole path, a window title or what the user typed. The same failure within 60 s counts up.
+  Only a task that can wait writes the file, never the video or sound task (`try_with`); a failure to write is silent.
+  One that lasts is said once (`tell_once`), as the video task tries again every 3 s.
+  The Performance page reads it when opened and when the recorder's `Trouble` or `Troubles` count changes, shows the last
+  7 days (three at first, with Show all when more) with Clear and at most one key that helps, and Copy diagnostics lists
+  only kind, time and count.
 
 ## Builds to try
 

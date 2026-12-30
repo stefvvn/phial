@@ -32,6 +32,17 @@ pub fn diagnostic_lines(s: State) -> Vec<str> {
             lines.push("${d.year}/${d.month.to_u64()}/${d.day.to_u64()} ${seconds / 3600}:${if minute < 10 { "0" } else { "" }}${minute} UTC · ${row.component.label()} · ${what}")
         }
     }
+    // What went wrong lately, without the reason text or the game: people paste this in public.
+    for t in clip.recent_troubles(s.troubles, s.today) {
+        let kind = match clip.TroubleKind.of(t.kind) { .Some(k) => k.name(), .None => "Failure" }
+        let day = clip.day_of(t.at, s.zone)
+        let d = std.time.at_offset(std.time.Timestamp { ns: day * 86_400_000_000_000 }, 0).date
+        let seconds = (t.at / 1_000_000_000 + s.zone) % 86_400
+        let hour = seconds / 3600
+        let minute = seconds % 3600 / 60
+        let clock = if hour < 10 { "0${hour}" } else { "${hour}" }
+        lines.push("Failure: ${kind} · ${d.year}/${d.month.to_u64()}/${d.day.to_u64()} ${clock}:${if minute < 10 { "0" } else { "" }}${minute} · ${clip.times_text(t.count)}")
+    }
     lines
 }
 
@@ -210,4 +221,28 @@ test "local diagnostics only include recording settings and status" {
     assert crash.contains("Category: Crash") && crash.contains("Component: Library") && crash.contains("Exception: 0xc0000005")
     assert crash.contains("Offset: 0x1234") && crash.contains("Build: release") && !crash.contains("private") && !crash.contains("Videos")
     assert crash_title(1) == "Phial closed unexpectedly" && crash_title(3).contains("3")
+}
+
+test "diagnostics list recent failures by kind, time and count, never reason or game, and no report has them" {
+    let now = 1_800_000_000_000_000_000
+    let day = 86_400_000_000_000
+    let s = State { host: 0, today: now, zone: 0, settings: clip.Settings {} }
+    s.troubles = [
+        clip.Trouble { at: now - 1_000_000_000, kind: "Clip", why: "private-reason", game: "Secret Game", count: 3 }
+        clip.Trouble { at: now - 6 * day, kind: "Disk", why: "D:\\Secret\\Videos\\Phial. Is the disk full?", game: "Other Game", count: 1 }
+        clip.Trouble { at: now - 8 * day, kind: "Sound", why: "old reason", game: "Old Game", count: 2 }
+    ]
+    let text = diagnostic_summary(s)
+    assert text.contains("Failure: Clip") && text.contains("3 times")
+    assert text.contains("Failure: Disk") && text.contains("1 time")
+    assert !text.contains("private-reason") && !text.contains("Secret Game") && !text.contains("Other Game")
+    assert !text.contains("Is the disk full?") && !text.contains("old reason") && !text.contains("Old Game")
+    let lines = diagnostic_lines(s)
+    let failures = lines.any({ line => line.contains("Failure:") })
+    assert failures && lines.filter({ line => line.contains("Failure:") }).len() == 2
+    let r = win.Incident { component: .Library, exception: 0xc0000005, offset: 0x1234 }
+    let crash = incident_report(s, r).text()
+    let envelope = clip.sentry_envelope(incident_report(s, r))
+    assert !crash.contains("private-reason") && !crash.contains("Secret Game") && !crash.contains("Failure:")
+    assert !envelope.contains("private-reason") && !envelope.contains("Secret Game") && !envelope.contains("Failure:")
 }

@@ -51,7 +51,7 @@ pub fn ask_games(on: bool) -> bool needs { win.Os, std.sys.Fs } {
 priv fn address() -> std.sys.SocketAddr { .V4 { ip: std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port: clip.REPORT_PORT } }
 
 /// Listens until the setting is turned off or the recorder quits.
-priv fn hear_games(s: Shared) needs { win.Os, std.sys.Net } fails { std.sys.IoError } {
+priv fn hear_games(s: Shared) needs { win.Os, std.Unsafe, std.sys.Net } fails { std.sys.IoError } {
     let door = std.sys.Net.listen(address(), std.sys.ListenOptions {})?
     defer close(move door)
     s.control.with { mut c => c.hearing = true }
@@ -63,6 +63,7 @@ priv fn hear_games(s: Shared) needs { win.Os, std.sys.Net } fails { std.sys.IoEr
         defer close(move caller)
         if s.control.with({ mut c => c.quit || !clip.wants_game_listener(c.settings) }) { return }
         let .Some(text) = report(caller) else { continue }
+        s.page.set(.HeardCs, win.unix_time().to_u64())
         let news = game.hear(text, at)
         let auto_on = s.control.with { mut c =>
             c.place = game.place.clone()
