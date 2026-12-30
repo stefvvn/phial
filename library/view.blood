@@ -1085,7 +1085,7 @@ priv fn welcome(s: State, mut v: ui.View<Msg>) needs { Skin } {
             section(mut v, "welcome_recording", "Recording", "") { mut v => welcome_recording(s, mut v) }
             welcome_privacy(mut v)
             if welcome_has_imports(s) {
-                section(mut v, "welcome_imports", "Import clips from other programs", "Phial lists them where they are, and never copies, changes or deletes them.") { mut v => welcome_imports(s, section_w, mut v) }
+                section(mut v, "welcome_imports", "Show clips from other programs", "Phial lists them where they are, and never copies, changes or deletes them.") { mut v => welcome_imports(s, section_w, mut v) }
             }
         }
     }
@@ -1135,7 +1135,7 @@ priv fn welcome_quality(s: State, section_w: f32, mut v: ui.View<Msg>) needs { S
     }
     welcome_quality_details(s, rec, section_w, mut v)
     v.row("advice", ui.Box { h: .Fixed(18.0), pad: ROW }) { mut v =>
-        let advice = "Recommended: ${rec.label()} — ${clip.recommendation_why(dedicated, s.total_memory)}"
+        let advice = "Recommended: ${rec.label()}. ${clip.recommendation_why(dedicated, s.total_memory)}"
         v.text("line", fitted(mut v, advice, 11.5, ui.FACE_REGULAR, section_w - 8.0 - ROW.left - ROW.right), v.style(text_style(11.5, ui.FACE_REGULAR, t.muted)))
     }
 }
@@ -1189,7 +1189,7 @@ priv fn welcome_recording(s: State, mut v: ui.View<Msg>) needs { Skin } {
 priv fn welcome_privacy(mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     v.row("privacy", ui.Box { h: .Fixed(22.0), pad: ROW }) { mut v =>
-        v.text("line", "Your clips and microphone stay here unless you upload them. Crash reports go only when you say yes; Phial checks for updates by itself.", v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+        v.text("line", "Clips stay on this computer unless you upload them. Crash reports go only if you say so. Phial looks for updates by itself.", v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
     }
 }
 

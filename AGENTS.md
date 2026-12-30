@@ -30,11 +30,11 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
 - The first-start page ("Welcome to Phial", `welcome` in `library/view.blood`) is seen only with a new install:
-  there was no settings file at start, or the one this version wrote before the page was left (`welcomed`,
-  `welcome_shown` and `loaded_settings` in `clip/settings.blood`). An existing file without the field, a damaged or
-  an unreadable one never shows it, and loading marks it welcomed so saving never brings the page back. The recorder
-  writes the settings at its first start before the window opens (`ensure_settings` in `win/identity.blood`),
-  including a dev build's copy from the released Phial. Start clipping or Escape leaves the page and saves it;
+  no settings file and nothing left of earlier use, or a file written before the page was left (`welcomed`,
+  `welcome_shown` and `loaded_settings` in `clip/settings.blood`). There is only a file once something was changed, so
+  clips, stars, tags and trims also tell of earlier use (`used_before` in `win/identity.blood`). An existing file
+  without the field, a damaged or an unreadable one never shows it, and loading marks it welcomed so saving never
+  brings the page back. Start clipping or Escape leaves the page and saves it;
   Settings > About opens it again. Its folders of other programs are looked for once in the worker
   (`DefaultFolders`) and shown last, at most three, added to `other_folders` in place and never copied or changed.
 - Watching highlights (`clip/highlights.blood`, `library/state.blood`) only plays ranges in the existing player: it

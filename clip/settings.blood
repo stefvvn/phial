@@ -100,10 +100,11 @@ pub struct Settings {
 }
 
 /// Whether a settings file as found at start shows the welcome page. A file that is not there
-/// yet does. One this version wrote before the page was left does. An older file without the
-/// field, a damaged one, or one that cannot be read does not.
-pub fn welcome_shown(found: bool, text: Option<str>) -> bool {
-    if !found { return true }
+/// yet does, unless Phial was `used` before: a file is only written when something is changed, so
+/// one who kept everything as it was has none. One written before the page was left does. An
+/// older file without the field, a damaged one, or one that cannot be read does not.
+pub fn welcome_shown(found: bool, text: Option<str>, used: bool) -> bool {
+    if !found { return !used }
     let .Some(raw) = text else { return false }
     let mark = try { std.json.decode<WelcomeMark>(raw)? } catch { std.json.Bad { .. } => return false }
     match mark.welcomed {
@@ -114,10 +115,10 @@ pub fn welcome_shown(found: bool, text: Option<str>) -> bool {
 
 /// Settings as loaded from a file that was there or not, with `welcomed` carried over so that
 /// an old or damaged file is never mistaken for a new user after the settings are saved again.
-pub fn loaded_settings(found: bool, text: Option<str>) -> Settings {
+pub fn loaded_settings(found: bool, text: Option<str>, used: bool) -> Settings {
     let s = if text is .Some(t) { Settings.read(t) } else { Settings {} }
     let out = s
-    out.welcomed = !welcome_shown(found, text)
+    out.welcomed = !welcome_shown(found, text, used)
     out
 }
 
@@ -177,11 +178,11 @@ pub fn recommended_quality(dedicated_graphics: u64, memory: u64) -> WelcomeQuali
 /// Why that one is recommended, in a few words.
 pub fn recommendation_why(dedicated_graphics: u64, memory: u64) -> str {
     if recommended_quality(dedicated_graphics, memory) == .Best {
-        "Best suits your graphics card and memory."
+        "It suits your graphics card and memory."
     } else if dedicated_graphics < OWN_GRAPHICS_BYTES {
-        "Good works with any graphics card."
+        "It works with any graphics card."
     } else {
-        "Good takes less memory."
+        "It takes less memory."
     }
 }
 
@@ -461,24 +462,26 @@ test "the crash notice starts on and older settings keep working" {
 }
 
 test "only a new install with no settings file sees the welcome page" {
-    assert welcome_shown(false, .None)
+    assert welcome_shown(false, .None, false)
+    // One who used Phial and never changed a setting has no file.
+    assert !welcome_shown(false, .None, true) && loaded_settings(false, .None, true).welcomed
     let fresh = std.json.encode(Settings { welcomed: false })
-    assert welcome_shown(true, .Some(fresh.clone()))
+    assert welcome_shown(true, .Some(fresh.clone()), false)
     let done = std.json.encode(Settings { welcomed: true })
-    assert !welcome_shown(true, .Some(done.clone()))
+    assert !welcome_shown(true, .Some(done.clone()), false)
     // An older file has no field, and a damaged or unreadable one is not new either.
-    assert !welcome_shown(true, .Some("{\"seconds\":60}"))
-    assert !welcome_shown(true, .Some("{}"))
-    assert !welcome_shown(true, .Some("not json"))
-    assert !welcome_shown(true, .None)
+    assert !welcome_shown(true, .Some("{\"seconds\":60}"), false)
+    assert !welcome_shown(true, .Some("{}"), false)
+    assert !welcome_shown(true, .Some("not json"), false)
+    assert !welcome_shown(true, .None, false)
     // Loading marks an old, damaged or unreadable file welcomed, so saving never brings the page back.
-    let old = loaded_settings(true, .Some("{\"seconds\":60}"))
+    let old = loaded_settings(true, .Some("{\"seconds\":60}"), false)
     assert old.welcomed && old.seconds == 60
-    assert loaded_settings(true, .Some("not json")).welcomed
-    assert loaded_settings(true, .None).welcomed
-    assert !loaded_settings(false, .None).welcomed
-    assert !loaded_settings(true, .Some(fresh)).welcomed
-    assert loaded_settings(true, .Some(done)).welcomed
+    assert loaded_settings(true, .Some("not json"), false).welcomed
+    assert loaded_settings(true, .None, false).welcomed
+    assert !loaded_settings(false, .None, false).welcomed
+    assert !loaded_settings(true, .Some(fresh), false).welcomed
+    assert loaded_settings(true, .Some(done), false).welcomed
 }
 
 test "the welcome qualities match only their own settings" {

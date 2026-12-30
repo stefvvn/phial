@@ -91,7 +91,6 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
     s.settings.other_folders = clip.clean_folders(s.folder(), s.settings.other_folders)
     d.add(.Scan { folder: s.folder() })
     s.waiting = 1
-    // The welcome page is ready before it is first drawn.
     // Look for Phial's own crashes once at start, only when the user wants to hear of them or to have them sent.
     if s.settings.crash_notice || s.sends_reports() {
         s.checking_crashes = true
@@ -99,6 +98,7 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
         s.waiting += 1
     }
     s.now = win.now()
+    // Ready before it is first drawn.
     if welcome { s.enter_welcome(d) }
     if s.tries_builds() { s.look_for_builds(d) }
     if update { s.update_now(d) } else { d.add(.Check { asked: false }) }

@@ -52,6 +52,8 @@ pub fn ask(message: u32, id: u64, arg: u64) -> bool needs { Os } {
     VideoEpoch, VideoAt, Pictures, Repeats, Payload
     /// The replay length in force, in seconds.
     ReplaySeconds
+    /// Counts the clips asked for, at the moment they are. `Request` is only for who waits for an answer.
+    Asked
 }
 
 pub const WOW_LOG_MISSING: u64 = 1
@@ -71,7 +73,7 @@ priv const TEXT_UNITS: u64 = 512
 
 priv fn text_at(t: Text) -> u64 { TEXT_AT + TEXT_UNITS * 2 * match t { .Source => 0, .Error => 1, .File => 2 } }
 priv fn slot_at(s: Slot) -> u64 {
-    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13, .WowLog => 14, .WriterStarted => 448, .WriterBytes => 449, .WriterPhase => 450, .Repaired => 451, .Unfinished => 452, .VideoEpoch => 453, .VideoAt => 454, .Pictures => 455, .Repeats => 456, .Payload => 457, .ReplaySeconds => 458 }
+    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13, .WowLog => 14, .WriterStarted => 448, .WriterBytes => 449, .WriterPhase => 450, .Repaired => 451, .Unfinished => 452, .VideoEpoch => 453, .VideoAt => 454, .Pictures => 455, .Repeats => 456, .Payload => 457, .ReplaySeconds => 458, .Asked => 459 }
 }
 
 /// Makes the page; the recorder does this once.
@@ -101,5 +103,5 @@ test "writer counters stay past the legacy text regions inside the status page" 
     assert slot_at(.WowLog) == 112
     assert slot_at(.WriterStarted) >= text_at(.File) + TEXT_UNITS * 2
     assert slot_at(.Payload) + 8 <= 4096
-    assert slot_at(.ReplaySeconds) == slot_at(.Payload) + 8 && slot_at(.ReplaySeconds) + 8 <= 4096
+    assert slot_at(.ReplaySeconds) == slot_at(.Payload) + 8 && slot_at(.Asked) == slot_at(.ReplaySeconds) + 8 && slot_at(.Asked) + 8 <= 4096
 }
