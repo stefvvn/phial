@@ -55,6 +55,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if s.recapping is .Some(r) { recap(r, s, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
         if s.asking is .Some(a) { seen.title = ask_upload(a, mut v) }
+        if s.asking_smaller is .Some(a) { smaller_question(a, mut v) }
         if s.stop_asked { ask_stop(mut v) }
         if s.leave_asked { ask_sign_out(mut v) }
         // Above the strip, which is in the way of it.
@@ -106,6 +107,56 @@ priv fn confirm(s: State, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// Asks how much smaller to make the chosen videos, and what each choice will take together.
+priv fn smaller_question(a: SmallerAsk, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    question(mut v, "Make smaller", .CloseSmaller) { mut v =>
+        v.text("what", "Each video gets a smaller copy, of its whole length. The originals stay as they are.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        smaller_choices(a, mut v)
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "cancel", "Cancel", .Glass, .CloseSmaller)
+            button(mut v, "make", "Make smaller", .Blood, .StartSmaller)
+        }
+        v.key(.Enter, ui.Mods {}, .StartSmaller)
+    }
+}
+
+priv fn smaller_choices(a: SmallerAsk, mut v: ui.View<Msg>) needs { Skin } {
+    smaller_choice(mut v, a, .Half, "smaller_half", "Half the size")
+    smaller_choice(mut v, a, .Quarter, "smaller_quarter", "A quarter")
+    if a.offers_1080p { smaller_choice(mut v, a, .P1080, "smaller_1080p", "1080p") }
+}
+
+priv fn smaller_choice(mut v: ui.View<Msg>, a: SmallerAsk, choice: clip.SmallerChoice, key: str, label: str) needs { Skin } {
+    let t = look()
+    let on = a.choice == choice
+    let estimate = clip.smaller_total(a.sources.view_of(), choice)
+    let about = "about ${size_name(estimate)} instead of ${size_name(a.total_bytes)}"
+    v.stack(key, ui.Box { h: .Fixed(34.0) }) { mut v =>
+        let hit = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), radius: 8.0
+            bg: .Some(if on { row_hover() } else { ui.Color.clear() })
+            hover_bg: .Some(row_hover())
+        })
+        v.button_box("hit", "${label}, ${about}", .Fill, .Fill, hit, .PickSmaller { choice })
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            let ring = v.style(ui.Style {
+                corners: .Circle, border_w: 1.5
+                bg: .Some(ui.Color.clear())
+                border: .Some(if on { t.accent } else { t.subtle.with_alpha(0.80) })
+            })
+            v.col("ring", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: ring }) { mut v =>
+                if on { v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(t.accent) }) }) }
+            }
+            v.text("label", label, v.style(text_style(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { t.text } else { t.muted })))
+            v.space()
+            v.text("about", about, v.style(text_style(12.0, ui.FACE_REGULAR, if on { t.muted } else { t.subtle })))
+        }
+    }
+}
+
 priv const MENU_W: f32 = 200.0
 pub const MENU_ROW: f32 = 32.0
 
@@ -119,9 +170,10 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let game = n == 1 && s.items[m.index].source != "Desktop" && !s.items[m.index].other
     let saves = if n == 1 && video && s.items[m.index].taped { clip.highlights(s.items[m.index].marks, (s.items[m.index].seconds * 10_000_000.0).to_i64()).len() > 0 } else { false }
     let joinable = n > 1 && s.join_count() >= 2
+    let smaller = if n == 1 { video } else { s.smaller_count() > 0 }
     // The open clip is not opened or selected.
     let listed = s.page == .Clips
-    let rows: f32 = if n > 1 { if joinable { 6.0 } else { 5.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 12.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } }
+    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 13.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } }
     let starred = !s.targets().any({ p => !s.starred(p) })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
@@ -144,6 +196,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 if n == 1 && video { menu_row(mut v, "discord", "Copy for Discord", "\u{e72d}", false, .CopyDiscord) }
                 if n == 1 && video { menu_row(mut v, "upright", "Save upright", "\u{e123}", false, .StartUpright) }
                 if n == 1 && video { menu_row(mut v, "cover", "Cover parts", "\u{ed1a}", false, .StartCover) }
+                if smaller { menu_row(mut v, "smaller", "Make smaller", "\u{e73f}", false, .MakeSmaller) }
                 if n == 1 { menu_row(mut v, "show", "Show in folder", "folder", false, .Reveal) }
                 if saves { menu_row(mut v, "save_highlights", "Save highlights", "\u{e786}", false, .SaveHighlights) }
                 if n == 1 && video { menu_row(mut v, "upload", "Upload to YouTube", UPLOAD, false, .Upload) }
@@ -268,6 +321,7 @@ priv fn export_strip(dw: ExportWork, bottom: f32, mut v: ui.View<Msg>) needs { S
                         .Upright => if dw.cancelling { "Cancelling upright clip…" } else { "Saving upright · ${dw.percent}%" }
                         .Cover => if dw.cancelling { "Cancelling covered copy…" } else { "Saving covered copy · ${dw.percent}%" }
                         .Join => if dw.cancelling { "Cancelling join…" } else { "Joining · ${dw.percent}%" }
+                        .Smaller => if dw.cancelling { "Stopping making smaller…" } else if dw.total > 1 { "Making smaller, ${dw.at} of ${dw.total} · ${dw.percent}%" } else { "Making smaller · ${dw.percent}%" }
                         .Recap => if dw.cancelling { "Cancelling recap…" } else { "Saving recap · ${dw.percent}%" }
                         .Discord => if dw.cancelling { "Cancelling Discord export…" } else { "Preparing for Discord · ${dw.percent}%" }
                     }
@@ -530,7 +584,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
         if o.upright is .Some(_) { upright_actions(room_w, mut v) } else if o.cover is .Some(c) { cover_actions(c, room_w, mut v) } else { controls(s, o, fit, room_w, mut v) }
     }
     // They belong to the name or title while one is typed, and to what is asked.
-    if s.naming.is_some() || s.upload_asks() { return }
+    if s.naming.is_some() || s.upload_asks() || s.smaller_asks() { return }
     if o.upright.is_some() { v.key(.Escape, ui.Mods {}, .CancelUpright) }
     else if o.cover.is_some() { v.key(.Escape, ui.Mods {}, .CancelCover) }
     else { v.key(.Escape, ui.Mods {}, if o.details && banded && o.item.summary.is_some() { .MatchDetails } else { .Go(.Clips) }) }
@@ -1717,7 +1771,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             }
         }
     }
-    if !s.upload_asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
+    if !s.upload_asks() && !s.smaller_asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
 }
 
 /// The released Phial and the builds to try.

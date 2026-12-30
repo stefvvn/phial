@@ -206,6 +206,23 @@ sounds kept. `win/transcode.blood` paints the rectangles after scaling and befor
 an uncovered frame (so it asks for a `shape`, which makes each picture one of our own), and the file shares `upright_layout` and `upright_movie` so it is listed and keeps what is known
 like an upright clip. The original is never changed and rectangles are not kept when the mode is left.
 
+"Make smaller" in the right-click menu of one or several videos asks "Half the size", "A quarter", or "1080p" when
+one is over 1080p, with what all the copies will take together from the bytes the list knows. `clip/smaller.blood`
+sets the rate from the bytes, length and sound's share, never above the original, and steps the picture down through
+1440p, 1080p and 720p in its own shape when it falls under 0.03 bits per pixel per frame (about 3.7 Mbps at 1080p60).
+The worker writes each copy one after the other through `win/transcode.blood` with the whole picture as a `Fit`,
+H.264/AAC in an MP4, keeping the mixed sound and the marks, match, game and auto note like an upright clip, as
+`<name> (smaller).mp4` (numbered) beside it or in `save_folder` for another folder. Only temporary files of its own
+are removed: a copy less than a tenth smaller goes with "Already as small as it gets", and one that ends before its
+original does is not kept, as the original may be deleted for it. Several show the strip
+"Making smaller, 2 of 5 · 40%" by length, Cancel keeps what is finished, one failure does not stop the rest, and no
+room for the copies with 1 GB spare is said before starting. A film of another program has its size and length asked
+of Media Foundation's source reader (`win.video_info`) when Phial cannot read it.
+
+The encoder puts the pictures of every copy on an even grid of the rate it is given. So that rate is the usual one above
+the middle gap between pictures (`frame_duration`, `clip.usual_rate`), never the average: 58 for a film of 60 drops one
+picture in thirty.
+
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
   Without the second step the program has a console and no icon.

@@ -128,6 +128,12 @@ pub enum Msg {
     SaveHighlights
     /// Joins the selected videos, oldest saved first, into one new video beside the first.
     Join
+    /// Asks how much smaller to make each selected video.
+    MakeSmaller
+    /// Picks what the question for making smaller copies asks.
+    PickSmaller { choice: clip.SmallerChoice }
+    CloseSmaller
+    StartSmaller
     /// Opens the recap of a day, changes its length, leaves a moment out or scrolls its list.
     Recap { day: i64 }
     RecapLength { choice: u32 }
@@ -408,7 +414,7 @@ pub const RECAP_LIST_H: f32 = 240.0
     pub tags_missing: bool = false
 }
 
-@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join, Cover, Recap }
+@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join, Cover, Recap, Smaller }
 
 /// Active export shown in the bottom progress strip.
 pub struct ExportWork {
@@ -416,6 +422,18 @@ pub struct ExportWork {
     pub kind: ExportKind = .Discord
     pub percent: u32 = 0
     pub cancelling: bool = false
+    /// For making smaller copies: which one is being made (from 1) and how many there are.
+    pub at: u32 = 0
+    pub total: u32 = 0
+}
+
+/// The question before making smaller copies, and what the list already knows of each one.
+pub struct SmallerAsk {
+    pub parts: Vec<SmallerPart> = []
+    pub sources: Vec<clip.SmallerSource> = []
+    pub total_bytes: u64 = 0
+    pub choice: clip.SmallerChoice = .Half
+    pub offers_1080p: bool = false
 }
 
 pub struct State {
@@ -603,6 +621,8 @@ pub struct State {
     pub signing: bool = false
     /// The question before an upload.
     pub asking: Option<Asking> = .None
+    /// The question before making smaller copies.
+    pub asking_smaller: Option<SmallerAsk> = .None
     /// The upload the strip is about, and when its numbers were last looked at.
     pub uploading: Option<Upload> = .None
     pub exporting: Option<ExportWork> = .None
@@ -781,6 +801,84 @@ pub fn State.join_parts(s: State) -> Vec<JoinPart> {
     out
 }
 
+/// The selected clips that are videos, in list order, with screenshots left out.
+pub fn State.smaller_items(s: State) -> Vec<Item> {
+    let paths = s.targets()
+    let out: Vec<Item> = []
+    for i in s.all_items {
+        if i.video && paths.any({ p => p == i.path }) && !out.any({ x => x.path == i.path }) { out.push(i.clone()) }
+    }
+    out
+}
+
+pub fn State.smaller_count(s: State) -> u64 { s.smaller_items().len() }
+
+pub fn State.smaller_asks(s: State) -> bool { s.asking_smaller.is_some() }
+
+/// What the window says when making smaller copies ends.
+pub fn smaller_report(made: u64, total: u64, saved: u64, failed: u64, first_why: str) -> str {
+    if made == 0 && failed == 1 && first_why.len() > 0 { return first_why.clone() }
+    let text = if made == 0 { "No smaller copies made" }
+        else if made == 1 && total == 1 { "Saved the smaller copy, ${size_name(saved)} smaller" }
+        else { "Made ${made} of ${total} smaller, ${size_name(saved)} smaller" }
+    if failed > 0 && first_why.len() > 0 { text = "${text} · ${failed} not made: ${first_why}" }
+    else if failed > 0 { text = "${text} · ${failed} not made" }
+    text
+}
+
+/// Opens the question that asks how much smaller the chosen videos should be made.
+priv fn State.open_smaller(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let items = s.smaller_items()
+    if items.len() == 0 { return }
+    let parts: Vec<SmallerPart> = Vec.with_capacity(items.len())
+    let sources: Vec<clip.SmallerSource> = Vec.with_capacity(items.len())
+    let total: u64 = 0
+    for item in items {
+        let folder = s.save_folder(item)
+        parts.push(SmallerPart { path: item.path.clone(), bytes: item.bytes, seconds: item.seconds, folder })
+        sources.push(clip.SmallerSource {
+            bytes: item.bytes, seconds: item.seconds, w: item.w, h: item.h, fps: 60,
+            audio_bps: clip.SMALLER_AUDIO_BPS
+        })
+        total += item.bytes
+    }
+    let offers = clip.smaller_offers_1080p(sources.view_of())
+    s.asking_smaller = .Some(SmallerAsk { parts, sources, total_bytes: total, choice: .Half, offers_1080p: offers })
+    s.pause()
+    s.dirty = true
+}
+
+/// Starts making the smaller copies the question asked for, if there is room on the disk for
+/// them with a gigabyte to spare.
+priv fn State.start_smaller(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    let .Some(taken) = std.mem.take(mut s.asking_smaller) else { return }
+    let a = move taken
+    if a.parts.len() == 0 { return }
+    let choice = a.choice
+    let need = clip.smaller_total(a.sources.view_of(), choice)
+    let folders: Vec<str> = []
+    for i in 0..a.parts.len() {
+        let dir = if a.parts[i].folder.len() > 0 { a.parts[i].folder.clone() } else { win.folder_of(a.parts[i].path.clone()) }
+        if !folders.any({ f => f == dir }) { folders.push(dir) }
+    }
+    for dir in folders {
+        if !clip.smaller_room(win.room(dir), need) {
+            s.say("Not enough free space to make smaller copies")
+            return
+        }
+    }
+    let title = ""
+    for i in s.all_items { if i.path == a.parts[0].path { title = i.heading() } }
+    if title.len() == 0 { title = clip.stem_of(a.parts[0].path.clone()) }
+    let count = a.parts.len().to_u32()
+    d.begin_export()
+    d.add(.Smaller { parts: a.parts, choice })
+    s.waiting += 1
+    s.exporting = .Some(ExportWork { title, kind: .Smaller, at: if count > 1 { 1 } else { 0 }, total: count })
+    s.dirty = true
+}
+
 pub const PROFILE_GAMES_MOST: u64 = 8
 
 /// Games from the clips that can be given settings of their own, the most recent first, without
@@ -826,7 +924,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.choosing_game || s.choosing_tag || s.upload_asks() { return }
+    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() { return }
     if s.page == .Clip {
         if s.full.on { return }
         if s.open is .Some(o) {
@@ -889,6 +987,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.adding_profile = false
             s.tagging = .None
             s.recapping = .None
+            s.asking_smaller = .None
             s.choosing_tag = false
             s.page = page
             if page == .Clips { s.refresh_recap_days() }
@@ -1040,6 +1139,14 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             }
         }
         .Join => s.start_join(d)
+        .MakeSmaller => if s.exporting.is_some() { s.say("Another clip is already being saved") } else { s.open_smaller(d) }
+        .PickSmaller { choice } => if std.mem.take(mut s.asking_smaller) is .Some(taken) {
+            let a = move taken
+            if choice != .P1080 || a.offers_1080p { a.choice = choice }
+            s.asking_smaller = .Some(move a)
+        }
+        .CloseSmaller => s.asking_smaller = .None
+        .StartSmaller => s.start_smaller(d)
         .Recap { day } => s.open_recap(day)
         .RecapLength { choice } => s.recap_length(choice)
         .RecapToggle { key } => s.recap_toggle(key)
@@ -2029,14 +2136,18 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube, l: Lens) needs { win.Os, win.F
             s.listen()
         }
     }
-    let (done, fetched, pictures, export_pct) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0, i.export_pct) }
+    let (done, fetched, pictures, export_pct, export_at, export_total) = d.inbox.with { mut i =>
+        (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0, i.export_pct, i.export_at, i.export_total)
+    }
     s.pictures = pictures
     if fetched != s.fetched || done.len() > 0 { s.dirty = true }
     s.fetched = fetched
     if s.exporting is .Some(w) {
-        if w.percent != export_pct {
+        if w.percent != export_pct || w.at != export_at || w.total != export_total {
             let next = w.clone()
             next.percent = export_pct
+            next.at = export_at
+            next.total = if export_total > 0 { export_total } else { w.total }
             s.exporting = .Some(next)
             s.dirty = true
         }
@@ -2276,6 +2387,20 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .CoverError { why } => {
             s.exporting = .None
             s.say(why)
+        }
+        .Smaller { made, failed, cancelled } => {
+            s.exporting = .None
+            let made_n = made.len()
+            let failed_n = failed.len()
+            let saved: u64 = 0
+            for m in made { if m.before > m.bytes { saved += m.before - m.bytes } }
+            let first_why = if failed.len() > 0 { failed[0].why.clone() } else { "" }
+            if made_n > 0 { s.rescan(d); s.dirty = true }
+            if cancelled {
+                s.say(if made_n > 0 { "Making smaller cancelled, ${made_n} made" } else { "Making smaller cancelled" })
+            } else {
+                s.say(smaller_report(made_n, made_n + failed_n, saved, failed_n, first_why))
+            }
         }
         .Joined { bytes, count, recap, .. } => {
             s.exporting = .None
@@ -3013,6 +3138,27 @@ test "join takes selected videos oldest saved first and leaves screenshots out" 
     let parts = s.join_parts()
     assert parts.len() == 2 && parts[0].path == "b.MKV" && parts[0].from == 0.0 && parts[0].to == 1.0
     assert parts[1].path == "a.mp4" && parts[1].from == 1.5 && parts[1].to == 4.0
+}
+
+test "making smaller takes videos and leaves screenshots out" {
+    let s = State { host: 0, settings: clip.Settings {} }
+    let a = profile_item("a.mp4", "DOOM", "")
+    let shot = profile_item("b.png", "DOOM", "")
+    shot.video = false
+    let c = profile_item("c.mkv", "DOOM", "")
+    s.all_items = [c.clone(), a.clone(), shot.clone()]
+    s.selected = ["a.mp4", "b.png", "c.mkv"]
+    let got = s.smaller_items()
+    assert got.len() == 2 && got[0].path == "c.mkv" && got[1].path == "a.mp4" && s.smaller_count() == 2
+    s.selected = ["b.png"]
+    assert s.smaller_items().len() == 0 && s.smaller_count() == 0
+    assert smaller_report(0, 1, 0, 1, "Already as small as it gets") == "Already as small as it gets"
+    let one = smaller_report(1, 1, 350_000_000, 0, "")
+    assert one.contains("Saved the smaller copy") && one.contains("350 MB smaller")
+    let some = smaller_report(1, 2, 350_000_000, 1, "Already as small as it gets")
+    assert some.contains("Made 1 of 2 smaller") && some.contains("1 not made: Already as small as it gets")
+    let none = smaller_report(0, 2, 0, 2, "Could not read the size of this clip")
+    assert none.contains("No smaller copies made") && none.contains("2 not made: Could not read the size of this clip")
 }
 
 test "a clip goes on when the player takes it to be over too soon" {

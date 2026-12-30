@@ -32,6 +32,8 @@ pub enum Job {
     Join { parts: Vec<JoinPart>, folder: str, name: str }
     /// Look once at the places Medal, Outplayed, NVIDIA and Xbox Game Bar put videos by default.
     DefaultFolders { videos: str, own: str, others: Vec<str> }
+    /// Make a smaller copy of each video, one after the other.
+    Smaller { parts: Vec<SmallerPart>, choice: clip.SmallerChoice }
 }
 
 pub enum Done {
@@ -58,6 +60,7 @@ pub enum Done {
     Joined { path: str, bytes: u64, count: u32, recap: bool }
     JoinCancelled
     JoinError { why: str }
+    Smaller { made: Vec<SmallerMade>, failed: Vec<SmallerFailed>, cancelled: bool }
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
     ModelReady
@@ -71,6 +74,7 @@ pub enum Done {
 pub struct Inbox {
     pub jobs: Vec<Job> = [], pub done: Vec<Done> = [], pub quit: bool = false, pub fetched: u64 = 0
     pub export_pct: u32 = 0, pub export_cancel: bool = false
+    pub export_at: u32 = 0, pub export_total: u32 = 0
     /// The files whose thumbnails are missing, most wanted first, and those being made.
     pub wanted: Vec<str> = [], pub busy: Vec<str> = []
 }
@@ -123,7 +127,7 @@ pub fn Desk.cancel_export(d: Desk) {
 
 /// Clears the last export's progress before another one takes the strip.
 pub fn Desk.begin_export(d: Desk) {
-    d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
+    d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false; i.export_at = 0; i.export_total = 0 }
 }
 
 /// Makes thumbnails until the window closes.
@@ -290,6 +294,15 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
                 }
             } catch { TrimError { why } => Done.JoinError { why } }
         }
+        .Smaller { parts, choice } => {
+            d.inbox.with { mut i => {
+                i.export_pct = 0; i.export_cancel = false
+                i.export_at = 0; i.export_total = parts.len().to_u32()
+            } }
+            match export_smaller(parts.view_of(), choice, { at, pct => smaller_step(d, at, pct) }) {
+                .Done { made, failed, cancelled } => Done.Smaller { made, failed, cancelled }
+            }
+        }
         .DefaultFolders { videos, own, others } => {
             let folders = default_imports(videos, own, others.view_of(), { => !d.inbox.with({ mut i => i.quit }) })
             .DefaultFolders { folders }
@@ -302,6 +315,11 @@ priv fn note(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.fetched = n; !
 
 /// Records export progress. False when cancelled or quitting.
 priv fn export_step(d: Desk, pct: u32) -> bool { d.inbox.with { mut i => i.export_pct = pct; !i.quit && !i.export_cancel } }
+
+/// Records making smaller progress: which clip (from 1) and how much of all by length.
+priv fn smaller_step(d: Desk, at: u32, pct: u32) -> bool {
+    d.inbox.with { mut i => i.export_pct = pct; i.export_at = at; !i.quit && !i.export_cancel }
+}
 
 /// Measures drive free/total space and sums eligible untagged, unstarred automatic recordings from the cached scan.
 priv fn disk_stats(folder: str, known: [Item]) -> Option<DiskStats> needs { win.Os, std.Unsafe, std.sys.Fs } {

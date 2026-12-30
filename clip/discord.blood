@@ -14,6 +14,23 @@ pub struct EncodePlan {
     pub target_bytes: u64
 }
 
+/// The rate a film is made for, from how long its pictures last. One that was dropped here and there makes 60 look
+/// like 58, and a copy made for 58 would drop one picture in thirty, evenly: so it is the usual rate above.
+pub fn usual_rate(frame_sec: f64) -> u32 {
+    if frame_sec < 0.001 || !std.f64.is_finite(frame_sec) { return 60 }
+    let fps = 1.0 / frame_sec
+    if fps > 48.5 && fps < 50.5 { return 50 }
+    for r in [24u32, 25, 30, 60] { if fps <= r.to_f64() * 1.03 { return r } }
+    std.num.clamp(std.f64.round(fps), 60.0, 240.0).to_u32()
+}
+
+test "a rate is the usual one above what was measured" {
+    for (measured, rate) in [(60.0f64, 60u32), (58.0, 60), (59.94, 60), (61.5, 60), (45.0, 60), (50.0, 50), (30.0, 30), (28.0, 30), (30.6, 30), (25.0, 25), (23.976, 24), (15.0, 24), (120.0, 120), (118.0, 118)] {
+        assert usual_rate(1.0 / measured) == rate
+    }
+    assert usual_rate(0.0) == 60
+}
+
 /// What to do to produce a Discord-ready file.
 @derive(Eq)
 pub enum DiscordChoice {

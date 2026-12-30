@@ -616,6 +616,40 @@ pub fn video_frame_seconds(moov: [u8]) -> Option<f64> {
     .None
 }
 
+/// The picture's size from the first video track's `tkhd` in a `moov` body, even when only
+/// the first part of a long `moov` was read. The width and height are fixed-point 16.16 there.
+pub fn video_dimensions(moov: [u8]) -> (u32, u32) {
+    let at: u64 = 0
+    while at + 8 <= moov.len() {
+        let .Some(b) = box_at(moov, at) else { break }
+        let (kind, head, size) = b
+        if size < 8 { break }
+        if kind == "trak" {
+            let end = std.num.min(at + size, moov.len())
+            if at + head <= end {
+                let body = moov[at + head..end]
+                if body.len() >= 8 {
+                    if box_at(body, 0) is .Some(t) {
+                        let (tk, th, ts) = t
+                        if tk == "tkhd" && th <= body.len() && ts <= body.len() && ts >= th {
+                            let d = body[th..ts]
+                            if d.len() >= 84 {
+                                let wide = d[0] == 1 && d.len() >= 96
+                                let off = if wide { 88u64 } else { 76 }
+                                let w = be32(d, off) >> 16
+                                let h = be32(d, off + 4) >> 16
+                                if w > 0 && h > 0 { return (w, h) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        at += size
+    }
+    (0, 0)
+}
+
 priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let mdia = child(trak, "mdia")
     let mdhd = child(mdia, "mdhd")

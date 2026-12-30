@@ -31,6 +31,9 @@ pub struct Item {
     pub program: str = ""
     /// Whether it is a video in another folder the user added, never changed or deleted by Phial on its own.
     pub other: bool = false
+    /// The picture's size when the list could read it, or 0 by 0.
+    pub w: u32 = 0
+    pub h: u32 = 0
 }
 
 /// What a look into another folder found: how many videos it holds, or None when it cannot be read.
@@ -257,11 +260,20 @@ priv fn measure(mut item: Item) needs { std.sys.Fs } {
         defer std.sys.Fs.close_quiet(move fd)
         let .Some(moov) = find_moov(fd, mut taped)? else {
             // Another program's.
-            if clip.is_mkv(item.path) { item.seconds = clip.mkv_seconds(read_part(fd, 0, 65_536)?) }
+            if clip.is_mkv(item.path) {
+                let mkv_head = read_part(fd, 0, 65_536)?
+                item.seconds = clip.mkv_seconds(mkv_head.view_of())
+                if clip.mkv_size(mkv_head.view_of()) is .Some((w, h)) { item.w = w; item.h = h }
+            }
             return
         }
         read_part(fd, moov.0, MOST_NOTES)?
     } catch { std.sys.IoError { .. } => return }
+    if head.len() > 8 {
+        let (w, h) = clip.video_dimensions(head[8..head.len()])
+        item.w = w
+        item.h = h
+    }
     let at: u64 = 8
     let .Some(mvhd) = clip.box_at(head, at) else { return }
     if mvhd.0 != "mvhd" || at + 28 > head.len() { return }
@@ -290,7 +302,7 @@ pub const DEFAULT_FRAME_SEC: f64 = 0.016666666666666666
 
 /// What the player has to know: the picture's size, how much of the clip comes before its start,
 /// frame duration in seconds, whether it is HEVC, whether it has separate Game and Voice audio tracks, and its embedded waveform.
-pub struct About { pub lead: f64 = 0.0, pub w: u32 = 0, pub h: u32 = 0, pub frame_sec: f64 = DEFAULT_FRAME_SEC, pub hevc: bool = false, pub multi_audio: bool = false, pub wave: Option<clip.Wave> = .None }
+pub struct About { pub lead: f64 = 0.0, pub w: u32 = 0, pub h: u32 = 0, pub frame_sec: f64 = DEFAULT_FRAME_SEC, pub hevc: bool = false, pub multi_audio: bool = false, pub has_audio: bool = false, pub seconds: f64 = 0.0, pub wave: Option<clip.Wave> = .None }
 
 pub fn about(path: str) -> About needs { std.sys.Fs } {
     let m = try {
@@ -300,7 +312,7 @@ pub fn about(path: str) -> About needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } | clip.BadMovie { .. } => return About {} }
     let video = m.streams[0]
     let lead = if video.chunks.len() == 0 { 0.0 } else { std.num.max(0.0 - video.chunks[0].start.to_f64() / 10_000_000.0, 0.0) }
-    About { lead, w: video.width, h: video.height, frame_sec: frame_duration(video), hevc: video.hevc, multi_audio: m.has_separate_audio(), wave: m.wave }
+    About { lead, w: video.width, h: video.height, frame_sec: frame_duration(video), hevc: video.hevc, multi_audio: m.has_separate_audio(), has_audio: m.streams.len() > 1, seconds: (m.to - m.from).to_f64() / 10_000_000.0, wave: m.wave }
 }
 
 /// How long a picture lasts in the file, from its own tables when `about` could not read it:
@@ -324,24 +336,34 @@ priv fn source_frame_sec(path: str, info: About) -> f64 needs { std.sys.Fs } {
     info.frame_sec
 }
 
-/// Average frame duration of a video stream in seconds, clamped to 15..240 fps (defaults to 60 fps).
+/// How long a picture usually lasts in a video stream, in seconds, clamped to 15..240 fps (defaults to 60 fps). The
+/// middle one of the first few, not their average: Phial records evenly, but a gap in between would make 60 look like 58.
 pub fn frame_duration(video: clip.Stream) -> f64 {
-    let sum: i64 = 0
-    let count: u64 = 0
+    let gaps: Vec<i64> = []
     let prev = Option<i64>.None
     for c in video.chunks {
         for s in c.samples {
             if prev is .Some(p) {
                 let d = s.at - p
-                if d > 0 { sum += d; count += 1 }
+                if d > 0 { gaps.push(d) }
             }
             prev = .Some(s.at)
-            if count >= 30 { break }
+            if gaps.len() >= 60 { break }
         }
-        if count >= 30 { break }
+        if gaps.len() >= 60 { break }
     }
-    if count == 0 { return 1.0 / 60.0 }
-    std.num.clamp(sum.to_f64() / count.to_f64() / 10_000_000.0, 1.0 / 240.0, 1.0 / 15.0)
+    if gaps.len() == 0 { return 1.0 / 60.0 }
+    gaps.sort_by_key({ g => g })
+    std.num.clamp(gaps[gaps.len() / 2].to_f64() / 10_000_000.0, 1.0 / 240.0, 1.0 / 15.0)
+}
+
+test "a few missing pictures do not make a film slower" {
+    let v = clip.Stream { media: .Video }
+    let samples: Vec<clip.Sample> = []
+    for k in 0..90i64 { if k % 7 != 3 { samples.push(clip.Sample { at: k * 166_667, size: 1 }) } }
+    v.chunks.push(clip.Chunk { start: 0, samples, bytes: 90 })
+    assert clip.usual_rate(frame_duration(v)) == 60
+    assert clip.usual_rate(frame_duration(clip.Stream { media: .Video })) == 60
 }
 
 /// The body of a clip's `moov` box, which describes all of it.
@@ -597,7 +619,7 @@ pub fn export_discord(
     let trimmed = clamped_from > 0.05 || clamped_to + 0.05 < total_sec || clip.is_mkv(path)
     let remixed = info.multi_audio && (!keep_game || !keep_voice)
     let has_audio = !info.multi_audio || keep_game || keep_voice
-    let src_fps = if info.frame_sec > 0.001 { std.f64.round(1.0 / info.frame_sec).to_u32() } else { 60 }
+    let src_fps = clip.usual_rate(info.frame_sec)
 
     let choice = clip.plan_discord(dur, total_sec, info.w, info.h, src_fps, info.hevc, trimmed, remixed, stat.len, limit_mb, has_audio)
     let dir = win.discord_folder()
@@ -701,7 +723,7 @@ pub fn export_upright(
     }
     let from_sec = std.num.max(from, 0.0)
     let to_sec = if to > from_sec { std.num.min(to, from_sec + 24.0 * 3600.0) } else { from_sec + 0.1 }
-    let src_fps = if info.frame_sec > 0.001 { std.f64.round(1.0 / info.frame_sec).to_u32() } else { 60 }
+    let src_fps = clip.usual_rate(info.frame_sec)
     let fps = std.num.clamp(src_fps, 1, clip.UPRIGHT_MOST_FPS)
     let cut = clip.upright(info.w, info.h, focus)
     let plan = clip.EncodePlan { width: cut.width, height: cut.height, fps, video_bps: clip.upright_video_bps(fps), audio_bps: clip.UPRIGHT_AUDIO_BPS, target_bytes: 0 }
@@ -772,7 +794,7 @@ pub fn export_cover(
     let from_sec = std.num.max(from, 0.0)
     let to_sec = if to > from_sec { std.num.min(to, from_sec + 24.0 * 3600.0) } else { from_sec + 0.1 }
     let frame_sec = source_frame_sec(path, info)
-    let src_fps = if frame_sec > 0.001 { std.f64.round(1.0 / frame_sec).to_u32() } else { 60 }
+    let src_fps = clip.usual_rate(frame_sec)
     let fps = std.num.clamp(src_fps, 1, clip.COVER_MOST_FPS)
     let (out_w, out_h) = clip.cover_size(info.w, info.h)
     // The whole picture, copied at this size, so that each frame is one of our own to paint on.
@@ -816,6 +838,211 @@ pub fn export_cover(
             .Ready { path: out, bytes }
         }
     }
+}
+
+/// One clip to make smaller: where it is, what the list knows of it, and where its copy goes.
+pub struct SmallerPart {
+    pub path: str
+    pub bytes: u64
+    pub seconds: f64
+    /// Empty beside the source; otherwise the folder in Phial's own clips.
+    pub folder: str
+}
+
+/// A smaller copy that was made.
+pub struct SmallerMade { pub path: str, pub bytes: u64, pub before: u64 }
+
+/// A clip whose smaller copy could not be made, and why.
+pub struct SmallerFailed { pub path: str, pub why: str }
+
+pub enum SmallerExport {
+    Done { made: Vec<SmallerMade>, failed: Vec<SmallerFailed>, cancelled: bool }
+}
+
+@derive(Copy) priv struct SmallSource {
+    pub lead: f64
+    pub w: u32
+    pub h: u32
+    pub fps: u32
+    pub has_audio: bool
+    pub seconds: f64
+}
+
+priv struct SmallerWork {
+    pub part: SmallerPart
+    pub before: u64
+    pub source: Option<SmallSource>
+    pub why: str
+}
+
+priv enum SmallOne {
+    Made(SmallerMade)
+    Failed { why: str }
+    Cancelled
+}
+
+/// A film's frame rate from its own tables (an MKV's DefaultDuration or an MP4's video timing),
+/// or 0 when they do not say. Used when Phial cannot parse the film as one of its own.
+priv fn source_fps(path: str) -> u32 needs { std.sys.Fs } {
+    if clip.is_mkv(path) {
+        let head = try {
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            read_part(fd, 0, 65_536)?
+        } catch { std.sys.IoError { .. } => [] }
+        if clip.mkv_frame_seconds(head.view_of()) is .Some(sec) {
+            if sec > 0.0001 && sec < 1.0 { return clip.usual_rate(sec) }
+        }
+        return 0
+    }
+    let moov = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        read_moov(fd)?
+    } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => [] }
+    if clip.video_frame_seconds(moov.view_of()) is .Some(sec) {
+        if sec > 0.0001 && sec < 1.0 { return clip.usual_rate(sec) }
+    }
+    0
+}
+
+/// What Windows and the clip's own tables say of one source to make smaller.
+priv fn smaller_source(path: str, seconds: f64) -> SmallSource needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let info = about(path)
+    let w = info.w
+    let h = info.h
+    let known = w >= 2 && h >= 2
+    let sec = if seconds > 0.05 { seconds } else { info.seconds }
+    let fps = if known { clip.usual_rate(info.frame_sec) } else { source_fps(path) }
+    let has_audio = info.has_audio
+    let lead = info.lead
+    // Another program's film may be one Phial cannot read, so silence is only believed of Windows.
+    if w < 2 || h < 2 || sec <= 0.05 || !has_audio {
+        let found = win.video_info(path)
+        if found is .Some(v) {
+            if !known { w = v.w; h = v.h }
+            if fps == 0 { fps = v.fps }
+            if sec <= 0.05 { sec = v.seconds }
+            if v.has_audio { has_audio = true }
+        }
+    }
+    if w < 2 || h < 2 { fail TrimError { why: "Could not read the size of this clip" } }
+    if sec <= 0.05 { fail TrimError { why: "Could not read the length of this clip" } }
+    let rate = std.num.clamp(if fps > 0 { fps } else { 60 }, 1, clip.SMALLER_MOST_FPS)
+    SmallSource { lead, w, h, fps: rate, has_audio, seconds: sec }
+}
+
+/// Writes one smaller copy under a temporary name, keeps metadata as an upright copy does,
+/// removes it if it is not a tenth smaller, and renames it only when whole.
+priv fn make_smaller(
+    path: str,
+    folder: str,
+    before: u64,
+    src: SmallSource,
+    choice: clip.SmallerChoice,
+    base_dur: f64,
+    total_dur: f64,
+    at: u32,
+    progress: |u32, u32| -> bool,
+) -> SmallOne needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let audio_bps = if src.has_audio { clip.SMALLER_AUDIO_BPS } else { 0 }
+    let plan = clip.smaller_plan(before, src.seconds, src.w, src.h, src.fps, audio_bps, choice)
+    let whole = clip.Fit { width: plan.width, height: plan.height, picture_w: plan.width, picture_h: plan.height, left: 0, top: 0 }
+    let enc = clip.EncodePlan { width: plan.width, height: plan.height, fps: plan.fps, video_bps: plan.video_bps, audio_bps: plan.audio_bps, target_bytes: 0 }
+    let audio: Option<u32> = if src.has_audio { .Some(1) } else { .None }
+    let base = try { base_of(path, folder)? } catch { std.sys.IoError { .. } => return .Failed { why: "Could not write in your clips folder" } }
+    let final = film_destination(base, "smaller")
+    let temp = film_temp(final)
+    let res = try {
+        win.transcode(path, temp, 0.0, src.seconds, src.lead, audio, enc, .Some(.Fit(whole)), [], 0, 99, { pct =>
+            let where = base_dur + src.seconds * pct.to_f64() / 99.0
+            let overall = std.num.clamp(where * 99.0 / std.num.max(total_dur, 0.001), 0.0, 99.0).to_u32()
+            progress(at, overall)
+        })?
+    } catch {
+        win.Error { what, .. } => {
+            remove_quiet(temp)
+            return .Failed { why: "Could not ${what}" }
+        }
+    }
+    match res {
+        .Cancelled => {
+            remove_quiet(temp)
+            .Cancelled
+        }
+        .Done(_) => {
+            let laid = try { upright_layout(temp, path, 0.0, src.seconds, true, true)?; true } catch { std.sys.IoError { .. } => false }
+            if !laid {
+                remove_quiet(temp)
+                return .Failed { why: "Could not finish the smaller copy" }
+            }
+            // A file that is damaged somewhere ends there without a word, and the user may delete the original for this one.
+            let got = if win.video_info(temp) is .Some(v) { v.seconds } else { 0.0 }
+            if got + std.num.max(1.0, src.seconds * 0.01) < src.seconds {
+                remove_quiet(temp)
+                return .Failed { why: "Could not read all of this clip" }
+            }
+            let bytes = try { std.sys.Fs.stat(temp)?.len } catch { std.sys.IoError { .. } => 0u64 }
+            if bytes == 0 || bytes * 10 > before * 9 {
+                remove_quiet(temp)
+                return .Failed { why: "Already as small as it gets" }
+            }
+            let renamed = try { std.sys.Fs.rename(temp, final.clone())?; true } catch { std.sys.IoError { .. } => false }
+            if !renamed {
+                remove_quiet(temp)
+                return .Failed { why: "Could not finish the smaller copy" }
+            }
+            .Made(SmallerMade { path: final, bytes, before })
+        }
+    }
+}
+
+/// Makes a smaller copy of each part, one after the other, leaving every original as it is.
+/// Progress is the number of the clip being worked on (from 1) and the percent of all by length.
+/// A clip that fails does not stop the others; cancelling keeps the copies already made and
+/// removes only the temporary file of the one open.
+pub fn export_smaller(
+    parts: [SmallerPart],
+    choice: clip.SmallerChoice,
+    progress: |u32, u32| -> bool,
+) -> SmallerExport needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let works: Vec<SmallerWork> = Vec.with_capacity(parts.len())
+    let total_dur: f64 = 0.0
+    for p in parts {
+        let before = try { std.sys.Fs.stat(p.path)?.len } catch { std.sys.IoError { .. } => p.bytes }
+        let src = try {
+            smaller_source(p.path.clone(), p.seconds)?
+        } catch { TrimError { why } => {
+            works.push(SmallerWork { part: p.clone(), before, source: .None, why: why.clone() })
+            total_dur += if p.seconds > 0.05 { p.seconds } else { 0.0 }
+            continue
+        } }
+        let sec = if p.seconds > 0.05 { p.seconds } else { src.seconds }
+        total_dur += sec
+        works.push(SmallerWork { part: p.clone(), before, source: .Some(src), why: "" })
+    }
+    if total_dur < 0.001 { total_dur = 0.001 }
+    let made: Vec<SmallerMade> = []
+    let failed: Vec<SmallerFailed> = []
+    let cancelled = false
+    let done_dur = 0.0
+    for i in 0..works.len() {
+        let dur = if works[i].part.seconds > 0.05 { works[i].part.seconds } else if works[i].source is .Some(s) { s.seconds } else { 0.0 }
+        let at = (i + 1).to_u32()
+        let start_pct = std.num.clamp((done_dur * 99.0 / total_dur).to_u32(), 0, 99)
+        if !progress(at, start_pct) { cancelled = true; break }
+        if works[i].source is .Some(src) {
+            match make_smaller(works[i].part.path.clone(), works[i].part.folder.clone(), works[i].before, src, choice, done_dur, total_dur, at, progress) {
+                .Made(m) => made.push(m),
+                .Failed { why } => failed.push(SmallerFailed { path: works[i].part.path.clone(), why }),
+                .Cancelled => { cancelled = true; break }
+            }
+        } else {
+            failed.push(SmallerFailed { path: works[i].part.path.clone(), why: works[i].why.clone() })
+        }
+        done_dur += dur
+    }
+    .Done { made, failed, cancelled }
 }
 
 /// `<base> (<what>).mp4`, with a number when that one exists.
@@ -1065,7 +1292,7 @@ pub fn export_join(
         let v = whole.streams[0]
         let duration = (whole.to - whole.from).to_f64() / 10_000_000.0
         let sec = frame_duration(v)
-        let fps = std.num.clamp(if sec > 0.001 { std.f64.round(1.0 / sec).to_u32() } else { 60 }, 1, 240)
+        let fps = clip.usual_rate(sec)
         let lead = if v.chunks.len() > 0 { std.num.max(0.0 - v.chunks[0].start.to_f64() / 10_000_000.0, 0.0) } else { 0.0 }
         part_src.push(si)
         metas.push(JoinMeta { path: p.path.clone(), from: p.from, to: p.to, width: v.width, height: v.height, fps, lead, has_audio: whole.streams.len() > 1, duration })
@@ -1502,7 +1729,7 @@ test "an MKV is listed, opened and trimmed as an MP4 is" {
         for i in all {
             assert i.video && !i.taped && !i.session
             if i.path.ends_with("c.mkv") { assert i.seconds == 10.0 && i.marks.len() == 0; continue }
-            assert i.seconds == 5.5 && i.marks == [clip.Mark { at: 3 * clip.SECOND / 2, what: .Kill }] && i.place == "Mirage" && i.auto == "3 kills"
+            assert i.seconds == 5.5 && i.w == 320 && i.h == 180 && i.marks == [clip.Mark { at: 3 * clip.SECOND / 2, what: .Kill }] && i.place == "Mirage" && i.auto == "3 kills"
             let a = about(i.path)
             assert a.w == 320 && a.h == 180 && a.lead == 0.5 && a.multi_audio && !a.hevc
         }
