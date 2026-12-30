@@ -2,8 +2,10 @@
 /// a keyframe. Old blocks are freed as time passes, so memory follows what the encoder produces.
 namespace clip
 
-/// One encoded frame. `at` is its capture time in 100 ns units.
-@derive(Copy, Eq) pub struct Sample { pub at: i64, pub size: u32 }
+/// One encoded frame. `at` is its capture time in 100 ns units. `offset` is how far its showing
+/// time is from its decoding time, for films with B-frames; `dur` is how long its own table says it
+/// lasts, or 0 when that is worked out from the next one.
+@derive(Copy, Eq) pub struct Sample { pub at: i64, pub size: u32, pub offset: i64 = 0, pub dur: i64 = 0 }
 
 /// A run of frames that decodes on its own.
 pub struct Block { pub start: i64, pub data: Vec<u8> = [], pub samples: Vec<Sample> = [] }
