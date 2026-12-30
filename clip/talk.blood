@@ -10,6 +10,8 @@ pub const TALK_TAIL: i64 = SECOND / 5
 pub const TALK_CLOSE: i64 = SECOND * 6 / 100
 /// Stereo samples per second, as the sound task has them.
 pub const TALK_RATE: i64 = 48_000
+/// How far back a press may count from when it is seen, however long nobody looked.
+pub const TALK_EARLY: i64 = SECOND / 10
 
 /// One look at the key: when it was, and whether it was held.
 @derive(Copy, Eq) pub struct Look { pub at: i64, pub held: bool }
@@ -30,6 +32,16 @@ pub struct Talk {
     /// Whether the key is held now, and when it was let go, or -1 before it ever was.
     held: bool = false
     released: i64 = -1
+    /// When `glance` last looked, or -1.
+    seen: i64 = -1
+}
+
+/// Looks at the key now and then. It went down at some time since the last look, and the sound of that time is
+/// still to come, so a press counts from there: the start of a word is not lost, however seldom this looks.
+pub fn Talk.glance(mut t: Talk, now: i64, held: bool) {
+    let from = if held && t.seen >= 0 { std.num.max(t.seen, now - TALK_EARLY) } else { now }
+    t.seen = now
+    t.look(from, held)
 }
 
 /// Tells the gate that the key was `held` as of `at`. Looks come before the sound of their time is
@@ -54,6 +66,16 @@ pub fn Talk.apply(mut t: Talk, at: i64, mut samples: Vec<f32>) {
         t.began = true
         t.at = at
         if t.looks.len() > 0 && t.looks[0].at < t.at { t.at = t.looks[0].at }
+    }
+    // Mostly nothing changes within a piece, and then no sample has to be asked about.
+    let end = at + ((frames - 1).to_i64() * SECOND) / TALK_RATE
+    if (t.looks.len() == 0 || t.looks[0].at > end) && at >= t.at {
+        if t.gain >= 1.0 && (t.held || end <= t.released + t.tail) { t.at = end; return }
+        if t.gain <= 0.0 && !t.held && (t.released < 0 || t.at >= t.released + t.tail) {
+            for x in 0..samples.len() { samples[x] = 0.0 }
+            t.at = end
+            return
+        }
     }
     for i in 0..frames {
         let when = at + (i.to_i64() * SECOND) / TALK_RATE
@@ -330,4 +352,25 @@ test "the ramp applies to both channels and closed leaves exact zeros" {
     // Open, both channels keep their sound.
     assert samples[30 * 48 * 2] == 0.5 && samples[30 * 48 * 2 + 1] == -0.25
     assert samples[100 * 48 * 2] == 0.5 && samples[100 * 48 * 2 + 1] == -0.25
+}
+
+test "a press counts from the look before it, but not from long ago" {
+    let ms = SECOND / 1000
+    let t = Talk {}
+    t.glance(1000 * ms, false)
+    let _ = talk_piece(mut t, 990 * ms, 480)
+    // Went down somewhere in these 50 ms, whose sound comes now.
+    t.glance(1050 * ms, true)
+    let heard = talk_piece(mut t, 1000 * ms, 2400)
+    assert heard[0] <= 0.01 && heard[2 * 480] == 1.0 && heard[2 * 2399] == 1.0
+    // Let go: from when it was seen, and the tail after it.
+    t.glance(1100 * ms, false)
+    let tail = talk_piece(mut t, 1050 * ms, 48 * 250)
+    assert tail[2 * 48 * 249] == 1.0
+    let end = talk_piece(mut t, 1300 * ms, 48 * 100)
+    assert end[2 * 48 * 30] > 0.4 && end[2 * 48 * 30] < 0.6 && end[2 * 48 * 61] == 0.0
+    // Nobody looked for 2 s.
+    t.glance(3400 * ms, true)
+    let late = talk_piece(mut t, 3200 * ms, 48 * 200)
+    assert late[2 * 48 * 99] == 0.0 && late[2 * 48 * 111] == 1.0
 }

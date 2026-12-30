@@ -64,11 +64,6 @@ priv fn Input_.drain_heard_talk(mut i: Input_, mut mix: win.Mix, mut ear: clip.E
     i.using({ mut l => try { l.drain_heard_talk(mut mix, mut ear, mut talk)?; true } catch { win.Error { .. } => false } })
 }
 
-/// Only `ear` hears it, through `talk`.
-pub fn Input_.drain_to_talk(mut i: Input_, mut ear: clip.Ear, mut talk: clip.Talk) needs { win.Os, std.Unsafe } {
-    i.using({ mut l => try { l.drain_to_talk(mut ear, mut talk)?; true } catch { win.Error { .. } => false } })
-}
-
 pub fn Input_.shut(mut i: Input_) needs { win.Os, std.Unsafe } {
     if i.listener is .Some(l) { l.close() }
     i.listener = .None
@@ -148,9 +143,7 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                 if own.is_none() && sound { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
             }
             let gating = push_to_talk && talk_key != 0
-            // Look at the one key often while it gates the microphone, so a word does not lose its start.
-            let polling = gating && microphone.listener.is_some()
-            if polling { talk.look(now, win.key_held(talk_key)) }
+            if gating { talk.glance(now, win.key_held(talk_key)) }
             output.drain(mut game_mix)
             if listens {
                 if gating { microphone.drain_heard_talk(mut mic_mix, mut ear, mut talk) }
@@ -220,9 +213,9 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                     done_wave.clear()
                 }
             }
-            // Windows keeps what Phial plays for a moment only, and push to talk looks at its key often.
-            if win.now() < lively || echo.busy() || polling {
-                let wait: i64 = if polling { -50_000 } else { -40_000 }
+            // Windows keeps what Phial plays for a moment only.
+            if win.now() < lively || echo.busy() {
+                let wait: i64 = -40_000
                 let _ = win.Api.set_timer(timer, mut wait, 0, 0, 0, 0)
                 let _ = win.Api.wait(timer, 100)
             } else if win.Api.wait(s.sound_wake, 50) == 0 { lively = win.now() + clip.SECOND / 2 }

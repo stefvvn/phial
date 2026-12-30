@@ -48,8 +48,10 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Os, std.U
             // Print Screen is only heard when it is let go.
             let pressed = msg == 0x100 || msg == 0x104 || (msg == 0x101 || msg == 0x105) && key == 0x2c
             if pressed && key == 0x1b { let _ = win.Api.set_prop(hwnd, CHOSEN, GAVE_UP) }
+            // Shift, Ctrl and Alt are keys to hold like any other.
+            else if pressed && choosing == 2 { let _ = win.Api.set_prop(hwnd, CHOSEN, 1 << 32 | clip.key_side(key, l).to_u64()) }
             else if pressed && !clip.is_modifier(key) {
-                let with = if choosing == 2 { 0 } else { held(0x12, clip.ALT) | held(0x11, clip.CTRL) | held(0x10, clip.SHIFT) | held(0x5b, clip.WIN) | held(0x5c, clip.WIN) }
+                let with = held(0x12, clip.ALT) | held(0x11, clip.CTRL) | held(0x10, clip.SHIFT) | held(0x5b, clip.WIN) | held(0x5c, clip.WIN)
                 let _ = win.Api.set_prop(hwnd, CHOSEN, 1 << 32 | with.to_u64() << 16 | (key & 0xffff).to_u64())
             }
             return 0

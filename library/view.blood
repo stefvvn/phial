@@ -799,7 +799,7 @@ priv fn push_to_talk(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 if c.talk_key == 0 {
                     v.text("no_key", "No key is chosen, so the microphone is recorded all the time until you choose one.", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
                 }
-                v.text("game", "Phial only reads the key: the key still reaches the game.", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+                v.text("game", "Any key, or the middle or a side button of the mouse. It still reaches the game.", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
             }
         }
     }
