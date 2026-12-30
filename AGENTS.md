@@ -184,7 +184,8 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   an MP4 has, with where each frame is (`plac`): so the window lists, trims and exports an MKV with the code for MP4s.
   What is trimmed from an MKV is one; Discord gets an MP4. An MKV of another program is listed and played, not trimmed.
 - **Sounds in Windows' player**: it lists those of an MP4 from the last to the first, and those of an MKV as they are
-  (`listed_at` in `win/player.blood`, `as_in_file` in `win/discord.blood`).
+  (`listed_at` in `win/player.blood`, `as_in_file` in `win/transcode.blood`). The converter in `win/transcode.blood`
+  makes Discord exports and upright 1080 × 1920 clips, whose scaling, cutting and bitrate are in `clip/upright.blood`.
 - **Crashes**: a Blood program catches its own crash, says so where a program with a window has nothing, and ends, so
   Windows' log stays empty. `win.keep_faults` gives each program a small file for it at the start, in
   `%LOCALAPPDATA%\Phial\crashes` (`win/faults.blood`, read by `clip/faults.blood`). What Windows had to end itself is

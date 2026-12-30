@@ -3,9 +3,9 @@
 /// or pick a clean resolution, frame rate, and bitrate for GPU transcoding.
 namespace clip
 
-/// Target encoding parameters when transcoding a clip for Discord.
+/// Target encoding parameters when transcoding a clip.
 @derive(Copy, Eq)
-pub struct DiscordPlan {
+pub struct EncodePlan {
     pub width: u32
     pub height: u32
     pub fps: u32
@@ -22,7 +22,7 @@ pub enum DiscordChoice {
     /// Trimmed/remixed H.264 slice is estimated to fit without re-encoding.
     LosslessTrim
     /// Needs GPU H.264/AAC transcode using `plan`.
-    Transcode { plan: DiscordPlan }
+    Transcode { plan: EncodePlan }
     /// Clip is too long to look watchable within the byte budget.
     TooLong { why: str }
 }
@@ -94,7 +94,7 @@ pub fn plan_discord(
     let sh = if src_h > 0 { src_h } else { 1080 }
     let (out_w, out_h) = scale_down_even(sw, sh, max_h)
 
-    .Transcode(DiscordPlan {
+    .Transcode(EncodePlan {
         width: out_w, height: out_h, fps: target_fps
         video_bps, audio_bps, target_bytes: budget
     })

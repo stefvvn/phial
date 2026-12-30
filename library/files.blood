@@ -341,7 +341,7 @@ priv fn run_discord_transcode(
     keep_game: bool,
     keep_voice: bool,
     has_audio: bool,
-    plan: clip.DiscordPlan,
+    plan: clip.EncodePlan,
     hard_limit: u64,
     progress: |u32| -> bool,
 ) -> DiscordExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
@@ -351,7 +351,7 @@ priv fn run_discord_transcode(
     for attempt in 0..2u32 {
         let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
         let res = try {
-            win.transcode_discord(path, dst, from, to, info.lead, audio_stream, p, progress)?
+            win.transcode(path, dst, from, to, info.lead, audio_stream, p, .None, progress)?
         } catch {
             win.Error { what, .. } => {
                 let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
@@ -373,6 +373,176 @@ priv fn run_discord_transcode(
         }
     }
     fail TrimError { why: "Could not compress this clip for Discord" }
+}
+
+pub enum UprightExport {
+    Ready { path: str, bytes: u64 }
+    Cancelled
+}
+
+/// Saves `[from, to]` of `path` as an upright 1080 by 1920 MP4 beside it, keeping the part of the
+/// width around `focus`, and the sounds that are kept. The result is written under a temporary name
+/// and renamed when it is whole. `seen` is its size as the window played it. Only that temporary file is removed when it fails or is cancelled.
+pub fn export_upright(
+    path: str,
+    from: f64,
+    to: f64,
+    keep_game: bool,
+    keep_voice: bool,
+    focus: f32,
+    seen: [u32; 2],
+    progress: |u32| -> bool,
+) -> UprightExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let info = about(path)
+    if info.w == 0 || info.h == 0 {
+        // A film of another program. The window knows its size from playing it.
+        if seen[0] < 32 || seen[1] < 32 { fail TrimError { why: "Could not read the size of this clip" } }
+        info.w = seen[0]
+        info.h = seen[1]
+    }
+    let from_sec = std.num.max(from, 0.0)
+    let to_sec = if to > from_sec { std.num.min(to, from_sec + 24.0 * 3600.0) } else { from_sec + 0.1 }
+    let src_fps = if info.frame_sec > 0.001 { std.f64.round(1.0 / info.frame_sec).to_u32() } else { 60 }
+    let fps = std.num.clamp(src_fps, 1, clip.UPRIGHT_MOST_FPS)
+    let cut = clip.upright(info.w, info.h, focus)
+    let plan = clip.EncodePlan { width: cut.width, height: cut.height, fps, video_bps: clip.upright_video_bps(fps), audio_bps: clip.UPRIGHT_AUDIO_BPS, target_bytes: 0 }
+    let has_audio = !info.multi_audio || keep_game || keep_voice
+    let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
+    let final = upright_destination(path)
+    let temp = upright_temp(final)
+    let res = try {
+        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(cut), progress)?
+    } catch {
+        win.Error { what, .. } => {
+            remove_quiet(temp)
+            fail TrimError { why: "Could not ${what}" }
+        }
+    }
+    match res {
+        .Cancelled => {
+            remove_quiet(temp)
+            .Cancelled
+        }
+        .Done(_) => {
+            let laid = try { upright_layout(temp, path, from_sec, to_sec, keep_game, keep_voice)?; true } catch { std.sys.IoError { .. } => false }
+            if !laid {
+                remove_quiet(temp)
+                fail TrimError { why: "Could not finish the upright clip" }
+            }
+            let out = upright_destination(path)
+            let renamed = try { std.sys.Fs.rename(temp, out)?; true } catch { std.sys.IoError { .. } => false }
+            if !renamed {
+                remove_quiet(temp)
+                fail TrimError { why: "Could not finish the upright clip" }
+            }
+            let bytes = try { std.sys.Fs.stat(out)?.len } catch { std.sys.IoError { .. } => 0 }
+            .Ready { path: out, bytes }
+        }
+    }
+}
+
+/// `<name> (upright).mp4`, with a number when that one exists, beside the original.
+priv fn upright_destination(path: str) -> str needs { std.sys.Fs } {
+    let base = path[0..path.len() - 4].clone()
+    let out = "${base} (upright).mp4"
+    let n: u64 = 2
+    while exists_or_true(out) {
+        out = "${base} (upright ${n}).mp4"
+        n += 1
+    }
+    out
+}
+
+/// A temporary name of our own that is not there yet.
+priv fn upright_temp(final: str) -> str needs { std.sys.Fs } {
+    // Not .part: the recorder takes those for recordings to finish.
+    let out = "${final}.new"
+    let n: u64 = 2
+    while exists_or_true(out) {
+        out = "${final}.${n}.new"
+        n += 1
+    }
+    out
+}
+
+priv fn exists_or_true(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
+}
+
+priv fn remove_quiet(path: str) -> () needs { std.sys.Fs } {
+    let done = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = done
+}
+
+/// What Phial knows of the part that is kept, as a `Movie` for its `udta` box.
+priv fn upright_movie(source: str, from: f64, to: f64, keep_game: bool, keep_voice: bool) -> clip.Movie needs { std.sys.Fs } {
+    let whole = try {
+        let fd = std.sys.Fs.open(source, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        clip.parse(read_moov(fd)?)?
+    } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => return clip.Movie {} }
+    whole.cut((from * 10_000_000.0).to_i64(), (to * 10_000_000.0).to_i64()).with_audio(keep_game, keep_voice)
+}
+
+/// Moves the written `moov` in front of its frames and puts Phial's `udta` first in it, so that an
+/// upright clip is listed and keeps what is known like a trimmed one.
+priv fn upright_layout(temp: str, source: str, from: f64, to: f64, keep_game: bool, keep_voice: bool) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let meta = upright_movie(source, from, to, keep_game, keep_voice)
+    let file = std.sys.Fs.open(temp, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move file)
+    let size = std.sys.Fs.stat(temp)?.len
+    let mdat_off: u64 = 0
+    let moov_off: u64 = 0
+    let moov_size: u64 = 0
+    let at: u64 = 0
+    for _ in 0..32 {
+        if at + 8 > size { break }
+        let head = read_part(file, at, 16)?
+        let .Some(b) = clip.box_at(head, 0) else { break }
+        let (kind, _, total) = b
+        if total < 8 || at + total > size { break }
+        if kind == "mdat" && mdat_off == 0 { mdat_off = at }
+        if kind == "moov" { moov_off = at; moov_size = total; break }
+        at += total
+    }
+    if moov_off == 0 || mdat_off == 0 || moov_off + moov_size != size || moov_off <= mdat_off { return }
+    let moov = read_all_at(file, moov_off, moov_size)?
+    let new_moov = clip.moov_first(moov.view_of(), meta)
+    let shift = new_moov.len()
+    let data_len = moov_off - mdat_off
+    let new_total = mdat_off + shift + data_len
+    std.sys.Fs.truncate(file, new_total)?
+    let done = data_len
+    let chunk: u64 = 1_048_576
+    while done > 0 {
+        let n = std.num.min(done, chunk)
+        let piece = read_all_at(file, mdat_off + done - n, n)?
+        write_all_at(file, mdat_off + shift + done - n, piece.view_of())?
+        done -= n
+    }
+    write_all_at(file, mdat_off, new_moov.view_of())?
+}
+
+priv fn read_all_at(file: std.os.Fd, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let done: u64 = 0
+    while done < n {
+        let b = std.bytes.Bytes.new()
+        let got = std.sys.Fs.read_at(file, at + done, n - done, mut b)?
+        if got == 0 { break }
+        out.push_bytes(b.view_of())
+        done += got
+    }
+    out
+}
+
+priv fn write_all_at(file: std.os.Fd, at: u64, bytes: [u8]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < bytes.len() {
+        let n = std.sys.Fs.write_at(file, at + done, bytes[done..bytes.len()])?
+        if n == 0 { fail std.sys.io_of(5, "") }
+        done += n
+    }
 }
 
 priv fn unique_discord_path(dir: str, src_path: str) -> str needs { std.sys.Fs } {
@@ -471,5 +641,48 @@ test "an MKV is listed, opened and trimmed as an MP4 is" {
             }
         }
         for e in entries("${root}\\DOOM") { assert !e.name.ends_with(".part") }
+    }
+}
+
+test "an upright file keeps what is known and is listed like a clip" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_upright")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path().clone()
+        let payload = b"upright payload".to_vec()
+        let ok = try {
+            std.sys.Fs.make_dir_all("${root}\\DOOM")?
+            film_on_disk("${root}\\DOOM\\src.mp4", false)?
+            let source = std.sys.Fs.read("${root}\\DOOM\\src.mp4")?
+            let ftyp: Vec<u8> = []
+            let moov: Vec<u8> = []
+            let at: u64 = 0
+            while clip.box_at(source, at) is .Some(b) {
+                let (kind, _, size) = b
+                if kind == "ftyp" { ftyp = source[at..at + size].to_vec() }
+                if kind == "moov" { moov = source[at..at + size].to_vec() }
+                at += size
+            }
+            let made: Vec<u8> = []
+            made.push_bytes(ftyp)
+            made.push_u32_be((8 + payload.len()).to_u32())
+            made.push_str("mdat")
+            made.push_bytes(payload)
+            made.push_bytes(moov)
+            std.sys.Fs.write("${root}\\DOOM\\out.mp4", made)?
+            upright_layout("${root}\\DOOM\\out.mp4", "${root}\\DOOM\\src.mp4", 0.0, 6.0, true, true)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok
+        let all = scan(root, [])
+        assert all.len() == 2
+        let found = all.any({ i => i.path.ends_with("out.mp4") && i.video && !i.taped && i.place == "Mirage" && i.auto == "3 kills" && i.marks == [clip.Mark { at: 3 * clip.SECOND / 2, what: .Kill }] })
+        assert found
+        let bytes = try { std.sys.Fs.read("${root}\\DOOM\\out.mp4")? } catch { std.sys.IoError { .. } => [] }
+        let .Some(a) = clip.box_at(bytes, 0) else { assert false; return }
+        let .Some(b) = clip.box_at(bytes, a.2) else { assert false; return }
+        let .Some(c) = clip.box_at(bytes, a.2 + b.2) else { assert false; return }
+        assert a.0 == "ftyp" && b.0 == "moov" && c.0 == "mdat" && c.2 == 8 + payload.len()
+        assert bytes[a.2 + b.2 + 8..a.2 + b.2 + 8 + payload.len()] == payload
     }
 }

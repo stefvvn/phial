@@ -185,7 +185,7 @@ pub fn live_discord_estimate(s: State, o: Opened) -> clip.DiscordEstimate {
 }
 
 priv fn discord_key(s: State, o: Opened, compact: bool, mut v: ui.View<Msg>) needs { Skin } {
-    if o.item.video { discord_vessel_button(mut v, "discord", live_discord_estimate(s, o), s.discord.is_some(), compact, .CopyDiscord) }
+    if o.item.video { discord_vessel_button(mut v, "discord", live_discord_estimate(s, o), s.exporting.is_some(), compact, .CopyDiscord) }
 }
 
 priv fn file_actions(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) needs { Skin } {

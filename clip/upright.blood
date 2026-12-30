@@ -1,0 +1,200 @@
+/// A clip turned upright for YouTube Shorts and TikTok: a picture 1080 by 1920 cut from the part of
+/// the source that is kept, with its focus from the left edge to the right.
+namespace clip
+
+/// The upright picture, and the scaled picture the decoder is asked for before it is cut.
+@derive(Copy, Eq) pub struct Upright {
+    pub width: u32
+    pub height: u32
+    pub scaled_w: u32
+    pub scaled_h: u32
+    /// Where the cut begins in the scaled picture, both even for NV12.
+    pub left: u32
+    pub top: u32
+}
+
+/// The width of what is saved upright.
+pub const UPRIGHT_W: u32 = 1080
+/// The height of what is saved upright.
+pub const UPRIGHT_H: u32 = 1920
+/// The most frames a second that is saved upright.
+pub const UPRIGHT_MOST_FPS: u32 = 60
+
+/// An even number nearest to `num / den`.
+priv fn even_ratio(num: u64, den: u64) -> u32 {
+    if den == 0 { return 0 }
+    let n = (num + den) / (den * 2)
+    std.num.max(n * 2, 2).to_u32()
+}
+
+/// An even number nearest to `v`, no more than `most`.
+priv fn even_at_most(v: f32, most: u32) -> u32 {
+    let half = std.f32.floor(v / 2.0 + 0.5)
+    let n = std.num.max((half * 2.0).to_i64(), 0).to_u32()
+    std.num.min(n, most & 0xffff_fffe)
+}
+
+/// How `w` by `h` is scaled and cut for upright 1080 by 1920, keeping the part around `focus`:
+/// 0.0 is the left edge of the picture and 1.0 the right. A picture that is already upright enough
+/// is scaled to a width of 1080 and cut at the top and bottom around the middle instead.
+pub fn upright(w: u32, h: u32, focus: f32) -> Upright {
+    if w == 0 || h == 0 { return Upright { width: UPRIGHT_W, height: UPRIGHT_H, scaled_w: UPRIGHT_W, scaled_h: UPRIGHT_H, left: 0, top: 0 } }
+    let f = if std.f32.is_finite(focus) { std.num.clamp(focus, 0.0, 1.0) } else { 0.5 }
+    // Wider than 9:16: scale by height and choose the columns to keep.
+    if w.to_u64() * 16 > h.to_u64() * 9 {
+        let scaled_w = std.num.max(even_ratio(w.to_u64() * UPRIGHT_H.to_u64(), h.to_u64()), UPRIGHT_W)
+        let room = scaled_w - UPRIGHT_W
+        let left = even_at_most(f * room.to_f32(), room)
+        return Upright { width: UPRIGHT_W, height: UPRIGHT_H, scaled_w, scaled_h: UPRIGHT_H, left, top: 0 }
+    }
+    // Not wider than 9:16: scale by width and keep the middle rows.
+    let scaled_h = std.num.max(even_ratio(h.to_u64() * UPRIGHT_W.to_u64(), w.to_u64()), UPRIGHT_H)
+    let room = scaled_h - UPRIGHT_H
+    let top = even_at_most(room.to_f32() / 2.0, room)
+    Upright { width: UPRIGHT_W, height: UPRIGHT_H, scaled_w: UPRIGHT_W, scaled_h, left: 0, top }
+}
+
+/// Where the kept frame is in the source picture: from the left, and how wide, both 0..1.
+pub fn Upright.frame(u: Upright) -> (f32, f32) {
+    if u.scaled_w <= u.width { return (0.0, 1.0) }
+    (u.left.to_f32() / u.scaled_w.to_f32(), u.width.to_f32() / u.scaled_w.to_f32())
+}
+
+/// The focus that puts the middle of the frame at `place` of the picture's width (0..1).
+/// The two agree with what is cut out to within the rounding of the cut.
+pub fn Upright.focus_at(u: Upright, place: f32) -> f32 {
+    if u.scaled_w <= u.width { return 0.5 }
+    if !std.f32.is_finite(place) { return 0.5 }
+    let width = u.width.to_f32() / u.scaled_w.to_f32()
+    let room = 1.0 - width
+    if room <= 0.0 { return 0.5 }
+    std.num.clamp((place - width / 2.0) / room, 0.0, 1.0)
+}
+
+/// The bitrate for upright video: 12 Mbps at 60 frames, 8 at 30, between them in between.
+pub fn upright_video_bps(fps: u32) -> u32 {
+    if fps <= 30 { 8_000_000 }
+    else if fps >= 60 { 12_000_000 }
+    else { 8_000_000 + (fps - 30) * 4_000_000 / 30 }
+}
+
+/// The sound of an upright clip.
+pub const UPRIGHT_AUDIO_BPS: u32 = 192_000
+
+/// Copies one NV12 picture from `src` into a tightly packed cut of `out_w` by `out_h`, beginning
+/// at `left`, `top` (all even). `stride` is the bytes between rows and `height` the rows of the
+/// source's luma plane, including rows a decoder adds.
+pub fn copy_nv12(src: [u8], stride: u64, height: u64, left: u64, top: u64, out_w: u64, out_h: u64) -> Vec<u8> {
+    let out = Vec.with_capacity(out_w * out_h * 3 / 2)
+    let luma = stride * height
+    for y in 0..out_h {
+        let at = (top + y) * stride + left
+        out.push_bytes(src[at..at + out_w])
+    }
+    let half_h = out_h / 2
+    let half_left = left / 2
+    for y in 0..half_h {
+        let at = luma + (top / 2 + y) * stride + half_left * 2
+        out.push_bytes(src[at..at + out_w])
+    }
+    out
+}
+
+/// The same cut of a packed NV12 picture whose luma plane is `rows` high.
+pub fn Upright.copy_nv12(u: Upright, src: [u8], stride: u64, rows: u64) -> Vec<u8> {
+    copy_nv12(src, stride, rows, u.left.to_u64(), u.top.to_u64(), u.width.to_u64(), u.height.to_u64())
+}
+
+test "upright scales and cuts wide, ultrawide and already upright pictures" {
+    let cases = [
+        (1920u32, 1080u32, true),
+        (2560, 1440, true),
+        (3440, 1440, true),
+        (1080, 1920, false),
+        (1080, 1080, true),
+        (1080, 2400, false),
+    ]
+    for c in cases { for focus in [0.0f32, 0.5, 1.0] {
+        let u = upright(c.0, c.1, focus)
+        assert u.width == 1080 && u.height == 1920
+        assert u.scaled_w % 2 == 0 && u.scaled_h % 2 == 0 && u.left % 2 == 0 && u.top % 2 == 0
+        assert u.scaled_w >= 1080 && u.scaled_h >= 1920
+        assert u.left + u.width <= u.scaled_w && u.top + u.height <= u.scaled_h
+        let (x, width) = u.frame()
+        assert x >= 0.0 && x + width <= 1.0001
+        // The frame is where the cut is.
+        assert std.f32.abs(x - u.left.to_f32() / u.scaled_w.to_f32()) < 0.0001
+        assert std.f32.abs(width - u.width.to_f32() / u.scaled_w.to_f32()) < 0.0001
+        if c.2 {
+            assert u.scaled_h == 1920 && u.top == 0
+            if focus == 0.0 { assert u.left == 0 }
+            if focus == 1.0 { assert u.left == u.scaled_w - u.width }
+            // Dragging the middle there gives back a cut within a pixel or two.
+            let again = upright(c.0, c.1, u.focus_at(x + width / 2.0))
+            assert std.num.max(again.left, u.left) - std.num.min(again.left, u.left) <= 2
+        } else {
+            assert u.scaled_w == 1080 && u.left == 0
+            if u.scaled_h == 1920 { assert u.top == 0 } else {
+                // Kept around the middle.
+                assert std.num.max(u.top, u.scaled_h - u.height - u.top) - std.num.min(u.top, u.scaled_h - u.height - u.top) <= 2
+            }
+            // There is no room beside an upright picture.
+            assert u.focus_at(0.0) == 0.5 && u.focus_at(1.0) == 0.5
+        }
+    } }
+    // More width gives more room to move the frame.
+    let b = upright(2560, 1440, 0.5)
+    let uw = upright(3440, 1440, 0.5)
+    assert uw.scaled_w > b.scaled_w && uw.left > b.left
+    assert upright(1920, 1080, -1.0).left == upright(1920, 1080, 0.0).left
+    assert upright(1920, 1080, 2.0).left == upright(1920, 1080, 1.0).left
+    assert upright(0, 0, 0.5).width == 1080 && upright(0, 0, 0.5).height == 1920
+}
+
+test "focus follows a place on the picture and stops at both ends" {
+    let u = upright(2560, 1440, 0.5)
+    assert u.focus_at(0.0) == 0.0 && u.focus_at(1.0) == 1.0
+    let (x, width) = u.frame()
+    assert std.f32.abs(u.focus_at(x + width / 2.0) - 0.5) < 0.002
+    assert u.focus_at(-1.0) == 0.0 && u.focus_at(2.0) == 1.0
+}
+
+test "the bitrate is 12 Mbps at 60 frames and 8 at 30" {
+    assert upright_video_bps(60) == 12_000_000 && upright_video_bps(30) == 8_000_000
+    assert upright_video_bps(120) == 12_000_000 && upright_video_bps(24) == 8_000_000
+    assert upright_video_bps(45) == 10_000_000
+}
+
+test "an NV12 picture is cut tightly, also with a wider stride" {
+    // A 12 by 6 picture in a stride of 16, with a row of extra luma at the foot of a decoder.
+    let (sw, sh, stride, rows) = (12u64, 6u64, 16u64, 8u64)
+    let src = Vec.zeroed_u8(stride * rows + stride * rows / 2)
+    let luma = stride * rows
+    for y in 0..sh {
+        for x in 0..sw {
+            src[y * stride + x] = (y * 20 + x).to_u8()
+        }
+    }
+    for y in 0..rows / 2 {
+        for x in 0..sw {
+            src[luma + y * stride + x] = (y * 40 + x + 100).to_u8()
+        }
+    }
+    // Keep columns 2..6, rows 1..5, and only their own colour rows.
+    let got = copy_nv12(src, stride, rows, 2, 2, 4, 2)
+    assert got.len() == 4 * 2 * 3 / 2
+    for y in 0..2u64 {
+        for x in 0..4u64 {
+            assert got[y * 4 + x] == ((2 + y) * 20 + (2 + x)).to_u8()
+        }
+    }
+    // Top is even, so row 2 begins the colour of the kept rows 2..4.
+    for y in 0..1u64 {
+        for x in 0..4u64 {
+            assert got[8 + y * 4 + x] == ((1 + y) * 40 + (2 + x) + 100).to_u8()
+        }
+    }
+    // The first part of a wide picture is at its left edge.
+    let u = upright(1920, 1080, 0.0)
+    assert u.left == 0 && u.top == 0 && u.width == 1080 && u.height == 1920
+}

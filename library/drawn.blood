@@ -1017,3 +1017,115 @@ test "push to talk sits under the microphone, and its rows fit with a key or wit
     press_at(mut d, mut w, [pick.x + pick.w / 2.0, pick.y + pick.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .ChooseTalkKey
 }
+
+test "the upright frame stays inside the picture and its keys do not overlap" {
+    for wide in [760.0f32, 1280.0, 1900.0] { for focus in [0.0f32, 0.5, 1.0] {
+        let i = some_clip("a.mp4", false)
+        let d = on_page(i.clone(), [i], false)
+        change(mut d, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(focus) })
+        let w = drawn_at(d, [wide, 790.0])
+        let stage_id = ui.key("window").child("root").child("clip").child("stage")
+        let pic_id = stage_id.child("upright_layer").child("upright_pic")
+        let frame_id = pic_id.child("edges").child("frame")
+        let actions_id = ui.key("window").child("root").child("clip").child("upright_actions")
+        let .Some(stage) = w.rect_of(stage_id) else { assert false; return }
+        let .Some(pic) = w.rect_of(pic_id) else { assert false; return }
+        let .Some(frame) = w.rect_of(frame_id) else { assert false; return }
+        let .Some(actions) = w.rect_of(actions_id) else { assert false; return }
+        let .Some(times) = w.rect_of(ui.key("window").child("root").child("clip").child("times")) else { assert false; return }
+        // The picture is where it is drawn, inside the stage.
+        assert pic.x >= stage.x - 0.5 && pic.x + pic.w <= stage.x + stage.w + 0.5 && pic.y >= stage.y - 0.5 && pic.y + pic.h <= stage.y + stage.h + 0.5
+        let (ew, eh) = contain(1920, 1080, wide - EDGE * 2.0, stage.h)
+        assert std.f32.abs(pic.w - ew) < 1.0 && std.f32.abs(pic.h - eh) < 1.0
+        // The frame is inside the picture and reaches its edge at both ends.
+        assert frame.x >= pic.x - 0.5 && frame.x + frame.w <= pic.x + pic.w + 0.5
+        assert frame.y >= pic.y - 0.5 && frame.y + frame.h <= pic.y + pic.h + 0.5 && frame.w > 0.0 && std.f32.abs(frame.h - pic.h) < 0.6
+        if focus == 0.0 { assert std.f32.abs(frame.x - pic.x) < 1.0 }
+        if focus == 1.0 { assert std.f32.abs(frame.x + frame.w - (pic.x + pic.w)) < 1.0 }
+        // The keys are in one row, in order, under the timeline, and overlap nothing.
+        assert in_order(w, actions_id, ["hint", "cancel", "save"], actions.x + actions.w + 0.6) == 3
+        assert stage.y + stage.h <= times.y + 0.5 && times.y + times.h <= actions.y + 1.0
+        assert actions.x >= wide - EDGE - actions.w - 1.0 && actions.x + actions.w <= wide - EDGE + 0.6
+    } }
+}
+
+test "dragging the upright frame sends the right focus and stops at both ends" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i.clone()], false)
+    change(mut d, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(0.5) })
+    let w = drawn_at(d, [1280.0, 800.0])
+    let pic_id = ui.key("window").child("root").child("clip").child("stage").child("upright_layer").child("upright_pic")
+    let .Some(pic) = w.rect_of(pic_id) else { assert false; return }
+    let u = clip.upright(1920, 1080, 0.5)
+    let y = pic.y + pic.h * 0.5
+    let beside = pic.x + 0.25 * pic.w
+    let middle = pic.x + 0.5 * pic.w
+    let beyond_right = pic.x + 1.2 * pic.w
+    // A press beside the frame puts its middle there, then it is dragged to the right end and stops.
+    w.input_with(mut d, .Move { x: beside, y }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Down { x: beside, y }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Move { x: middle, y }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Move { x: beyond_right, y }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Up { x: beyond_right, y }, show_drawn, hear_drawn)
+    let focuses: Vec<f32> = []
+    for m in d.said { if m is .UprightFocus { focus } { focuses.push(focus) } else { assert !(m is .Press) } }
+    assert focuses.len() >= 3
+    assert std.f32.abs(focuses[0] - u.focus_at(0.25)) < 0.001
+    assert std.f32.abs(focuses[0] - 0.135) < 0.01
+    assert std.f32.abs(focuses[1] - u.focus_at(0.5)) < 0.001
+    assert std.f32.abs(focuses[1] - 0.5) < 0.002
+    assert focuses[2] == 1.0 && focuses[focuses.len() - 1] == 1.0
+    // The same from the other side stops at the left end.
+    let d2 = on_page(i.clone(), [i], false)
+    change(mut d2, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(0.5) })
+    let w2 = drawn_at(d2, [1280.0, 800.0])
+    let .Some(pic2) = w2.rect_of(pic_id) else { assert false; return }
+    let y2 = pic2.y + pic2.h * 0.5
+    let near_left = pic2.x + 0.02 * pic2.w
+    w2.input_with(mut d2, .Move { x: near_left, y: y2 }, show_drawn, hear_drawn)
+    w2.input_with(mut d2, .Down { x: near_left, y: y2 }, show_drawn, hear_drawn)
+    w2.input_with(mut d2, .Move { x: pic2.x - 0.2 * pic2.w, y: y2 }, show_drawn, hear_drawn)
+    w2.input_with(mut d2, .Up { x: pic2.x - 0.2 * pic2.w, y: y2 }, show_drawn, hear_drawn)
+    let lefts: Vec<f32> = []
+    for m in d2.said { if m is .UprightFocus { focus } { lefts.push(focus) } else { assert !(m is .Press) } }
+    assert lefts.len() >= 1 && lefts[0] == 0.0
+}
+
+test "Save upright, Cancel and Escape send their messages" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    change(mut d, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(0.5) })
+    let w = drawn_at(d, [1280.0, 800.0])
+    let actions = ui.key("window").child("root").child("clip").child("upright_actions")
+    let .Some(save) = w.rect_of(actions.child("save").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [save.x + save.w / 2.0, save.y + save.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SaveUpright
+    d.said.clear()
+    let .Some(cancel) = w.rect_of(actions.child("cancel").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .CancelUpright
+    d.said.clear()
+    w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+    assert d.said.len() == 1 && d.said[0] is .CancelUpright
+}
+
+test "the menu offers Save upright only for videos" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    d.s.page = .Clips
+    d.s.open = .None
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    let w = drawn_at(d, [1280.0, 800.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let .Some(row) = w.rect_of(panel.child("upright")) else { assert false; return }
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .StartUpright
+    // A screenshot has nothing to turn upright.
+    let picture = Item { path: "a.png", source: "DOOM", video: false, bytes: 1, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+    let d2 = on_page(picture.clone(), [picture], false)
+    d2.s.page = .Clips
+    d2.s.open = .None
+    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    let w2 = drawn_at(d2, [1280.0, 800.0])
+    assert w2.rect_of(panel.child("upright")).is_none()
+}
