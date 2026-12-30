@@ -729,13 +729,26 @@ test "the page of a match is headed with what kind it was, as the band says who 
     assert match_title(item, m, true) == "Best one yet"
 }
 
-test "all seven themes fit and can be picked in Appearance at minimum width" {
+/// A hit target may fit while its text is ellipsized by the default button insets.
+priv fn full_chip(w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(ix) = w.slab.v.decl.find(id) else { assert false; return }
+    let i = ix.to_u64()
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    assert w.slab.laid.nat[i].w <= r.w + 0.1
+}
+
+test "all eight themes fit and can be picked in Appearance at minimum width" {
     let track = ui.key("window").child("root").child("settings_page").child("settings_6").child("look").child("box").child("theme").child("track")
-    let labels = ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound"]
-    for i in 0..7 {
+    let labels = ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound", "Liberty"]
+    for i in 0..labels.len() {
         let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_LOOK } }
-        d.s.settings.set_theme(((i + 6) % 7).to_u32())
+        d.s.settings.set_theme(((i + labels.len() - 1) % labels.len()).to_u32())
         let w = drawn_at(d, [760.0, 600.0])
+        for label in labels { full_chip(w, track.child(label).child("hit")) }
+        let tabs = ui.key("window").child("root").child("settings_page").child("tabs").child("track")
+        for label in ["Recording", "Automatic", "Games", "Audio", "Files", "Integrations", "Appearance", "About"] {
+            full_chip(w, tabs.child(label).child("hit"))
+        }
         let .Some(r) = w.rect_of(track.child(labels[i]).child("hit")) else { assert false; return }
         assert r.x > 120.0 && r.x + r.w <= 760.0 - EDGE
         press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
@@ -754,6 +767,17 @@ test "the preview of a theme fits, and what is pressed on it is said of the samp
         let w = drawn_at(d, size)
         let .Some(pane) = w.rect_of(page.child("box")) else { assert false; return }
         let .Some(bar) = w.rect_of(sample.child("times").child("timeline")) else { assert false; return }
+        if theme == 7 {
+            let card = sample.child("upper").child("card").child("picture").child("frame")
+            let tube = sample.child("times").child("timeline").child("played").child("tube")
+            for surface in [card, tube] {
+                let streets = surface.child("streets")
+                let .Some(viewport) = w.rect_of(streets) else { assert false; return }
+                let .Some(map) = w.rect_of(streets.child("blocks").index(0).child("map")) else { assert false; return }
+                // At the sample's 27 seconds both views have scrolled 432 points.
+                assert std.f32.abs(viewport.x - map.x - 432.0) < 0.6
+            }
+        }
         // As far from the one side as from the other.
         assert std.f32.abs(bar.x - pane.x - (pane.x + pane.w - bar.x - bar.w)) < 0.6
         press_at(mut d, mut w, [bar.x + bar.w / 2.0, bar.y + bar.h / 2.0])

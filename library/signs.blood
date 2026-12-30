@@ -15,6 +15,7 @@ priv const EDGE_PAD: f32 = 13.0
 
 priv fn mark_ink(what: clip.What) -> ui.Color needs { Skin } {
     let t = look()
+    if liberty() { return if what == .Own { t.accent } else { t.text } }
     match what {
         .Kill | .Headshot | .Goal => t.accent
         .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Save | .TeamGoal | .Roshan => ui.Color.from_rgb(0xe8a838, 1.0)
