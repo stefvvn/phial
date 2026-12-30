@@ -71,6 +71,8 @@ pub struct Settings {
     pub elixir: u32 = 0
     /// How marks above the timeline are drawn: 0 Constellation, 1 Notches, 2 Ribbons, 3 Skyline.
     pub mark_style: u32 = 0
+    /// Group the list of clips by session instead of by day.
+    pub by_session: bool = false
     /// How loud the library plays clips, in percent.
     pub player_volume: u32 = 100
     /// Size limit in MB for "Copy for Discord" exports (10, 50, or 100).
@@ -307,6 +309,13 @@ test "themes survive saves and preserve the old classic flag" {
     }
     assert Settings { vial_style: true, elixir: 3 }.theme() == 1
     assert Settings { elixir: 99 }.theme() == 0
+}
+
+test "the list is by day until sessions are picked" {
+    let s = Settings.read("{}")
+    assert !s.by_session
+    s.by_session = true
+    assert Settings.read(std.json.encode(s)).by_session
 }
 
 test "Astral is the default color theme and Vial style persists" {

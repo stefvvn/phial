@@ -100,7 +100,7 @@ pub fn perf_config(s: clip.Settings, screen_w: u32, screen_h: u32) -> PerfConfig
     let (w, h) = s.size(screen_w, screen_h)
     PerfConfig {
         seconds: s.seconds, height: s.height, fps: s.fps, mbps: s.mbps, hevc: s.hevc
-        display: s.display, auto_record: s.auto_record, record_space: s.record_space, w, h, container: s.container()
+        display: s.display, auto_record: clip.any_auto_record(s), record_space: s.record_space, w, h, container: s.container()
     }
 }
 
