@@ -158,6 +158,11 @@ pub enum Msg {
     PickSmaller { choice: clip.SmallerChoice }
     CloseSmaller
     StartSmaller
+    /// Asks whether to save the open clip's trimmed part at half or quarter speed without sound.
+    SlowMotion
+    PickSlow { choice: clip.SlowChoice }
+    CloseSlow
+    StartSlow
     /// Opens the recap of a day, changes its length, leaves a moment out or scrolls its list.
     Recap { day: i64 }
     RecapLength { choice: u32 }
@@ -381,6 +386,8 @@ pub struct Opened {
     pub keep_voice: bool = true
     /// Whether the source video is HEVC (for live Discord size/mode estimate).
     pub hevc: bool = false
+    /// Whether the source has a sound track.
+    pub has_audio: bool = true
     /// Where the pointer currently hovers along the timeline (`0.0..=1.0`), or None.
     pub hover_at: Option<f32> = .None
     /// Where on the bar it was last pressed or dragged to.
@@ -503,7 +510,7 @@ pub fn heard_slots(running: bool, kept: u64, cs: u64, lol: u64, wow: u64) -> (Op
     pub tags_missing: bool = false
 }
 
-@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join, Cover, Recap, Smaller }
+@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join, Cover, Recap, Smaller, Slow }
 
 /// Active export shown in the bottom progress strip.
 pub struct ExportWork {
@@ -523,6 +530,20 @@ pub struct SmallerAsk {
     pub total_bytes: u64 = 0
     pub choice: clip.SmallerChoice = .Half
     pub offers_1080p: bool = false
+}
+
+/// The question before saving the open clip's trimmed part in slow motion.
+pub struct SlowAsk {
+    pub path: str = ""
+    pub from: f64 = 0.0
+    pub to: f64 = 0.0
+    /// Where the cut starts: the key frame at or before `from`, as a saved trim does.
+    pub key_from: f64 = 0.0
+    pub fps: u32 = 60
+    pub choice: clip.SlowChoice = .Half
+    /// Empty beside the source; otherwise the folder in Phial's own clips.
+    pub folder: str = ""
+    pub title: str = ""
 }
 
 pub struct State {
@@ -728,6 +749,8 @@ pub struct State {
     pub asking: Option<Asking> = .None
     /// The question before making smaller copies.
     pub asking_smaller: Option<SmallerAsk> = .None
+    /// The question before saving a slowed copy of the open clip's trimmed part.
+    pub asking_slow: Option<SlowAsk> = .None
     /// The upload the strip is about, and when its numbers were last looked at.
     pub uploading: Option<Upload> = .None
     pub exporting: Option<ExportWork> = .None
@@ -957,6 +980,8 @@ pub fn State.smaller_count(s: State) -> u64 { s.smaller_items().len() }
 
 pub fn State.smaller_asks(s: State) -> bool { s.asking_smaller.is_some() }
 
+pub fn State.slow_asks(s: State) -> bool { s.asking_slow.is_some() }
+
 pub fn State.joining_asks(s: State) -> bool { s.joining.is_some() }
 
 pub fn State.choosing_highlights_asks(s: State) -> bool { s.choosing_highlights.is_some() }
@@ -1025,6 +1050,33 @@ priv fn State.start_smaller(mut s: State, d: Desk) needs { win.Os, std.Unsafe } 
     s.dirty = true
 }
 
+/// Opens the question that asks at what speed to slow the open clip's trimmed part.
+priv fn State.open_slow(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let .Some(o) = s.open else { return }
+    if !o.item.video { return }
+    let key = slow_start(o.item.path.clone(), o.from)
+    s.asking_slow = .Some(SlowAsk {
+        path: o.item.path.clone(), from: o.from, to: o.to, key_from: key
+        fps: clip.usual_rate(o.frame_sec), choice: .Half
+        folder: s.save_folder(o.item), title: o.item.heading()
+    })
+    s.pause()
+    s.dirty = true
+}
+
+/// Starts saving the slowed copy the question asked for in the worker.
+priv fn State.start_slow(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    let .Some(taken) = std.mem.take(mut s.asking_slow) else { return }
+    let a = move taken
+    if a.path.len() == 0 { return }
+    d.begin_export()
+    d.add(.Slow { path: a.path, from: a.from, to: a.to, choice: a.choice, folder: a.folder })
+    s.waiting += 1
+    s.exporting = .Some(ExportWork { title: a.title, kind: .Slow })
+    s.dirty = true
+}
+
 pub const PROFILE_GAMES_MOST: u64 = 8
 
 /// Games from the clips that can be given settings of their own, the most recent first, without
@@ -1070,7 +1122,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.choosing_highlights_asks() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() { return }
+    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.choosing_highlights_asks() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() || s.slow_asks() { return }
     if s.page == .Clip {
         if s.full.on { return }
         if s.open is .Some(o) {
@@ -1136,6 +1188,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.joining = .None
             s.choosing_highlights = .None
             s.asking_smaller = .None
+            s.asking_slow = .None
             s.choosing_tag = false
             s.page = page
             if page == .Clips { if s.narrow.going { s.apply_filter() } else { s.refresh_recap_days() } }
@@ -1301,6 +1354,14 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .CloseSmaller => s.asking_smaller = .None
         .StartSmaller => s.start_smaller(d)
+        .SlowMotion => if s.exporting.is_some() { s.say("Another clip is already being saved") } else { s.open_slow(d) }
+        .PickSlow { choice } => if std.mem.take(mut s.asking_slow) is .Some(taken) {
+            let a = move taken
+            a.choice = choice
+            s.asking_slow = .Some(move a)
+        }
+        .CloseSlow => s.asking_slow = .None
+        .StartSlow => s.start_slow(d)
         .Recap { day } => s.open_recap(day)
         .RecapLength { choice } => s.recap_length(choice)
         .RecapToggle { key } => s.recap_toggle(key)
@@ -2769,6 +2830,20 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 s.say(smaller_report(made_n, made_n + failed_n, saved, failed_n, first_why))
             }
         }
+        .Slowed { bytes, .. } => {
+            s.exporting = .None
+            s.say("Saved the slow copy (${size_name(bytes)})")
+            s.rescan(d)
+            s.dirty = true
+        }
+        .SlowCancelled => {
+            s.exporting = .None
+            s.say("Slow motion cancelled")
+        }
+        .SlowError { why } => {
+            s.exporting = .None
+            s.say(why)
+        }
         .Joined { bytes, count, recap, .. } => {
             s.exporting = .None
             s.say(if recap { "Saved the recap (${size_name(bytes)})" } else { "Joined ${count} clips (${size_name(bytes)})" })
@@ -3029,6 +3104,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { w
         o.frame_sec = m.frame_sec
         o.multi_audio = m.multi_audio
         o.hevc = m.hevc
+        o.has_audio = m.has_audio
         o.wave = m.wave
         if o.wave.is_none() {
             d.add(.Wave { path: item.path.clone(), seconds: item.seconds, lead: o.lead })
@@ -3155,6 +3231,7 @@ priv fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui
     s.tagging = .None
     s.joining = .None
     s.choosing_highlights = .None
+    s.asking_slow = .None
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         s.pulse.release()

@@ -34,6 +34,8 @@ pub enum Job {
     DefaultFolders { videos: str, own: str, others: Vec<str> }
     /// Make a smaller copy of each video, one after the other.
     Smaller { parts: Vec<SmallerPart>, choice: clip.SmallerChoice }
+    /// Save the open clip's trimmed part slowed down, without sound, beside it or in `folder`.
+    Slow { path: str, from: f64, to: f64, choice: clip.SlowChoice, folder: str }
 }
 
 pub enum Done {
@@ -61,6 +63,9 @@ pub enum Done {
     JoinCancelled
     JoinError { why: str }
     Smaller { made: Vec<SmallerMade>, failed: Vec<SmallerFailed>, cancelled: bool }
+    Slowed { path: str, bytes: u64 }
+    SlowCancelled
+    SlowError { why: str }
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
     ModelReady
@@ -302,6 +307,15 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             match export_smaller(parts.view_of(), choice, { at, pct => smaller_step(d, at, pct) }) {
                 .Done { made, failed, cancelled } => Done.Smaller { made, failed, cancelled }
             }
+        }
+        .Slow { path, from, to, choice, folder } => {
+            d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
+            try {
+                match export_slow(path, from, to, choice, folder, { pct => export_step(d, pct) })? {
+                    .Ready { path, bytes } => Done.Slowed { path, bytes }
+                    .Cancelled => Done.SlowCancelled
+                }
+            } catch { TrimError { why } => Done.SlowError { why } }
         }
         .DefaultFolders { videos, own, others } => {
             let folders = default_imports(videos, own, others.view_of(), { => !d.inbox.with({ mut i => i.quit }) })

@@ -59,6 +59,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if s.doomed.len() > 0 { confirm(s, mut v) }
         if s.asking is .Some(a) { seen.title = ask_upload(a, mut v) }
         if s.asking_smaller is .Some(a) { smaller_question(a, mut v) }
+        if s.asking_slow is .Some(a) { slow_question(a, mut v) }
         if s.stop_asked { ask_stop(mut v) }
         if s.leave_asked { ask_sign_out(mut v) }
         // Above the strip, which is in the way of it.
@@ -131,6 +132,58 @@ priv fn smaller_choices(a: SmallerAsk, mut v: ui.View<Msg>) needs { Skin } {
     if a.offers_1080p { smaller_choice(mut v, a, .P1080, "smaller_1080p", "1080p") }
 }
 
+/// Asks at what speed to save a copy of the open clip's trimmed part, without sound.
+priv fn slow_question(a: SlowAsk, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    question(mut v, "Slow motion", .CloseSlow) { mut v =>
+        v.text("what", "A slower copy of the trimmed part. Without sound.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        slow_choice(mut v, a, .Half, "slow_half")
+        slow_choice(mut v, a, .Quarter, "slow_quarter")
+        let length = clip.slow_length(a.key_from, a.to, a.choice)
+        let length_text = if length < 60.0 { "${tenths(length)} s" } else { clock(length) }
+        v.text("length", "Length ${length_text}", v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+        v.text("fps", clip.slow_said(a.fps, a.choice), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+        let start = if a.key_from + 0.05 < a.from {
+            "Starts at the key frame ${clock(a.key_from)}, as Save trim does."
+        } else {
+            "Starts at the key frame ${clock(a.key_from)}."
+        }
+        v.text("start", start, v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            button(mut v, "cancel", "Cancel", .Glass, .CloseSlow)
+            button(mut v, "save", "Save", .Blood, .StartSlow)
+        }
+        v.key(.Enter, ui.Mods {}, .StartSlow)
+    }
+}
+
+priv fn slow_choice(mut v: ui.View<Msg>, a: SlowAsk, choice: clip.SlowChoice, key: str) needs { Skin } {
+    let t = look()
+    let on = a.choice == choice
+    let label = choice.label()
+    v.stack(key, ui.Box { h: .Fixed(34.0) }) { mut v =>
+        let hit = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), radius: 8.0
+            bg: .Some(if on { row_hover() } else { ui.Color.clear() })
+            hover_bg: .Some(row_hover())
+        })
+        v.button_box("hit", label, .Fill, .Fill, hit, .PickSlow { choice })
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            let ring = v.style(ui.Style {
+                corners: .Circle, border_w: 1.5
+                bg: .Some(ui.Color.clear())
+                border: .Some(if on { t.accent } else { t.subtle.with_alpha(0.80) })
+            })
+            v.col("ring", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: ring }) { mut v =>
+                if on { v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(t.accent) }) }) }
+            }
+            v.text("label", label, v.style(text_style(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { t.text } else { t.muted })))
+        }
+    }
+}
+
 priv fn smaller_choice(mut v: ui.View<Msg>, a: SmallerAsk, choice: clip.SmallerChoice, key: str, label: str) needs { Skin } {
     let t = look()
     let on = a.choice == choice
@@ -188,7 +241,8 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let listed = s.page == .Clips
     let sessions = if n == 1 && listed && s.settings.by_session { s.session_actions(m.index) } else { SessionActions {} }
     let session_rows: f32 = (if sessions.split { 1.0 } else { 0.0 }) + (if sessions.join { 1.0 } else { 0.0 }) + (if sessions.undo { 1.0 } else { 0.0 })
-    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 13.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } + session_rows + if reaction.is_some() { 2.0 } else { 0.0 } }
+    let slow = !listed && n == 1 && video
+    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 13.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } + session_rows + if reaction.is_some() { 2.0 } else { 0.0 } + if slow { 1.0 } else { 0.0 } }
     let starred = !s.targets().any({ p => !s.starred(p) })
     // All of it fits in the smallest window too.
     let tall = std.num.min(MENU_ROW, (v.height() - 20.0) / rows)
@@ -220,6 +274,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 if n == 1 && video { menu_row(mut v, tall, "discord", "Copy for Discord", "\u{e72d}", false, .CopyDiscord) }
                 if n == 1 && video { menu_row(mut v, tall, "upright", "Save upright", "\u{e123}", false, .StartUpright) }
                 if n == 1 && video { menu_row(mut v, tall, "cover", "Cover parts", "\u{ed1a}", false, .StartCover) }
+                if slow { menu_row(mut v, tall, "slow", "Slow motion…", "\u{e8ef}", false, .SlowMotion) }
                 if smaller { menu_row(mut v, tall, "smaller", "Make smaller", "\u{e73f}", false, .MakeSmaller) }
                 if n == 1 { menu_row(mut v, tall, "show", "Show in folder", "folder", false, .Reveal) }
                 if saves { menu_row(mut v, tall, "save_highlights", "Save highlights", "\u{e786}", false, .SaveHighlights) }
@@ -365,6 +420,7 @@ priv fn export_strip(dw: ExportWork, bottom: f32, mut v: ui.View<Msg>) needs { S
                         .Cover => if dw.cancelling { "Cancelling covered copy…" } else { "Saving covered copy · ${dw.percent}%" }
                         .Join => if dw.cancelling { "Cancelling join…" } else { "Joining · ${dw.percent}%" }
                         .Smaller => if dw.cancelling { "Stopping making smaller…" } else if dw.total > 1 { "Making smaller, ${dw.at} of ${dw.total} · ${dw.percent}%" } else { "Making smaller · ${dw.percent}%" }
+                        .Slow => if dw.cancelling { "Cancelling slow copy…" } else { "Saving slow copy · ${dw.percent}%" }
                         .Recap => if dw.cancelling { "Cancelling recap…" } else { "Saving recap · ${dw.percent}%" }
                         .Discord => if dw.cancelling { "Cancelling Discord export…" } else { "Preparing for Discord · ${dw.percent}%" }
                     }

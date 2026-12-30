@@ -2407,6 +2407,75 @@ test "the question for making smaller shows its sizes and picks at 760 and 1120"
     }
 }
 
+test "the open clip's menu offers Slow motion, fits at 760 and 1120, and the list's does not" {
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        for maxed in [false, true] {
+            let i = some_clip("a.mp4", true)
+            if maxed { i.taped = true; i.auto = "Laughter" }
+            let d = on_page(i.clone(), [i.clone()], false)
+            d.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0 })
+            let w = drawn_at(d, [wide, high])
+            let .Some(row) = w.rect_of(panel.child("slow")) else { assert false; return }
+            let .Some(all) = w.rect_of(panel) else { assert false; return }
+            let .Some(last) = w.rect_of(panel.child("delete")) else { assert false; return }
+            assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= high + 0.5
+            assert last.y + last.h <= high + 0.5 && last.h >= 26.0
+            let .Some(lbl) = w.rect_of(panel.child("slow").child("face").child("label")) else { assert false; return }
+            assert lbl.x >= row.x - 0.5 && lbl.x + lbl.w <= row.x + row.w + 0.5 && row.h >= 26.0
+            press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .SlowMotion
+            // From the list the clip is not open, so its menu has no Slow motion.
+            let d2 = Drawn { s: State {
+                host: 0, settings: clip.Settings {}, all_items: [i.clone()], items: [i.clone()],
+                page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 300.0 })
+            } }
+            let w2 = drawn_at(d2, [wide, high])
+            assert w2.rect_of(panel.child("slow")).is_none()
+        }
+    }
+}
+
+test "the slow motion panel shows length, pictures and no sound, and its keys press at 760 and 1120" {
+    let panel = ui.key("window").child("question").child("place").child("panel")
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        for (choice, fps) in [(clip.SlowChoice.Half, 30u32), (clip.SlowChoice.Quarter, 30u32), (clip.SlowChoice.Half, 60u32)] {
+            let ask = SlowAsk { path: "a.mp4", from: 3.0, to: 5.0, key_from: 2.0, fps, choice, folder: "", title: "A" }
+            let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Clips, asking_slow: .Some(ask) } }
+            let w = drawn_at(d, [wide, high])
+            let .Some(all) = w.rect_of(panel) else { assert false; return }
+            assert all.x >= -0.5 && all.x + all.w <= wide + 0.5 && all.y >= -0.5 && all.y + all.h <= high + 0.5
+            for part in ["what", "length", "fps", "start"] {
+                let .Some(txt) = w.rect_of(panel.child(part)) else { assert false; return }
+                assert txt.x >= all.x - 0.5 && txt.x + txt.w <= all.x + all.w + 0.5
+            }
+            for key in ["slow_half", "slow_quarter"] {
+                let .Some(row) = w.rect_of(panel.child(key)) else { assert false; return }
+                let .Some(lbl) = w.rect_of(panel.child(key).child("face").child("label")) else { assert false; return }
+                assert row.x >= all.x - 0.5 && row.x + row.w <= all.x + all.w + 0.5
+                assert lbl.x >= row.x - 0.5 && lbl.x + lbl.w <= row.x + row.w + 0.5
+            }
+            let .Some(cancel) = w.rect_of(panel.child("answers").child("cancel").child("hit")) else { assert false; return }
+            let .Some(save) = w.rect_of(panel.child("answers").child("save").child("hit")) else { assert false; return }
+            assert cancel.x >= all.x && save.x + save.w <= all.x + all.w + 0.5 && save.x >= cancel.x + cancel.w - 0.5
+            let .Some(half) = w.rect_of(panel.child("slow_half").child("hit")) else { assert false; return }
+            let .Some(quarter) = w.rect_of(panel.child("slow_quarter").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [half.x + half.w / 2.0, half.y + half.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .PickSlow { choice: clip.SlowChoice.Half }
+            press_at(mut d, mut w, [quarter.x + quarter.w / 2.0, quarter.y + quarter.h / 2.0])
+            assert d.said.len() == 2 && d.said[1] is .PickSlow { choice: clip.SlowChoice.Quarter }
+            press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+            assert d.said[d.said.len() - 1] is .CloseSlow
+            press_at(mut d, mut w, [save.x + save.w / 2.0, save.y + save.h / 2.0])
+            assert d.said[d.said.len() - 1] is .StartSlow
+            w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+            assert d.said[d.said.len() - 1] is .CloseSlow
+            w.input_with(mut d, .Key { key: .Enter }, show_drawn, hear_drawn)
+            assert d.said[d.said.len() - 1] is .StartSlow
+        }
+    }
+}
+
 test "the menu offers session changes only by session, fits the smallest window and a usual one, and presses" {
     let t0: i64 = 1_700_000_000_000_000_000
     let min: i64 = 60_000_000_000
