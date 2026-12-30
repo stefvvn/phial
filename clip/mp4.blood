@@ -573,6 +573,47 @@ pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     move m
 }
 
+/// The average duration of a frame of the video track in `moov`, in seconds. It reads only the
+/// video track's timing, so it works also for films of other programs whose sound or frame order
+/// Phial does not parse.
+pub fn video_frame_seconds(moov: [u8]) -> Option<f64> {
+    let at: u64 = 0
+    while box_at(moov, at) is .Some(b) {
+        let (kind, head, size) = b
+        if size < head || at + size > moov.len() { break }
+        if kind == "trak" {
+            let trak = moov[at + head..at + size]
+            let mdia = child(trak, "mdia")
+            let hdlr = child(mdia, "hdlr")
+            if hdlr.len() >= 12 && hdlr[8] == 'v' {
+                let mdhd = child(mdia, "mdhd")
+                let stts = child(child(child(mdia, "minf"), "stbl"), "stts")
+                if mdhd.len() >= 24 && stts.len() >= 16 {
+                    let long = mdhd[0] == 1
+                    let rate = if long { if mdhd.len() >= 32 { be32(mdhd, 20) } else { 0 } } else { be32(mdhd, 12) }
+                    let entries = std.num.min(be32(stts, 4).to_u64(), (stts.len() - 8) / 8)
+                    let k: u64 = 8
+                    let ticks: u64 = 0
+                    let frames: u64 = 0
+                    for _ in 0..entries {
+                        let n = be32(stts, k).to_u64()
+                        let d = be32(stts, k + 4).to_u64()
+                        ticks += n * d
+                        frames += n
+                        k += 8
+                    }
+                    if rate > 0 && ticks > 0 && frames > 0 {
+                        let seconds = ticks.to_f64() / frames.to_f64() / rate.to_f64()
+                        if seconds > 0.0001 && seconds < 1.0 { return .Some(seconds) }
+                    }
+                }
+            }
+        }
+        at += size
+    }
+    .None
+}
+
 priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let mdia = child(trak, "mdia")
     let mdhd = child(mdia, "mdhd")
@@ -827,6 +868,16 @@ test "a header parses back to the same streams" {
     assert back.streams[0].chunks.len() == 5 && back.streams[0].chunks[0].offset == h.len()
     assert back.streams[0].chunks[0].start == 0 - TICKS / 2
     assert back.streams[0].chunks[3].samples[7].size == 1
+}
+
+test "a video's frame duration is read even when the rest is not Phial's" {
+    let m = sample_movie()
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let sec = video_frame_seconds(h[f.2 + v.1..f.2 + v.2]) ?? 0.0
+    assert std.f64.abs(sec - 1.0 / 60.0) < 0.0001
+    assert video_frame_seconds([]).is_none()
 }
 
 test "a moov put first keeps its notes and moves its chunk offsets" {

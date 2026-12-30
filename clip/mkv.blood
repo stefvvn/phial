@@ -287,6 +287,50 @@ pub fn mkv_seconds(d: [u8]) -> f64 {
     0.0
 }
 
+/// How many seconds a picture of the video track lasts in an MKV of another program, from the
+/// video track's DefaultDuration in nanoseconds, or None when it does not say.
+pub fn mkv_frame_seconds(d: [u8]) -> Option<f64> {
+    let at = mkv_segment(d)
+    if at == 0 { return .None }
+    for _ in 0..16 {
+        let .Some((id, head, size)) = ebml_at(d, at) else { return .None }
+        if at + head + size > d.len() { return .None }
+        if id == 0x1654_ae6b {
+            let end = at + head + size
+            let k = at + head
+            while k < end {
+                let .Some((what, h, n)) = ebml_at(d, k) else { break }
+                if k + h + n > end { break }
+                if what == 0xae {
+                    let eend = k + h + n
+                    let ek = k + h
+                    let video = false
+                    let every: u64 = 0
+                    while ek < eend {
+                        let .Some((field, fh, flen)) = ebml_at(d, ek) else { break }
+                        if ek + fh + flen > eend { break }
+                        if field == 0x83 && flen >= 1 && d[ek + fh] == 1 { video = true }
+                        if field == 0x23e3_83 {
+                            let value: u64 = 0
+                            for i in 0..std.num.min(flen, 8) { value = value << 8 | d[ek + fh + i].to_u64() }
+                            every = value
+                        }
+                        ek += fh + flen
+                    }
+                    if video && every > 0 {
+                        let sec = every.to_f64() / 1_000_000_000.0
+                        if sec > 0.0001 && sec < 1.0 { return .Some(sec) }
+                    }
+                }
+                k += h + n
+            }
+            return .None
+        }
+        at += head + size
+    }
+    .None
+}
+
 // ---- EBML ------------------------------------------------------------------------------------
 
 /// The element at `at`: what it is, how long its head is, and how long what is in it.
@@ -543,6 +587,16 @@ priv fn woven(pieces: [u8]) -> Vec<(u64, u64, bool, u64, u64)> {
     let f = mkv_head([Stream { media: .Video }], [], 1, .None)
     f.push_bytes(pieces)
     mkv_blocks(f)
+}
+
+test "an MKV of another program tells how long its pictures last" {
+    let f = mkv_head([Stream { media: .Video, config: b"\x00".to_vec() }], [], 16_666_700, .None)
+    let sec = mkv_frame_seconds(f.view_of()) ?? 0.0
+    assert std.f64.abs(sec - 1.0 / 60.0) < 0.0001
+    let slow = mkv_head([Stream { media: .Video, config: b"\x00".to_vec() }], [], 41_666_667, .None)
+    let sec2 = mkv_frame_seconds(slow.view_of()) ?? 0.0
+    assert std.f64.abs(sec2 - 1.0 / 24.0) < 0.0001
+    assert mkv_frame_seconds([]).is_none()
 }
 
 test "sound and picture are written in the order of their time, a cluster for each picture group" {
