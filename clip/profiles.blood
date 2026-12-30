@@ -60,6 +60,8 @@ pub fn clip_game(program: str, source: str, match_summary: bool, wow_summary: bo
     let low = std.text.ascii_lower_str(source)
     if low == "world of warcraft" || wow_summary { return .Some("wow") }
     if low == "counter-strike global offensive" || low == "counter-strike 2" || low == "csgo legacy" { return .Some("cs2") }
+    if low == "dota 2" || low == "dota 2 beta" { return .Some("dota2") }
+    if low == "rocket league" || low == "rocketleague" { return .Some("rocketleague") }
     .None
 }
 
@@ -125,6 +127,8 @@ priv fn resolve(s: Settings, program: str, name: str) -> GameSettings {
     let refused = is_refused(s.not_games, program, who)
         || key == "wow" && is_refused(s.not_games, program, "World of Warcraft")
         || key == "cs2" && (is_refused(s.not_games, program, "Counter-Strike Global Offensive") || is_refused(s.not_games, program, "Counter-Strike 2"))
+        || key == "dota2" && is_refused(s.not_games, "dota2.exe", "Dota 2")
+        || key == "rocketleague" && is_refused(s.not_games, "rocketleague.exe", "Rocket League")
     if refused { return global }
     for p in s.profiles {
         if game_key(p.program) != key { continue }

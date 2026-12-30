@@ -519,6 +519,10 @@ pub const JOIN_LIST_H: f32 = 240.0
     pub heard_cs: Option<u64> = .None
     pub heard_lol: Option<u64> = .None
     pub heard_wow: Option<u64> = .None
+    pub heard_dota: Option<u64> = .None
+    pub heard_rocket: Option<u64> = .None
+    /// Which of these run and say nothing, as `win.QUIET_DOTA`.
+    pub quiet: u64 = 0
 }
 
 /// The last-heard times to show. Nothing when no recorder runs or an older one keeps no times.
@@ -2748,6 +2752,8 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         r.heard_cs = cs
         r.heard_lol = lol
         r.heard_wow = wow
+        r.quiet = if r.running { p.get(.Quiet) } else { 0 }
+        if r.quiet & win.QUIET_KNOWN != 0 { r.heard_dota = .Some(p.get(.HeardDota)); r.heard_rocket = .Some(p.get(.HeardRocket)) }
         let saved = p.get(.Saved)
         p.close()
         if trouble_moved || failures_moved { s.reload_troubles(); s.dirty = true }

@@ -44,6 +44,9 @@ pub fn game_name(path: str, title: str, listed: bool, fills: bool) -> Option<str
     let exe = program(low)
     for n in NEVER { if n == exe { return .None } }
     if exe.starts_with("leagueclient") || exe.starts_with("riotclient") || exe.starts_with("leaguecrashhandler") { return .None }
+    // Their folders are called `dota 2 beta` and `rocketleague`.
+    if is_dota(low) { return .Some("Dota 2") }
+    if is_rocket(low) { return .Some("Rocket League") }
     if library_folder(path, low) is .Some(folder) {
         if std.text.ascii_lower_str(folder) == "riot client" { return .None }
         return .Some(folder)
@@ -71,7 +74,7 @@ priv fn library_folder(path: str, low: str) -> Option<str> {
 pub fn told_by(path: str) -> str {
     let low = std.text.ascii_lower_str(path)
     let exe = program(low)
-    if exe.len() == 0 || library_folder(path, low).is_some() || is_wow_install(low, exe) { "" } else { "${exe}.exe" }
+    if exe.len() == 0 || library_folder(path, low).is_some() || is_wow_install(low, exe) || is_dota(low) || is_rocket(low) { "" } else { "${exe}.exe" }
 }
 
 /// Whether the user said that the program at `path`, or what goes by `name`, is no game.
@@ -79,7 +82,9 @@ pub fn is_refused(refused: [str], path: str, name: str) -> bool {
     if refused.len() == 0 { return false }
     let exe = told_by(path)
     let called = std.text.ascii_lower_str(file_name(name))
-    refused.any({ r => { let one = std.text.ascii_lower_str(r); one == called || exe.len() > 0 && one == exe } })
+    // What it was called before Phial knew it.
+    let before = if is_dota(path) { "dota 2 beta" } else if is_rocket(path) { "rocketleague" } else { "" }
+    refused.any({ r => { let one = std.text.ascii_lower_str(r); one == called || exe.len() > 0 && one == exe || before.len() > 0 && one == before } })
 }
 
 /// Whether `path` is either of Counter-Strike's game programs.
@@ -118,6 +123,11 @@ pub fn stamped_name(source: str, stamp: str, ending: str, n: u64) -> str {
 
 test "games are recognised by where they live" {
     assert game_name("S:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\bin\\win64\\cs2.exe", "Counter-Strike 2", false, false) == .Some("Counter-Strike Global Offensive")
+    assert game_name("S:\\SteamLibrary\\steamapps\\common\\dota 2 beta\\game\\bin\\win64\\dota2.exe", "Dota 2", false, false) == .Some("Dota 2")
+    let rocket = "C:\\Program Files\\Epic Games\\rocketleague\\Binaries\\Win64\\RocketLeague.exe"
+    assert game_name(rocket, "Rocket League (64-bit, DX11, Cooked)", false, false) == .Some("Rocket League")
+    // Refused under the name it had before.
+    assert is_refused(["rocketleague"], rocket, "Rocket League") && is_refused(["Rocket League"], rocket, "Rocket League") && !is_refused(["Dota 2"], rocket, "Rocket League")
     assert game_name("C:\\Program Files\\Epic Games\\Fortnite\\FortniteGame\\x.exe", "", false, false) == .Some("Fortnite")
     assert game_name("C:\\Program Files (x86)\\World of Warcraft\\_forever_\\WoW.exe", "World of Warcraft", false, false) == .Some("World of Warcraft")
     assert game_name("D:\\Games\\World of Warcraft\\_classic_era_\\WowClassic.exe", "", false, false) == .Some("World of Warcraft")

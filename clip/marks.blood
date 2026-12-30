@@ -1,7 +1,7 @@
 /// Moments in a recording: those the user marks, voice reactions, and what happened in a game,
 /// as the game itself reports it. Counter-Strike does that through Valve's Game State Integration:
 /// a file in its `cfg` folder names an address, and the game posts its state there whenever it
-/// changes. League of Legends exposes its Live Client Data API on 127.0.0.1:2999 (`lol.blood`).
+/// changes. Dota 2 does the same (`dota.blood`). Rocket League has a feed of its own (`rocket.blood`), and League of Legends exposes its Live Client Data API on 127.0.0.1:2999 (`lol.blood`).
 namespace clip
 
 @derive(Copy, Eq) pub enum What {
@@ -14,6 +14,10 @@ namespace clip
     Laugh, Shout
     /// What either team took in League of Legends, and how the match ended.
     Dragon, Baron, Tower, Inhibitor, Victory, Defeat
+    /// The player's own in Rocket League, one of a teammate, and one of the other team.
+    Goal, Save, Demolition, TeamGoal, Conceded
+    /// The big one in Dota 2, whichever team took it.
+    Roshan
 }
 
 /// `at` is on the recording's clock, or from the start of a clip that was read from a file.
@@ -73,10 +77,10 @@ pub fn read_notes_json(body: [u8]) -> Vec<MarkNote> {
 
 /// How a file numbers them. New ones go at the end.
 pub fn What.number(w: What) -> u32 {
-    match w { .Kill => 0, .Headshot => 1, .Assist => 2, .Death => 3, .Own => 4, .Objective => 5, .Laugh => 6, .Shout => 7, .Dragon => 8, .Baron => 9, .Tower => 10, .Inhibitor => 11, .Victory => 12, .Defeat => 13 }
+    match w { .Kill => 0, .Headshot => 1, .Assist => 2, .Death => 3, .Own => 4, .Objective => 5, .Laugh => 6, .Shout => 7, .Dragon => 8, .Baron => 9, .Tower => 10, .Inhibitor => 11, .Victory => 12, .Defeat => 13, .Goal => 14, .Save => 15, .Demolition => 16, .TeamGoal => 17, .Conceded => 18, .Roshan => 19 }
 }
 pub fn what_of(n: u32) -> Option<What> {
-    match n { 0 => .Some(.Kill), 1 => .Some(.Headshot), 2 => .Some(.Assist), 3 => .Some(.Death), 4 => .Some(.Own), 5 => .Some(.Objective), 6 => .Some(.Laugh), 7 => .Some(.Shout), 8 => .Some(.Dragon), 9 => .Some(.Baron), 10 => .Some(.Tower), 11 => .Some(.Inhibitor), 12 => .Some(.Victory), 13 => .Some(.Defeat), _ => .None }
+    match n { 0 => .Some(.Kill), 1 => .Some(.Headshot), 2 => .Some(.Assist), 3 => .Some(.Death), 4 => .Some(.Own), 5 => .Some(.Objective), 6 => .Some(.Laugh), 7 => .Some(.Shout), 8 => .Some(.Dragon), 9 => .Some(.Baron), 10 => .Some(.Tower), 11 => .Some(.Inhibitor), 12 => .Some(.Victory), 13 => .Some(.Defeat), 14 => .Some(.Goal), 15 => .Some(.Save), 16 => .Some(.Demolition), 17 => .Some(.TeamGoal), 18 => .Some(.Conceded), 19 => .Some(.Roshan), _ => .None }
 }
 
 /// Adds a mark to those of the last quarter of an hour. Each is later than the one before, so whoever
@@ -97,6 +101,12 @@ pub fn own_marks(marks: [Mark]) -> u64 {
 pub fn kills(marks: [Mark]) -> u64 {
     let n: u64 = 0
     for m in marks { if m.what == .Kill || m.what == .Headshot { n += 1 } }
+    n
+}
+
+pub fn goals(marks: [Mark]) -> u64 {
+    let n: u64 = 0
+    for m in marks { if m.what == .Goal { n += 1 } }
     n
 }
 
@@ -284,7 +294,7 @@ test "marks keep their order and go after a quarter of an hour" {
 test "every kind of mark is read back from its number" {
     let n: u32 = 0
     while what_of(n) is .Some(w) { assert w.number() == n; n += 1 }
-    assert n == 14
+    assert n == 20
 }
 
 test "a new match on the same map is not a pile of deaths" {

@@ -24,6 +24,9 @@ pub struct AutoFeed {
     pub lol_highs: Vec<clip.LolHighlight> = []
     pub wow_marks: Vec<clip.Mark> = []
     pub wow_highs: Vec<clip.WowHighlight> = []
+    /// What Dota 2 and Rocket League told.
+    pub game_marks: Vec<clip.Mark> = []
+    pub moments: Vec<clip.Moment> = []
     /// From when to when the user saved clips.
     pub own: Vec<(i64, i64)> = []
 }
@@ -64,6 +67,13 @@ pub struct Control {
     pub passed: bool = false
     /// Match lifecycle from a game integration (`Unknown` for games without one).
     pub match_phase: clip.MatchPhase = .Unknown
+    /// The process of the game that is about, kept while something else is in front.
+    pub phase_pid: u32 = 0
+    pub phase_key: str = ""
+    /// Whether anybody wanted to know when the game was first seen.
+    pub phase_wanted: bool = false
+    /// By when a game that may tell of its matches must have said something, or it is recorded like any other. 0 once it has.
+    pub phase_due: i64 = 0
     /// Whether the recording that is being made has the game and the microphone apart, so that both go on
     /// until it ends.
     pub split: bool = false
@@ -105,6 +115,8 @@ pub struct Shared {
     pub lol_wake: u64
     /// Set when the World of Warcraft task has to look at the game or the settings again.
     pub wow_wake: u64
+    /// Set when the Rocket League task has to look at the game or the settings again.
+    pub rocket_wake: u64
     /// Set when a recording was started or stopped.
     pub tape_wake: u64
     /// Set just before Phial makes a sound.

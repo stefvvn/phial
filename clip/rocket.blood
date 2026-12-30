@@ -1,0 +1,454 @@
+/// Rocket League, through its own Stats API: while a match is on it tells programs on this computer, on 127.0.0.1:49123,
+/// how it stands. That is off until a line in one of the game's settings files turns it on.
+namespace clip
+
+/// Whether `path` is Rocket League's program.
+pub fn is_rocket(path: str) -> bool { program(std.text.ascii_lower_str(path)) == "rocketleague" }
+
+// ---- The line in its settings -------------------------------------------------------------------
+
+/// Where the game listens unless its settings say another place.
+pub const ROCKET_PORT: u16 = 49_123
+priv const ROCKET_SECTION: str = "[TAGame.MatchStatsExporter_TA]"
+/// How often a second it tells how things stand. It is an odd number, so that Phial knows its own and takes back no other.
+priv const ROCKET_RATE: f64 = 11.0
+
+/// The game's settings with its reports on, or off again. Nothing when there is nothing to change: another program may
+/// have turned them on, and then that stays.
+pub fn rocket_settings(text: str, on: bool) -> Option<str> {
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let lines: Vec<str> = [l.clone() for l in text.split("\n")]
+    let head: Option<u64> = .None
+    let inside = false
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("[") {
+            inside = std.text.ascii_lower_str(line.clone()) == std.text.ascii_lower_str(ROCKET_SECTION)
+            if inside && head.is_none() { head = .Some(i) }
+            continue
+        }
+        if !inside { continue }
+        let .Some(v) = ini_value(line, "packetsendrate") else { continue }
+        let rate = try { std.num.parse_f64(v)? } catch { std.Malformed { .. } => 0.0 }
+        if on && rate > 0.0 || !on && rate != ROCKET_RATE { return .None }
+        lines[i] = "PacketSendRate=${if on { "11" } else { "0" }}${if lines[i].ends_with("\r") { "\r" } else { "" }}"
+        return .Some(joined_lines(lines))
+    }
+    if !on { return .None }
+    if head is .Some(at) { lines[at] = "${ROCKET_SECTION}${end}PacketSendRate=11${if lines[at].ends_with("\r") { "\r" } else { "" }}"; return .Some(joined_lines(lines)) }
+    let gap = if text.len() == 0 { "" } else if text.ends_with("\n") { end } else { "${end}${end}" }
+    .Some("${text}${gap}${ROCKET_SECTION}${end}Port=${ROCKET_PORT}${end}PacketSendRate=11${end}")
+}
+
+/// Where the game listens, from its settings.
+pub fn rocket_port(text: str) -> u16 {
+    let inside = false
+    for l in text.split("\n") {
+        let line = l.trim()
+        if line.starts_with("[") { inside = std.text.ascii_lower_str(line.clone()) == std.text.ascii_lower_str(ROCKET_SECTION); continue }
+        if !inside { continue }
+        if ini_value(line, "port") is .Some(v) {
+            let n = std.num.parse_u64(v) ?? 0
+            if n > 0 && n < 65_536 { return n.to_u16() }
+        }
+    }
+    ROCKET_PORT
+}
+
+/// What `key`, in small letters, is set to in a line.
+priv fn ini_value(line: str, key: str) -> Option<str> {
+    let at = try { line.find("=")? } catch { std.NotFound {} => return .None }
+    if std.text.ascii_lower_str(line[0..at].trim().clone()) != key { return .None }
+    .Some(line[at + 1..line.len()].trim().clone())
+}
+
+priv fn joined_lines(lines: Vec<str>) -> str {
+    let out: Vec<u8> = []
+    for i in 0..lines.len() { if i > 0 { out.push(10) }; out.push_str(lines[i]) }
+    std.text.from_utf8_lossy(out)
+}
+
+@derive(std.Json) priv struct EpicItem { InstallLocation: str = "", LaunchExecutable: str = "" }
+
+/// The folder of Rocket League, when this is what Epic's launcher wrote of it.
+pub fn epic_rocket(item: str) -> Option<str> {
+    let i = try { std.json.decode<EpicItem>(item)? } catch { std.json.Bad { .. } => return .None }
+    if i.InstallLocation.len() == 0 || !std.text.ascii_lower_str(i.LaunchExecutable).ends_with("rocketleague.exe") { return .None }
+    .Some(i.InstallLocation.replace("/", "\\"))
+}
+
+// ---- Its messages -------------------------------------------------------------------------------
+
+/// Takes the stream apart: one JSON object follows the other with nothing between them.
+pub struct RocketStream {
+    got: Vec<u8> = []
+    /// How far it was looked at, and what that is in the middle of.
+    seen: u64 = 0
+    depth: u32 = 0
+    quoted: bool = false
+    escaped: bool = false
+}
+
+/// More than this without an end is no message.
+priv const ROCKET_LONGEST: u64 = 1_000_000
+
+pub fn RocketStream.push(mut r: RocketStream, bytes: [u8]) { for b in bytes { r.got.push(b) } }
+
+/// The next message that is whole.
+pub fn RocketStream.next(mut r: RocketStream) -> Option<str> {
+    while r.seen < r.got.len() {
+        let b = r.got[r.seen]
+        r.seen += 1
+        if r.quoted {
+            if r.escaped { r.escaped = false } else if b == '\\' { r.escaped = true } else if b == '"' { r.quoted = false }
+            continue
+        }
+        if b == '"' { r.quoted = r.depth > 0 }
+        else if b == '{' { r.depth += 1 }
+        else if b == '}' && r.depth > 0 {
+            r.depth -= 1
+            if r.depth > 0 { continue }
+            let one = std.text.from_utf8_lossy(r.got[0..r.seen])
+            r.got.drop_front(r.seen)
+            r.seen = 0
+            return .Some(one.trim().clone())
+        }
+    }
+    if r.got.len() > ROCKET_LONGEST { r = RocketStream {} }
+    .None
+}
+
+@derive(std.Json) priv struct RocketWho { Name: str = "", Shortcut: i64 = -1, TeamNum: i64 = -1 }
+/// `Boost` is only told of those on the player's own team, or of everyone to somebody who watches.
+@derive(std.Json) priv struct RocketPlayer { Name: str = "", Shortcut: i64 = -1, TeamNum: i64 = -1, Goals: i64 = 0, Assists: i64 = 0, Saves: i64 = 0, Demos: i64 = 0, Boost: f64 = -1.0 }
+@derive(std.Json) priv struct RocketTeam { TeamNum: i64 = -1, Score: i64 = 0 }
+@derive(std.Json) priv struct RocketGame { Teams: Vec<RocketTeam> = [], bOvertime: bool = false, bReplay: bool = false, Arena: str = "", bHasTarget: bool = false, Target: Option<RocketWho> = .None }
+@derive(std.Json) priv struct RocketState { MatchGuid: str = "", Players: Vec<RocketPlayer> = [], Game: RocketGame = RocketGame {} }
+@derive(std.Json) priv struct RocketStat { EventName: str = "", MainTarget: RocketWho = RocketWho {} }
+@derive(std.Json) priv struct RocketEnd { WinnerTeamNum: i64 = -1 }
+
+/// How often it is worth looking at how things stand. Another program may ask the game to tell far more often.
+priv const ROCKET_LOOK: i64 = 150 * SECOND / 1000
+/// How long a goal of the own team waits for the count that says it was the player's.
+priv const ROCKET_CREDIT: i64 = SECOND
+
+/// The match being played, from one message to the next.
+pub struct RocketMatch {
+    /// The arena, as people say it, or empty.
+    pub place: str = ""
+    pub phase: MatchPhase = .Idle
+    id: str = ""
+    looked: i64 = -1
+    /// The player at this computer: the one the camera is on.
+    me: i64 = -1
+    team: i64 = -1
+    known: bool = false
+    replay: bool = false
+    overtime: bool = false
+    ended: bool = false
+    goals: i64 = 0
+    assists: i64 = 0
+    saves: i64 = 0
+    demos: i64 = 0
+    ours: i64 = 0
+    theirs: i64 = 0
+    /// Goals of the own team that are nobody's yet, since when, and the player's own that are not in the score yet.
+    owed: i64 = 0
+    owed_at: i64 = 0
+    ahead: i64 = 0
+}
+
+/// Takes in a message that arrived at `now`, and says what is new.
+pub fn RocketMatch.hear(mut m: RocketMatch, text: str, now: i64) -> (Vec<Mark>, Vec<Moment>) {
+    let marks: Vec<Mark> = []
+    let highs: Vec<Moment> = []
+    let name = rocket_event(text)
+    match name {
+        "UpdateState" => {
+            if m.looked >= 0 && now - m.looked < ROCKET_LOOK { return (marks, highs) }
+            m.looked = now
+            let s = try { std.json.decode<RocketState>(rocket_data(text))? } catch { std.json.Bad { .. } => return (marks, highs) }
+            m.look(s, now, mut marks, mut highs)
+        }
+        // The next match, or none any more.
+        "MatchCreated" | "MatchInitialized" => m = RocketMatch { phase: if m.phase is .Ending { .. } { m.phase } else { MatchPhase.Idle } }
+        "MatchDestroyed" => m.leave()
+        "MatchEnded" => {
+            let e = try { std.json.decode<RocketEnd>(rocket_data(text))? } catch { std.json.Bad { .. } => RocketEnd {} }
+            m.settle(now, true, mut marks)
+            if !m.ended && m.known && e.WinnerTeamNum >= 0 { marks.push(Mark { at: now, what: if e.WinnerTeamNum == m.team { .Victory } else { .Defeat } }) }
+            m.ended = true
+            if m.phase is .Active { .. } { m.phase = .Ending { at: now } }
+        }
+        "StatfeedEvent" => {
+            // A goal that is shown again says all of it again.
+            if m.replay || !m.known { return (marks, highs) }
+            let e = try { std.json.decode<RocketStat>(rocket_data(text))? } catch { std.json.Bad { .. } => return (marks, highs) }
+            if e.MainTarget.Shortcut == m.me && e.MainTarget.TeamNum == m.team && e.EventName.replace(" ", "") == "EpicSave" { highs.push(Moment { at: now, score: 78, reason: "Epic save" }) }
+        }
+        "GoalReplayStart" => m.replay = true
+        "GoalReplayEnd" => m.replay = false
+        _ => {}
+    }
+    (marks, highs)
+}
+
+/// The game is gone, or the match was left.
+pub fn RocketMatch.leave(mut m: RocketMatch) { m = RocketMatch {} }
+
+priv fn RocketMatch.look(mut m: RocketMatch, s: RocketState, now: i64, mut marks: Vec<Mark>, mut highs: Vec<Moment>) {
+    if s.MatchGuid != m.id { m = RocketMatch { id: s.MatchGuid.clone(), looked: now, phase: if m.id.len() > 0 { MatchPhase.Idle } else { m.phase } } }
+    m.place = arena_name(s.Game.Arena)
+    m.replay = s.Game.bReplay
+    m.overtime = s.Game.bOvertime
+    // Alone on the field is training.
+    let playing = s.MatchGuid.len() > 0 || s.Players.len() > 1
+    if !m.ended { if !playing { m.phase = .Idle } else if !(m.phase is .Active { .. }) { m.phase = .Active { since: now } } }
+    // While a goal is shown again the camera is on somebody else, and nothing happens.
+    if m.replay { return }
+    let .Some(who) = s.Game.Target else { return }
+    if !s.Game.bHasTarget || who.TeamNum != 0 && who.TeamNum != 1 { return }
+    // Whoever is told how much boost the other team has only watches.
+    if s.Players.any({ p => p.TeamNum != who.TeamNum && p.Boost >= 0.0 }) { m.known = false; return }
+
+    let mine: Option<RocketPlayer> = .None
+    for p in s.Players { if p.Shortcut == who.Shortcut && p.TeamNum == who.TeamNum { mine = .Some(p.clone()) } }
+    let .Some(p) = mine else { return }
+    let ours: i64 = 0
+    let theirs: i64 = 0
+    for t in s.Game.Teams { if t.TeamNum == who.TeamNum { ours = t.Score } else { theirs = t.Score } }
+
+    if m.known && m.me == who.Shortcut && m.team == who.TeamNum && p.Goals >= m.goals && ours >= m.ours && theirs >= m.theirs {
+        let goals = std.num.clamp(p.Goals - m.goals, 0, 3)
+        for _ in 0..goals { marks.push(Mark { at: now, what: .Goal }) }
+        if goals > 0 {
+            let (score, reason) = if m.overtime { (92u32, "Overtime goal") } else if p.Goals == 3 { (86u32, "Hat trick") } else { (72u32, "Goal") }
+            highs.push(Moment { at: now, score, reason })
+        }
+        for _ in 0..std.num.clamp(p.Assists - m.assists, 0, 3) { marks.push(Mark { at: now, what: .Assist }) }
+        for _ in 0..std.num.clamp(p.Saves - m.saves, 0, 3) { marks.push(Mark { at: now, what: .Save }) }
+        for _ in 0..std.num.clamp(p.Demos - m.demos, 0, 3) { marks.push(Mark { at: now, what: .Demolition }) }
+        for _ in 0..std.num.clamp(theirs - m.theirs, 0, 3) { marks.push(Mark { at: now, what: .Conceded }) }
+        let new = std.num.clamp(ours - m.ours, 0, 3)
+        if new > 0 { if m.owed == 0 { m.owed_at = now }; m.owed += new }
+        m.ahead += goals
+        m.settle(now, false, mut marks)
+    } else { m.owed = 0; m.ahead = 0 }
+    m.known = true
+    m.me = who.Shortcut
+    m.team = who.TeamNum
+    m.goals = p.Goals
+    m.assists = p.Assists
+    m.saves = p.Saves
+    m.demos = p.Demos
+    m.ours = ours
+    m.theirs = theirs
+}
+
+/// The score and the player's own count need not change in the same message. A goal in the score that did not turn out
+/// to be the player's was a teammate's.
+priv fn RocketMatch.settle(mut m: RocketMatch, now: i64, over: bool, mut marks: Vec<Mark>) {
+    let both = std.num.min(m.owed, m.ahead)
+    m.owed -= both
+    m.ahead -= both
+    if m.owed > 0 && (over || now - m.owed_at >= ROCKET_CREDIT) {
+        for _ in 0..m.owed { marks.push(Mark { at: m.owed_at, what: .TeamGoal }) }
+        m.owed = 0
+    }
+}
+
+/// The name of a message. It comes first, so the rest of it need not be read.
+priv fn rocket_event(text: str) -> str {
+    let top = text[0..std.num.min(text.len(), 80)].clone()
+    let at = try { top.find("\"Event\"")? } catch { std.NotFound {} => return "" }
+    let rest = top[at + 7..top.len()].clone()
+    let from = try { rest.find("\"")? + 1 } catch { std.NotFound {} => return "" }
+    let name = rest[from..rest.len()].clone()
+    let to = try { name.find("\"")? } catch { std.NotFound {} => return "" }
+    name[0..to].clone()
+}
+
+/// What a message says, which the game writes as JSON in a string and may write as it is.
+priv fn rocket_data(text: str) -> str {
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return "" }
+    let .Object { keys, values } = v else { return "" }
+    for i in 0..keys.len() {
+        if keys.get(i) != "Data" { continue }
+        return match values.get(i) { .Str { value } => value.clone(), other => std.json.Value.encode(other) }
+    }
+    ""
+}
+
+/// What the game's files call its arenas, and what people do. One that is not here has no name in clips.
+priv const ARENAS: [(str, str); 24] = [
+    ("stadium_", "DFH Stadium"), ("eurostadium_", "Mannfield"), ("trainstation_", "Urban Central"), ("park_", "Beckwith Park")
+    ("utopiastadium_", "Utopia Coliseum"), ("wasteland_", "Wasteland"), ("neotokyo_", "Neo Tokyo"), ("underwater_", "AquaDome")
+    ("cs_", "Champions Field"), ("arc_", "Starbase ARC"), ("farm_", "Farmstead"), ("beach_", "Salty Shores")
+    ("chn_stadium_", "Forbidden Temple"), ("street_", "Sovereign Heights"), ("outlaw_", "Deadeye Canyon"), ("ff_dusk_", "Estadio Vida")
+    ("music_", "Neon Fields"), ("uf_", "Futura Garden"), ("hoopsstadium_", "Dunk House"), ("throwbackstadium_", "Throwback Stadium")
+    ("shattershot_", "Core 707"), ("haunted_trainstation_", "Urban Central"), ("bb_", "Champions Field"), ("fni_stadium_", "Forbidden Temple")
+]
+
+priv fn arena_name(arena: str) -> str {
+    let low = std.text.ascii_lower_str(arena)
+    for a in ARENAS { if low.starts_with(a.0) { return a.1.clone() } }
+    ""
+}
+
+priv fn rocket_player(name: str, shortcut: i64, team: i64, counts: [i64; 4], boost: bool) -> str {
+    "{\"Name\":\"${name}\",\"PrimaryId\":\"Steam|1|0\",\"Shortcut\":${shortcut},\"TeamNum\":${team},\"Score\":100,\"Goals\":${counts[0]},\"Shots\":0,\"Assists\":${counts[1]},\"Saves\":${counts[2]},\"Touches\":3,\"CarTouches\":0,\"Demos\":${counts[3]}${if boost { ",\"bOnGround\":true,\"bHasCar\":true,\"Speed\":0.009764032438397408,\"Boost\":33" } else { "" }}}"
+}
+
+/// As the game writes it: `counts` are the player's goals, assists, saves and demolitions, and then the score. `Data` is JSON in a string.
+priv fn rocket_said(counts: [i64; 4], ours: i64, theirs: i64, more: str) -> str {
+    let players = "${rocket_player("Me \\\"}", 1, 0, counts, true)},${rocket_player("Friend", 2, 0, [0, 0, 0, 0], true)},${rocket_player("Foe", 5, 1, [1, 0, 0, 0], false)}"
+    rocket_wrapped("UpdateState", "{\"MatchGuid\":\"1F7E\",\"Players\":[${players}],\"Game\":{\"Teams\":[{\"Name\":\"Blue\",\"TeamNum\":0,\"Score\":${ours},\"ColorPrimary\":\"1873FF\"},{\"Name\":\"Orange\",\"TeamNum\":1,\"Score\":${theirs}}],\"TimeSeconds\":81,\"bOvertime\":${more.contains("overtime")},\"Ball\":{\"Speed\":50.02859115600586,\"TeamNum\":1},\"bReplay\":${more.contains("replay")},\"bHasWinner\":false,\"Winner\":\"\",\"Arena\":\"cs_p\",${if more.contains("watching") { "\"bHasTarget\":false" } else { "\"bHasTarget\":true,\"Target\":{\"Name\":\"Me\",\"Shortcut\":1,\"TeamNum\":0}" }}}}")
+}
+
+priv fn rocket_wrapped(event: str, data: str) -> str { "{\"Event\":\"${event}\",\"Data\":\"${data.replace("\\", "\\\\").replace("\"", "\\\"")}\"}" }
+
+priv fn kinds(marks: Vec<Mark>) -> Vec<What> { [m.what for m in marks] }
+
+test "goals, saves, assists and demolitions in Rocket League are noticed once each" {
+    let m = RocketMatch {}
+    let s = SECOND
+    // Joined in the middle of a match.
+    let (none, _) = m.hear(rocket_said([1, 0, 2, 0], 1, 1, ""), 10 * s)
+    assert none.len() == 0 && m.place == "Champions Field" && m.phase == .Active { since: 10 * s }
+    let (goal, high) = m.hear(rocket_said([2, 0, 2, 0], 2, 1, ""), 20 * s)
+    assert goal == [Mark { at: 20 * s, what: .Goal }] && high == [Moment { at: 20 * s, score: 72, reason: "Goal" }]
+    // The goal is shown again, and told of again.
+    let _ = m.hear(rocket_wrapped("GoalReplayStart", "{\"MatchGuid\":\"1F7E\"}"), 22 * s)
+    let (again, twice) = m.hear(rocket_wrapped("StatfeedEvent", "{\"MatchGuid\":\"1F7E\",\"EventName\":\"EpicSave\",\"Type\":\"Epic Save\",\"MainTarget\":{\"Name\":\"Me\",\"Shortcut\":1,\"TeamNum\":0}}"), 23 * s)
+    assert again.len() == 0 && twice.len() == 0
+    let (still, _) = m.hear(rocket_said([2, 0, 2, 0], 2, 1, "replay"), 24 * s)
+    assert still.len() == 0
+    let _ = m.hear(rocket_wrapped("GoalReplayEnd", "{}"), 25 * s)
+    let (more, _) = m.hear(rocket_said([2, 0, 3, 1], 2, 2, ""), 30 * s)
+    assert kinds(more) == [What.Save, What.Demolition, What.Conceded]
+    let (_, epic) = m.hear(rocket_wrapped("StatfeedEvent", "{\"EventName\":\"EpicSave\",\"MainTarget\":{\"Name\":\"Me\",\"Shortcut\":1,\"TeamNum\":0}}"), 30 * s)
+    assert epic.len() == 1 && epic[0].reason == "Epic save"
+    let (_, other) = m.hear(rocket_wrapped("StatfeedEvent", "{\"EventName\":\"EpicSave\",\"MainTarget\":{\"Name\":\"Foe\",\"Shortcut\":5,\"TeamNum\":1}}"), 31 * s)
+    assert other.len() == 0
+    let (_, hat) = m.hear(rocket_said([3, 0, 3, 1], 3, 2, ""), 40 * s)
+    assert hat.len() == 1 && hat[0].reason == "Hat trick"
+    let (_, last) = m.hear(rocket_said([4, 0, 3, 1], 4, 2, "overtime"), 50 * s)
+    assert last.len() == 1 && last[0].reason == "Overtime goal"
+    // The end is told once, and the scoreboard goes on after it.
+    let (won, _) = m.hear(rocket_wrapped("MatchEnded", "{\"MatchGuid\":\"1F7E\",\"WinnerTeamNum\":0}"), 51 * s)
+    assert won == [Mark { at: 51 * s, what: .Victory }] && m.phase == .Ending { at: 51 * s }
+    let (after, _) = m.hear(rocket_said([4, 0, 3, 1], 4, 2, ""), 55 * s)
+    assert after.len() == 0 && m.phase == .Ending { at: 51 * s }
+    let _ = m.hear(rocket_wrapped("MatchDestroyed", "{}"), 60 * s)
+    assert m.phase == .Idle
+}
+
+test "a teammate's goal is told from the player's own, whichever count changes first" {
+    let m = RocketMatch {}
+    let s = SECOND
+    let _ = m.hear(rocket_said([0, 0, 0, 0], 0, 0, ""), 1 * s)
+    // The score first.
+    let (a, _) = m.hear(rocket_said([0, 0, 0, 0], 1, 0, ""), 2 * s)
+    assert a.len() == 0
+    let (b, _) = m.hear(rocket_said([1, 0, 0, 0], 1, 0, ""), 2 * s + s / 2)
+    assert kinds(b) == [What.Goal]
+    let (c, _) = m.hear(rocket_said([1, 0, 0, 0], 1, 0, ""), 5 * s)
+    assert c.len() == 0
+    // The player's own count first.
+    let (d, _) = m.hear(rocket_said([2, 0, 0, 0], 1, 0, ""), 6 * s)
+    assert kinds(d) == [What.Goal]
+    let (e, _) = m.hear(rocket_said([2, 0, 0, 0], 2, 0, ""), 7 * s)
+    let (f, _) = m.hear(rocket_said([2, 0, 0, 0], 2, 0, ""), 9 * s)
+    assert e.len() == 0 && f.len() == 0
+    // A teammate's, with the player's pass.
+    let (g, _) = m.hear(rocket_said([2, 1, 0, 0], 3, 0, ""), 10 * s)
+    assert kinds(g) == [What.Assist]
+    let (h, _) = m.hear(rocket_said([2, 1, 0, 0], 3, 0, ""), 11 * s)
+    assert h == [Mark { at: 10 * s, what: .TeamGoal }]
+    // One that ends the match has nothing after it.
+    let _ = m.hear(rocket_said([2, 1, 0, 0], 4, 0, ""), 20 * s)
+    let (end, _) = m.hear(rocket_wrapped("MatchEnded", "{\"WinnerTeamNum\":1}"), 20 * s + 1)
+    assert kinds(end) == [What.TeamGoal, What.Defeat]
+}
+
+test "who only watches a match gets no marks, and training is no match" {
+    let m = RocketMatch {}
+    let _ = m.hear(rocket_said([0, 0, 0, 0], 0, 0, "watching"), SECOND)
+    let (a, _) = m.hear(rocket_said([1, 0, 0, 0], 1, 0, "watching"), 2 * SECOND)
+    assert a.len() == 0 && m.phase is .Active { .. }
+    // Following somebody's car, with the boost of both teams told.
+    let both = rocket_said([1, 0, 0, 0], 1, 0, "").replace("Demos\\\":0}],", "Demos\\\":0,\\\"Boost\\\":12}],")
+    assert both.contains("Boost\\\":12")
+    let _ = m.hear(both, 3 * SECOND)
+    let (b, _) = m.hear(both.replace("Goals\\\":1", "Goals\\\":2"), 4 * SECOND)
+    assert b.len() == 0
+    let (c, _) = m.hear(rocket_wrapped("MatchEnded", "{\"WinnerTeamNum\":0}"), 5 * SECOND)
+    assert c.len() == 0
+    let alone = RocketMatch {}
+    let _ = alone.hear(rocket_wrapped("UpdateState", "{\"Players\":[${rocket_player("Me", 1, 0, [0, 0, 0, 0], true)}],\"Game\":{\"Arena\":\"Stadium_P\"}}"), SECOND)
+    assert alone.phase == .Idle && alone.place == "DFH Stadium"
+    // Nobody won, and what is no message.
+    let (d, _) = m.hear(rocket_wrapped("MatchEnded", "{\"WinnerTeamNum\":-1}"), 6 * SECOND)
+    let (e, _) = m.hear("{\"Event\":\"UpdateState\",\"Data\":\"{\"}", 7 * SECOND)
+    let (f, _) = m.hear("{}", 8 * SECOND)
+    assert d.len() + e.len() + f.len() == 0
+}
+
+test "a message is read the same when its data is not in a string, and too many are passed over" {
+    assert rocket_event("{\"Event\":\"GoalScored\",\"Data\":{}}") == "GoalScored" && rocket_event("{\"x\":1}") == ""
+    assert rocket_data("{\"Event\":\"MatchEnded\",\"Data\":{\"WinnerTeamNum\":1}}") == "{\"WinnerTeamNum\":1}"
+    let m = RocketMatch {}
+    let _ = m.hear(rocket_said([0, 0, 0, 0], 0, 0, ""), SECOND)
+    let (soon, _) = m.hear(rocket_said([1, 0, 0, 0], 1, 0, ""), SECOND + SECOND / 60)
+    let (due, _) = m.hear(rocket_said([1, 0, 0, 0], 1, 0, ""), SECOND + SECOND / 5)
+    assert soon.len() == 0 && kinds(due) == [What.Goal]
+}
+
+test "messages are taken from the stream wherever it is cut" {
+    let one = rocket_said([0, 0, 0, 0], 0, 0, "")
+    let two = rocket_wrapped("MatchDestroyed", "{}")
+    let all: Vec<u8> = []
+    all.push_str(one)
+    all.push_str(two)
+    all.push_str(one)
+    for step in [1u64, 7, 1000, 100_000] {
+        let r = RocketStream {}
+        let got: Vec<str> = []
+        let at: u64 = 0
+        while at < all.len() {
+            r.push(all[at..std.num.min(at + step, all.len())])
+            at += step
+            while r.next() is .Some(t) { got.push(t) }
+        }
+        assert got == [one.clone(), two.clone(), one.clone()]
+    }
+    // What never ends is let go.
+    let r = RocketStream {}
+    let junk: Vec<u8> = ['{' for _ in 0..1_100_000u64]
+    r.push(junk)
+    assert r.next().is_none() && r.got.len() == 0
+}
+
+test "the game's reports are turned on and off in its settings, and another program's stay" {
+    let theirs = "[TAGame.MatchStatsExporter_TA]\r\n\r\n; Port\r\nPort=49123\r\nWebPort=49124\r\nPacketSendRate=0\r\n\r\n[IniVersion]\r\n0=1.5\r\n"
+    let .Some(on) = rocket_settings(theirs, true) else { assert false; return }
+    assert on == theirs.replace("Rate=0", "Rate=11") && rocket_settings(on, true).is_none()
+    assert rocket_settings(on, false) == .Some(theirs.clone()) && rocket_settings(theirs, false).is_none()
+    // The game writes its numbers in its own way.
+    assert rocket_settings(theirs.replace("Rate=0", "Rate=0.000000"), true) == .Some(on.clone())
+    assert rocket_settings(on.replace("Rate=11", "Rate=11.000000"), false) == .Some(theirs.clone())
+    let other = theirs.replace("Rate=0", "Rate=60")
+    assert rocket_settings(other, true).is_none() && rocket_settings(other, false).is_none()
+    // Without the line, and without anything.
+    assert rocket_settings("[A]\nPacketSendRate=0\n", true) == .Some("[A]\nPacketSendRate=0\n\n[TAGame.MatchStatsExporter_TA]\nPort=49123\nPacketSendRate=11\n")
+    assert rocket_settings("[tagame.matchstatsexporter_ta]\nPort=5\n", true) == .Some("[TAGame.MatchStatsExporter_TA]\nPacketSendRate=11\nPort=5\n")
+    assert rocket_settings("", true) == .Some("[TAGame.MatchStatsExporter_TA]\nPort=49123\nPacketSendRate=11\n") && rocket_settings("", false).is_none()
+    assert rocket_port(theirs) == 49_123 && rocket_port("[TAGame.MatchStatsExporter_TA]\nPort = 5000\n") == 5000
+    assert rocket_port("Port=7\n[X]\nPort=8\n") == ROCKET_PORT && rocket_port("[TAGame.MatchStatsExporter_TA]\nPort=0") == ROCKET_PORT
+}
+
+test "Epic's list tells where Rocket League is" {
+    assert epic_rocket("{\"FormatVersion\":0,\"LaunchExecutable\":\"Binaries/Win64/RocketLeague.exe\",\"InstallLocation\":\"D:/Epic Games/rocketleague\"}") == .Some("D:\\Epic Games\\rocketleague")
+    assert epic_rocket("{\"LaunchExecutable\":\"Other.exe\",\"InstallLocation\":\"D:\\\\x\"}").is_none() && epic_rocket("{").is_none()
+    assert is_rocket("D:\\Epic Games\\rocketleague\\Binaries\\Win64\\RocketLeague.exe") && !is_rocket("C:\\x\\y.exe")
+}

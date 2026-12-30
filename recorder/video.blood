@@ -198,8 +198,8 @@ priv fn record(s: Shared, mut told_card: str) needs { win.Os, std.Unsafe } fails
                                 } else if c.game != 0 && c.profile_pid == c.game && !win.runs(c.game) {
                                     drop_profile(mut c)
                                 }
-                                let match_aware = (c.settings.marks || c.game_settings.auto_record) && (clip.is_wow(path) || (c.hearing && clip.is_cs(path)))
-                                c.match_phase = if match_aware { .Idle } else { .Unknown }
+                                // With something else in front the match goes on, and it is the same one afterwards.
+                                if pid != 0 && (pid != c.phase_pid || !c.phase_wanted && wants_phase(c)) || pid == 0 && !win.runs(c.phase_pid) { begin_phase(s, mut c, pid, path, at) }
                             }
                             c.target = want
                             c.source = name.clone()
@@ -210,6 +210,7 @@ priv fn record(s: Shared, mut told_card: str) needs { win.Os, std.Unsafe } fails
                         }
                         let _ = win.Api.set_event(s.lol_wake)
                         let _ = win.Api.set_event(s.wow_wake)
+                        let _ = win.Api.set_event(s.rocket_wake)
                         let _ = win.Api.set_event(s.auto_wake)
                         // The timer that looks after recordings, now rather than when it is due.
                         let _ = win.Api.post_message(win.recorder_window(), 0x113, 1, 0)

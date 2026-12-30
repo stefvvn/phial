@@ -402,7 +402,7 @@ priv fn filter(s: State, mut v: ui.View<Msg>) needs { Skin } {
             let panel = v.style(ui.Style { pad: ui.Insets.all(5.0), ..sheet(10.0) })
             v.col("panel", ui.Box { w: .Fixed(MENU_W), h: .Hug, style: panel }) { mut v =>
                 edge(mut v, MENU_W)
-                for (what, label) in [(clip.What.Own, "My markers"), (clip.What.Kill, "Kills"), (clip.What.Assist, "Assists"), (clip.What.Death, "Deaths"), (clip.What.Dragon, "Objectives"), (clip.What.Laugh, "Reactions")] {
+                for (what, label) in [(clip.What.Own, "My markers"), (clip.What.Kill, "Kills and goals"), (clip.What.Assist, "Assists"), (clip.What.Death, "Deaths"), (clip.What.Dragon, "Objectives"), (clip.What.Laugh, "Reactions")] {
                     filter_row(mut v, what, label, s.settings.shows(what))
                 }
                 v.row("sep", ui.Box { pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
@@ -666,6 +666,8 @@ priv fn facts(item: Item, s: State) -> str {
     if item.place.len() > 0 && !head.contains(item.place) { out = "${out}, ${item.place}" }
     let kills = clip.kills(item.marks)
     let deaths = clip.deaths(item.marks)
+    let goals = clip.goals(item.marks)
+    if goals > 0 { out = "${out}, ${counted(goals, "goal")}" }
     if kills > 0 { out = "${out}, ${counted(kills, "kill")}" }
     if deaths > 0 { out = "${out}${if kills > 0 { " and" } else { "," }} ${counted(deaths, "death")}" }
     out
@@ -1977,7 +1979,7 @@ priv fn storage_section(s: State, st: clip.Storage, mut v: ui.View<Msg>) needs {
     }
 }
 
-priv const KNOWN_ROW_H: f32 = 44.0
+priv const KNOWN_ROW_H: f32 = 38.0
 priv const KNOWN_NAME_W: f32 = 150.0
 priv const KNOWN_STATE_W: f32 = 148.0
 
@@ -1986,14 +1988,22 @@ priv const KNOWN_STATE_W: f32 = 148.0
 priv fn known_row(s: State, index: u64, k: clip.Known, inner: f32, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let open = s.known_open == .Some(index)
-    let state = clip.known_state(k.clone(), s.settings.marks, s.recorder.wow_log_missing)
+    let quiet = match k.key {
+        "wow" => s.recorder.wow_log_missing
+        "dota2" => s.recorder.quiet & win.QUIET_DOTA != 0
+        "rocket" => s.recorder.quiet & win.QUIET_ROCKET != 0
+        _ => false
+    }
+    let state = clip.known_state(k.clone(), s.settings.marks, quiet)
     let heard = match k.key {
         "lol" => s.recorder.heard_lol
         "cs2" => s.recorder.heard_cs
         "wow" => s.recorder.heard_wow
+        "dota2" => s.recorder.heard_dota
+        "rocket" => s.recorder.heard_rocket
         _ => Option<u64>.None
     }
-    let (brief, warns) = clip.known_brief(k.clone(), s.settings.marks, s.recorder.wow_log_missing)
+    let (brief, warns) = clip.known_brief(k.clone(), s.settings.marks, quiet)
     let ink = if warns { warn_gold() } else if k.hears && s.settings.marks { t.text } else { t.muted }
     let brief_w = std.num.max(inner - KNOWN_NAME_W - KNOWN_STATE_W - 36.0, 60.0)
     v.col(k.key.clone(), ui.Box { gap: 0.0 }) { mut v =>
@@ -2117,7 +2127,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 }
             } else if tab == TAB_GAMES {
                 section(mut v, "games", "Games", "") { mut v =>
-                    switch(mut v, "marks", "Mark kills, deaths and objectives", c.marks, .Set(.Marks))
+                    switch(mut v, "marks", "Mark kills, goals, deaths and objectives", c.marks, .Set(.Marks))
                     switch(mut v, "after", "Open Phial after a game you clipped", c.open_after, .Set(.OpenAfter))
                 }
                 section(mut v, "profiles", "Settings for one game", "What a game does differently from the rest. Default is what your other settings say. Where the quality differs, the replay starts again when the game does.") { mut v => profiles_section(s, mut v) }

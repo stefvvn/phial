@@ -19,6 +19,7 @@ pub fn main() -> u8 {
             if first == "--veloapp-uninstall" {
                 set_autostart(false)
                 let _ = ask_games(false)
+                ask_rocket(false)
                 let _ = try { std.sys.Fs.remove(win.model_path())?; true } catch { std.sys.IoError { .. } => false }
             }
             if first == "--veloapp-uninstall" || first == "--veloapp-obsolete" { let _ = win.ask(win.ASK_QUIT, 0, 0) }
@@ -97,6 +98,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     stay_awake()
     let page = try { win.Page.create()? } catch { win.Error { .. } => return 1 }
     page.set(.HeardTimes, win.HEARD_TIMES)
+    page.set(.Quiet, win.QUIET_KNOWN)
     let settings = win.load_settings()
     set_autostart(settings.autostart)
     let resolved = clip.effective_named(settings, "", "")
@@ -110,6 +112,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         marks_wake: win.Api.create_event(0, 0, 0, 0)
         lol_wake: win.Api.create_event(0, 0, 0, 0)
         wow_wake: win.Api.create_event(0, 0, 0, 0)
+        rocket_wake: win.Api.create_event(0, 0, 0, 0)
         tape_wake: win.Api.create_event(0, 0, 0, 0)
         sound_wake: win.Api.create_event(0, 0, 0, 0)
         auto_wake: win.Api.create_event(0, 0, 0, 0)
@@ -118,13 +121,14 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     }
     let hwnd = create_window()
     if show_library { open_library("") }
-    scope(max_concurrency = 10) {
+    scope(max_concurrency = 11) {
         let video = fork { video_task(s) }
         let sound = fork { sound_task(s) }
         let save = fork { save_task(s) }
         let marks = fork { marks_task(s) }
         let lol = fork { lol_task(s) }
         let wow = fork { wow_task(s) }
+        let rocket = fork { rocket_task(s) }
         let auto = fork { auto_task(s) }
         let tape = fork { tape_task(s) }
         let troubles = fork { trouble_task(s) }
@@ -135,6 +139,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         let _ = win.Api.set_event(s.tape_wake)
         let _ = win.Api.set_event(s.lol_wake)
         let _ = win.Api.set_event(s.wow_wake)
+        let _ = win.Api.set_event(s.rocket_wake)
         let _ = win.Api.set_event(s.auto_wake)
         let _ = win.Api.set_event(s.trouble_wake)
         wake_marks(s)
@@ -144,6 +149,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         marks.join_ok()
         lol.join_ok()
         wow.join_ok()
+        rocket.join_ok()
         auto.join_ok()
         tape.join_ok()
         troubles.join_ok()
@@ -224,7 +230,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                     c.model_check += 1
                     marks
                 }
-                if marks { wake_marks(s); let _ = win.Api.set_event(s.lol_wake); let _ = win.Api.set_event(s.wow_wake) }
+                if marks { wake_marks(s); let _ = win.Api.set_event(s.lol_wake); let _ = win.Api.set_event(s.wow_wake); let _ = win.Api.set_event(s.rocket_wake) }
                 let _ = win.Api.set_event(s.auto_wake)
                 shown = tray.follow(s, shown)
             }
@@ -340,6 +346,7 @@ priv fn follow_game(s: Shared, mut f: clip.Follow) needs { win.Os, std.Unsafe } 
     let (on, game, phase, refused, said, passed) = s.control.with { mut c =>
         let passed = c.passed
         c.passed = false
+        late_phase(s, mut c, win.now())
         (records_followed(mut c, whom), c.game, c.match_phase, c.refused, c.soon, passed)
     }
     if passed { f.pass() }
