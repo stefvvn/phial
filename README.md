@@ -37,7 +37,7 @@
 - **Audio waveform on the timeline**: dual-channel Game + Voice/Mic peak waveform inside the trim bar (stored in `moov/udta/wave`, with background decoding for older clips)
 - **Automatic game recording**: follow the League game window, live Counter-Strike matches, WoW encounters, Mythic+ and Arena, or other games from launch to close with a disk-aware space cap (`Auto` mode, protected free-space floor, and Settings headroom meter)
 - **On the disk**: a view in Settings > Recording of what Phial's files take by game, how much is safe, and what the automatic clean-up would remove next
-- **Settings for each game**: one game can differ from the rest in automatic recording, auto clips, the microphone and how many auto clips it keeps, under Settings > Auto & Games
+- **Settings for each game**: one game can differ from the rest in automatic recording, auto clips, the microphone, how many auto clips it keeps, how far back the replay goes, resolution, FPS, bitrate and video codec, under Settings > Auto & Games
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume
 - **Push to talk**: under Settings > Audio, the microphone is recorded only while a held key is down and for a moment after, and the key still reaches the game
 - **Not a game**: right-click a clip of a player or another program that Phial took for a game, and it is recorded as the desktop from then on. Settings lists what you picked.
