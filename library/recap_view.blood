@@ -1,0 +1,108 @@
+/// The recap panel of a day: its length, the moments it chose, and what to leave out.
+namespace library
+
+/// The width of the panel in a window as narrow as 760 px, where it still fits with its margins.
+priv const RECAP_W: f32 = 620.0
+
+pub fn recap(r: Recapping, s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let today = day_of(s.today, s.zone)
+    let title = clip.recap_title(r.day, today)
+    let w = std.num.min(std.num.max(v.width() - EDGE * 2.0, 340.0), RECAP_W)
+    question_width(mut v, w, title, .RecapClose) { mut v => recap_body(r, s, w, mut v) }
+}
+
+priv fn recap_body(r: Recapping, s: State, w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let row_w = w - 60.0
+    let games: Vec<str> = []
+    let count: u64 = 0
+    let total: f64 = 0.0
+    for m in r.chosen {
+        let key = clip.moment_key(m.clone())
+        if r.off.any({ k => k == key }) { continue }
+        count += 1
+        total += (m.to - m.from).to_f64() / 10_000_000.0
+        let low = std.text.ascii_lower_str(m.source)
+        if !games.any({ g => std.text.ascii_lower_str(g) == low }) { games.push(m.source.clone()) }
+    }
+    let names = ""
+    for g in games {
+        if names.len() > 0 { names = "${names}, " }
+        names = "${names}${g}"
+    }
+    let line = if count == 0 { "0 moments · 0:00" } else { "${names} · ${counted(count, "moment")} · ${clock(total)}" }
+    v.text("summary", fitted(mut v, line, 12.5, ui.FACE_REGULAR, w - 44.0), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+    v.row("length", ui.Box { align: .Center, gap: 10.0, h: .Fixed(BUTTON_H) }) { mut v =>
+        v.text("label", "Length", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+        v.space()
+        chips(mut v, ["1 min", "2 min", "5 min", "Everything"], r.length.to_u64(), { i => .RecapLength { choice: i.to_u32() } })
+    }
+    let n = r.chosen.len()
+    if n == 0 {
+        v.row("empty", ui.Box { h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+            v.text("text", "No moments yet", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+        }
+    } else {
+        let tall = std.num.min(n.to_f32() * RECAP_ROW_H, RECAP_LIST_H)
+        let most = std.num.max(n.to_f32() * RECAP_ROW_H - RECAP_LIST_H, 0.0)
+        let scroll = std.num.clamp(r.scroll, 0.0, most)
+        let first = std.num.min((scroll / RECAP_ROW_H).to_u64(), n)
+        let end = std.num.min(first + ((scroll + tall) / RECAP_ROW_H).to_u64() + 1, n)
+        let list_style = v.style(ui.Style { clip_children: true, radius: 8.0 })
+        v.list("list", ui.Box { h: .Fixed(tall), style: list_style }, ui.ListAt { first, end, anchor: first, top: 0.0 - (scroll - first.to_f32() * RECAP_ROW_H), sticky: .None, count: n }) { mut v =>
+            for i in first..end { moment_row(r, s, i, row_w, mut v) }
+        }
+        v.on_input({ move e => match e.kind {
+            .Wheel { dy, .. } => .Send(.RecapScroll { by: dy }),
+            _ => .Pass
+        } })
+    }
+    v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.space()
+        button(mut v, "cancel", "Cancel", .Glass, .RecapClose)
+        button(mut v, "save", "Save recap", .Blood, .RecapSave)
+    }
+}
+
+priv fn moment_row(r: Recapping, s: State, i: u64, room: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let m = r.chosen[i]
+    let key = clip.moment_key(m.clone())
+    let on = !r.off.any({ k => k == key })
+    let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let gap = 10.0
+    let check_w = 20.0
+    let time_w = v.measure_text("12:59 PM", font) + 4.0
+    let length_w = v.measure_text("1:23:45", font) + 4.0
+    let game_w = std.num.clamp(room * 0.24, 64.0, 150.0)
+    let why_w = std.num.max(room - check_w - time_w - game_w - length_w - gap * 4.0, 40.0)
+    v.row_at("moment", i, ui.Box { h: .Fixed(RECAP_ROW_H), align: .Center, gap, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        let ring = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), corners: .Circle, border_w: 1.5
+            border: .Some(t.subtle.with_alpha(if on { 1.0 } else { 0.8 }))
+            bg: .Some(if on { t.accent } else { rgb(0x000000, 0.35) })
+            hover_bg: .Some(if on { t.accent } else { rgb(0x000000, 0.55) })
+        })
+        v.stack("check", ui.Box { w: .Fixed(check_w), h: .Fixed(check_w) }) { mut v =>
+            v.button_box("hit", if on { "Leave out" } else { "Keep" }, .Fill, .Fill, ring, .RecapToggle { key: key.clone() })
+            if on {
+                v.col("tick", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    v.system_symbol("icon", "checkmark", 14.0, 12.0, ui.FACE_REGULAR, ui.IconTint.Color { color: if Skin.theme() == 3 { rgb(0x182842, 1.0) } else { rgb(0xffffff, 1.0) } })
+                }
+            }
+        }
+        v.row("time", ui.Box { w: .Fixed(time_w), h: .Fill, align: .Center }) { mut v =>
+            v.text("text", time_name(m.at, s.zone), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+        }
+        v.row("game", ui.Box { w: .Fixed(game_w), h: .Fill, align: .Center }) { mut v =>
+            v.text("text", fitted(mut v, m.source.clone(), 12.0, ui.FACE_MEDIUM, game_w), v.style(text_style(12.0, ui.FACE_MEDIUM, t.text)))
+        }
+        v.row("why", ui.Box { w: .Fixed(why_w), h: .Fill, align: .Center }) { mut v =>
+            v.text("text", fitted(mut v, m.why.clone(), 12.0, ui.FACE_REGULAR, why_w), v.style(text_style(12.0, ui.FACE_REGULAR, if on { t.text } else { t.subtle })))
+        }
+        v.row("length", ui.Box { w: .Fixed(length_w), h: .Fill, align: .Center, justify: .End }) { mut v =>
+            v.text("text", clock((m.to - m.from).to_f64() / 10_000_000.0), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+        }
+    }
+}

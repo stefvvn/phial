@@ -106,6 +106,13 @@ pub fn perf_config(s: clip.Settings, screen_w: u32, screen_h: u32) -> PerfConfig
     }
 }
 
+/// Memory the replay holds for these settings, in bytes: the encoded video and sound of its length.
+pub fn replay_memory(c: clip.Settings, screen_w: u32, screen_h: u32) -> u64 {
+    let cfg = perf_config(c, screen_w, screen_h)
+    let sized = clip.Settings { height: cfg.height, fps: cfg.fps, mbps: cfg.mbps, hevc: cfg.hevc }
+    sized.megabytes(cfg.seconds, screen_w, screen_h) * 1_000_000
+}
+
 /// The forecast's replay length, taken from the recorder's page when it says which is in force.
 pub fn with_replay_limit(c: PerfConfig, limit: u32) -> PerfConfig {
     if limit < 10 { return c }
@@ -666,6 +673,15 @@ pub fn performance(s: State, mut v: ui.View<Msg>) needs { Skin } {
         }
     }
     v.key(.Escape, ui.Mods {}, .Go(.Settings))
+}
+
+test "replay memory comes from the same size functions as clips" {
+    let good = clip.Settings { height: 1080, fps: 60, mbps: 15, seconds: 120 }
+    assert replay_memory(good, 2560, 1440) == 227_000_000
+    let light = clip.Settings { height: 1080, fps: 30, mbps: 8, seconds: 120 }
+    assert replay_memory(light, 2560, 1440) == 122_000_000
+    let best = clip.Settings { height: 0, fps: 60, mbps: 50, seconds: 120 }
+    assert replay_memory(best, 2560, 1440) == 752_000_000
 }
 
 test "size and rate forecasts use the lightweight formulas" {

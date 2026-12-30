@@ -29,7 +29,9 @@ pub enum Job {
     /// Save the kept part of a clip as a copy with covered parts painted black over it.
     Cover { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, boxes: Vec<clip.Cover>, seen: [u32; 2], folder: str }
     /// Join selected videos, oldest saved first, into one new video beside the first, or in `folder`.
-    Join { parts: Vec<JoinPart>, folder: str }
+    Join { parts: Vec<JoinPart>, folder: str, name: str }
+    /// Look once at the places Medal, Outplayed, NVIDIA and Xbox Game Bar put videos by default.
+    DefaultFolders { videos: str, own: str, others: Vec<str> }
     /// Make a smaller copy of each video, one after the other.
     Smaller { parts: Vec<SmallerPart>, choice: clip.SmallerChoice }
 }
@@ -55,7 +57,7 @@ pub enum Done {
     Cover { path: str, bytes: u64 }
     CoverCancelled
     CoverError { why: str }
-    Joined { path: str, bytes: u64, count: u32 }
+    Joined { path: str, bytes: u64, count: u32, recap: bool }
     JoinCancelled
     JoinError { why: str }
     Smaller { made: Vec<SmallerMade>, failed: Vec<SmallerFailed>, cancelled: bool }
@@ -65,6 +67,7 @@ pub enum Done {
     ModelFailed { why: str }
     Builds { stable: Option<Release>, found: Vec<Build> }
     NoBuilds { why: str }
+    DefaultFolders { folders: Vec<clip.ImportFolder> }
     Failed { why: str }
 }
 
@@ -281,11 +284,12 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
                 }
             } catch { TrimError { why } => Done.CoverError { why } }
         }
-        .Join { parts, folder } => {
+        .Join { parts, folder, name } => {
             d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
+            let recap = name.len() > 0
             try {
-                match export_join(parts, folder, { pct => export_step(d, pct) })? {
-                    .Ready { path, bytes, count } => Done.Joined { path, bytes, count }
+                match export_join(parts, folder, name, { pct => export_step(d, pct) })? {
+                    .Ready { path, bytes, count } => Done.Joined { path, bytes, count, recap }
                     .Cancelled => Done.JoinCancelled
                 }
             } catch { TrimError { why } => Done.JoinError { why } }
@@ -298,6 +302,10 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             match export_smaller(parts.view_of(), choice, { at, pct => smaller_step(d, at, pct) }) {
                 .Done { made, failed, cancelled } => Done.Smaller { made, failed, cancelled }
             }
+        }
+        .DefaultFolders { videos, own, others } => {
+            let folders = default_imports(videos, own, others.view_of(), { => !d.inbox.with({ mut i => i.quit }) })
+            .DefaultFolders { folders }
         }
     }
 }

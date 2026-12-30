@@ -1,12 +1,14 @@
 /// What the window knows, and what happens when something is pressed.
 namespace library
 
-@derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds, Performance }
+@derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds, Performance, Welcome }
 
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
+    /// A welcome quality: 0 Light, 1 Good, 2 Best.
+    WelcomeQuality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
     Sound, Microphone, MicrophoneVolume { v: u32 }, PushToTalk, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice, CrashReports,
@@ -132,6 +134,13 @@ pub enum Msg {
     PickSmaller { choice: clip.SmallerChoice }
     CloseSmaller
     StartSmaller
+    /// Opens the recap of a day, changes its length, leaves a moment out or scrolls its list.
+    Recap { day: i64 }
+    RecapLength { choice: u32 }
+    RecapToggle { key: str }
+    RecapScroll { by: f32 }
+    RecapClose
+    RecapSave
     Copy
     /// Compresses/prepares a video clip under Discord's file-size limit and copies it to the clipboard.
     CopyDiscord
@@ -178,6 +187,10 @@ pub enum Msg {
     /// Keeps the whole clip again.
     Whole
     Set { change: Change }
+    /// Leaves the welcome page, by Start clipping or Escape.
+    LeaveWelcome
+    /// Adds one of the folders of other programs offered on the welcome page.
+    ImportFolder { index: u64 }
     /// Waits for the keys of a hotkey, or stops waiting.
     ChooseKey { index: u64 }
     /// Waits for the single key of push to talk, or stops waiting.
@@ -350,6 +363,22 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
 /// The tags panel for one clip or several, the field being typed in, and why the last one was refused.
 pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.TextField {}, pub said: str = "" }
 
+/// The recap panel of one day: what it can hold, what the length chose, and what is left out.
+pub struct Recapping {
+    pub day: i64 = 0
+    /// 0 for 1 minute, 1 for 2 minutes, 2 for 5 minutes, 3 for everything.
+    pub length: u32 = 1
+    pub all: Vec<clip.RecapMoment> = []
+    pub chosen: Vec<clip.RecapMoment> = []
+    /// The keys of the moments the user left out.
+    pub off: Vec<str> = []
+    pub scroll: f32 = 0.0
+}
+
+/// The height of one moment row in the recap panel, and how many fit before it scrolls.
+pub const RECAP_ROW_H: f32 = 38.0
+pub const RECAP_LIST_H: f32 = 240.0
+
 /// What waits for a key: a hotkey in the list, or the push-to-talk key.
 @derive(Copy, Eq) pub enum KeyTarget { Hotkey { index: u64 }, Talk }
 
@@ -366,6 +395,8 @@ pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.Text
     pub taping: Option<u64> = .None
     /// True when WoW has been running without writing a combat log.
     pub wow_log_missing: bool = false
+    /// How many clips were asked for since the recorder started.
+    pub asked: u64 = 0
 }
 
 /// Drive space and eligible auto-recording usage, fetched on the worker thread.
@@ -377,7 +408,7 @@ pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.Text
     pub tags_missing: bool = false
 }
 
-@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join, Cover, Smaller }
+@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join, Cover, Recap, Smaller }
 
 /// Active export shown in the bottom progress strip.
 pub struct ExportWork {
@@ -444,6 +475,10 @@ pub struct State {
     pub naming: Option<Naming> = .None
     /// The tags panel that is open, if any.
     pub tagging: Option<Tagging> = .None
+    /// The recap panel that is open, if any.
+    pub recapping: Option<Recapping> = .None
+    /// The days whose heading offers a Recap key, worked out when the list changes.
+    pub recap_days: Vec<i64> = []
     pub scanned: bool = false
     /// How far down the list of clips is.
     pub scroll: f32 = 0.0
@@ -490,6 +525,15 @@ pub struct State {
     pub microphones: Vec<win.Microphone> = []
     /// Local graphics adapters for the Selected GPU control, in DXGI's order.
     pub adapters: Vec<win.Adapter> = []
+    /// Total physical memory, when the welcome page asks for it.
+    pub total_memory: u64 = 0
+    /// Other programs' folders found once for the welcome page, and whether they were looked for.
+    pub welcome_imports: Vec<clip.ImportFolder> = []
+    pub imports_looked: bool = false
+    /// Whether the recorder said a clip was asked for or saved since the welcome page opened.
+    pub welcome_heard: bool = false
+    pub welcome_asked: u64 = 0
+    pub welcome_saved: u64 = 0
     pub listened: i64 = 0
     /// What the key under the pointer says of itself.
     pub told: Hint = Hint {}
@@ -631,6 +675,32 @@ pub fn State.ask_disk(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     d.add(.Disk(s.folder()))
 }
 
+/// Whether the recorder heard that a clip was asked for: one was since, or one was saved.
+pub fn welcome_signal(asked_before: u64, saved_before: u64, asked: u64, saved: u64) -> bool {
+    asked != asked_before || saved != saved_before
+}
+
+/// Gets the welcome page ready before it is drawn: hardware from Windows, free space from the
+/// worker, and once in that worker the folders of other programs. Nothing here opens a microphone.
+pub fn State.enter_welcome(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    s.welcome_heard = false
+    s.welcome_asked = s.recorder.asked
+    s.welcome_saved = s.saved
+    if win.Page.open() is .Some(p) {
+        s.welcome_asked = p.get(.Asked)
+        s.welcome_saved = p.get(.Saved)
+        p.close()
+    }
+    s.adapters = win.adapters()
+    s.total_memory = win.total_memory()
+    s.ask_disk(d)
+    if !s.imports_looked {
+        s.imports_looked = true
+        s.waiting += 1
+        d.add(.DefaultFolders { videos: win.known_folder(win.FOLDER_VIDEOS), own: s.folder(), others: s.settings.other_folders.clone() })
+    }
+}
+
 fn State.say(mut s: State, text: str) { s.notice = text.clone(); s.notice_until = s.now + 5 * clip.SECOND }
 
 /// What copying and deleting are about: the open clip, the one with the menu, or the selected ones.
@@ -679,7 +749,7 @@ pub fn State.profile_game(s: State, item: Item) -> Option<(str, str)> {
 }
 
 /// The most clips joined into one video at once.
-pub const JOIN_MOST: u64 = 50
+pub const JOIN_MOST: u64 = clip.RECAP_MOST
 
 /// Why this many clips cannot be joined, if they cannot.
 pub fn join_notice(count: u64) -> Option<str> {
@@ -723,15 +793,6 @@ pub fn State.smaller_count(s: State) -> u64 { s.smaller_items().len() }
 
 pub fn State.smaller_asks(s: State) -> bool { s.asking_smaller.is_some() }
 
-/// What the list knows of a clip's picture, and what Windows can tell of a film of another program.
-priv fn picture_size(item: Item) -> (u32, u32) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    if item.w >= 2 && item.h >= 2 { return (item.w, item.h) }
-    let a = about(item.path)
-    if a.w >= 2 && a.h >= 2 { return (a.w, a.h) }
-    if win.video_info(item.path) is .Some(v) { return (v.w, v.h) }
-    (0, 0)
-}
-
 /// What the window says when making smaller copies ends.
 pub fn smaller_report(made: u64, total: u64, saved: u64, failed: u64, first_why: str) -> str {
     if made == 0 && failed == 1 && first_why.len() > 0 { return first_why.clone() }
@@ -751,11 +812,10 @@ priv fn State.open_smaller(mut s: State, d: Desk) needs { win.Os, std.Unsafe, st
     let sources: Vec<clip.SmallerSource> = Vec.with_capacity(items.len())
     let total: u64 = 0
     for item in items {
-        let (w, h) = picture_size(item.clone())
         let folder = s.save_folder(item)
         parts.push(SmallerPart { path: item.path.clone(), bytes: item.bytes, seconds: item.seconds, folder })
         sources.push(clip.SmallerSource {
-            bytes: item.bytes, seconds: item.seconds, w, h, fps: 60,
+            bytes: item.bytes, seconds: item.seconds, w: item.w, h: item.h, fps: 60,
             audio_bps: clip.SMALLER_AUDIO_BPS
         })
         total += item.bytes
@@ -842,7 +902,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() { return }
+    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() { return }
     if s.page == .Clip {
         if s.full.on { return }
         if s.open is .Some(o) {
@@ -904,13 +964,17 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.selected = []
             s.adding_profile = false
             s.tagging = .None
+            s.recapping = .None
+            s.asking_smaller = .None
             s.choosing_tag = false
             s.page = page
+            if page == .Clips { s.refresh_recap_days() }
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
             if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d); s.refresh_storage() }
             if page == .Builds { s.look_for_builds(d) }
             if page == .Performance { s.start_performance(d) }
+            if page == .Welcome { s.enter_welcome(d) }
             s.keep_sample()
         }
         .RefreshPerformance => s.refresh_performance(d)
@@ -1049,6 +1113,12 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .CloseSmaller => s.asking_smaller = .None
         .StartSmaller => s.start_smaller(d)
+        .Recap { day } => s.open_recap(day)
+        .RecapLength { choice } => s.recap_length(choice)
+        .RecapToggle { key } => s.recap_toggle(key)
+        .RecapScroll { by } => s.recap_scroll(by)
+        .RecapClose => s.recapping = .None
+        .RecapSave => s.start_recap(d)
         .Copy => if targets.len() > 0 {
             let picture = targets.len() == 1 && std.text.ascii_lower_str(targets[0]).ends_with(".png")
             let png: Vec<u8> = if !picture { [] } else { try { std.sys.Fs.read(targets[0])? } catch { std.sys.IoError { .. } => [] } }
@@ -1160,6 +1230,27 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Keep => s.doomed = []
         .DeleteNow => s.delete(d)
         .Set(change) => s.change(d, change)
+        .LeaveWelcome => {
+            if s.settings.welcomed { s.on(d, t, .Go(.Clips)) }
+            else {
+                s.settings.welcomed = true
+                s.save_settings()
+                s.on(d, t, .Go(.Clips))
+            }
+        }
+        .ImportFolder(index) => if index < s.welcome_imports.len() {
+            let folder = s.welcome_imports[index].path.clone()
+            let why = clip.folder_add(s.folder(), s.settings.other_folders.view_of(), folder.clone())
+            if why == .Accepted {
+                s.settings.other_folders.push(clip.tidy_folder(folder))
+                let left: Vec<clip.ImportFolder> = []
+                for i in 0..s.welcome_imports.len() { if i != index { left.push(s.welcome_imports[i].clone()) } }
+                s.welcome_imports = left
+                s.save_settings()
+                s.say("Added the folder.")
+                s.ask_others(d)
+            } else { s.say(clip.folder_refusal(why)) }
+        }
         .ChooseKey(index) => {
             let same = s.choosing == .Some(.Hotkey { index })
             s.stop_choosing()
@@ -1328,6 +1419,10 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .Quality(v) => {
             s.custom = v > 2
             s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom })
+        }
+        .WelcomeQuality(v) => {
+            s.custom = false
+            s.settings.use_welcome_quality(clip.welcome_quality_of(v))
         }
         .Marks => s.settings.marks = !s.settings.marks
         .OpenAfter => s.settings.open_after = !s.settings.open_after
@@ -1580,15 +1675,7 @@ pub fn State.settle_now(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 }
 
 fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let path = win.settings_path()
-    let done = try {
-        std.sys.Fs.make_dir_all(win.folder_of(path))?
-        let bytes: Vec<u8> = []
-        bytes.push_str(std.json.encode(s.settings))
-        std.sys.Fs.write(path, bytes)?
-        true
-    } catch { std.sys.IoError { .. } => false }
-    if done { let _ = win.ask(win.ASK_RELOAD, 0, 0) } else { s.say("Could not save the settings") }
+    if win.save_settings(s.settings.clone()) { let _ = win.ask(win.ASK_RELOAD, 0, 0) } else { s.say("Could not save the settings") }
 }
 
 priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
@@ -1693,6 +1780,7 @@ priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, st
     s.stars_ok = true
     if s.narrow.sort == .Starred { s.apply_filter(); s.asked = .None; s.selected = [p.clone() for p in s.selected if s.items.any({ i => i.path == p })] }
     s.refresh_storage()
+    s.refresh_recap_days()
 }
 
 /// What is said when the tags file could not be read.
@@ -1703,6 +1791,88 @@ pub fn State.open_tags(mut s: State, paths: Vec<str>) {
     if paths.len() == 0 { return }
     if !s.tags_ok { s.say(TAGS_UNREAD); return }
     s.tagging = .Some(Tagging { paths: paths.clone() })
+}
+
+/// What the recap needs to know of each clip in the list, without opening any file.
+priv fn State.recap_sources(s: State, with_heading: bool) -> Vec<clip.RecapSource> {
+    let out: Vec<clip.RecapSource> = Vec.with_capacity(s.all_items.len())
+    for i in s.all_items {
+        let trim = cut_of(s.cuts, i.path, i.seconds)
+        let heading = if with_heading { i.heading() } else { "" }
+        out.push(clip.RecapSource {
+            path: i.path.clone(), source: i.source.clone(), video: i.video, saved: i.saved, seconds: i.seconds
+            marks: i.marks.clone(), taped: i.taped, other: i.other, heading, starred: s.starred(i.path), trim
+        })
+    }
+    out
+}
+
+/// Works out which days have at least two moments, cheaply, whenever the list changes.
+pub fn State.refresh_recap_days(mut s: State) {
+    let src = s.recap_sources(false)
+    s.recap_days = clip.days_with_recap(src.view_of(), s.zone)
+}
+
+/// Opens the recap panel of a day, working out its moments from what the list already knows.
+priv fn State.open_recap(mut s: State, day: i64) {
+    let src = s.recap_sources(true)
+    let all = clip.day_moments(src.view_of(), s.zone, day)
+    if all.len() < 2 { s.refresh_recap_days(); return }
+    let chosen = clip.recap_choose(all.view_of(), 1)
+    s.recapping = .Some(Recapping { day, length: 1, all, chosen })
+}
+
+priv fn State.recap_length(mut s: State, choice: u32) {
+    let .Some(open) = std.mem.take(mut s.recapping) else { return }
+    let r = move open
+    r.length = std.num.min(choice, 3)
+    r.chosen = clip.recap_choose(r.all.view_of(), r.length)
+    r.scroll = 0.0
+    s.recapping = .Some(move r)
+}
+
+priv fn State.recap_toggle(mut s: State, key: str) {
+    let .Some(open) = std.mem.take(mut s.recapping) else { return }
+    let r = move open
+    if r.off.any({ k => k == key }) {
+        r.off = [k.clone() for k in r.off if k != key]
+    } else { r.off.push(key.clone()) }
+    s.recapping = .Some(move r)
+}
+
+priv fn State.recap_scroll(mut s: State, by: f32) {
+    let .Some(open) = std.mem.take(mut s.recapping) else { return }
+    let r = move open
+    let total = r.chosen.len().to_f32() * RECAP_ROW_H
+    let most = std.num.max(total - RECAP_LIST_H, 0.0)
+    r.scroll = std.num.clamp(r.scroll + by, 0.0, most)
+    s.recapping = .Some(move r)
+}
+
+/// Saves the chosen moments of the open recap as `Recap <yyyy-mm-dd>.mp4` in `Recap` under
+/// Phial's own clips folder, through the join export and its strip.
+priv fn State.start_recap(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    let .Some(open) = std.mem.take(mut s.recapping) else { return }
+    let r = move open
+    let parts: Vec<JoinPart> = Vec.with_capacity(r.chosen.len())
+    for m in r.chosen {
+        let key = clip.moment_key(m.clone())
+        if r.off.any({ k => k == key }) { continue }
+        parts.push(JoinPart { path: m.path.clone(), from: m.from.to_f64() / 10_000_000.0, to: m.to.to_f64() / 10_000_000.0 })
+    }
+    if parts.len() < 2 {
+        s.recapping = .Some(move r)
+        s.say("Choose at least two moments to save a recap")
+        return
+    }
+    let folder = "${s.folder()}\\Recap"
+    let name = "Recap ${clip.date_name(r.day)}"
+    let title = clip.recap_title(r.day, day_of(s.today, s.zone))
+    d.begin_export()
+    d.add(.Join { parts, folder, name: name.clone() })
+    s.waiting += 1
+    s.exporting = .Some(ExportWork { title, kind: .Recap })
 }
 
 priv fn State.add_tag(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
@@ -1986,9 +2156,20 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         if r.running && s.trouble.is_some() && s.trouble != .Some(trouble) { s.say(p.text(.Error)); s.dirty = true }
         s.trouble = .Some(trouble)
         r.wow_log_missing = r.running && (p.get(.WowLog) & win.WOW_LOG_MISSING) != 0
+        r.asked = p.get(.Asked)
         let saved = p.get(.Saved)
         p.close()
         if saved != s.saved { s.saved = saved; s.rescan(d) }
+        if s.page == .Welcome && !s.welcome_heard && r.running {
+            // A recorder that started again begins its counts at zero.
+            if r.asked < s.welcome_asked || saved < s.welcome_saved {
+                s.welcome_asked = r.asked
+                s.welcome_saved = saved
+            } else if welcome_signal(s.welcome_asked, s.welcome_saved, r.asked, saved) {
+                s.welcome_heard = true
+                s.dirty = true
+            }
+        }
     }
     if s.recorder != r { s.dirty = true }
     s.recorder = r
@@ -2008,6 +2189,7 @@ priv fn State.adopt_items(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.
         else { .Equal }
     })
     s.all_items = merged
+    s.refresh_recap_days()
     s.apply_filter()
     s.scanned = true
     let still: Vec<str> = []
@@ -2047,6 +2229,10 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 s.other_scans = folders
                 s.adopt_items(d)
             }
+        }
+        .DefaultFolders { folders } => {
+            s.welcome_imports = folders
+            s.dirty = true
         }
         .Crashes(rows) => {
             s.checking_crashes = false
@@ -2176,15 +2362,16 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 s.say(smaller_report(made_n, made_n + failed_n, saved, failed_n, first_why))
             }
         }
-        .Joined { bytes, count, .. } => {
+        .Joined { bytes, count, recap, .. } => {
             s.exporting = .None
-            s.say("Joined ${count} clips (${size_name(bytes)})")
+            s.say(if recap { "Saved the recap (${size_name(bytes)})" } else { "Joined ${count} clips (${size_name(bytes)})" })
             s.rescan(d)
             s.dirty = true
         }
         .JoinCancelled => {
+            let recap = if s.exporting is .Some(w) { w.kind == .Recap } else { false }
             s.exporting = .None
-            s.say("Join cancelled")
+            s.say(if recap { "Recap cancelled" } else { "Join cancelled" })
         }
         .JoinError { why } => {
             s.exporting = .None
@@ -2722,7 +2909,7 @@ priv fn State.start_join(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     let parts = s.join_parts()
     d.begin_export()
     let folder = s.save_folder(s.join_items()[0])
-    d.add(.Join { parts, folder })
+    d.add(.Join { parts, folder, name: "" })
     s.waiting += 1
     s.exporting = .Some(ExportWork { title: "Join ${count} clips", kind: .Join })
 }
@@ -2945,6 +3132,45 @@ test "quick-frame window centers around playhead and clamps to clip bounds" {
     assert frame_window(5.0, 600.0, 30.0) == (0.0, 30.0)
     assert frame_window(595.0, 600.0, 30.0) == (570.0, 600.0)
     assert frame_window(8.0, 20.0, 30.0) == (0.0, 20.0)
+}
+
+test "the recap of a day opens from what the list knows and its choice changes what it chooses" {
+    let day: i64 = 20_644
+    let base = day * 86_400_000_000_000
+    let a = profile_item("DOOM\\a.mp4", "DOOM", "")
+    let b = profile_item("DOOM\\b.mp4", "DOOM", "")
+    let c = profile_item("DOOM\\c.mp4", "DOOM", "")
+    a.saved = base + 1_000_000_000; a.seconds = 20.0
+    b.saved = base + 2_000_000_000; b.seconds = 20.0
+    c.saved = base + 3_000_000_000; c.seconds = 20.0
+    let s = State { host: 0, scanned: true, today: base, zone: 0, all_items: [a.clone(), b.clone(), c.clone()], items: [a, b, c], settings: clip.Settings {} }
+    s.refresh_recap_days()
+    assert s.recap_days == [day]
+    s.open_recap(day)
+    let .Some(r) = s.recapping else { assert false; return }
+    assert r.day == day && r.length == 1 && r.all.len() == 3 && r.chosen.len() == 3
+    let key = clip.moment_key(r.chosen[0].clone())
+    s.recap_toggle(key.clone())
+    let .Some(r2) = s.recapping else { assert false; return }
+    assert r2.off.len() == 1 && r2.off[0] == key
+    s.recap_toggle(key)
+    let .Some(r3) = s.recapping else { assert false; return }
+    assert r3.off.len() == 0
+    s.recap_length(0)
+    let .Some(r4) = s.recapping else { assert false; return }
+    assert r4.length == 0 && r4.chosen.len() == 3
+    s.recap_scroll(1000.0)
+    let .Some(r5) = s.recapping else { assert false; return }
+    assert r5.scroll == 0.0
+    s.recapping = .None
+    assert s.recapping.is_none()
+}
+
+test "a request or a saved clip tells the welcome page the recorder heard it" {
+    assert !welcome_signal(0, 0, 0, 0)
+    assert welcome_signal(0, 0, 1, 0)
+    assert welcome_signal(5, 2, 5, 3)
+    assert !welcome_signal(5, 2, 5, 2)
 }
 
 priv fn profile_item(move path: str, move source: str, move program: str) -> Item {

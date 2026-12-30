@@ -386,6 +386,7 @@ priv fn sound(s: Shared, chimes: Chimes, which: Sound) needs { win.Os, std.Unsaf
 priv fn request(s: Shared, chimes: Chimes, move r: Request) needs { win.Os, std.Unsafe } {
     sound(s, chimes, if r is .Screenshot(_) { .Screenshot } else { .Clip })
     if r is .Clip { seconds, at, .. } {
+        s.page.set(.Asked, s.page.get(.Asked) + 1)
         let from = at - seconds.to_i64() * clip.SECOND
         s.control.with { mut c => c.saving += 1 }
         s.ring.with { mut g => g.keep(from) }

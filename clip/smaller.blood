@@ -37,6 +37,8 @@ pub const SMALLER_MOST_SHORT: u32 = 2160
 pub const SMALLER_MIN_BPP: f64 = 0.03
 /// The least video rate a copy is asked for, unless the original is slower still.
 pub const SMALLER_MIN_VIDEO_BPS: u64 = 120_000
+/// The rates Windows' AAC encoder takes, best first. With any other the copy would have no sound.
+priv const SMALLER_SOUNDS: [u32; 4] = [192_000, 160_000, 128_000, 96_000]
 /// What stays free on the disk besides what the copies take.
 pub const SMALLER_SPARE: u64 = 1024 * 1024 * 1024
 
@@ -73,6 +75,16 @@ pub fn smaller_offers_1080p(sources: [SmallerSource]) -> bool {
     false
 }
 
+/// The sound's share: at most a sixth of what was there where that is a rate the encoder takes,
+/// so that a quarter of it still leaves a picture, and the lowest it takes otherwise.
+priv fn smaller_sound(asked: u32, total: f64) -> f64 {
+    if asked == 0 { return 0.0 }
+    for rate in SMALLER_SOUNDS {
+        if rate <= asked && rate.to_f64() <= total / 6.0 { return rate.to_f64() }
+    }
+    96_000.0
+}
+
 /// Plans one smaller copy from the original's bytes, length, shape, frame rate and the sound's
 /// share. The total rate never goes above the original's own: the picture takes what is left
 /// after the sound, capped at the original's video rate. When the video rate is under
@@ -93,8 +105,7 @@ pub fn smaller_plan(
     let sh = if h == 0 { 1080 } else { h }
     let rate = std.num.clamp(if fps == 0 { 60 } else { fps }, 1, SMALLER_MOST_FPS)
     let total = std.num.max(bytes.to_f64() * 8.0 / dur, 1.0)
-    // Sound is at most a quarter of what was there, so half and a quarter still leave a picture.
-    let sound = if audio_bps == 0 { 0.0 } else { std.num.min(audio_bps.to_f64(), total / 4.0) }
+    let sound = smaller_sound(audio_bps, total)
     let orig_video = std.num.max(total - sound, 1.0)
     let wanted = match choice {
         .Half => total / 2.0 - sound
@@ -208,7 +219,17 @@ test "a smaller copy is half or a quarter, never above the original's rate" {
     // Never above the original's own rate, even when the sound alone is a large share.
     let tiny = smaller_plan(300_000, 10.0, 1920, 1080, 60, SMALLER_AUDIO_BPS, .Half)
     let tiny_rate = tiny.video_bps.to_u64() + tiny.audio_bps.to_u64()
-    assert tiny_rate <= 240_000 && tiny.audio_bps <= 240_000 / 4
+    assert tiny_rate <= 240_000 && tiny.audio_bps == 96_000
+}
+
+test "the sound always has a rate the encoder takes" {
+    for kbps in [100u64, 240, 500, 700, 900, 1_100, 2_000, 9_000] {
+        for choice in [SmallerChoice.Half, .Quarter, .P1080] {
+            let p = smaller_plan(kbps * 1000 / 8 * 30, 30.0, 1920, 1080, 60, SMALLER_AUDIO_BPS, choice)
+            assert SMALLER_SOUNDS.any({ r => r == p.audio_bps }) && p.video_bps > 0
+        }
+    }
+    assert smaller_plan(900_000 / 8 * 30, 30.0, 1920, 1080, 60, SMALLER_AUDIO_BPS, .Half).audio_bps == 128_000
 }
 
 test "a low rate steps 4K down through 1440p and 720p, and 1080p stays 1080p" {

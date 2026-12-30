@@ -114,16 +114,23 @@ pub fn join_ranges(whole: Movie, ranges: [(i64, i64)]) -> Movie {
     join_movies(parts)
 }
 
+/// Where a part from `start` begins when it is not the first: its key frame at or before it,
+/// so that no hole opens between parts.
+pub fn key_start(whole: Movie, start: i64) -> i64 {
+    let at = start
+    if whole.streams.len() > 0 {
+        let key = Option<i64>.None
+        for c in whole.streams[0].chunks { if c.start > start { break }; if !c.mid { key = .Some(c.start) } }
+        if key is .Some(k) { at = k }
+    }
+    at
+}
+
 /// Cuts the part of a clip from `from` to `to` for joining. After the first part it starts at
 /// its key frame, so that no hole opens between parts. Marks and the waveform are then of what is
 /// shown, also when that key frame is before the clip's own start, where it is hidden otherwise.
 pub fn part_for_join(whole: Movie, from: i64, to: i64, after_first: bool) -> Movie {
-    let start = from
-    if after_first && whole.streams.len() > 0 {
-        let key = Option<i64>.None
-        for c in whole.streams[0].chunks { if c.start > start { break }; if !c.mid { key = .Some(c.start) } }
-        if key is .Some(k) { start = k }
-    }
+    let start = if after_first { key_start(whole, from) } else { from }
     let part = whole.clone().cut(start, to)
     if start < whole.from {
         if part.wave is .Some(w) {

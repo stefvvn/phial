@@ -180,7 +180,7 @@ pub fn live_discord_estimate(s: State, o: Opened) -> clip.DiscordEstimate {
     // Discord shows no MKV, so its frames go into an MP4 at least.
     let trimmed = o.from > 0.05 || o.to + 0.05 < total || clip.is_mkv(o.item.path)
     let has_audio = !o.multi_audio || o.keep_game || o.keep_voice
-    let src_fps = if o.frame_sec > 0.001 { std.f64.round(1.0 / o.frame_sec).to_u32() } else { 60 }
+    let src_fps = clip.usual_rate(o.frame_sec)
     clip.discord_estimate(dur, total, o.w, o.h, src_fps, o.hevc, trimmed, is_remixed(o), o.item.bytes, s.discord_limit(), has_audio)
 }
 

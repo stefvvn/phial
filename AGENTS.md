@@ -29,6 +29,14 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
+- The first-start page ("Welcome to Phial", `welcome` in `library/view.blood`) is seen only with a new install:
+  no settings file and nothing left of earlier use, or a file written before the page was left (`welcomed`,
+  `welcome_shown` and `loaded_settings` in `clip/settings.blood`). There is only a file once something was changed, so
+  clips, stars, tags and trims also tell of earlier use (`used_before` in `win/identity.blood`). An existing file
+  without the field, a damaged or an unreadable one never shows it, and loading marks it welcomed so saving never
+  brings the page back. Start clipping or Escape leaves the page and saves it;
+  Settings > About opens it again. Its folders of other programs are looked for once in the worker
+  (`DefaultFolders`) and shown last, at most three, added to `other_folders` in place and never copied or changed.
 - Watching highlights (`clip/highlights.blood`, `library/state.blood`) only plays ranges in the existing player: it
   makes no files and changes no trim.
 - Deleting asks first and goes to the recycle bin. The one exception is `recorder/tidy.blood`, which keeps the
@@ -205,10 +213,15 @@ sets the rate from the bytes, length and sound's share, never above the original
 The worker writes each copy one after the other through `win/transcode.blood` with the whole picture as a `Fit`,
 H.264/AAC in an MP4, keeping the mixed sound and the marks, match, game and auto note like an upright clip, as
 `<name> (smaller).mp4` (numbered) beside it or in `save_folder` for another folder. Only temporary files of its own
-are removed: a copy less than a tenth smaller goes with "Already as small as it gets". Several show the strip
+are removed: a copy less than a tenth smaller goes with "Already as small as it gets", and one that ends before its
+original does is not kept, as the original may be deleted for it. Several show the strip
 "Making smaller, 2 of 5 · 40%" by length, Cancel keeps what is finished, one failure does not stop the rest, and no
 room for the copies with 1 GB spare is said before starting. A film of another program has its size and length asked
 of Media Foundation's source reader (`win.video_info`) when Phial cannot read it.
+
+The encoder puts the pictures of every copy on an even grid of the rate it is given. So that rate is the usual one above
+the middle gap between pictures (`frame_duration`, `clip.usual_rate`), never the average: 58 for a film of 60 drops one
+picture in thirty.
 
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
@@ -237,7 +250,16 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   program stay only when every clip agrees, and the result is never an automatic recording. It is saved as
   `<first> joined.mp4` (or `.mkv` when every input is MKV and nothing was encoded), under a temporary name and renamed
   when whole, with the shared export strip and Cancel, a disk room check, and no source ever changed. A join whose first
-  clip is from another folder is saved in Phial's own (`save_folder`).
+  clip is from another folder is saved in Phial's own (`save_folder`). A named join writes its name `.mp4` instead; each
+  file's index is read once and opened once even when several ranges come from it, and ranges of one file that touch
+  once moved to their key frames are merged so no second is shown twice.
+- **Recap of a day** (`clip/recap.blood`, `library/recap_view.blood`, `export_join` in `library/files.blood`): a day heading
+  with at least two moments offers a quiet `Recap` key, worked out from the list when it changes and never while it is drawn.
+  The panel picks 1 minute, 2 minutes (at first), 5 minutes or everything from a recording's `clip.highlights` ranges and
+  saved clips with their kept trims, leaving out screenshots, other folders and Phial's own exports while their originals
+  are there. `settle` shows no second twice, by the times of day: a clip in a recording's range counts once, and clips that
+  overlap give up only what they share, so the end a clip was saved for stays. The length cuts no moment and passes over
+  one that is too long. Ties are settled the same way every time, at most 50 are kept, and it saves through the join export as `Recap <yyyy-mm-dd>.mp4` in `Recap` under Phial's own clips folder.
 - **MP4s of other programs** (`clip.parse`): their chunks need not start at key frames. `parse` takes them apart at every
   key frame and marks those that start without one (`Chunk.mid`); only the others are cut at or listed as key frames.
   What Phial cannot cut right (pictures in another order than shown, other sound than AAC of 1024) is refused.

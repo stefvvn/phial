@@ -16,6 +16,7 @@
 
 ## Added since forking
 
+- **Welcome page**: a new install starts on one short page with the clip hotkey, recommended Light, Good or Best quality with clip size and replay memory, the clips folder and free space, microphone and startup switches, privacy, and folders from Medal, Outplayed, NVIDIA or Xbox Game Bar; existing settings never see it
 - **Performance**: Settings > Recording shows what the recorder and the library take of memory and processor, how much replay is held, how fast a recording is written and what the last Discord export took. `Measure 60 s` draws it over a minute. Nothing is measured while the page is closed
 - **Recording controls**: resolution, FPS, bitrate, graphics card, codec and file format stay visible for every quality preset, and a preset leaves the last three as they are
 - **File format** (Settings > Recording): **Hybrid MP4**, an ordinary MP4 that other players can open even if the computer goes off while recording; **MP4**, which Phial repairs itself then; or **MKV**, for recordings and clips alike
@@ -26,6 +27,7 @@
 - **Make smaller**: right-click one or several videos to save H.264/AAC copies at half size, a quarter or 1080p beside them, leaving the originals untouched
 - **Upright clips**: save the trimmed part of a clip as a 1080 × 1920 MP4 for YouTube Shorts and TikTok, dragging the frame to choose which part of the width is kept and keeping only the sounds that are on.
 - **Join clips**: select two or more videos in the list, right-click and choose **Join into one video** to save them, oldest saved first and with their trims, as one new clip beside the first. It copies without encoding when they match, and otherwise fits each to the same size with black bars instead of stretching.
+- **Daily recap**: each day with at least two moments offers a quiet **Recap** key in its heading; pick 1, 2, 5 minutes or everything, uncheck what to leave out, and save it as `Recap 2026-12-30.mp4` in a `Recap` folder in your clips folder.
 - **Player review controls**: playback speed (`0.25×` / `0.5×` / `1×` / `2×`), frame-stepping (`,` / `.`), trim-range loop (`l`), four marker styles and major moment navigation (`P` / `N`), which names the moment you land on. Rest the pointer on a key to see what it does and its shortcut
 - **Cover parts**: draw up to four solid black rectangles over a clip (move, resize or remove them) and save a covered copy beside it, leaving the original and unkept sounds untouched.
 - **Highlights**: on a long recording, one key (`H`) plays only its best moments back to back in the existing player, and its tip says how long they are. **Save highlights** writes them as one new clip beside it, without encoding again

@@ -339,6 +339,19 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) n
     wide_button(mut v, key, label, kind, w, msg)
 }
 
+/// A small, quiet key beside a heading, which stays out of the way until it is pointed at.
+pub fn quiet_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) needs { Skin } {
+    let t = look()
+    let font = ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
+    let w = v.measure_text(label, font) + 16.0
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(18.0) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(6.0) })
+        v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
+        // By itself, because a key this low has no room for the word within its edge.
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); v.text("word", label, v.style(text_style(11.0, ui.FACE_MEDIUM, t.muted))) }
+    }
+}
+
 /// A button as wide as it is told, for one whose words change.
 pub fn wide_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: f32, msg: Msg) needs { Skin } {
     let textured_label = kind == .Blood && !classic_skin()
@@ -792,15 +805,20 @@ priv const QUESTION_W: f32 = 420.0
 
 /// Asks something over the page, which waits.
 pub fn question(mut v: ui.View<Msg>, title: str, no: Msg, body: |mut ui.View<Msg>| -> ()) needs { Skin } {
+    question_width(mut v, QUESTION_W, title, no, body)
+}
+
+/// The same over a panel `w` wide, for a question that holds a list.
+pub fn question_width(mut v: ui.View<Msg>, w: f32, title: str, no: Msg, body: |mut ui.View<Msg>| -> ()) needs { Skin } {
     let scrim = if classic_skin() { rgb(0x050102, 0.72) } else { tint(0x02040a, 0x030a05, 0x060c14, 0.74) }
     v.stack("question", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(scrim) }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(no.clone())
         v.decorative()
         v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.col("panel", ui.Box { w: .Fixed(QUESTION_W), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(w), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
                 v.describe_dialog()
-                edge(mut v, QUESTION_W)
+                edge(mut v, w)
                 v.key(.Escape, ui.Mods {}, no.clone())
                 v.text("title", title, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(look().text) }))
                 body(mut v)
