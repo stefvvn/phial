@@ -335,7 +335,8 @@ pub fn transcode(
     let audio_done = a_sink_idx.is_none()
     let v_base = Option<i64>.None
     let last_v_out: i64 = -1
-    let last_a_out: i64 = -1
+    // Where the sound that was handed over ends, in samples at 48 kHz.
+    let a_end = Option<i64>.None
     let min_v_step: i64 = if plan.fps > 0 && plan.fps < 60 { 10_000_000 / plan.fps.to_i64() - 80_000 } else { 0 }
     let last_pct: u32 = 0
     let wrote_any_video = false
@@ -404,11 +405,17 @@ pub fn transcode(
                 audio_done = true
             } else if ts >= start_ticks - 250_000 {
                 let base = if v_base is .Some(b) { b } else { start_ticks }
-                let out_ts = std.num.max(ts - base, 0)
-                if last_a_out >= 0 && out_ts <= last_a_out { out_ts = last_a_out + 10_000 }
-                let _ = Call.i1(method(sample, IMFSample_SetSampleTime), sample, out_ts.to_u64())
+                let said = (std.num.max(ts - base, 0) * 48 + 5_000) / 10_000
+                // The encoder keeps the times it is given, and Phial cannot cut a film whose sound has uneven ones.
+                let at = if a_end is .Some(e) { std.num.max(clip.goes_on_at(e, said), e) } else { said }
+                wr32(scratch, 48, 0)
+                let _ = Call.i1(method(sample, IMFSample_GetTotalLength), sample, scratch + 48)
+                let frames = (rd32(scratch, 48) / 4).to_i64()
+                let from = sample_time(at)
+                let _ = Call.i1(method(sample, IMFSample_SetSampleTime), sample, from.to_u64())
+                let _ = Call.i1(method(sample, IMFSample_SetSampleDuration), sample, (sample_time(at + frames) - from).to_u64())
                 let _ = Call.i2(method(writer, IMFSinkWriter_WriteSample), writer, asink, sample)
-                last_a_out = out_ts
+                a_end = .Some(at + frames)
             }
         }
         if eof {

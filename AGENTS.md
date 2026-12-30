@@ -29,7 +29,8 @@ This repository is public. Keep names, machine paths and keys out of it.
   make the three sound tracks anew from the game and microphone with a soft look-ahead limiter, leave quiet sound at
   100 %/100 % unchanged, work in pieces, and never change the original.
   Blocks of sound follow each other unless there is a real gap (`goes_on_at`): an MKV rounds their times, and moving
-  sound to those crackles. Check with noise, not with a tone.
+  sound to those crackles, and in what is encoded (`win.transcode`) it makes a film Phial cannot cut. Check with noise,
+  not with a tone.
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
