@@ -1,6 +1,23 @@
 # Overwatch: moments from the picture
 
-Idea · 30 December 2026 · nothing of it is built. It waits for recordings to try it on (see [What is needed first](#what-is-needed-first)).
+Offline experiment · 30 December 2026 · Steps 1 and 2 have been tried on one match. Step 3 needs different matches. The recorder and game settings are unchanged.
+
+## Trying the detector on a recording
+
+[tools/overwatch.py](../../tools/overwatch.py) needs FFmpeg on PATH and Python with NumPy and opencv-python-headless. It reads one recording containing one match, samples four pictures a second and prints only seconds and event kinds. It writes no pictures. Keep the recording, manual labels and output outside version control.
+
+```sh
+python tools/overwatch.py match.mp4 --labels labels.csv > events.csv
+python tools/test_overwatch.py
+```
+
+The labels are optional. Before running on a new match, note the first visible time of each event in a CSV with the header `seconds,event`. Use decimal seconds from the start of the file, including menus. Use `kill` for a player elimination, `death` for the player's own death, `victory` for the banner and `play` for the start of the Play of the Game replay. Count simultaneous lines separately. The comparison pairs each notice with at most one label of the same kind within one second and reports misses and extras separately.
+
+The first sample was a 1440p win with an English HUD. It was used to choose cutoffs, so it cannot establish accuracy. The last scoreboard showed 13 eliminations and 5 deaths. Two later elimination notices during death spectating could not be checked against another scoreboard. Keep those separate when assessing player attribution.
+
+The experiment centres a 16:9 area after scaling by height. It checks synthetic skull and warning shapes, the colour behind them and agreement between samples. A line can shift down when another arrives. Width helps exclude long messages about destroyed objects, so long player names and short object messages can fool it. Dark bars, orange headings and the health display help reject other viewpoints. The health check is only a brightness heuristic. A gold banner ends scoring and the replay heading marks the replay even if the banner was missed.
+
+Defeat, assists, match starts and recording boundaries remain open. The next samples should include a loss, different heroes and HUD settings, and a visible final scoreboard. Keep the cutoffs fixed for that comparison. Decoding files here says nothing about the cost of live capture.
 
 **Player outcome** — An Overwatch recording has the same marks as one of League of Legends or Counter-Strike: eliminations, deaths, the play of the game, and how the match ended. Auto clips save a multikill, and a recording follows each match.
 

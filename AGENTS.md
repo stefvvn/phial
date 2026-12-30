@@ -346,7 +346,7 @@ the picture.
 
 ## Roadmap work
 
-The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. Overwatch is [planned](docs/roadmap/overwatch.md) and waits for recordings. What is there of it so far:
+The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. Overwatch has an [offline experiment](docs/roadmap/overwatch.md) in `tools/overwatch.py`. Keep recordings, labels and frames local. The recorder waits for independent matches to validate it. What is there of it so far:
 
 - **File formats** (`file_format` in the settings, `clip.Container`): hybrid MP4 unless another was chosen. After any change
   to one run `python tools/hybrid.py`, which needs ffmpeg and opens no window. Finishing and mending are one code for all.
