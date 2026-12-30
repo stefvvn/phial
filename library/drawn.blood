@@ -808,9 +808,15 @@ test "on the disk shows the largest games and nothing in it can be pressed" {
         }
         // All of them count, also while the list shows one game only.
         assert d.s.storage is .Some(st) && st.games.len() == names.len()
-        // There is nothing to press anywhere in the rows.
-        for r in rows { press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0]) }
+        // Nothing can be pressed anywhere in the rows but the next clean-up's key.
+        for i in 0..rows.len() {
+            if i + 1 < rows.len() { let r = rows[i]; press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0]) }
+        }
         assert d.said.len() == 0
+        let .Some(show) = w.rect_of(storage.child("next").child("show_them").child("hit")) else { assert false; return }
+        assert show.x >= box_.x - 0.5 && show.x + show.w <= box_.x + box_.w + 0.5 && show.w > 48.0
+        press_at(mut d, mut w, [show.x + show.w / 2.0, show.y + show.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .ShowGoing
     }
 }
 
@@ -2011,6 +2017,121 @@ test "the question for making smaller shows its sizes and picks at 760 and 1120"
             w.input_with(mut d, .Key { key: .Enter }, show_drawn, hear_drawn)
             assert d.said[d.said.len() - 1] is .StartSmaller
         }
+    }
+}
+
+test "on the disk shows Show them and the rate at 760 and 1120, with and without something to go" {
+    let day_ns: i64 = 86_400_000_000_000
+    let today = 200 * day_ns
+    let items: Vec<Item> = []
+    for i in 0..4u64 {
+        let it = listed("C:\\Clips\\DOOM\\DOOM 2026-12-30 10.00.0${i}.mp4", "DOOM", today - 28 * day_ns + i.to_i64() * 7 * day_ns, true, false)
+        it.bytes = 14_000_000_000
+        items.push(move it)
+    }
+    for i in 0..3u64 {
+        let it = listed("C:\\Clips\\DOOM\\DOOM 2026-12-30 09.00.0${i}.mp4", "DOOM", today - 40 * day_ns + i.to_i64() * day_ns, true, true)
+        it.bytes = 600_000_000
+        it.session = true
+        items.push(move it)
+    }
+    for wide in [760.0f32, 1120.0] {
+        for space in [1u32, 0u32] {
+            let d = Drawn { s: State {
+                host: 0, settings: clip.Settings { hotkeys: [], auto_record: true, record_space: space }, all_items: items.clone(), items: [items[0].clone()],
+                page: .Settings, settings_tab: 0, scanned: true, today,
+                disk: .Some(DiskStats { free: 151_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+            } }
+            d.s.refresh_storage()
+            let w = drawn_at(d, [wide, 2200.0])
+            let storage = ui.key("window").child("root").child("settings_page").child("settings_0").child("disk").child("box").child("storage")
+            let .Some(box_) = w.rect_of(storage) else { assert false; return }
+            assert box_.x >= 0.0 && box_.x + box_.w <= wide + 0.5
+            let .Some(growth) = w.rect_of(storage.child("growth")) else { assert false; return }
+            let .Some(gtext) = w.rect_of(storage.child("growth").child("text")) else { assert false; return }
+            assert growth.x >= box_.x - 0.5 && growth.x + growth.w <= box_.x + box_.w + 0.5
+            assert gtext.x >= growth.x - 0.5 && gtext.x + gtext.w <= growth.x + growth.w + 0.5
+            let .Some(st) = d.s.storage else { assert false; return }
+            assert st.growth is .Some(g) && g.weekly == 14_000_000_000 && g.lasting == .Weeks { weeks: 9 }
+            if space == 1 {
+                assert st.going.len() == 2
+                let .Some(next_) = w.rect_of(storage.child("next")) else { assert false; return }
+                let .Some(ntext) = w.rect_of(storage.child("next").child("text")) else { assert false; return }
+                let .Some(show) = w.rect_of(storage.child("next").child("show_them").child("hit")) else { assert false; return }
+                assert next_.x >= box_.x - 0.5 && next_.x + next_.w <= box_.x + box_.w + 0.5
+                assert ntext.x >= next_.x - 0.5 && ntext.x + ntext.w <= show.x + 0.5
+                assert show.x + show.w <= next_.x + next_.w + 0.5 && show.w > 48.0
+                assert growth.y >= next_.y + next_.h - 0.5
+                press_at(mut d, mut w, [show.x + show.w / 2.0, show.y + show.h / 2.0])
+                assert d.said.len() == 1 && d.said[0] is .ShowGoing
+            } else {
+                assert st.going.len() == 0 && w.rect_of(storage.child("next")).is_none()
+            }
+            // The same width in the smallest and the usual window keeps every row inside it.
+            let small_h = if wide == 760.0 { 560.0 } else { 760.0 }
+            let d2 = Drawn { s: State {
+                host: 0, settings: clip.Settings { hotkeys: [], auto_record: true, record_space: space }, all_items: items.clone(), items: [items[0].clone()],
+                page: .Settings, settings_tab: 0, scanned: true, today,
+                disk: .Some(DiskStats { free: 151_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+            } }
+            d2.s.refresh_storage()
+            let ws = drawn_at(d2, [wide, small_h])
+            let .Some(sbox) = ws.rect_of(storage) else { assert false; return }
+            assert sbox.x >= 0.0 && sbox.x + sbox.w <= wide + 0.5
+            let .Some(sg) = ws.rect_of(storage.child("growth")) else { assert false; return }
+            let .Some(sgt) = ws.rect_of(storage.child("growth").child("text")) else { assert false; return }
+            assert sg.x >= 0.0 && sg.x + sg.w <= wide + 0.5 && sgt.x >= sg.x - 0.5 && sgt.x + sgt.w <= sg.x + sg.w + 0.5
+            if space == 1 {
+                let .Some(sn) = ws.rect_of(storage.child("next")) else { assert false; return }
+                let .Some(snt) = ws.rect_of(storage.child("next").child("text")) else { assert false; return }
+                let .Some(ss) = ws.rect_of(storage.child("next").child("show_them").child("hit")) else { assert false; return }
+                assert sn.x >= 0.0 && sn.x + sn.w <= wide + 0.5 && ss.x + ss.w <= sn.x + sn.w + 0.5
+                assert snt.x >= sn.x - 0.5 && snt.x + snt.w <= ss.x + 0.5
+            }
+        }
+    }
+}
+
+test "the list of the next clean-up says why, fits 760 and 1120, and can be left" {
+    let day_ns: i64 = 86_400_000_000_000
+    let today = 200 * day_ns
+    let items: Vec<Item> = []
+    for i in 0..3u64 {
+        let it = listed("C:\\Clips\\DOOM\\DOOM 2026-12-30 10.00.0${i}.mp4", "DOOM", today - 2 * day_ns + i.to_i64() * 60 * 60 * 1_000_000_000, true, true)
+        it.bytes = 600_000_000
+        it.session = true
+        items.push(move it)
+    }
+    // A starred one is safe and never on the next clean-up's list.
+    let safe = listed("C:\\Clips\\DOOM\\DOOM 2026-12-30 08.00.00.mp4", "DOOM", today - 3 * day_ns, true, true)
+    safe.bytes = 600_000_000
+    safe.session = true
+    items.push(safe)
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings { hotkeys: [], auto_record: true, record_space: 1 }, all_items: items.clone(), items: [],
+            page: .Clips, scanned: true, today,
+            stars: [clip.star_key("C:\\Clips\\DOOM\\DOOM 2026-12-30 08.00.00.mp4")],
+            disk: .Some(DiskStats { free: 500_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+            narrow: Narrow { going: true },
+        } }
+        d.s.apply_filter()
+        assert d.s.items.len() == 2
+        let w = drawn_at(d, size)
+        let root = ui.key("window").child("root")
+        let .Some(line) = w.rect_of(root.child("going_line")) else { assert false; return }
+        let .Some(text) = w.rect_of(root.child("going_line").child("text")) else { assert false; return }
+        let .Some(leave) = w.rect_of(root.child("going_line").child("show_all").child("hit")) else { assert false; return }
+        assert line.x >= 0.0 && line.x + line.w <= size[0] + 0.5 && line.y >= HEAD_H && line.y + line.h <= size[1]
+        assert text.x >= line.x - 0.5 && text.x + text.w <= leave.x + 0.5
+        assert leave.x + leave.w <= line.x + line.w + 0.5 && leave.w > 40.0
+        let .Some(clips) = w.rect_of(root.child("clips")) else { assert false; return }
+        assert clips.y >= line.y + line.h - 0.5
+        press_at(mut d, mut w, [leave.x + leave.w / 2.0, leave.y + leave.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Everything
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && d.said[0] is .Everything
     }
 }
 
