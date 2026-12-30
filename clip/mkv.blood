@@ -335,6 +335,91 @@ pub fn mkv_size(d: [u8]) -> Option<(u32, u32)> {
     .None
 }
 
+/// The first video track's matrix (1 BT.709, 2 BT.601) and range (1 full, 2 limited) in an MKV
+/// head, in the numbers Media Foundation uses, or None when it does not say.
+pub fn mkv_colour(d: [u8]) -> Option<(u32, u32)> {
+    let at = mkv_segment(d)
+    if at == 0 { return .None }
+    for _ in 0..16 {
+        let .Some((id, head, size)) = ebml_at(d, at) else { return .None }
+        if at + head + size > d.len() { return .None }
+        if id == 0x1654_ae6b {
+            let end = at + head + size
+            let k = at + head
+            while k < end {
+                let .Some((tid, th, ts)) = ebml_at(d, k) else { break }
+                if k + th + ts > end { break }
+                if tid == 0xae {
+                    let eend = k + th + ts
+                    let ek = k + th
+                    let video = false
+                    let matrix = 0u32
+                    let range = 0u32
+                    while ek < eend {
+                        let .Some((fid, fh, fs)) = ebml_at(d, ek) else { break }
+                        if ek + fh + fs > eend { break }
+                        if fid == 0x83 && fs >= 1 && d[ek + fh] == 1 { video = true }
+                        if fid == 0xe0 {
+                            let vend = ek + fh + fs
+                            let vk = ek + fh
+                            while vk < vend {
+                                let .Some((vid, vh, vs)) = ebml_at(d, vk) else { break }
+                                if vk + vh + vs > vend { break }
+                                if vid == 0x55b0 {
+                                    let cend = vk + vh + vs
+                                    let ck = vk + vh
+                                    while ck < cend {
+                                        let .Some((cid, ch, cs)) = ebml_at(d, ck) else { break }
+                                        if ck + ch + cs > cend { break }
+                                        if cid == 0x55b1 || cid == 0x55b9 {
+                                            let val: u64 = 0
+                                            for i in 0..std.num.min(cs, 8) { val = val << 8 | d[ck + ch + i].to_u64() }
+                                            if cid == 0x55b1 { matrix = if val == 1 { 1 } else if val == 5 || val == 6 { 2 } else { 0 } }
+                                            else { range = if val == 2 { 1 } else if val == 1 { 2 } else { 0 } }
+                                        }
+                                        ck += ch + cs
+                                    }
+                                }
+                                vk += vh + vs
+                            }
+                        }
+                        ek += fh + fs
+                    }
+                    if video {
+                        if matrix > 0 || range > 0 { return .Some((matrix, range)) }
+                        return .None
+                    }
+                }
+                k += th + ts
+            }
+            return .None
+        }
+        at += head + size
+    }
+    .None
+}
+
+test "an MKV tells its picture's matrix and range" {
+    let own = mkv_head([Stream { media: .Video, config: b"x".to_vec() }], [], 16_666_667, .None)
+    assert mkv_colour(own.view_of()) == .Some((1, 2))
+    let col: Vec<u8> = []
+    ebml_uint(mut col, 0x55b1, 6)
+    ebml_uint(mut col, 0x55b9, 2)
+    let video: Vec<u8> = []
+    ebml_elem(mut video, 0x55b0, col)
+    let track: Vec<u8> = []
+    ebml_uint(mut track, 0x83, 1)
+    ebml_elem(mut track, 0xe0, video)
+    let tracks: Vec<u8> = []
+    ebml_elem(mut tracks, 0xae, track)
+    let body: Vec<u8> = []
+    ebml_elem(mut body, 0x1654_ae6b, tracks)
+    let file: Vec<u8> = mkv_ebml()
+    ebml_elem(mut file, 0x1853_8067, body)
+    assert mkv_colour(file.view_of()) == .Some((2, 1))
+    assert mkv_colour([]).is_none()
+}
+
 /// How many seconds a picture of the video track lasts in an MKV of another program, from the
 /// video track's DefaultDuration in nanoseconds, or None when it does not say.
 pub fn mkv_frame_seconds(d: [u8]) -> Option<f64> {

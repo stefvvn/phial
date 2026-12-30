@@ -60,7 +60,7 @@ pub fn Player.open(path: str, w: u32, h: u32) -> Player needs { Os, std.Unsafe, 
         gpu, engine, manager, w, h
         target: gpu.texture(w, h, FORMAT_BGRA, BIND_TARGET, false)?
         staging: gpu.texture(w, h, FORMAT_BGRA, 0, true)?
-        scratch: zalloc(80)
+        scratch: zalloc(104)
     }
 }
 
@@ -77,6 +77,12 @@ priv const BEGUN: u64 = 64
 priv const THERE: i64 = 120_000
 /// Which way Windows lists the sounds: 1 as they are in the file, 2 from the last to the first, 0 not known yet.
 priv const ORDER: u64 = 72
+/// The time of the picture that was last said to be new, in 100 ns units.
+priv const TICK: u64 = 80
+/// The time of the picture copied to the staging texture, and of the one read out as pixels, plus one
+/// (zero means none yet).
+priv const SENT: u64 = 88
+priv const SHOWN: u64 = 96
 
 /// Puts the newest picture in `pixels` as RGBA, `w` by `h`. False when there is no new one.
 /// The graphics card takes some milliseconds for one. Unless `wait`, it is fetched on the next call.
@@ -101,6 +107,7 @@ priv fn Player.ask(p: Player) -> bool needs { Os, std.Unsafe } {
     wr32(s, 8, p.w)
     wr32(s, 12, p.h)
     if Call.i4(method(p.engine, IMFMediaEngine_TransferVideoFrame), p.engine, p.target, 0, s, 0) < 0 { return false }
+    wr64(s, SENT, rd64(s, TICK))
     let c = p.gpu.context
     let _ = Call.i2(method(c, ID3D11DeviceContext_CopyResource), c, p.staging, p.target)
     // Without this the card may leave it for later.
@@ -118,9 +125,15 @@ priv fn ask_if_late(engine: u64, s: u64, late: i64) needs { Os, std.Unsafe } {
         wr64(s, ASKED, t.to_u64())
         let at: u64 = 0
         // S_FALSE is "nothing new", which is not a failure code.
-        if Call.out1(method(engine, IMFMediaEngine_OnVideoStreamTick), engine, mut at) == 0 { wr64(s, AGAIN, 1) }
+        if Call.out1(method(engine, IMFMediaEngine_OnVideoStreamTick), engine, mut at) == 0 { wr64(s, TICK, at); wr64(s, AGAIN, 1) }
     }
     Api.unlock(s + LOCK)
+}
+
+/// The time of the picture that was last read, in seconds, once there is one.
+pub fn Player.shown(p: Player) -> Option<f64> needs { std.Unsafe } {
+    let raw = rd64(p.scratch, SHOWN)
+    if raw == 0 { .None } else { .Some((raw - 1).to_f64() / 10_000_000.0) }
 }
 
 /// Whether it was ever asked and had one, for tests.
@@ -142,6 +155,7 @@ priv fn Player.fetch(p: Player, mut pixels: Vec<u8>, wait: bool) -> bool needs {
     if pixels.len() != row * p.h.to_u64() { pixels = Vec.zeroed_u8(row * p.h.to_u64()) }
     for y in 0..p.h.to_u64() { let _ = Api.copy_out(mut pixels.slice_mut(y * row, (y + 1) * row), from + y * pitch, row) }
     let _ = Call.i2(method(c, ID3D11DeviceContext_Unmap), c, p.staging, 0)
+    wr64(s, SHOWN, rd64(s, SENT) + 1)
     swap_red_blue(mut pixels)
     true
 }

@@ -34,6 +34,8 @@ pub enum Job {
     DefaultFolders { videos: str, own: str, others: Vec<str> }
     /// Make a smaller copy of each video, one after the other.
     Smaller { parts: Vec<SmallerPart>, choice: clip.SmallerChoice }
+    /// Save the picture the player showed at `tick` as a PNG in `folder`.
+    Picture { path: str, tick: f64, seen: [u32; 2], folder: str, source: str }
     /// Save the open clip's trimmed part slowed down, without sound, beside it or in `folder`.
     Slow { path: str, from: f64, to: f64, choice: clip.SlowChoice, folder: str }
     /// Save the open clip's trimmed part with the game and microphone at `levels`, beside it or in `folder`.
@@ -65,6 +67,8 @@ pub enum Done {
     JoinCancelled
     JoinError { why: str }
     Smaller { made: Vec<SmallerMade>, failed: Vec<SmallerFailed>, cancelled: bool }
+    Picture { path: str }
+    PictureError { why: str }
     Slowed { path: str, bytes: u64 }
     SlowCancelled
     SlowError { why: str }
@@ -335,6 +339,9 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             let folders = default_imports(videos, own, others.view_of(), { => !d.inbox.with({ mut i => i.quit }) })
             .DefaultFolders { folders }
         }
+        .Picture { path, tick, seen, folder, source } => try {
+            Done.Picture { path: save_picture(path, tick, seen, folder, source)? }
+        } catch { TrimError { why } => .PictureError { why } }
     }
 }
 

@@ -143,6 +143,28 @@ pub fn level_buffers(levels: Levels, game: [f32], voice: [f32]) -> (Vec<f32>, Ve
     (gs, vs, mix)
 }
 
+/// How far from the end of the last block, in samples at 48 kHz, the next may say that it is and still follow it: 5 ms.
+const FOLLOWS: i64 = 240
+
+/// Where a block of sound goes: after the last one, unless there really is a gap. An MKV rounds times to milliseconds,
+/// and sound that is moved to those has a small gap or overlap at each block, which crackles.
+pub fn goes_on_at(after: i64, said: i64) -> i64 {
+    if said - after > FOLLOWS || after - said > FOLLOWS { said } else { after }
+}
+
+test "sound goes on without a gap when its times are rounded, and a real gap stays" {
+    // Blocks of 1024 as an MKV has them: 0, 21, 43, 64 ms and so on, for an hour.
+    let at: i64 = 0
+    for k in 0..168_750i64 {
+        let ms = (k * 1024 + 24) / 48
+        at = goes_on_at(at, ms * 48)
+        assert at == k * 1024
+        at += 1024
+    }
+    assert goes_on_at(1024, 1024 + 1024) == 2048
+    assert goes_on_at(1024, 1024 + 480) == 1504
+}
+
 /// Sound tracks the copy keeps: how many bytes of sound one second takes in each, at the rate the
 /// recorder's AAC encoder writes.
 pub const LEVELS_AUDIO_BYTES_PER_SEC: u64 = 24_000

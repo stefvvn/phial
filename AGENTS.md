@@ -28,6 +28,8 @@ This repository is public. Keep names, machine paths and keys out of it.
   (`Movie.align`). Sound levels copies (`clip/levels.blood`, `export_levels` in `library/files.blood`) keep the pictures,
   make the three sound tracks anew from the game and microphone with a soft look-ahead limiter, leave quiet sound at
   100 %/100 % unchanged, work in pieces, and never change the original.
+  Blocks of sound follow each other unless there is a real gap (`goes_on_at`): an MKV rounds their times, and moving
+  sound to those crackles. Check with noise, not with a tone.
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
@@ -297,6 +299,15 @@ of Media Foundation's source reader (`win.video_info`) when Phial cannot read it
 The encoder puts the pictures of every copy on an even grid of the rate it is given. So that rate is the usual one above
 the middle gap between pictures (`frame_duration`, `clip.usual_rate`), never the average: 58 for a film of 60 drops one
 picture in thirty.
+
+**Save picture** is in the right-click menu of the open clip, on its page only, and on `S` on its page and in full screen
+(`P` goes to the previous moment). It saves the picture on show, at the film's own size, as a PNG in the folder of that
+game's screenshots, or `save_folder` for a clip of another folder (`picture_path`, `clip.stamped_name`); a taken name gets
+a number, it is written as `.part` and renamed when whole, and the message says "Saved the picture" or why not. The time
+is not `o.at` or where a seek is headed, but what the player said of the picture it last handed over (`Player.shown`).
+The picture is the last one that began by then (`win.frame_at`). Do not look for the one most like it: in a scene that
+hardly moves that found one up to 100 pictures off. To check it, use a film in which nothing moves but the number of
+the picture.
 
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.

@@ -2944,3 +2944,53 @@ test "reaction tally limits: five to show, ten and over half for the key, none a
     let wb = drawn_at(broken, [760.0, 560.0])
     assert wb.rect_of(box.child("picks")).is_none()
 }
+
+test "the open clip's menu offers Save picture and fits 760 by 560 with every row, not the list's" {
+    let i = some_clip("a.mp4", true)
+    i.taped = true
+    i.seconds = 20.0
+    i.auto = "Laughter"
+    let d = on_page(i.clone(), [i.clone()], false)
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    let w = drawn_at(d, [760.0, 560.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let .Some(all) = w.rect_of(panel) else { assert false; return }
+    assert all.x >= -0.5 && all.x + all.w <= 760.5 && all.y >= -0.5 && all.y + all.h <= 560.5
+    for key in ["star", "tags", "good_pick", "false_alarm", "rename", "copy", "discord", "upright", "cover", "picture", "slow", "smaller", "show", "save_highlights", "upload", "game", "profile", "delete"] {
+        let .Some(row) = w.rect_of(panel.child(key)) else { assert false; return }
+        assert row.y >= all.y - 0.5 && row.y + row.h <= all.y + all.h + 0.5
+    }
+    let .Some(row) = w.rect_of(panel.child("picture")) else { assert false; return }
+    // Its place is counted among all 18 rows, so at 560 high each is at most (560 - 20) / 18.
+    assert row.h * 18.0 <= 560.0 - 20.0 + 0.1
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SavePicture
+    // In the list it is not offered.
+    let d2 = on_page(i.clone(), [i.clone()], false)
+    d2.s.page = .Clips
+    d2.s.open = .None
+    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    let w2 = drawn_at(d2, [760.0, 560.0])
+    assert w2.rect_of(panel.child("picture")).is_none()
+    // A screenshot has no picture of its own to save.
+    let shot = Item { path: "a.png", source: "DOOM", video: false, bytes: 1, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+    let d3 = on_page(shot.clone(), [shot], false)
+    d3.s.menu = .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    let w3 = drawn_at(d3, [1280.0, 800.0])
+    assert w3.rect_of(panel.child("picture")).is_none()
+}
+
+test "Save picture is on the S key on a clip's page and in full screen" {
+    for full in [false, true] {
+        let i = some_clip("a.mp4", false)
+        let d = on_page(i.clone(), [i], full)
+        let w = drawn_at(d, [1280.0, 800.0])
+        w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 's' } }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && d.said[0] is .SavePicture
+    }
+    let shot = Item { path: "a.png", source: "DOOM", video: false, bytes: 1, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+    let d = on_page(shot.clone(), [shot], false)
+    let w = drawn_at(d, [1280.0, 800.0])
+    w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 's' } }, show_drawn, hear_drawn)
+    assert d.said.len() == 0
+}

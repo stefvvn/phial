@@ -1100,6 +1100,53 @@ priv fn remove_quiet(path: str) -> () needs { std.sys.Fs } {
     let _ = done
 }
 
+/// Where a picture of `source` saved in `folder` goes: `<folder>\<source> <stamp>.png`, numbered if taken.
+pub fn picture_path(folder: str, source: str, stamp: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let n: u64 = 1
+    let path = "${folder}\\${clip.stamped_name(source, stamp, ".png", 1)}"
+    while exists_or_true(path) {
+        n += 1
+        path = "${folder}\\${clip.stamped_name(source, stamp, ".png", n)}"
+    }
+    path
+}
+
+/// Saves the picture the player showed at `tick` as a PNG in `folder`, named like a screenshot of
+/// `source`, at the film's own size. The file is written under `.part` and renamed when whole.
+pub fn save_picture(path: str, tick: f64, seen: [u32; 2], folder: str, source: str) -> str needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    // The picture's shown size from the file's own track, also for films Phial cannot parse further.
+    let probe = Item { path: path.clone(), source: "", video: true, bytes: 0, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None, other: true }
+    measure(mut probe)
+    let (w, h) = if probe.w > 0 && probe.h > 0 { (probe.w, probe.h) } else {
+        match win.video_info(path) {
+            .Some(v) => (v.w, v.h),
+            .None => (seen[0], seen[1])
+        }
+    }
+    if w < 2 || h < 2 { fail TrimError { why: "Could not read the size of this clip" } }
+    let .Some(rgba) = win.frame_at(path, tick, w, h) else { fail TrimError { why: "Could not read the picture" } }
+    let png = try {
+        Option<Vec<u8>>.Some(image.png_encode(image.Image { w, h, pixels: rgba })?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+    }
+    let .Some(bytes) = png else { fail TrimError { why: "Could not make a PNG" } }
+    let final = try { picture_path(folder, source, win.time_stamp())? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write the picture" } }
+    let part = "${final}.part"
+    let wrote = try { std.sys.Fs.write(part, bytes)?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        remove_quiet(part)
+        fail TrimError { why: "Could not write the picture" }
+    }
+    let renamed = try { std.sys.Fs.rename(part, final)?; true } catch { std.sys.IoError { .. } => false }
+    if !renamed {
+        remove_quiet(part)
+        fail TrimError { why: "Could not write the picture" }
+    }
+    final
+}
+
 /// Where a trim that starts at `from` begins in the picture: the key frame before it, as
 /// `Movie.cut` keeps it. Never before the clip itself.
 pub fn slow_start(path: str, from: f64) -> f64 needs { std.sys.Fs } {
@@ -1370,9 +1417,7 @@ priv fn TrackCursor.ensure(mut c: TrackCursor, start: i64, end: i64) needs { win
             c.begun = true
             candidate
         } else {
-            let gap = candidate - c.next_expected
-            let far = if gap < 0 { 0 - gap } else { gap }
-            if far <= 2 { c.next_expected } else { candidate }
+            clip.goes_on_at(c.next_expected, candidate)
         }
         c.next_expected = pos + frames.to_i64()
         if pos + frames.to_i64() <= start { continue }
@@ -2739,5 +2784,36 @@ test "trimming a clip from another folder saves it in the user's own folder" {
         // What was saved is one of Phial's own clips now.
         let own = scan("${root}\\own", [])
         assert own.len() == 1 && own[0].path == new && own[0].source == "Apex" && !own[0].other
+    }
+}
+
+test "a saved picture is named and placed like a screenshot of its game, and a taken name gets a number" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_picture")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let clips = "${td.path()}\\clips"
+        let folder = "${clips}\\DOOM"
+        let ok = try { std.sys.Fs.make_dir_all(folder)?; true } catch { std.sys.IoError { .. } => false }
+        assert ok
+        let stamp = "2026-12-30 07.01.00"
+        let first = try { picture_path(folder, "DOOM", stamp)? } catch { std.sys.IoError { .. } => "" }
+        assert first == "${folder}\\DOOM ${stamp}.png"
+        let wrote = try { std.sys.Fs.write(first, [1u8, 2, 3])?; true } catch { std.sys.IoError { .. } => false }
+        assert wrote
+        let second = try { picture_path(folder, "DOOM", stamp)? } catch { std.sys.IoError { .. } => "" }
+        assert second == "${folder}\\DOOM ${stamp} (2).png"
+        let wrote2 = try { std.sys.Fs.write(second, [4u8, 5])?; true } catch { std.sys.IoError { .. } => false }
+        assert wrote2
+        let third = try { picture_path(folder, "DOOM", stamp)? } catch { std.sys.IoError { .. } => "" }
+        assert third == "${folder}\\DOOM ${stamp} (3).png"
+        // It is listed as a screenshot of that game, with its heading.
+        let items = scan(clips, [])
+        assert items.len() == 2
+        for i in items {
+            assert !i.video && i.source == "DOOM" && i.heading() == "DOOM" && i.seconds == 0.0
+        }
+        // A game whose name has what Windows refuses keeps the name a screenshot would get.
+        assert clip.stamped_name("A:B", stamp, ".png", 1) == "AB ${stamp}.png"
+        assert clip.stamped_name("Desktop", stamp, ".png", 2) == "Desktop ${stamp} (2).png"
     }
 }
