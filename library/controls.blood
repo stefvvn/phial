@@ -33,10 +33,14 @@ priv fn is_remixed(o: Opened) -> bool { o.multi_audio && (!o.keep_game || !o.kee
 /// How long the highlights of a recording are in all, in seconds.
 pub fn highlights_time(o: Opened) -> f64 { clip.total_time(o.highlights).to_f64() / 10_000_000.0 }
 
+/// Whether the recording has moments to choose from, watched, or saved.
+pub fn can_choose_highlights(o: Opened) -> bool { o.item.taped && o.highlight_candidates.len() > 0 }
+
 priv fn tracks(o: Opened) -> Vec<Switch> {
     let out: Vec<Switch> = [Switch { key: "loop", label: "Loop", said: "Repeat what is between the grips", glyph: "\u{e8ee}", on: o.loop_trim, msg: .ToggleLoop }]
-    if o.item.taped && o.highlights.len() > 0 {
-        out.push(Switch { key: "highlights", label: "Highlights", said: "Play the highlights, ${clock(highlights_time(o))}", glyph: "\u{e786}", on: o.highlighting, msg: .Highlights })
+    if can_choose_highlights(o) {
+        let said = if o.highlights.len() > 0 { "Play the highlights, ${clock(highlights_time(o))}" } else { "Choose moments to watch" }
+        out.push(Switch { key: "highlights", label: "Highlights", said, glyph: "\u{e786}", on: o.highlighting, msg: .Highlights })
     }
     if o.multi_audio {
         out.push(Switch { key: "game_audio", label: "Game", said: "Game sound, here and when you save", glyph: "\u{e7fc}", on: o.keep_game, msg: .ToggleGame })
@@ -98,7 +102,8 @@ priv fn file_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
 priv fn side_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
     let files = file_width(s, o, fit, mut v)
     let trim = trim_width(o, fit == .Wide || fit == .Long, mut v)
-    if fit == .Wide { files + KEY_GAP + trim } else { std.num.max(files, trim + KEY_GAP + discord_most(mut v, s.discord_limit(), true)) }
+    let choose = if can_choose_highlights(o) { button_width(mut v, "Choose") + KEY_GAP } else { 0.0 }
+    choose + if fit == .Wide { files + KEY_GAP + trim } else { std.num.max(files, trim + KEY_GAP + discord_most(mut v, s.discord_limit(), true)) }
 }
 
 pub fn fit_of(s: State, o: Opened, room: f32, mut v: ui.View<Msg>) -> Fit {
@@ -210,6 +215,10 @@ pub fn controls(s: State, o: Opened, fit: Fit, room: f32, mut v: ui.View<Msg>) n
                 playback_row(s, o, false, room, mut v)
             }
             v.row("actions", ui.Box { gap: KEY_GAP, align: .Center }) { mut v =>
+                if can_choose_highlights(o) {
+                    button(mut v, "choose", "Choose", .Glass, .ChooseHighlights)
+                    tell(mut v, "Choose which moments to watch or save", .ChooseHighlights)
+                }
                 if cut { trim_controls(o, false, mut v) }
                 v.space()
                 file_actions(s, o, fit, mut v)
@@ -226,6 +235,10 @@ pub fn controls(s: State, o: Opened, fit: Fit, room: f32, mut v: ui.View<Msg>) n
         // As wide with a trim as without, so the time and the key beside it stay where they are.
         let w = side_width(s, o, fit, mut v)
         v.row("side", ui.Box { w: .Fixed(w), gap: KEY_GAP, align: .Center, justify: .End }) { mut v =>
+            if can_choose_highlights(o) {
+                button(mut v, "choose", "Choose", .Glass, .ChooseHighlights)
+                tell(mut v, "Choose which moments to watch or save", .ChooseHighlights)
+            }
             if cut && fit != .Wide { discord_key(s, o, true, mut v) }
             if cut { trim_controls(o, fit == .Wide || fit == .Long, mut v) }
             if !cut || fit == .Wide { file_actions(s, o, fit, mut v) }

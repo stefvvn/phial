@@ -38,7 +38,15 @@ This repository is public. Keep names, machine paths and keys out of it.
   Settings > About opens it again. Its folders of other programs are looked for once in the worker
   (`DefaultFolders`) and shown last, at most three, added to `other_folders` in place and never copied or changed.
 - Watching highlights (`clip/highlights.blood`, `library/state.blood`) only plays ranges in the existing player: it
-  makes no files and changes no trim.
+  makes no files and changes no trim. On a recording's page **Choose** (`library/controls.blood`,
+  `library/highlight_view.blood`) opens its moments in order with time, reason, length and a check mark: a row puts it
+  in or takes it out, its time goes there in the player, and Save highlights, Watch and Phial's choice act on that
+  choice; with none chosen Save and Watch are off. It counts only while that recording is open, is written to no file
+  and is forgotten when another clip opens; the list's **Save highlights** menu keeps Phial's choice. Candidates are
+  already merged and apart, so any subset saves without overlap and Phial's unchanged choice is exactly
+  `clip.highlights`. If the open recording grows or its marks arrive later, its moments are worked out again: a moment
+  still there under the same start keeps what the user changed, new ones start as Phial chose them, and one that is
+  gone goes with its change.
 - Deleting asks first and goes to the recycle bin. The one exception is `recorder/tidy.blood`, which keeps the
   recordings Phial makes on its own within the room the user set. It runs when `auto_record` or any game's profile
   wants automatic recording, and it may only delete those automatic ones (`sess` in the file), with the name they were

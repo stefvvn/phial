@@ -36,7 +36,11 @@ priv fn some_clip(path: str, marked: bool) -> Item {
 
 priv fn on_page(item: Item, move items: Vec<Item>, full: bool, classic: bool = false, hover_at: Option<f32> = .None) -> Drawn {
     let o = Opened { to: item.seconds, item: item.clone(), hover_at }
-    if item.taped { o.highlights = clip.highlights(item.marks, (item.seconds * 10_000_000.0).to_i64()) }
+    if item.taped {
+        o.highlight_candidates = clip.candidates(item.marks, (item.seconds * 10_000_000.0).to_i64())
+        for c in o.highlight_candidates { o.highlight_picked.push(c.phial) }
+        o.highlights = clip.chosen_ranges(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
+    }
     let s = State { host: 0, settings: clip.Settings { vial_style: classic }, items, page: .Clip, open: .Some(o), now: clip.SECOND }
     s.full.on = full
     s.full.shown = true
@@ -1678,6 +1682,134 @@ test "the join panel says why Join is dimmed when fewer than two clips are left"
         assert join.x + join.w <= 760.0
         assert join_why(n).len() > 0
     }
+}
+
+test "the choose panel lists every moment, scrolls and its keys press at 760 and 1120" {
+    let item = some_clip("a.mp4", false)
+    item.taped = true
+    item.seconds = 1230.0
+    item.marks = []
+    for i in 0..40i64 { item.marks.push(clip.Mark { at: (30 + i * 30) * clip.SECOND, what: .Kill }) }
+    let cands = clip.candidates(item.marks.view_of(), (item.seconds * 10_000_000.0).to_i64())
+    assert cands.len() == 40
+    // The Choose key is on a recording with moments, and opens the panel.
+    let plain = on_page(item.clone(), [item.clone()], false)
+    let we = drawn_at(plain, [760.0f32, 560.0])
+    let page = ui.key("window").child("root").child("clip")
+    let row_id = if we.rect_of(page.child("actions_stack")).is_some() { page.child("actions_stack").child("actions") } else { page.child("actions").child("side") }
+    let .Some(choose) = we.rect_of(row_id.child("choose").child("hit")) else { assert false; return }
+    assert choose.x >= 0.0 && choose.x + choose.w <= 760.0 - EDGE + 0.6
+    press_at(mut plain, mut we, [choose.x + choose.w / 2.0, choose.y + choose.h / 2.0])
+    assert plain.said.len() == 1 && plain.said[0] is .ChooseHighlights
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let d = on_page(item.clone(), [item.clone()], false)
+        d.s.choosing_highlights = .Some(HighlightPanel {})
+        let w = drawn_at(d, size)
+        let panel = ui.key("window").child("question").child("place").child("panel")
+        let .Some(p) = w.rect_of(panel) else { assert false; return }
+        assert p.x >= -0.5 && p.x + p.w <= size[0] + 0.5 && p.y >= -0.5 && p.y + p.h <= size[1] + 0.5
+        let .Some(list) = w.rect_of(panel.child("list")) else { assert false; return }
+        assert list.x >= p.x - 0.5 && list.x + list.w <= p.x + p.w + 0.5
+        let .Some(summary) = w.rect_of(panel.child("summary")) else { assert false; return }
+        assert summary.x >= p.x - 0.5 && summary.x + summary.w <= p.x + p.w + 0.5 && summary.y >= list.y + list.h - 0.5
+        for key in ["save", "watch"] {
+            let .Some(key_hit) = w.rect_of(panel.child("answers").child("${key}_key").child(key).child("hit")) else { assert false; return }
+            assert key_hit.x >= p.x - 0.5 && key_hit.x + key_hit.w <= p.x + p.w + 0.5 && key_hit.y >= list.y + list.h - 0.5 && key_hit.y + key_hit.h <= p.y + p.h
+        }
+        // At first the choices are Phial's, so there is nothing to go back to.
+        assert w.rect_of(panel.child("answers").child("choice").child("hit")).is_none()
+        let shown = 0u64
+        for i in 0..cands.len() {
+            let row = panel.child("list").child("moment").index(cands[i].from.to_u64())
+            if w.rect_of(row) is .Some(r) {
+                shown += 1
+                assert r.x >= list.x - 0.5 && r.x + r.w <= list.x + list.w + 0.5 && r.y >= list.y - 0.5 && r.y < list.y + list.h
+                let cells = [
+                    row.child("time").child("hit")
+                    row.child("pick").child("hit")
+                    row.child("pick").child("face").child("why").child("text")
+                    row.child("pick").child("face").child("length").child("text")
+                    row.child("pick").child("face").child("check")
+                ]
+                for cell_id in cells {
+                    let .Some(cell) = w.rect_of(cell_id) else { assert false; return }
+                    assert cell.x >= r.x - 0.5 && cell.x + cell.w <= r.x + r.w + 0.5 && cell.y >= r.y - 0.5 && cell.y + cell.h <= r.y + r.h + 0.5
+                }
+                if i < 6 {
+                    assert w.rect_of(row.child("pick").child("face").child("check").child("tick")).is_some()
+                } else if i == 7 {
+                    assert w.rect_of(row.child("pick").child("face").child("check").child("tick")).is_none()
+                }
+            }
+        }
+        assert shown > 0 && shown < ((PICK_LIST_H / PICK_ROW_H).to_u64() + 2)
+        assert shown < cands.len() && w.rect_of(panel.child("list").child("moment").index(cands[39].from.to_u64())).is_none()
+        // A row toggles, its time goes there, and the wheel scrolls the list.
+        let .Some(row0) = w.rect_of(panel.child("list").child("moment").index(cands[0].from.to_u64())) else { assert false; return }
+        press_at(mut d, mut w, [row0.x + row0.w / 2.0, row0.y + row0.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .PickHighlight { .. }
+        let .PickHighlight { from: toggled } = d.said[0] else { assert false; return }
+        assert toggled == cands[0].from
+        d.said.clear()
+        let .Some(time_hit) = w.rect_of(panel.child("list").child("moment").index(cands[0].from.to_u64()).child("time").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [time_hit.x + time_hit.w / 2.0, time_hit.y + time_hit.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .PickHighlightTime { .. }
+        let .PickHighlightTime { from: went } = d.said[0] else { assert false; return }
+        assert went == cands[0].from
+        d.said.clear()
+        w.input_with(mut d, .Wheel { x: list.x + list.w / 2.0, y: list.y + list.h / 2.0, dy: 120.0 }, show_drawn, hear_drawn)
+        assert d.said.any({ m => m is .PickHighlightScroll { by } && by == 120.0 })
+        d.said.clear()
+        let .Some(save_hit) = w.rect_of(panel.child("answers").child("save_key").child("save").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [save_hit.x + save_hit.w / 2.0, save_hit.y + save_hit.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .PickHighlightSave
+        d.said.clear()
+        let .Some(watch_hit) = w.rect_of(panel.child("answers").child("watch_key").child("watch").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [watch_hit.x + watch_hit.w / 2.0, watch_hit.y + watch_hit.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .PickHighlightWatch
+        // Keys of the clip behind are silent. Escape closes the panel only.
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Delete }, show_drawn, hear_drawn)
+        assert !d.said.any({ m => m is .Delete })
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Space }, show_drawn, hear_drawn)
+        assert !d.said.any({ m => m is .Play })
+        d.said.clear()
+        w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 'h' } }, show_drawn, hear_drawn)
+        assert !d.said.any({ m => m is .Highlights })
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && d.said[0] is .CloseHighlights
+        if size[0] == 760.0 {
+            // Scrolled to the end, the last moment is drawn and the first is not.
+            let d2 = on_page(item.clone(), [item.clone()], false)
+            d2.s.choosing_highlights = .Some(HighlightPanel { scroll: 40.0 * PICK_ROW_H - PICK_LIST_H })
+            let w2 = drawn_at(d2, size)
+            assert w2.rect_of(panel.child("list").child("moment").index(cands[39].from.to_u64())).is_some()
+            assert w2.rect_of(panel.child("list").child("moment").index(cands[0].from.to_u64())).is_none()
+        }
+    }
+    // Turning a moment off shows Phial's choice, and leaves the choice panel with nothing chosen.
+    let off = on_page(item.clone(), [item.clone()], false)
+    change(mut off, { mut o =>
+        o.highlight_picked[0] = false
+        o.highlights = clip.chosen_ranges(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
+    })
+    off.s.choosing_highlights = .Some(HighlightPanel {})
+    let wo = drawn_at(off, [760.0f32, 560.0])
+    let panel = ui.key("window").child("question").child("place").child("panel")
+    let .Some(choice) = wo.rect_of(panel.child("answers").child("choice").child("hit")) else { assert false; return }
+    press_at(mut off, mut wo, [choice.x + choice.w / 2.0, choice.y + choice.h / 2.0])
+    assert off.said.len() == 1 && off.said[0] is .PickHighlightChoice
+    let none = on_page(item.clone(), [item.clone()], false)
+    change(mut none, { mut o =>
+        for i in 0..o.highlight_picked.len() { o.highlight_picked[i] = false }
+        o.highlights = []
+    })
+    none.s.choosing_highlights = .Some(HighlightPanel {})
+    let wn = drawn_at(none, [760.0f32, 560.0])
+    assert wn.rect_of(panel.child("answers").child("save_key")).is_some() && wn.rect_of(panel.child("answers").child("watch_key")).is_some()
+    assert wn.rect_of(panel.child("summary")).is_some()
 }
 
 test "the export strip shows a join and its Cancel sends CancelExport" {
