@@ -85,8 +85,35 @@ priv fn described(desc: u64) -> Adapter needs { Os, std.Unsafe } {
     }
 }
 
+/// Whether an adapter of this `D3DKMT_ADAPTERTYPE` is only a display that a program made up, as those for streaming
+/// to another device do. Windows gives it the name and numbers of the card that draws for it, so one card would be
+/// listed twice, and neither could be told from the other.
+priv fn only_shows(kind: u32) -> bool {
+    // RenderSupported, IndirectDisplayDevice
+    kind & 1 == 0 && kind >> 6 & 1 != 0
+}
+
+/// The `D3DKMT_ADAPTERTYPE` of an adapter, or 1, one that renders, when Windows does not say.
+priv fn adapter_kind(luid: u64) -> u32 needs { Os, std.Unsafe } {
+    let ask = zalloc(48)
+    defer Api.mem_free(ask)
+    // D3DKMT_OPENADAPTERFROMLUID: the LUID, and the handle that comes back.
+    wr64(ask, 0, luid)
+    if Api.open_adapter(ask) < 0 { return 1 }
+    let handle = rd32(ask, 8)
+    // D3DKMT_QUERYADAPTERINFO: the handle, KMTQAITYPE_ADAPTERTYPE, and where to write how much.
+    wr32(ask, 16, handle)
+    wr32(ask, 20, 15)
+    wr64(ask, 24, ask + 40)
+    wr32(ask, 32, 4)
+    let kind: u32 = if Api.query_adapter(ask + 16) < 0 { 1 } else { rd32(ask, 40) }
+    wr32(ask, 0, handle)
+    let _ = Api.close_adapter(ask)
+    kind
+}
+
 /// The local hardware adapters, in DXGI's order; index 0 is the automatic default. Software and
-/// remote adapters are left out because they have no hardware video encoder.
+/// remote adapters are left out because they have no hardware video encoder, and so are made-up displays.
 pub fn adapters() -> Vec<Adapter> needs { Os, std.Unsafe } {
     let found: Vec<Adapter> = []
     let factory: u64 = 0
@@ -99,7 +126,7 @@ pub fn adapters() -> Vec<Adapter> needs { Os, std.Unsafe } {
             if Call.i1(method(raw, IDXGIAdapter1_GetDesc1), raw, desc) >= 0 {
                 // DXGI_ADAPTER_FLAG_REMOTE = 1, DXGI_ADAPTER_FLAG_SOFTWARE = 2.
                 let flags = rd32(desc, DXGI_ADAPTER_DESC1_Flags)
-                if flags & 3 == 0 {
+                if flags & 3 == 0 && !only_shows(adapter_kind(rd64(desc, DXGI_ADAPTER_DESC1_AdapterLuid))) {
                     let info = described(desc)
                     let monitors: Vec<u64> = []
                     for j in 0..16u64 {
@@ -156,6 +183,14 @@ test "adapter keys identify a device across reboot, not its LUID" {
     let c = Adapter { key: adapter_key("Test GPU", 0x10de, 0x2685, 0x1234, 0xa1), name: "Test GPU", vendor: 0x10de, device: 0x2685, subsys: 0x1234, revision: 0xa1, luid: 1 }
     assert a.key != c.key
     assert saved_name("not a key") == ""
+}
+
+test "a display that a program made up is not a graphics card" {
+    // As Windows told of a streaming program's display, a card with monitors, one without, and its own software one.
+    assert only_shows(0x342)
+    assert !only_shows(0x231b) && !only_shows(0x1) && !only_shows(0x105)
+    // A card that also shows such a display itself, and an answer that says nothing.
+    assert !only_shows(0x41) && !only_shows(0)
 }
 
 test "choosing a saved adapter separates automatic, missing and ambiguous" {

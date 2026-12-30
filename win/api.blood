@@ -18,6 +18,9 @@ pub shareable extern service Api {
     fn close(handle: u64) -> i32 = "CloseHandle";
     fn create_mutex(sec: u64, owner: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
     fn last_error() -> u32 = "GetLastError";
+    fn open_adapter(ask: u64) -> i32 = "D3DKMTOpenAdapterFromLuid";
+    fn query_adapter(ask: u64) -> i32 = "D3DKMTQueryAdapterInfo";
+    fn close_adapter(ask: u64) -> i32 = "D3DKMTCloseAdapter";
     fn create_dxgi_factory1(@ptr iid: [Guid], mut out: u64) -> i32 = "CreateDXGIFactory1";
     fn create_file_mapping(file: u64, sec: u64, protect: u32, hi: u32, lo: u32, @ptr name: [u16]) -> u64 = "CreateFileMappingW";
     fn open_file_mapping(access: u32, inherit: i32, @ptr name: [u16]) -> u64 = "OpenFileMappingW";
