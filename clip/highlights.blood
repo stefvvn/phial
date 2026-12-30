@@ -61,8 +61,116 @@ pub fn highlights(marks: [Mark], length: i64) -> Vec<Highlight> {
     out
 }
 
+/// One moment that can be chosen from a recording: a stretch, why it is one, what it is worth,
+/// and whether Phial chose it. All of them are in order and do not overlap.
+@derive(Eq) pub struct HighlightCandidate { pub from: i64, pub to: i64, pub why: str, pub worth: u32, pub phial: bool }
+
+/// The moments `marks` in a recording `length` long can make, in order and apart, so any of them
+/// can be chosen or left out. The ones Phial chose are exactly `highlights`.
+pub fn candidates(marks: [Mark], length: i64) -> Vec<HighlightCandidate> {
+    if length <= 0 || marks.len() == 0 { return [] }
+    let events = events_of(marks, length)
+    let (chosen, rest) = choose_split(events, length)
+    let out: Vec<HighlightCandidate> = []
+    for r in chosen { out.push(HighlightCandidate { from: r.from, to: r.to, why: r.why.clone(), worth: r.worth, phial: true }) }
+    if rest.len() == 0 { return out }
+    // What did not fit is added in the gaps between what did, so a subset never overlaps. A piece that is left of one
+    // counts only with the moment itself in it: the seconds after a kill that is in another row are no kill.
+    let left: Vec<Range> = []
+    for e in rest { add_range(mut left, e, length) }
+    for l in left {
+        let from = l.from
+        let to = l.to
+        let done = false
+        for o in chosen {
+            if o.to <= from { continue }
+            if o.from >= to { break }
+            if o.from > from { add_piece(mut out, rest, from, std.num.min(o.from, to)) }
+            from = std.num.max(from, o.to)
+            if from >= to { done = true; break }
+        }
+        if !done { add_piece(mut out, rest, from, to) }
+    }
+    out.sort_by_key({ c => c.from })
+    out
+}
+
+/// The piece from `from` to `to` as a moment to choose, named after the best of `events` that is whole in it.
+priv fn add_piece(mut out: Vec<HighlightCandidate>, events: [Event], from: i64, to: i64) {
+    if to - from < MERGE_GAP { return }
+    let best: Option<u64> = .None
+    for i in 0..events.len() {
+        if events[i].first < from || events[i].last > to { continue }
+        if best is .Some(b) && events[b].worth >= events[i].worth { continue }
+        best = .Some(i)
+    }
+    if best is .Some(b) { out.push(HighlightCandidate { from, to, why: events[b].why.clone(), worth: events[b].worth, phial: false }) }
+}
+
+/// How many are chosen.
+pub fn chosen_count(picked: [bool]) -> u64 {
+    let n: u64 = 0
+    for p in picked { if p { n += 1 } }
+    n
+}
+
+/// The ranges of the candidates that are chosen, in the order they happen. Two that touch are one, as in
+/// `add_range`: cut apart, the second would begin at the key frame before it and show some of the first again.
+pub fn chosen_ranges(cands: [HighlightCandidate], picked: [bool]) -> Vec<Highlight> {
+    let out: Vec<Highlight> = []
+    let worth: u32 = 0
+    for i in 0..cands.len() {
+        if i < picked.len() && picked[i] {
+            if out.len() > 0 && cands[i].from - out[out.len() - 1].to < MERGE_GAP {
+                let k = out.len() - 1
+                out[k].to = cands[i].to
+                if cands[i].worth > worth { worth = cands[i].worth; out[k].why = cands[i].why.clone() }
+                continue
+            }
+            worth = cands[i].worth
+            out.push(Highlight { from: cands[i].from, to: cands[i].to, why: cands[i].why.clone() })
+        }
+    }
+    out
+}
+
+/// Whether these choices are still Phial's own, with nothing changed.
+pub fn matches_phial(cands: [HighlightCandidate], picked: [bool]) -> bool {
+    for i in 0..cands.len() {
+        let on = i < picked.len() && picked[i]
+        if on != cands[i].phial { return false }
+    }
+    true
+}
+
+/// Keeps what the user changed when the moments are worked out again, for a recording that grew
+/// or whose marks came later. A moment that is still there keeps its choice; new ones start as
+/// Phial chose them.
+pub fn carry_picks(old: [HighlightCandidate], was: [bool], now: [HighlightCandidate]) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for n in now {
+        let on = n.phial
+        for i in 0..old.len() {
+            if old[i].from == n.from {
+                if i < was.len() && was[i] != old[i].phial { on = was[i] }
+                break
+            }
+        }
+        out.push(on)
+    }
+    out
+}
+
 /// The best moments as `highlights` gives them, each with its worth. Ties are settled by time.
 pub fn rated(marks: [Mark], length: i64) -> Vec<RatedHighlight> {
+    if length <= 0 || marks.len() == 0 { return [] }
+    let events = events_of(marks, length)
+    let (chosen, _) = choose_split(events, length)
+    [RatedHighlight { from: r.from, to: r.to, why: r.why.clone(), worth: r.worth } for r in chosen]
+}
+
+/// The moments of `marks`, before any are chosen, best first and of equals the earlier.
+priv fn events_of(marks: [Mark], length: i64) -> Vec<Event> {
     if length <= 0 || marks.len() == 0 { return [] }
     let sorted: Vec<Mark> = []
     for m in marks { sorted.push(m) }
@@ -124,18 +232,29 @@ pub fn rated(marks: [Mark], length: i64) -> Vec<RatedHighlight> {
         if a.worth != b.worth { if a.worth > b.worth { .Less } else { .Greater } }
         else if a.first < b.first { .Less } else if a.first > b.first { .Greater } else { .Equal }
     })
+    events
+}
+
+/// The ranges Phial chooses, and the moments left over after the budget is full.
+priv fn choose_split(events: [Event], length: i64) -> (Vec<Range>, Vec<Event>) {
     // The user's own marks are always in. The rest is added until it fills about a minute and a half, before any
     // are joined: in a busy match everything touches, and all of it would be one moment.
     let own: Vec<Range> = []
     for e in events { if e.own { add_range(mut own, e, length) } }
     let chosen = own.clone()
     let free = time_of(own) + HIGHLIGHT_BUDGET
+    let rest: Vec<Event> = []
+    let stopped = false
     for e in events {
         if e.own { continue }
-        if time_of(chosen) >= free { break }
-        add_range(mut chosen, e, length)
+        if stopped || time_of(chosen) >= free {
+            stopped = true
+            rest.push(e.clone())
+        } else {
+            add_range(mut chosen, e, length)
+        }
     }
-    [RatedHighlight { from: r.from, to: r.to, why: r.why.clone(), worth: r.worth } for r in chosen]
+    (chosen, rest)
 }
 
 /// The worth of the best moment among `marks`, or 0 when there is none. Uses the same scale as
@@ -266,4 +385,112 @@ test "a match full of kills is not one long moment" {
     let r = highlights(marks, 500 * SECOND)
     assert total_time(r) >= HIGHLIGHT_BUDGET && total_time(r) < HIGHLIGHT_BUDGET + 30 * SECOND
     assert r.any({ h => h.why == "5 kills" })
+}
+
+priv fn varied_what(n: u64) -> What {
+    match n % 12 {
+        0 => .Kill
+        1 => .Headshot
+        2 => .Death
+        3 => .Own
+        4 => .Baron
+        5 => .Dragon
+        6 => .Victory
+        7 => .Inhibitor
+        8 => .Objective
+        9 => .Tower
+        10 => .Laugh
+        _ => .Shout
+    }
+}
+
+test "candidates stay apart and Phial's choice is exactly today's highlights on many mark lists" {
+    let seed: u64 = 0x1234_5678_9abc_def0
+    for _ in 0..400u64 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let count = (seed >> 32) % 22
+        let marks: Vec<Mark> = []
+        let at: i64 = 0
+        for _ in 0..count {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            // Gaps from touching (0.5 s) to well apart (24 s), so ranges overlap, nearly touch and stay apart.
+            let gap = ((seed >> 20) % 48).to_i64() * SECOND / 2
+            at += gap
+            marks.push(Mark { at, what: varied_what(seed >> 8) })
+        }
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let length = std.num.max(at + ((seed >> 30) % 25).to_i64() * SECOND, SECOND / 2)
+        let c = candidates(marks.view_of(), length)
+        let picked: Vec<bool> = []
+        for x in c { picked.push(x.phial) }
+        assert chosen_ranges(c.view_of(), picked.view_of()) == highlights(marks.view_of(), length)
+        for i in 0..c.len() {
+            assert c[i].from < c[i].to && c[i].from >= 0 && c[i].to <= length
+            if i > 0 { assert c[i - 1].to <= c[i].from }
+        }
+        assert matches_phial(c.view_of(), picked.view_of())
+    }
+}
+
+test "what did not fit the budget is still a candidate, apart from what did" {
+    // Six barons fill the budget, so the kill between two of them did not fit. A kill far away did not either.
+    let marks: Vec<Mark> = []
+    for s in [20i64, 46, 80, 110, 140, 170] { marks.push(Mark { at: s * SECOND, what: .Baron }) }
+    marks.push(Mark { at: 33 * SECOND, what: .Kill })
+    marks.push(Mark { at: 250 * SECOND, what: .Kill })
+    let c = candidates(marks.view_of(), 300 * SECOND)
+    assert c.len() == 8
+    let picked: Vec<bool> = []
+    for x in c { picked.push(x.phial) }
+    assert chosen_ranges(c.view_of(), picked.view_of()) == highlights(marks.view_of(), 300 * SECOND)
+    assert total_time(chosen_ranges(c.view_of(), picked.view_of())) == HIGHLIGHT_BUDGET
+    // The far kill keeps its whole 15 s. The one between two barons takes only the gap left between them.
+    let far = c.any({ x => !x.phial && x.from == 240 * SECOND && x.to == 255 * SECOND && x.why == "Kill" })
+    let between = c.any({ x => !x.phial && x.from == 25 * SECOND && x.to == 36 * SECOND && x.why == "Kill" })
+    assert far && between
+    for i in 0..c.len() { if i > 0 { assert c[i - 1].to <= c[i].from } }
+    // Any subset can be chosen, and is still in order and apart.
+    let solo: Vec<bool> = []
+    for i in 0..c.len() { solo.push(i == 1) }
+    let one = chosen_ranges(c.view_of(), solo.view_of())
+    assert one.len() == 1 && one[0].from == 25 * SECOND && one[0].to == 36 * SECOND
+    let all: Vec<bool> = []
+    for _ in c { all.push(true) }
+    let every = chosen_ranges(c.view_of(), all.view_of())
+    // The first two barons and the kill between them touch, so they are one stretch, named after the best of them.
+    assert chosen_count(all) == 8 && every.len() == 6
+    assert every[0].from == 10 * SECOND && every[0].to == 51 * SECOND && every[0].why == "Baron"
+    for i in 1..every.len() { assert every[i].from - every[i - 1].to >= MERGE_GAP }
+    assert total_time(every) == 11 * SECOND + 6 * 15 * SECOND + 15 * SECOND
+}
+
+test "the seconds left of a moment that is in another row are no moment" {
+    // The kill at 24 s is in the stretch of the first baron. After that only its last four seconds are left.
+    let marks: Vec<Mark> = []
+    for s in [20i64, 60, 90, 120, 150, 180] { marks.push(Mark { at: s * SECOND, what: .Baron }) }
+    marks.push(Mark { at: 24 * SECOND, what: .Kill })
+    let c = candidates(marks, 300 * SECOND)
+    assert c.len() == 6 && !c.any({ x => x.why == "Kill" })
+}
+
+test "a moment the user changed keeps its choice when marks come later" {
+    let marks: Vec<Mark> = [Mark { at: 20 * SECOND, what: .Baron }, Mark { at: 60 * SECOND, what: .Dragon }]
+    let old = candidates(marks.view_of(), 100 * SECOND)
+    let was: Vec<bool> = []
+    for x in old { was.push(x.phial) }
+    was[0] = false
+    was[1] = false
+    // A later mark adds a moment, and the recording grew so the last one is longer.
+    let late: Vec<Mark> = [Mark { at: 20 * SECOND, what: .Baron }, Mark { at: 60 * SECOND, what: .Dragon }, Mark { at: 90 * SECOND, what: .Own }]
+    let now = candidates(late.view_of(), 120 * SECOND)
+    assert now.len() == 3
+    let kept = carry_picks(old.view_of(), was.view_of(), now.view_of())
+    // The two the user turned off stay off; the new moment is Phial's choice.
+    assert kept == [false, false, true]
+    assert !matches_phial(now.view_of(), kept.view_of())
+    // A moment that went away leaves nothing; the one still there keeps its change.
+    let only: Vec<Mark> = [Mark { at: 60 * SECOND, what: .Dragon }]
+    let shorter = candidates(only.view_of(), 100 * SECOND)
+    let left = carry_picks(old.view_of(), was.view_of(), shorter.view_of())
+    assert left == [false]
 }

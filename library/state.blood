@@ -130,6 +130,17 @@ pub enum Msg {
     CoverRemove { index: u64 }
     /// Saves a recording's highlights, or the open clip's, as one new clip beside it.
     SaveHighlights
+    /// Opens the panel that chooses the moments of the open recording, or closes it, chooses or
+    /// leaves out one, goes to one, saves or watches the chosen ones, goes back to Phial's choice,
+    /// or scrolls its list.
+    ChooseHighlights
+    CloseHighlights
+    PickHighlight { from: i64 }
+    PickHighlightTime { from: i64 }
+    PickHighlightSave
+    PickHighlightWatch
+    PickHighlightChoice
+    PickHighlightScroll { by: f32 }
     /// Opens the panel that chooses the order the selected videos are joined in.
     Join
     /// Closes the join panel, moves a row up or down, leaves one out, turns the order around,
@@ -163,6 +174,8 @@ pub enum Msg {
     Star
     /// The same for one clip in the list.
     StarOne { index: u64 }
+    /// Says an auto clip saved for a reaction was a good pick or a false alarm.
+    Pick { good: bool }
     /// Asks for a new name, takes what is typed, and then uses it or not.
     Rename
     TypeName { change: ui.FieldChange }
@@ -374,13 +387,24 @@ pub struct Opened {
     pub sought: f32 = -1.0
     /// Dual-channel audio peak envelope for timeline rendering.
     pub wave: Option<clip.Wave> = .None
-    /// The best moments of an open recording, ready before it is drawn.
+    /// Every moment of an open recording that can be chosen, in order and apart.
+    pub highlight_candidates: Vec<clip.HighlightCandidate> = []
+    /// Which of them are chosen now, one for each candidate.
+    pub highlight_picked: Vec<bool> = []
+    /// The chosen moments, ready before the page is drawn.
     pub highlights: Vec<clip.Highlight> = []
     /// Whether it plays only those, which one, and whether the needle has arrived there yet.
     pub highlighting: bool = false
     pub highlight_at: u64 = 0
     pub highlight_arrived: bool = false
 }
+
+/// The panel that chooses which moments of a recording are watched or saved, and how far its list is scrolled.
+pub struct HighlightPanel { pub scroll: f32 = 0.0 }
+
+/// The height of one moment row in the choose panel, and how many fit before it scrolls.
+pub const PICK_ROW_H: f32 = 38.0
+pub const PICK_LIST_H: f32 = 240.0
 
 /// The menu of a clip that was right-clicked.
 pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
@@ -542,6 +566,10 @@ pub struct State {
     pub tags: Vec<clip.TagClip> = []
     /// Whether `tags` could be read. When not, they are left alone and nothing is reclaimable.
     pub tags_ok: bool = true
+    /// What the user said of reaction auto clips, by `clip.star_key`.
+    pub picks: Vec<clip.Pick> = []
+    /// Whether `picks` could be read. When not, they are left alone.
+    pub picks_ok: bool = true
     /// What the user decided about session starts, by `clip.star_key`.
     pub sessions: Vec<clip.SessionEdit> = []
     /// Whether `sessions` could be read. When not, they are left alone.
@@ -554,6 +582,8 @@ pub struct State {
     pub recapping: Option<Recapping> = .None
     /// The join panel that is open, if any.
     pub joining: Option<Joining> = .None
+    /// The panel that chooses the moments of the open recording, if any.
+    pub choosing_highlights: Option<HighlightPanel> = .None
     /// The days whose heading offers a Recap key, worked out when the list changes.
     pub recap_days: Vec<i64> = []
     pub scanned: bool = false
@@ -929,6 +959,8 @@ pub fn State.smaller_asks(s: State) -> bool { s.asking_smaller.is_some() }
 
 pub fn State.joining_asks(s: State) -> bool { s.joining.is_some() }
 
+pub fn State.choosing_highlights_asks(s: State) -> bool { s.choosing_highlights.is_some() }
+
 /// What the window says when making smaller copies ends.
 pub fn smaller_report(made: u64, total: u64, saved: u64, failed: u64, first_why: str) -> str {
     if made == 0 && failed == 1 && first_why.len() > 0 { return first_why.clone() }
@@ -1038,7 +1070,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() { return }
+    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.choosing_highlights_asks() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() { return }
     if s.page == .Clip {
         if s.full.on { return }
         if s.open is .Some(o) {
@@ -1102,6 +1134,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.tagging = .None
             s.recapping = .None
             s.joining = .None
+            s.choosing_highlights = .None
             s.asking_smaller = .None
             s.choosing_tag = false
             s.page = page
@@ -1158,7 +1191,9 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .ToggleGame => s.toggle_track(true)
         .ToggleVoice => s.toggle_track(false)
         .MatchDetails => s.with_open({ mut o => o.details = !o.details })
-        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .Highlights | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
+        // With none chosen there is nothing to play, but something to choose.
+        .Highlights => if s.sample.is_some() { s.play_sample(msg) } else if s.open is .Some(o) && o.highlights.len() == 0 { s.open_highlights_panel() } else { s.playback(msg) }
+        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
         .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.settings_tab = std.num.min(tab, 5); s.keep_sample() }
@@ -1241,26 +1276,15 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                 o.cover = .Some(move c)
             }
         })
-        .SaveHighlights => {
-            if targets.len() == 1 {
-                let path = targets[0].clone()
-                let same = s.open is .Some(o) && o.item.path == path
-                let busy = if s.open is .Some(o) { same && o.saving_highlights } else { false }
-                let found = Option<Item>.None
-                for i in s.all_items { if i.path == path { found = .Some(i.clone()) } }
-                if !busy && found is .Some(item) {
-                    let length = (item.seconds * 10_000_000.0).to_i64()
-                    let ranges = if same { if s.open is .Some(o) { o.highlights.clone() } else { [] } } else if item.taped { clip.highlights(item.marks, length) } else { [] }
-                    if ranges.len() > 0 {
-                        let keep_game = if s.open is .Some(o) && same { o.keep_game } else { true }
-                        let keep_voice = if s.open is .Some(o) && same { o.keep_voice } else { true }
-                        d.add(.SaveHighlights { path: path.clone(), ranges, keep_game, keep_voice })
-                        s.waiting += 1
-                        if same { s.with_open({ mut o => o.saving_highlights = true }) }
-                    }
-                }
-            }
-        }
+        .SaveHighlights => if targets.len() == 1 { let _ = s.start_save_highlights(d, targets[0].clone()) }
+        .ChooseHighlights => s.open_highlights_panel()
+        .CloseHighlights => s.choosing_highlights = .None
+        .PickHighlight { from } => s.pick_highlight(from)
+        .PickHighlightTime { from } => s.pick_highlight_time(from)
+        .PickHighlightSave => s.pick_highlight_save(d)
+        .PickHighlightWatch => s.pick_highlight_watch()
+        .PickHighlightChoice => s.pick_highlight_choice()
+        .PickHighlightScroll { by } => s.pick_highlight_scroll(by)
         .Join => if s.exporting.is_some() { s.say("Another clip is already being saved") } else { s.open_join() }
         .JoinClose => s.joining = .None
         .JoinStart => s.start_join(d)
@@ -1301,6 +1325,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Reveal => if targets.len() > 0 { win.reveal(targets[0]) }
         .Star => s.star(targets)
         .StarOne(index) => if index < s.items.len() { let path = s.items[index].path.clone(); s.star([path]) }
+        .Pick { good } => if targets.len() == 1 { s.pick(targets[0].clone(), good) }
         .Rename => if targets.len() == 1 {
             let n = Naming { path: targets[0].clone() }
             for i in s.all_items { if i.path == n.path { n.name.set(i.name) } }
@@ -1606,7 +1631,13 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .AutoVoice => { s.settings.auto_voice = !s.settings.auto_voice; s.want_model(d) }
         .AutoEvents => s.settings.auto_events = !s.settings.auto_events
         .AutoLimit(v) => s.settings.auto_limit = v
-        .AutoSensitivity(v) => s.settings.auto_sensitivity = v
+        .AutoSensitivity(v) => {
+            if s.settings.auto_sensitivity != v && s.picks_ok && s.picks.any({ p => !p.settled }) {
+                s.picks = clip.settle_picks(s.picks)
+                let _ = win.save_picks(s.picks)
+            }
+            s.settings.auto_sensitivity = v
+        }
         .Seconds(v) => s.settings.seconds = v
         .Height(v) => { s.custom = true; s.settings.height = v }
         .Fps(v) => { s.custom = true; s.settings.fps = v }
@@ -1735,6 +1766,10 @@ priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsa
         s.own_items = [i.clone() for i in s.own_items if !doomed.any({ p => p == i.path })]
         s.other_items = [i.clone() for i in s.other_items if !doomed.any({ p => p == i.path })]
         s.join_drop(doomed.view_of())
+        if s.picks_ok && s.picks.any({ p => keys.any({ k => k == p.key }) }) {
+            s.picks = clip.forget_pick_keys(s.picks, keys)
+            let _ = win.save_picks(s.picks)
+        }
     }
     s.say(if went { gone } else if doomed.len() == 1 { "Could not delete it" } else { "Could not delete all of them" })
     if (if went { next } else if next.is_some() { here } else { Option<Item>.None }) is .Some(i) { s.open_item(d, i, true) }
@@ -2024,6 +2059,24 @@ priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, st
 /// What is said when the tags file could not be read.
 pub const TAGS_UNREAD: str = "Your tags could not be read, so Phial will not change them."
 
+/// What is said when the reaction picks file could not be read.
+pub const PICKS_UNREAD: str = "Your reaction picks could not be read, so Phial will not change them."
+
+/// Records what the user said of an auto clip saved for a reaction. Nothing about the clip changes.
+priv fn State.pick(mut s: State, path: str, good: bool) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if !s.picks_ok { s.say(PICKS_UNREAD); return }
+    let kind = Option<clip.Reaction>.None
+    for i in s.all_items { if i.path == path { kind = clip.reaction_of(i.auto) } }
+    if kind.is_none() { for i in s.items { if i.path == path { kind = clip.reaction_of(i.auto) } } }
+    let .Some(k) = kind else { return }
+    let before = s.picks.clone()
+    s.picks = clip.choose_pick(s.picks, s.star_key_of(path), k, good, win.unix_time())
+    if !win.save_picks(s.picks) {
+        s.picks = before
+        s.say("Could not save your pick")
+    }
+}
+
 /// What is said when the session changes file could not be read.
 pub const SESSIONS_UNREAD: str = "Your session changes could not be read, so Phial will not change them."
 
@@ -2267,10 +2320,22 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
         if !win.save_tags(copied) { s.say("Could not save the tags"); return }
         s.tags = copied
     }
+    let before_picks = s.picks.clone()
+    let moved_picks = s.picks_ok && old_key != new_key && clip.pick_for_key(s.picks, old_key).is_some()
+    if moved_picks {
+        let copied = clip.copy_pick_key(s.picks, old_key, new_key)
+        if !win.save_picks(copied) {
+            if moved_tags { s.tags = before_tags; let _ = win.save_tags(s.tags) }
+            s.say("Could not save your pick")
+            return
+        }
+        s.picks = copied
+    }
     if moved_sessions {
         let copied = clip.copy_session_edits(s.sessions, old_key, new_key)
         if !win.save_sessions(copied) {
             if moved_tags { s.tags = before_tags; let _ = win.save_tags(s.tags) }
+            if moved_picks { s.picks = before_picks; let _ = win.save_picks(s.picks) }
             s.say("Could not save the session changes")
             return
         }
@@ -2288,6 +2353,15 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
         } else {
             s.tags = before_tags
             let _ = win.save_tags(s.tags)
+        }
+    }
+    if moved_picks {
+        if done {
+            s.picks = clip.drop_pick_key(s.picks, old_key)
+            let _ = win.save_picks(s.picks)
+        } else {
+            s.picks = before_picks
+            let _ = win.save_picks(s.picks)
         }
     }
     if moved_sessions && !done {
@@ -2517,6 +2591,10 @@ priv fn State.adopt_items(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.
         else { .Equal }
     })
     s.all_items = merged
+    if s.open is .Some(o) {
+        let path = o.item.path.clone()
+        for i in s.all_items { if i.path == path { s.refresh_open_item(i.clone()); break } }
+    }
     s.prune_join()
     s.refresh_recap_days()
     s.apply_filter()
@@ -2760,6 +2838,168 @@ priv fn State.request_pictures(mut s: State, d: Desk, near: Vec<str>) needs { wi
     d.want(wanted)
 }
 
+/// Works out the open recording's moments again after its marks or length changed, keeping what
+/// the user changed and letting new moments start as Phial chose them.
+priv fn State.recompute_open_highlights(mut s: State) {
+    let none = false
+    s.with_open { mut o =>
+        let next = if o.item.taped { clip.candidates(o.item.marks, (o.item.seconds * 10_000_000.0).to_i64()) } else { [] }
+        o.reconcile_highlights(next)
+        none = o.highlight_candidates.len() == 0
+    }
+    s.dirty = true
+    if none { s.choosing_highlights = .None }
+    else if std.mem.take(mut s.choosing_highlights) is .Some(open) {
+        let panel = move open
+        let total = if s.open is .Some(o) { o.highlight_candidates.len().to_f32() * PICK_ROW_H } else { 0.0 }
+        let most = std.num.max(total - PICK_LIST_H, 0.0)
+        panel.scroll = std.num.clamp(panel.scroll, 0.0, most)
+        s.choosing_highlights = .Some(move panel)
+    }
+}
+
+/// Takes the newest marks and length the list has for a clip that is open: a recording that is
+/// still growing, or one whose marks came later. Returns whether anything it uses changed.
+pub fn State.refresh_open_item(mut s: State, item: Item) -> bool {
+    let changed = false
+    s.with_open { mut o =>
+        // The list does not know how long every file is. The player does.
+        let seconds = if item.seconds > 0.0 { item.seconds } else { o.item.seconds }
+        if o.item.path == item.path && (o.item.marks != item.marks || o.item.seconds != seconds || o.item.taped != item.taped) {
+            o.item.marks = item.marks.clone()
+            // What was whole stays whole.
+            if std.f64.abs(o.to - o.item.seconds) < 0.05 { o.to = seconds }
+            o.item.seconds = seconds
+            o.item.taped = item.taped
+            changed = true
+        }
+    }
+    if changed { s.recompute_open_highlights() }
+    changed
+}
+
+priv fn State.open_highlights_panel(mut s: State) {
+    if s.open is .Some(o) {
+        if o.item.taped && o.highlight_candidates.len() > 0 {
+            s.choosing_highlights = .Some(HighlightPanel {})
+        }
+    }
+}
+
+priv fn State.pick_highlight(mut s: State, from: i64) {
+    if s.choosing_highlights.is_none() { return }
+    let hit = false
+    let moved = false
+    s.with_open { mut o =>
+        for i in 0..o.highlight_candidates.len() {
+            if o.highlight_candidates[i].from == from && i < o.highlight_picked.len() {
+                hit = true
+                o.highlight_picked[i] = !o.highlight_picked[i]
+                let before = o.highlights.clone()
+                o.highlights = clip.chosen_ranges(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
+                moved = before != o.highlights
+                if moved && o.highlighting {
+                    o.highlighting = false
+                    o.highlight_arrived = false
+                }
+                break
+            }
+        }
+    }
+    if hit { s.dirty = true }
+}
+
+priv fn State.pick_highlight_choice(mut s: State) {
+    if s.choosing_highlights.is_none() { return }
+    s.with_open { mut o =>
+        let next: Vec<bool> = []
+        for c in o.highlight_candidates { next.push(c.phial) }
+        let before = o.highlights.clone()
+        o.highlight_picked = next
+        o.highlights = clip.chosen_ranges(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
+        if before != o.highlights && o.highlighting {
+            o.highlighting = false
+            o.highlight_arrived = false
+        }
+    }
+    s.dirty = true
+}
+
+priv fn State.pick_highlight_time(mut s: State, from: i64) needs { win.Os, std.Unsafe } {
+    if s.choosing_highlights.is_none() { return }
+    let found = if s.open is .Some(o) {
+        o.highlight_candidates.any({ c => c.from == from })
+    } else { false }
+    if !found { return }
+    s.choosing_highlights = .None
+    s.playback(Msg.Jump { at: (from.to_f64() / 10_000_000.0).to_f32() })
+}
+
+priv fn State.pick_highlight_scroll(mut s: State, by: f32) {
+    if std.mem.take(mut s.choosing_highlights) is .Some(p) {
+        let total = if s.open is .Some(o) { o.highlight_candidates.len().to_f32() * PICK_ROW_H } else { 0.0 }
+        let most = std.num.max(total - PICK_LIST_H, 0.0)
+        p.scroll = std.num.clamp(p.scroll + by, 0.0, most)
+        s.choosing_highlights = .Some(move p)
+    }
+}
+
+/// Saves the chosen moments of the open recording, if any, and closes the choose panel once the
+/// save is started.
+priv fn State.pick_highlight_save(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    if s.choosing_highlights.is_none() { return }
+    let path = if s.open is .Some(o) {
+        if o.highlights.len() == 0 { return }
+        o.item.path.clone()
+    } else { return }
+    if s.start_save_highlights(d, path) { s.choosing_highlights = .None }
+}
+
+/// Closes the choose panel and watches the chosen moments, if any.
+priv fn State.pick_highlight_watch(mut s: State) needs { win.Os, std.Unsafe } {
+    if s.choosing_highlights.is_none() { return }
+    let any = if s.open is .Some(o) { o.highlights.len() > 0 } else { false }
+    if !any { return }
+    s.choosing_highlights = .None
+    s.with_open { mut o => { o.highlighting = false; o.highlight_arrived = false } }
+    s.playback(Msg.Highlights)
+}
+
+/// Saves highlights as one new clip beside it. For an open recording it uses the chosen moments;
+/// for one in the list it uses Phial's choice.
+priv fn State.start_save_highlights(mut s: State, d: Desk, path: str) -> bool needs { win.Os, std.Unsafe } {
+    let same = s.open is .Some(o) && o.item.path == path
+    let busy = if s.open is .Some(o) { same && o.saving_highlights } else { false }
+    let found = Option<Item>.None
+    for i in s.all_items { if i.path == path { found = .Some(i.clone()) } }
+    if !busy && found is .Some(item) {
+        let length = (item.seconds * 10_000_000.0).to_i64()
+        let ranges = if same { if s.open is .Some(o) { o.highlights.clone() } else { [] } } else if item.taped { clip.highlights(item.marks, length) } else { [] }
+        if ranges.len() > 0 {
+            let keep_game = if s.open is .Some(o) && same { o.keep_game } else { true }
+            let keep_voice = if s.open is .Some(o) && same { o.keep_voice } else { true }
+            d.add(.SaveHighlights { path: path.clone(), ranges, keep_game, keep_voice })
+            s.waiting += 1
+            if same { s.with_open({ mut o => o.saving_highlights = true }) }
+            return true
+        }
+    }
+    false
+}
+
+/// Works out what the open recording's chosen moments are now, keeping the user's changes.
+priv fn Opened.reconcile_highlights(mut o: Opened, next: Vec<clip.HighlightCandidate>) {
+    let picked = clip.carry_picks(o.highlight_candidates.view_of(), o.highlight_picked.view_of(), next.view_of())
+    let ranges = clip.chosen_ranges(next.view_of(), picked.view_of())
+    if ranges != o.highlights && o.highlighting {
+        o.highlighting = false
+        o.highlight_arrived = false
+    }
+    o.highlight_candidates = next.clone()
+    o.highlight_picked = picked
+    o.highlights = ranges
+}
+
 priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let item = s.items[index].clone()
     s.open_item(d, item, false)
@@ -2770,7 +3010,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { w
     if stay { s.shut_clip() } else { s.close_clip() }
     let o = Opened { to: item.seconds, item: item.clone() }
     if item.taped {
-        o.highlights = clip.highlights(item.marks, (item.seconds * 10_000_000.0).to_i64())
+        o.reconcile_highlights(clip.candidates(item.marks, (item.seconds * 10_000_000.0).to_i64()))
     }
     if item.taped && item.summary is .Some(live) { o.item.summary = .Some(enriched_summary(live)) }
     o.band = first_band_height(o.item)
@@ -2845,7 +3085,9 @@ priv fn State.look_for_results(mut s: State, d: Desk) needs { win.Os, std.Unsafe
     let open = if s.page == .Clip { if s.open is .Some(o) { later(o.item) } else { Option<Item>.None } } else { Option<Item>.None }
     if open is .Some(item) {
         s.request_pictures(d, s.pictures_with(item))
+        let marks_moved = if s.open is .Some(o) { o.item.marks != item.marks || o.item.seconds != item.seconds || o.item.taped != item.taped } else { false }
         s.with_open({ mut o => o.item = item.clone(); o.fresh = true })
+        if marks_moved { s.recompute_open_highlights() }
         s.dirty = true
         if !late.any({ l => l.path == item.path }) { late.push(item) }
     }
@@ -2912,6 +3154,7 @@ priv fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui
     s.choosing_tag = false
     s.tagging = .None
     s.joining = .None
+    s.choosing_highlights = .None
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         s.pulse.release()
@@ -3912,4 +4155,80 @@ test "the going list is worked out again when a star, tag or rename makes one sa
     assert off.items.len() == 0
     let .Some(st2) = off.storage else { assert false; return }
     assert st2.going.len() == 0
+}
+
+test "the choose panel picks, resets, and keeps a change when marks come later" {
+    let marks: Vec<clip.Mark> = []
+    for s in [20i64, 46, 80, 110, 140, 170] { marks.push(clip.Mark { at: s * clip.SECOND, what: .Baron }) }
+    marks.push(clip.Mark { at: 250 * clip.SECOND, what: .Kill })
+    let item = Item { path: "C:\\Clips\\DOOM\\run.mp4", source: "DOOM", video: true, bytes: 1, saved: 0, seconds: 300.0, marks, place: "", auto: "", focus: .None, taped: true }
+    let o = Opened { to: item.seconds, item: item.clone() }
+    o.reconcile_highlights(clip.candidates(item.marks.view_of(), (item.seconds * 10_000_000.0).to_i64()))
+    let s = State { host: 0, page: .Clip, open: .Some(o), items: [item.clone()], all_items: [item.clone()], settings: clip.Settings {} }
+    let base = if s.open is .Some(o) { o.highlights.clone() } else { [] }
+    assert base == clip.highlights(item.marks.view_of(), (item.seconds * 10_000_000.0).to_i64())
+    if s.open is .Some(o) {
+        assert o.highlight_candidates.len() == 7
+        assert clip.matches_phial(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
+    }
+    s.open_highlights_panel()
+    assert s.choosing_highlights_asks()
+    // The kill that did not fit the budget can be chosen, and a chosen baron can be left out.
+    s.pick_highlight(240 * clip.SECOND)
+    s.pick_highlight(10 * clip.SECOND)
+    if s.open is .Some(o) {
+        assert o.highlights.len() == 6 && o.highlights.any({ h => h.why == "Kill" && h.from == 240 * clip.SECOND })
+        assert !clip.matches_phial(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
+    }
+    // Phial's choice puts them back to how the recording opened.
+    s.pick_highlight_choice()
+    if s.open is .Some(o) { assert o.highlights == base && clip.matches_phial(o.highlight_candidates.view_of(), o.highlight_picked.view_of()) }
+    // Change two choices, then marks come later and the recording grew.
+    s.pick_highlight(240 * clip.SECOND)
+    s.pick_highlight(10 * clip.SECOND)
+    let late = item.clone()
+    late.seconds = 300.0
+    late.marks = item.marks.clone()
+    late.marks.push(clip.Mark { at: 280 * clip.SECOND, what: .Own })
+    assert s.refresh_open_item(late.clone())
+    if s.open is .Some(o) {
+        assert o.highlight_candidates.len() == 8
+        assert o.highlight_picked[0] == false && o.highlight_picked[6] == true && o.highlight_picked[7] == true
+        assert o.highlights.any({ h => h.from == 240 * clip.SECOND && h.why == "Kill" })
+        assert !o.highlights.any({ h => h.from == 10 * clip.SECOND })
+        assert o.highlights.any({ h => h.from == 270 * clip.SECOND && h.why == "Your mark" })
+    }
+    assert !s.refresh_open_item(late.clone())
+    let grown = late.clone()
+    grown.seconds = 320.0
+    grown.marks.push(clip.Mark { at: 315 * clip.SECOND, what: .Own })
+    assert s.refresh_open_item(grown.clone())
+    if s.open is .Some(o) {
+        // The two changes are kept, and the new moment starts as Phial chose it.
+        assert o.highlight_picked[0] == false && o.highlight_picked[6] == true && o.highlight_picked[8] == true
+    }
+    s.pick_highlight_choice()
+    if s.open is .Some(o) {
+        assert o.highlights == clip.highlights(grown.marks.view_of(), (grown.seconds * 10_000_000.0).to_i64())
+    }
+    s.choosing_highlights = .None
+    assert !s.choosing_highlights_asks()
+    // A recording whose length grows keeps the change on a moment that is still there, even as its end moves.
+    let growing = Item { path: "C:\\Clips\\DOOM\\still.mp4", source: "DOOM", video: true, bytes: 1, saved: 0, seconds: 100.0, marks: [clip.Mark { at: 20 * clip.SECOND, what: .Baron }, clip.Mark { at: 98 * clip.SECOND, what: .Own }], place: "", auto: "", focus: .None, taped: true }
+    let go = Opened { to: growing.seconds, item: growing.clone() }
+    go.reconcile_highlights(clip.candidates(growing.marks.view_of(), (growing.seconds * 10_000_000.0).to_i64()))
+    let gs = State { host: 0, page: .Clip, open: .Some(go), items: [growing.clone()], all_items: [growing.clone()], settings: clip.Settings {} }
+    gs.open_highlights_panel()
+    gs.pick_highlight(88 * clip.SECOND)
+    let longer = growing.clone()
+    longer.seconds = 120.0
+    assert gs.refresh_open_item(longer.clone())
+    if gs.open is .Some(o) { assert o.to == 120.0 }
+    // A list that does not know the length changes nothing.
+    longer.seconds = 0.0
+    assert !gs.refresh_open_item(longer)
+    if gs.open is .Some(o) {
+        assert o.highlight_candidates.len() == 2 && o.highlight_candidates[1].from == 88 * clip.SECOND && o.highlight_candidates[1].to == 103 * clip.SECOND
+        assert o.highlight_picked[1] == false && o.highlights.len() == 1 && o.highlights[0].why == "Baron"
+    }
 }

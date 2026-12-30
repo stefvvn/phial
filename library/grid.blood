@@ -273,7 +273,7 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if seen.most > 0.0 { bar(seen, scroll, mut v) }
     }
     v.on_input({ move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(dy)), _ => .Pass } })
-    if s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.upload_asks() || s.smaller_asks() { return seen }
+    if s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.choosing_highlights_asks() || s.upload_asks() || s.smaller_asks() { return seen }
     find_keys(s, mut v)
     let none = ui.Mods {}
     v.key(.Home, none, .Scroll(-1.0e9))

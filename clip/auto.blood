@@ -420,6 +420,36 @@ test "how sure it must be is a setting, and less will do after a death" {
     assert s.reason == "Funny fail"
 }
 
+test "a lower sensitivity makes both laughter and yelling clips rarer" {
+    for (high_step, low_step, level) in [(2u32, 1u32, 0.22f32), (1, 0, 0.30)] {
+        for kind in [VoiceEvent.Laugh, VoiceEvent.Shout] {
+            let heard = if kind == .Laugh { fake_scores(level, 0.0, 0.0) } else { fake_scores(0.0, level, 0.0) }
+            let high = AutoClips {}
+            high.session(3)
+            high.rules.sensitivity = high_step
+            let mark = high.on_voice(30 * SECOND, heard)
+            let .Some(m) = mark else { assert false; return }
+            assert m.what == if kind == .Laugh { .Laugh } else { .Shout }
+            let low = AutoClips {}
+            low.session(3)
+            low.rules.sensitivity = low_step
+            assert low.on_voice(30 * SECOND, heard).is_none()
+        }
+    }
+    // A raised voice needs more to make a clip too.
+    let talk = Scores { probs: Vec.filled(VOICE_CLASSES, 0.0f32), laugh: 0.0, shout: 0.0, speech: 0.8, music: 0.0, veto: 0.0 }
+    let medium = AutoClips {}
+    medium.session(4)
+    medium.rules.sensitivity = 1
+    assert medium.on_voice(40 * SECOND, talk).is_none()
+    assert medium.on_raised(41 * SECOND, 0.20) == .Some(Mark { at: 39 * SECOND, what: .Shout })
+    let low = AutoClips {}
+    low.session(4)
+    low.rules.sensitivity = 0
+    assert low.on_voice(40 * SECOND, talk).is_none()
+    assert low.on_raised(41 * SECOND, 0.20).is_none()
+}
+
 test "a raised voice counts with speech, and a weaker one after something happened" {
     let a = AutoClips {}
     a.session(5)
