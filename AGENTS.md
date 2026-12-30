@@ -21,17 +21,43 @@ This repository is public. Keep names, machine paths and keys out of it.
   video task never waits for a lock (`try_with`, and what did not fit waits its turn). Check with
   `python tools/smooth.py` and again with as many busy processes as the processor has cores.
 - A press is answered with a sound at once, before anything is saved.
-- Phial's own sounds are not in clips (`Echo` in `win/audio.blood`).
+- Phial's own sounds are not in clips (`Echo` in `win/audio.blood`). They are nearly notes, so under a note or music they
+  fit about as well a little off their place: what the game played until then is taken out of both first (`habits`).
 - Clips are as loud as the game was, whatever Windows' volume is: most outputs are recorded after it, so
   `Listener` makes up for it. Try at 30 % volume too.
 - Sound and picture start together in the file, without its edit list: Windows' player ignores that
-  (`Movie.align`).
+  (`Movie.align`). Sound levels copies (`clip/levels.blood`, `export_levels` in `library/files.blood`) keep the pictures,
+  make the three sound tracks anew from the game and microphone with a soft look-ahead limiter, leave quiet sound at
+  100 %/100 % unchanged, work in pieces, and never change the original.
+  Blocks of sound follow each other unless there is a real gap (`goes_on_at`): an MKV rounds their times, and moving
+  sound to those crackles, and in what is encoded (`win.transcode`) it makes a film Phial cannot cut. Check with noise,
+  not with a tone.
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
+- The first-start page ("Welcome to Phial", `welcome` in `library/view.blood`) is seen only with a new install:
+  no settings file and nothing left of earlier use, or a file written before the page was left (`welcomed`,
+  `welcome_shown` and `loaded_settings` in `clip/settings.blood`). There is only a file once something was changed, so
+  clips, stars, tags, session changes and trims also tell of earlier use (`used_before` in `win/identity.blood`). An existing file
+  without the field, a damaged or an unreadable one never shows it, and loading marks it welcomed so saving never
+  brings the page back. Start clipping or Escape leaves the page and saves it;
+  Settings > About opens it again. Its folders of other programs are looked for once in the worker
+  (`DefaultFolders`) and shown last, at most three, added to `other_folders` in place and never copied or changed.
+- Watching highlights (`clip/highlights.blood`, `library/state.blood`) only plays ranges in the existing player: it
+  makes no files and changes no trim. On a recording's page **Moments** (`library/controls.blood`,
+  `library/highlight_view.blood`) opens its moments in order with time, reason, length and a check mark: a row puts it
+  in or takes it out, its time goes there in the player, and Save highlights, Watch and Phial's choice act on that
+  choice; with none chosen Save and Watch are off. It counts only while that recording is open, is written to no file
+  and is forgotten when another clip opens; the list's **Save highlights** menu keeps Phial's choice. Candidates are
+  already merged and apart, so any subset saves without overlap (two that touch become one stretch), and Phial's unchanged choice is exactly
+  `clip.highlights`. If the open recording grows or its marks arrive later, its moments are worked out again: a moment
+  still there under the same start keeps what the user changed, new ones start as Phial chose them, and one that is
+  gone goes with its change.
 - Deleting asks first and goes to the recycle bin. The one exception is `recorder/tidy.blood`, which keeps the
-  recordings Phial makes on its own within the room the user set. It may only delete those (`sess` in the file), with
-  the name they were saved under and no star, and nothing when the stars cannot be read.
+  recordings Phial makes on its own within the room the user set. It runs when `auto_record` or any game's profile
+  wants automatic recording, and it may only delete those automatic ones (`sess` in the file), with the name they were
+  saved under and no star or tag, and nothing when the stars or tags cannot be read. A profile never makes anything
+  else deletable.
 - A recording the user did not start shows the game only: what is on the desktop meanwhile stays out of the file.
 - The window has no title bar of Windows: `library/top.blood` tells Windows where the header can be dragged and where
   the keys are. A new button in the header must be in that sum (`headline`, `selection`), or a press on it drags.
@@ -53,6 +79,9 @@ This repository is public. Keep names, machine paths and keys out of it.
 - The preview under Settings > Appearance (`library/preview.blood`) is a clip without a path or a player, drawn with the
   window's own timeline and keys. Nothing done to it may reach a clip, the settings or `cuts.json`. It is only there
   while its page is, and moves only after Play is pressed.
+- A film that is being made is called `.new` until it is whole (`film_temp` in `library/files.blood`), never `.part`: the
+  recorder finishes and files away every `Phial <time>.mp4.part` it finds at its start.
+- Whatever is asked over a page goes in `State.asks`, or the keys of the page behind it still work.
 - The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.
 - Look: Astral by default (deep midnight `#060912`, sapphire `#4c7dff` accents), with Elderbloom (forest glass and pollen),
   Cloud (white milk and silver), Séance (green smoke over an occult city, brass), Flashpoint (graphite smoke and copper sparks),
@@ -123,14 +152,52 @@ saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.
 - Windows keeps only some 30 ms of another program's sound. So the sound task collects voice chat too, and the
   auto-clip task only thinks about it.
 
+**Join into one video** in the right-click menu of two or more videos first opens a panel (`joining` in
+`library/state.blood`, `library/join_view.blood`): the videos in the order they will play, oldest saved first, each
+with its heading, game and kept length from `cuts.json` (what is kept is what joins), and together their length and
+roughly the size. Small keys move a row up or down or leave it out; **Reverse order** turns the order around,
+**Start over** brings back the first order, and with fewer than two left Join is dimmed and says why. Rows keep paths,
+not places in the list, so a clip deleted, renamed or gone in a rescan leaves the panel and another is never joined in
+its place.
+
+With "Only while a key is held" on and a key chosen (`push_to_talk`, `talk_key` in the settings), the microphone is
+heard only while that key is down and for 200 ms after: `clip/talk.blood` opens over 10 ms, holds the tail and closes
+over 60 ms, and the recorder passes the microphone through it before mixing, for the waveform and for what auto clips
+hear. The sound task reads the one key with `GetAsyncKeyState` as often as it comes by anyway, so no key is taken from
+the game. A press counts from the look before it (`Talk.glance`), as the sound since then is still to come.
+
+Settings > Games has "What Phial knows of your games": one row each for League of Legends, Counter-Strike 2,
+World of Warcraft and every other game, with what is marked, what a recording follows and what it needs in the pure
+table `clip/known.blood`. A row opens to short lines and the time the recorder last heard from that game in this run
+(`HeardCs`, `HeardLol`, `HeardWow`, after `Troubles` on the shared page; `HeardTimes` says the recorder keeps them, so an
+older recorder shows no line). When WoW writes no log the row says what to do. `clip/known.blood`'s
+test checks every kind of mark against what the parsers produce.
+
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows
-as `Phial <time>.mp4.part` in the clips folder, gets its index and its name at the end, and is finished at the
+as `Phial <time>.mp4.part` (or `.mkv.part`) in the clips folder, gets its index and its name at the end, and is finished at the
 next start if Phial was killed. Unlike a clip's, its `moov` is last. As in a clip, the game and the microphone have
 tracks of their own behind the mixed one, `Game` and `Voice`. Whether they do is settled when it starts: a microphone
 that is turned on later is only in the mixed track, and one that is turned off leaves silence.
 Silence that is filled in is beside the pictures of its time (`places` in `clip/tape.blood`), never at the end of the
 file: Windows' player takes the film to be over when it goes there. Older recordings have it there, so the window goes
 on when the player says so too soon (`resume_at` in `library/state.blood`).
+
+One game can differ from the rest in `auto_record`, `auto_clip`, `microphone`, `auto_limit`, the replay length
+`seconds`, resolution `height`, `fps`, bit rate `mbps` and codec `hevc`: a sparse profile in `profiles` of the
+settings (`clip/profiles.blood`, `GameSettings`/`effective`/`effective_named`/`video_settings`). Missing is as
+everywhere, and damaged values are clamped or dropped (`clean_profile`). A game is keyed by its program's file name in
+small letters without `.exe` (`game_key`, `clip_game` in `clip/profiles.blood`), with WoW clients, League of Legends
+and Counter-Strike recognised by their own rules, and `not_games` winning over any profile. The recorder resolves the
+values once when the game or the settings change into `Control.game_settings` and lays them over the settings in
+`Control.video` (`recorder/shared.blood`), never per frame and with `try_with`; before a game is known, listeners such
+as Counter-Strike's run when `clip.wants_game_listener` is true for any profile. The video task keeps the resolved game
+while its process runs even on the desktop, so alt-tabbing does not start a replay or recording again, and
+`records_followed` goes by the settings of the game being recorded when the user looks at another one. The ring starts
+again only when the resolved values really differ from those in use (`same_capture`/`ring_change`), and never while a
+recording is open or a clip is being saved (`Control.saving`): the change waits for its turn, and a clip afterwards
+holds only what the ring holds since then. The tray menu, `longest` for auto clips, the shared page's `ReplaySeconds`
+and the library's performance and diagnostics use the replay length in force. On the game's page the new rows sit in
+a group "Quality", each has a way back to Default, and the clip size estimate uses the values in force.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
@@ -140,6 +207,123 @@ moment (`Control.soon`), and stopping it then means that this game is not record
 gives a clip is its file's name. Without one the window heads it with what is known of it (`library/heading.blood`),
 and the file keeps its name.
 
+Other folders (`other_folders` in the settings, `clip/folders.blood`, `scan_others` in `library/files.blood`) show
+videos of other programs in place beside Phial's own. Empty, repeated, nested or more than 8 folders are refused with
+the reason in the status line (`folder_add`); paths compare without case, slash direction or a trailing slash
+(`norm_path`). Their own task (`other_work` in `library/worker.blood`) scans up to two subfolders deep, skips
+hidden/system folders and links or junctions, keeps each folder's video count (None when it cannot be read), and
+drops a video byte-for-byte the same as an own clip by size then a cached digest. Videos that did not change are not
+opened again (`Known`), and the trims of clips there are kept while their folder cannot be read (`is_unread`). Phial's own clips are listed first
+while that task is still going, so a slow, missing or offline folder never holds it up or empties it. A clip from
+another folder has no invented events, matches or results: its game is its first subfolder's name or `Videos`. Its
+star is kept under its whole path (`star_key_other`), so another folder's file of the same name never shares it.
+Trimming one saves into its game folder in Phial's own clips folder, never the other folder; `clip/storage.blood`,
+`refresh_storage` and `recorder/tidy.blood` never count or clean its files.
+
+Tags are in `tags.json` beside the settings, by the same folder and file name (`clip/tags.blood`, `win/identity.blood`),
+so they survive renaming a clip and moving all clips, and go with a clip that is deleted. A missing `tags.json` reads as no tags; one that
+cannot be read is kept as it is, said once, and never overwritten with an empty one. A tag is trimmed, has single
+spaces, 1 to 24 characters, no comma, is compared without ASCII case and shown as first typed; a clip has at most 8
+and Phial at most 40 in all. The right-click menu of a clip and of a selection offer "Tags…", which shows the tags
+that exist, most used first, as on, partly on or off, and takes a new one typed in its field. The list can be narrowed
+by one tag when there is any, search finds tags by how their words start, and an open clip shows its tags small in its
+header. A tagged automatic recording is safe like a starred one, and `recorder/tidy.blood` deletes nothing when the
+stars or the tags cannot be read.
+
+Right-click an auto clip saved for laughter or yelling to say **Good pick** or **False alarm**; the chosen one has a
+check mark, and choosing it again takes it back. The answers are in `picks.json` beside the settings
+(`clip/picks.blood`, `win/identity.blood`), by the clip's star key with the kind of reaction, the answer and the time,
+never sound, words or other paths. A renamed clip keeps its pick; a deleted clip stays in the count without its key.
+Settings > Automatic > Auto clips shows the tally from 5 answers, such as "Of 23 reaction clips you judged, 17 were
+good: 9 of 10 laughter, 8 of 13 yelling.", and from 10 answers offers a key that lowers `auto_sensitivity` one step
+when more than half of one kind (of at least 5) were false alarms since it was last changed (`settled`); nothing changes until it is pressed. Lower sensitivity makes both
+laughter and yelling rarer (`voice_thresholds` and `raised_thresholds` in `clip/auto.blood`). Picks stay local; Copy
+diagnostics has only their counts and crash reports have none.
+
+With the list grouped "By session", the right-click menu of a clip offers "Start session here" (not for the first
+clip of a session), "Join session before" (when the session before it in time is of the same game) and "Undo session
+changes" (when the session was changed by hand); "By day" offers none. These decisions are in `sessions.json` beside
+the settings, by the same key as stars and tags (`clip/evenings.blood`, `SessionEdit`): a session starts at this clip,
+or none starts there. They follow a rename and a move of all clips, go with a deleted clip, and are left alone and said
+once when the file cannot be read. Deleting a clip in Phial hands its decision to the next newer clip of the session
+(`pass_session_edits`). One about a clip that went another way does nothing and stays: its folder may only be away.
+A narrowed list keeps the sessions of the whole one (`shown_session_edits`) and offers none of the three.
+
+The pages of Settings are the `TAB_` numbers in `library/state.blood`. Each fits a window without scrolling as long as nothing on
+it is opened: what is seldom changed is under one line (`fold_row` in `library/view.blood`, `Fold`, `unfolded`) that says how
+it is set now, so a setting is out of the way but never hidden. A new setting that few change goes under such a line, and
+into the words that line says. What is wrong, such as a graphics card that is gone, is said in the shut line too.
+
+Settings > Files > On the disk says what Phial's files take, what is safe, what the next clean-up would delete,
+and how fast they are kept. `going` and `growth` in `clip/storage.blood` are pure: `going` uses the same
+eligibility, cap and order as `recorder/tidy.blood`, and `growth` counts what was kept in the last 28 days a week,
+or over the history there is when it is shorter. Automatic recordings that a limit cleans up count only up to that
+limit; under seven days of history or 1 GB a week says nothing; more than a year says so; under a week is shown in
+the warning colour. The line says "you keep about", never "you record", because files deleted since are unknown, and
+it never promises a date. `Show them` goes to the list narrowed to `Narrow.going`, worked out again from
+`clip.storage` on every change and never from an old copy: starring, tagging or renaming one leaves the list. Escape,
+`Show all` and Show everything clear it; searching, game, tag, kinds, Settings and back, rescanning and deleting keep
+it. The window works from its list and tidy from the disk. Both count the recording that is growing (`growing`), the
+window as large as it was when it last worked this out.
+
+The right-click menu of one video has its ways to save a copy (upright, covered, slow, sound levels, smaller, highlights,
+picture) behind "Save a copy", which opens them beside the menu (`copies` in `Menu`, `aside` in `menu`). A new way to
+save a copy goes there. The menu does not move for it, and `rows`, `above` and `copies` count what is drawn. What is
+said below to be in the menu of one video is there.
+
+"Cover parts" in the right-click menu of a video, and on its page where "Save upright" is, opens cover mode. Dragging
+on the picture places up to four solid black rectangles (`Cover` in `clip/cover.blood`), kept as fractions of the
+picture, at least 2 % on either side; they can be moved, resized at the lower right corner and removed with their x.
+Saving writes `<name> (covered).mp4` beside it (or in `save_folder` for another folder), keeping the trim and the
+sounds kept. `win/transcode.blood` paints the rectangles after scaling and before the encoder, fails rather than write
+an uncovered frame (so it asks for a `shape`, which makes each picture one of our own), and the file shares `upright_layout` and `upright_movie` so it is listed and keeps what is known
+like an upright clip. The original is never changed and rectangles are not kept when the mode is left.
+
+"Save upright" has two ways: "Fill" cuts a 1080 × 1920 frame from the width, with its focus dragged as before, and
+"Whole picture" keeps the full width in the middle of the 1080 × 1920 frame and puts the same picture above and below
+it, enlarged to fill, blurred by scaling it down to 64 pixels high, softening that and scaling it up again, and darkened (`whole_frame` and
+`whole_nv12` in `clip/upright.blood`). The choice is shown only when the picture is wider than 9:16 and has sides to
+cut; upright or taller pictures have no choice. The window opens on Fill, the preview of Whole picture shows the 9:16
+canvas with the picture in its place and dark bands around it (not the soft blur), and only Fill drags its frame.
+Fill keeps the sizes, cut and bitrate it had, and the middle of Whole picture is copied as the source has it, so its
+colours do not change (`Shape.Whole` in `win/transcode.blood`, `export_upright` in `library/files.blood`).
+
+"Slow motion…" in the right-click menu of the open clip asks "Half speed" or "Quarter speed" and shows the length of
+the copy, how many pictures a second it will show (and says when it will stutter) and how long before the trim it starts,
+without sound. The copy is of the kept trim and starts at its key frame, as a saved trim does. The frames are not
+encoded again: only their times in the MP4 or MKV are stretched (`clip/slow.blood`, `export_slow` in
+`library/files.blood`), so H.264 and HEVC, MP4 and MKV, B-frames and uneven frame rates keep their pictures. Marks,
+notes and an auto clip's moment move with them; the waveform is left out. The copy is `<name> slow` beside the clip
+(numbered when taken) or in `save_folder` for another folder, written as `.new` first in the worker with the export
+strip and Cancel, and the original is never changed. B-frames of another program's MP4 are kept with their showing
+offset; a cut drops only what is stored after the last picture that shows (`clip/mp4.blood`), and joining encodes them.
+
+"Make smaller" in the right-click menu of one or several videos asks "Half the size", "A quarter", or "1080p" when
+one is over 1080p, with what all the copies will take together from the bytes the list knows. `clip/smaller.blood`
+sets the rate from the bytes, length and sound's share, never above the original, and steps the picture down through
+1440p, 1080p and 720p in its own shape when it falls under 0.03 bits per pixel per frame (about 3.7 Mbps at 1080p60).
+The worker writes each copy one after the other through `win/transcode.blood` with the whole picture as a `Fit`,
+H.264/AAC in an MP4, keeping the mixed sound and the marks, match, game and auto note like an upright clip, as
+`<name> (smaller).mp4` (numbered) beside it or in `save_folder` for another folder. Only temporary files of its own
+are removed: a copy less than a tenth smaller goes with "Already as small as it gets", and one that ends before its
+original does is not kept, as the original may be deleted for it. Several show the strip
+"Making smaller, 2 of 5 · 40%" by length, Cancel keeps what is finished, one failure does not stop the rest, and no
+room for the copies with 1 GB spare is said before starting. A film of another program has its size and length asked
+of Media Foundation's source reader (`win.video_info`) when Phial cannot read it.
+
+The encoder puts the pictures of every copy on an even grid of the rate it is given. So that rate is the usual one above
+the middle gap between pictures (`frame_duration`, `clip.usual_rate`), never the average: 58 for a film of 60 drops one
+picture in thirty.
+
+**Save picture** is in the right-click menu of the open clip, on its page only, and on `S` on its page and in full screen
+(`P` goes to the previous moment). It saves the picture on show, at the film's own size, as a PNG in the folder of that
+game's screenshots, or `save_folder` for a clip of another folder (`picture_path`, `clip.stamped_name`); a taken name gets
+a number, it is written as `.part` and renamed when whole, and the message says "Saved the picture" or why not. The time
+is not `o.at` or where a seek is headed, but what the player said of the picture it last handed over (`Player.shown`).
+The picture is the last one that began by then (`win.frame_at`). Do not look for the one most like it: in a scene that
+hardly moves that found one up to 100 pictures off. To check it, use a film in which nothing moves but the number of
+the picture.
+
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
   Without the second step the program has a console and no icon.
@@ -148,6 +332,70 @@ and the file keeps its name.
 - The site: `bash site/build.sh`, serve `site/public`, look, then `vercel deploy --prod` in `site`. `/?still` draws one moment
   without the words.
 - Built with Blood 0.0.21. It is before 1.0 and changes often; expect to fix things when moving to a newer one.
+
+## Roadmap work
+
+The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is there of it so far:
+
+- **File formats** (`file_format` in the settings, `clip.Container`): hybrid MP4 unless another was chosen. After any change
+  to one run `python tools/hybrid.py`, which needs ffmpeg and opens no window. Finishing and mending are one code for all.
+- **Hybrid MP4**: the same pieces as a classic recording, but each is a fragment that others can play, and what only Phial
+  reads is in `free` boxes. At the end 16 bytes become an `mdat` around all of it, in front of an ordinary index.
+- **Join clips** (`clip/join.blood`, `clip/fit.blood`, `export_join` in `library/files.blood`): the join panel
+  (`library/join_view.blood`, `joining` in `library/state.blood`) lists selected videos oldest saved first with their
+  kept trims from `cuts.json`; rows move up or down, leave out, turn around or start over, keeping paths. They join in
+  the chosen order, at most 50 at a time and with screenshots left out.
+  With the same picture (codec, size and `config`) and sound layout (tracks, names, rate, channels and `config`), chunks
+  are copied from their own files without encoding; if only the number of sound tracks differs, the mixed track alone is
+  kept. Otherwise each part is encoded through `win/transcode.blood` to one H.264 size (the largest, in its own shape at
+  most 2560 × 1440 or 1440 × 2560, even) and frame rate (the highest, at most 60), other shapes fitted inside with black bars (`clip/fit.blood`) and AAC
+  mixed sound, then joined the same way. Marks, notes and the waveform move with their parts; place, match summary and
+  program stay only when every clip agrees, and the result is never an automatic recording. It is saved as
+  `<first> joined.mp4` (or `.mkv` when every input is MKV and nothing was encoded), under a temporary name and renamed
+  when whole, with the shared export strip and Cancel, a disk room check, and no source ever changed. A join whose first
+  clip is from another folder is saved in Phial's own (`save_folder`). A named join writes its name `.mp4` instead; each
+  file's index is read once and opened once even when several ranges come from it, and ranges of one file that touch
+  once moved to their key frames are merged so no second is shown twice.
+- **Recap of a day** (`clip/recap.blood`, `library/recap_view.blood`, `export_join` in `library/files.blood`): a day heading
+  with at least two moments offers a quiet `Recap` key, worked out from the list when it changes and never while it is drawn.
+  The panel picks 1 minute, 2 minutes (at first), 5 minutes or everything from a recording's `clip.highlights` ranges and
+  saved clips with their kept trims, leaving out screenshots, other folders and Phial's own exports while their originals
+  are there. `settle` shows no second twice, by the times of day: a clip in a recording's range counts once, and clips that
+  overlap give up only what they share, so the end a clip was saved for stays. The length cuts no moment and passes over
+  one that is too long. Ties are settled the same way every time, at most 50 are kept, and it saves through the join export as `Recap <yyyy-mm-dd>.mp4` in `Recap` under Phial's own clips folder.
+- **MP4s of other programs** (`clip.parse`): their chunks need not start at key frames. `parse` takes them apart at every
+  key frame and marks those that start without one (`Chunk.mid`); only the others are cut at or listed as key frames.
+  Pictures in another order than shown keep their showing offset (`Sample.offset`), and are cut after their whole group.
+  Other sound than AAC of 1024 is refused.
+- **Graphics card** (`gpu_adapter`, `win/adapters.blood`): remembered by name and hardware numbers, never by its place in
+  the list. A missing one never stops the recorder: it takes the automatic one, and the settings say so. A change waits
+  until the recordings that are open are finished. A display that a program made up, as streaming programs do, has the name
+  and numbers of the card that draws for it and is left out (`only_shows`).
+- **MKV** (`clip/mkv.blood`): for recordings and for clips. Frames of all streams are in the order of their time, a cluster
+  for each picture group, so a group waits in memory for the sound beside it. In a `Void` at the end is the same `moov` as
+  an MP4 has, with where each frame is (`plac`): so the window lists, trims and exports an MKV with the code for MP4s.
+  What is trimmed from an MKV is one; Discord gets an MP4. An MKV of another program is listed and played, not trimmed.
+- **Sounds in Windows' player**: it lists those of an MP4 from the last to the first, and those of an MKV as they are
+  (`listed_at` in `win/player.blood`, `as_in_file` in `win/transcode.blood`). The converter in `win/transcode.blood`
+  makes Discord exports and upright 1080 × 1920 clips, whose scaling, cutting and bitrate are in `clip/upright.blood`.
+- **Crashes**: a Blood program catches its own crash, says so where a program with a window has nothing, and ends, so
+  Windows' log stays empty. `win.keep_faults` gives each program a small file for it at the start, in
+  `%LOCALAPPDATA%\Phial\crashes` (`win/faults.blood`, read by `clip/faults.blood`). What Windows had to end itself is
+  still in its log (`win/incidents.blood`). The library tells of a new one once (`library/diagnostics.blood`;
+  `crash_seen` in the settings is a time of day).
+- **Crash reports** (`library/reports.blood`, `clip/sentry.blood`): sent to Sentry, in the EU, only after Send report or
+  with "Send crash reports automatically" on (`crash_reports` in the settings, `clip.Preference`), and then only for
+  crashes after that. What is sent is what `Report.text` shows, so a new field goes in both. The key in the source can
+  only send. Sending uses no SDK, and the recorder has no part in it. Keep paths, raw errors, window titles, the text
+  behind a failure and device identifiers out of reports.
+- **Last failures** (`clip/troubles.blood`, `troubles.json` beside the settings, `library/performance.blood`): failures
+  to save a clip, screenshot or recording, capture or sound are kept at most 20, newest first, with their time, kind,
+  reason and game, but never a whole path, a window title or what the user typed. The same failure within 60 s counts up.
+  Only a task that can wait writes the file, never the video or sound task (`try_with`); a failure to write is silent.
+  One that lasts is said once (`tell_once`), as the video task tries again every 3 s.
+  The Performance page reads it when opened and when the recorder's `Trouble` or `Troubles` count changes, shows the last
+  7 days (three at first, with Show all when more) with Clear and at most one key that helps, and Copy diagnostics lists
+  only kind, time and count.
 
 ## Builds to try
 

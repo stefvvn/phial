@@ -339,6 +339,19 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, msg: Msg) n
     wide_button(mut v, key, label, kind, w, msg)
 }
 
+/// A small, quiet key beside a heading, which stays out of the way until it is pointed at.
+pub fn quiet_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) needs { Skin } {
+    let t = look()
+    let font = ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
+    let w = v.measure_text(label, font) + 16.0
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(18.0) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(6.0) })
+        v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
+        // By itself, because a key this low has no room for the word within its edge.
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); v.text("word", label, v.style(text_style(11.0, ui.FACE_MEDIUM, t.muted))) }
+    }
+}
+
 /// A button as wide as it is told, for one whose words change.
 pub fn wide_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: f32, msg: Msg) needs { Skin } {
     let textured_label = kind == .Blood && !classic_skin()
@@ -714,6 +727,31 @@ pub fn switch(mut v: ui.View<Msg>, key: str, label: str, on: bool, msg: Msg) nee
     }
 }
 
+/// A sound level, from 0 % to 200 % in steps of 5.
+pub fn level_bar(mut v: ui.View<Msg>, key: str, label: str, now: u32, w: f32, change: |u32| -> Msg) needs { Skin } {
+    let spec = ui.kit.SliderSpec { min: 0.0, max: 200.0, step: 5.0, width: w, disabled: false }
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(24.0) }) { mut v =>
+        let at = now.to_f32() / 200.0 * (w - 16.0)
+        v.stack("face", ui.Box { h: .Fill }) { mut v =>
+            v.decorative()
+            v.col("track", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+                v.stack("groove", ui.Box { h: .Fixed(8.0), style: v.style(groove(4.0)) }) { mut v =>
+                    if now > 0 { blood(mut v, "blood", at + 8.0, 8.0, 4.0, 90.0) }
+                }
+            }
+            v.row("held", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: at, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => bead(mut v, "bead", 16.0, ui.Style {}) }
+        }
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()) })
+        v.button_box("action", label, .Fill, .Fill, hit, change(ui.kit.slider_step_by(now.to_f32(), 1, spec).to_u32()))
+        v.describe_u64(0u8, now.to_u64())
+        v.on_drag({ e =>
+            let next = ui.kit.slider_from_ratio((e.x - e.rect.x - 8.0) / std.num.max(e.rect.w - 16.0, 1.0), spec).to_u32()
+            if e.kind is .Cancel || next == now { .None } else { .Some(change(next)) }
+        })
+        for (k, by) in [(ui.KeyIn.Left, -1i64), (ui.KeyIn.Down, -1), (ui.KeyIn.Right, 1), (ui.KeyIn.Up, 1)] { v.on_key(k, ui.Mods {}, change(ui.kit.slider_step_by(now.to_f32(), by, spec).to_u32())) }
+    }
+}
+
 /// A volume, from 0 to 100 in steps of 5.
 pub fn volume_bar(mut v: ui.View<Msg>, key: str, now: u32, w: f32, on: bool, change: |u32| -> Msg) needs { Skin } {
     let spec = ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 5.0, width: w, disabled: !on }
@@ -792,15 +830,20 @@ priv const QUESTION_W: f32 = 420.0
 
 /// Asks something over the page, which waits.
 pub fn question(mut v: ui.View<Msg>, title: str, no: Msg, body: |mut ui.View<Msg>| -> ()) needs { Skin } {
+    question_width(mut v, QUESTION_W, title, no, body)
+}
+
+/// The same over a panel `w` wide, for a question that holds a list.
+pub fn question_width(mut v: ui.View<Msg>, w: f32, title: str, no: Msg, body: |mut ui.View<Msg>| -> ()) needs { Skin } {
     let scrim = if classic_skin() { rgb(0x050102, 0.72) } else { tint(0x02040a, 0x030a05, 0x060c14, 0.74) }
     v.stack("question", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(scrim) }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(no.clone())
         v.decorative()
         v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.col("panel", ui.Box { w: .Fixed(QUESTION_W), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(w), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
                 v.describe_dialog()
-                edge(mut v, QUESTION_W)
+                edge(mut v, w)
                 v.key(.Escape, ui.Mods {}, no.clone())
                 v.text("title", title, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(look().text) }))
                 body(mut v)

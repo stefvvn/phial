@@ -29,7 +29,8 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
     while !quitting(s) {
         let (marks_on, auto_rec, pid, path, auto_on, voice_on) = s.control.with { mut c =>
-            (c.settings.marks, c.settings.auto_record, c.game, c.game_path.clone(), c.settings.auto_clip && c.settings.auto_events, c.settings.auto_clip && c.settings.auto_voice)
+            let eff = c.game_settings
+            (c.settings.marks, eff.auto_record, c.game, c.game_path.clone(), eff.auto_clip && c.settings.auto_events, eff.auto_clip && c.settings.auto_voice)
         }
         let on = marks_on || auto_rec
         if !on || !clip.is_wow(path) {
@@ -89,6 +90,7 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                 let at = now
                 if t.bytes.len() > 0 {
                     saw_log_write = true
+                    s.page.set(.HeardWow, win.unix_time().to_u64())
                     let prev_phase = game.phase
                     let text = std.text.from_utf8_lossy(t.bytes.view_of())
                     let (news, highs) = game.hear(text, at)

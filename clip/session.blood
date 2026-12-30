@@ -151,7 +151,44 @@ pub fn as_saved(source: str, stem: str) -> bool { if after_stamp(source, stem) i
 /// The name the user gave a file, or empty while it has Phial's.
 pub fn own_name(source: str, stem: str) -> str {
     let .Some(rest) = after_stamp(source, stem) else { return stem.clone() }
-    if rest.len() == 0 || is_count(rest) || rest.starts_with(" trim") { "" } else { stem.clone() }
+    if rest.len() == 0 || is_count(rest) || rest.starts_with(" trim") || kind_in(rest).len() > 0 { "" } else { stem.clone() }
+}
+
+/// What a file is a copy for, such as `covered`, while it has the name Phial gave it. Empty for a clip and a
+/// trimmed one, which is a clip like any other.
+pub fn copy_kind(source: str, stem: str) -> str {
+    let .Some(rest) = after_stamp(source, stem) else { return "" }
+    let kind = kind_in(rest)
+    if kind == "trim" { "" } else { kind }
+}
+
+/// The last of the words Phial adds to the name of a copy, each perhaps with a number. Empty if anything else is there.
+priv fn kind_in(rest: str) -> str {
+    let kind = ""
+    let left = rest.clone()
+    while left.len() > 0 {
+        let known = false
+        for word in ["trim", "highlights", "slow", "levels", "joined", "(upright", "(covered", "(smaller", "("] {
+            if !left.starts_with(" ${word}") { continue }
+            let at = word.len() + 1
+            // ` 2`, or only `2` for the second file of one second.
+            let digits = if word != "(" && at < left.len() && left.byte(at) == ' ' { at + 1 } else { at }
+            let end = digits
+            while end < left.len() && left.byte(end) >= '0' && left.byte(end) <= '9' { end += 1 }
+            if end == digits { if word == "(" { continue }; end = at }
+            if word.byte(0) == '(' {
+                if end >= left.len() || left.byte(end) != ')' { continue }
+                end += 1
+            }
+            if end < left.len() && left.byte(end) != ' ' { continue }
+            if word != "(" { kind = if word.byte(0) == '(' { word[1..word.len()].clone() } else { word.clone() } }
+            left = left[end..left.len()].clone()
+            known = true
+            break
+        }
+        if !known { return "" }
+    }
+    kind
 }
 
 /// `D:\Clips\DOOM\a.mp4` to `D:\Clips\DOOM\a`.
@@ -167,6 +204,15 @@ pub fn star_key(path: str) -> str {
     let last: u64 = 0
     for i in 0..path.len() { if path.byte(i) == '\\' { from = last; last = i + 1 } }
     std.text.ascii_lower_str(path[from..path.len()].clone())
+}
+
+/// What a star of a file outside Phial's own folders is kept under: its whole path, so that two
+/// files of the same name in different folders never share one. Its slashes lean forward, so `star_key`
+/// leaves it as it is, and whatever keeps things by path can be given this in its place.
+pub fn star_key_other(path: str) -> str {
+    let out = ""
+    for c in norm_path(path).chars() { std.text.push_scalar(mut out, if c == '\\' { 47u32 } else { c }) }
+    out
 }
 
 @derive(std.Json) priv struct Stars { stars: Vec<str> = [] }
@@ -353,6 +399,16 @@ test "a name the user gave is told from Phial's own" {
     assert own_name("League of Legends", "Baron steal") == "Baron steal"
     assert own_name("League of Legends", "${saved} pentakill") == "${saved} pentakill"
     assert own_name("DOOM", "DOOM é 2026-12-25") == "DOOM é 2026-12-25"
+    // Copies that Phial makes have its name too, and say what they are.
+    for t in [(" (covered)", "covered"), (" (covered 2)", "covered"), (" (2) (upright)", "upright"), (" slow 3", "slow"), (" trim (smaller)", "smaller"), (" (covered) trim", ""), (" trim 2", ""), (" (2)", ""), ("", "")] {
+        assert copy_kind("League of Legends", "${saved}${t.0}") == t.1
+    }
+    assert own_name("League of Legends", "${saved} (covered)") == "" && own_name("League of Legends", "${saved} trim 2 levels") == ""
+    // What the user adds is a name.
+    for mine in [" slow and steady", " (covered", " (mine)", " slowly", " levels 2b", " trimmed (covered) x"] {
+        assert copy_kind("League of Legends", "${saved}${mine}") == ""
+        if !mine.starts_with(" trim") { assert own_name("League of Legends", "${saved}${mine}") == "${saved}${mine}" }
+    }
     assert stem_of("D:\\Clips\\v1.2\\a.b.mp4") == "a.b" && stem_of("D:\\x\\none") == "none"
 }
 
@@ -360,6 +416,11 @@ test "a star stays with its clip when the folder moves" {
     assert star_key("D:\\Clips\\DOOM\\One.mp4") == "doom\\one.mp4" && star_key("E:\\a\\b\\DOOM\\One.mp4") == "doom\\one.mp4"
     assert read_stars(stars_text(["doom\\one.mp4"])) == .Some(["doom\\one.mp4"])
     assert read_stars("{\"stars\":[\"a").is_none()
+    // Files of the same name in other folders never share a star, also when their folders are named alike.
+    assert star_key_other("D:\\Medal\\Apex\\One.mp4") != star_key_other("D:\\Medal\\Hades\\One.mp4")
+    assert star_key_other("D:\\Medal\\Apex\\One.mp4") != star_key_other("E:\\Other\\Apex\\One.mp4")
+    assert star_key_other("D:/Medal/Apex/One.mp4") == star_key_other("d:\\medal\\apex\\one.mp4")
+    assert star_key(star_key_other("D:\\Medal\\Apex\\One.mp4")) == "d:/medal/apex/one.mp4"
 }
 
 test "the oldest recordings go first and the last one stays" {

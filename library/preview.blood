@@ -60,7 +60,7 @@ pub fn State.step_sample(mut s: State) -> bool {
 
 /// It is there only while its page is shown, which has it from the start.
 pub fn State.keep_sample(mut s: State) needs { ui.WindowHost } {
-    if s.page != .Settings || s.settings_tab != 4 || s.connect { s.sample = .None; return }
+    if s.page != .Settings || s.settings_tab != TAB_LOOK || s.connect { s.sample = .None; return }
     if s.sample.is_none() {
         s.sample = .Some(new_sample())
         s.ready_mist()

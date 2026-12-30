@@ -1,0 +1,622 @@
+/// Privacy-safe diagnostics: the fixed report schema, safe preview text, and crash reporting consent.
+/// No free-form fields, file paths, media or machine identifiers belong here.
+namespace clip
+
+/// Stable version of the allowlisted report data contract.
+pub const REPORT_SCHEMA: u32 = 1
+/// Stable version of the stored consent preference.
+pub const CONSENT_SCHEMA: u32 = 1
+/// At most this many recent events travel with a report.
+pub const MAX_EVENTS: u64 = 32
+
+/// What kind of report this is.
+@derive(Copy, Eq) pub enum Category { Crash, Stutter, MissingAudio, FailedConversion, Other }
+
+pub fn Category.label(c: Category) -> str {
+    match c {
+        .Crash => "Crash"
+        .Stutter => "Stutter"
+        .MissingAudio => "Missing audio"
+        .FailedConversion => "Failed conversion"
+        .Other => "Other"
+    }
+}
+
+priv fn Category.name(c: Category) -> str {
+    match c {
+        .Crash => "crash"
+        .Stutter => "stutter"
+        .MissingAudio => "missing_audio"
+        .FailedConversion => "failed_conversion"
+        .Other => "other"
+    }
+}
+
+/// Which Phial program made the report.
+@derive(Copy, Eq) pub enum Component { Recorder, Library }
+
+pub fn Component.label(c: Component) -> str { match c { .Recorder => "Recorder", .Library => "Library" } }
+pub fn Component.name(c: Component) -> str { match c { .Recorder => "recorder", .Library => "library" } }
+
+/// The active video encoder kind.
+@derive(Copy, Eq) pub enum Encoder { Unknown, Gpu, Cpu }
+
+pub fn Encoder.label(e: Encoder) -> str { match e { .Unknown => "Unknown", .Gpu => "GPU", .Cpu => "CPU" } }
+pub fn Encoder.name(e: Encoder) -> str { match e { .Unknown => "unknown", .Gpu => "gpu", .Cpu => "cpu" } }
+
+/// The active video codec.
+@derive(Copy, Eq) pub enum Codec { Unknown, H264, Hevc, Av1 }
+
+pub fn Codec.label(c: Codec) -> str { match c { .Unknown => "Unknown", .H264 => "H.264", .Hevc => "HEVC", .Av1 => "AV1" } }
+pub fn Codec.name(c: Codec) -> str { match c { .Unknown => "unknown", .H264 => "h264", .Hevc => "hevc", .Av1 => "av1" } }
+
+/// The active recording container writer.
+@derive(Copy, Eq) pub enum Writer { Unknown, HybridMp4, Mp4, Mkv }
+
+pub fn Writer.label(w: Writer) -> str {
+    match w { .Unknown => "Unknown", .HybridMp4 => "Hybrid MP4", .Mp4 => "MP4 (classic)", .Mkv => "MKV" }
+}
+pub fn Writer.name(w: Writer) -> str { match w { .Unknown => "unknown", .HybridMp4 => "hybrid_mp4", .Mp4 => "mp4", .Mkv => "mkv" } }
+
+/// Recording state, or `Unknown` when no measurement was already available.
+@derive(Copy, Eq) pub enum Recording { Unknown, Offline, Starting, Ready, Recording, Finalizing, Failed }
+
+pub fn Recording.label(r: Recording) -> str {
+    match r {
+        .Unknown => "Unknown"
+        .Offline => "Offline"
+        .Starting => "Starting"
+        .Ready => "Replay ready"
+        .Recording => "Recording"
+        .Finalizing => "Finalizing"
+        .Failed => "Failed"
+    }
+}
+
+priv fn Recording.name(r: Recording) -> str {
+    match r {
+        .Unknown => "unknown"
+        .Offline => "offline"
+        .Starting => "starting"
+        .Ready => "ready"
+        .Recording => "recording"
+        .Finalizing => "finalizing"
+        .Failed => "failed"
+    }
+}
+
+/// Recovery outcome for the affected recording, if any.
+@derive(Copy, Eq) pub enum Recovery { Unknown, None, Recovered, Pending, Failed }
+
+pub fn Recovery.label(r: Recovery) -> str {
+    match r { .Unknown => "Unknown", .None => "Not needed", .Recovered => "Recovered", .Pending => "Pending", .Failed => "Failed" }
+}
+
+priv fn Recovery.name(r: Recovery) -> str {
+    match r { .Unknown => "unknown", .None => "none", .Recovered => "recovered", .Pending => "pending", .Failed => "failed" }
+}
+
+/// Fixed recent event codes. Parameters are only the relative time and one numeric value.
+@derive(Copy, Eq) pub enum EventCode { EncoderStarted, DeviceChanged, SaveCompleted, WriteFailed }
+
+pub fn EventCode.label(e: EventCode) -> str {
+    match e {
+        .EncoderStarted => "Encoder started"
+        .DeviceChanged => "Device changed"
+        .SaveCompleted => "Save completed"
+        .WriteFailed => "Write failed"
+    }
+}
+
+priv fn EventCode.name(e: EventCode) -> str {
+    match e {
+        .EncoderStarted => "encoder_started"
+        .DeviceChanged => "device_changed"
+        .SaveCompleted => "save_completed"
+        .WriteFailed => "write_failed"
+    }
+}
+
+/// One recent bounded event, relative to the incident.
+@derive(Eq) pub struct ReportEvent {
+    pub at_ms: u32 = 0
+    pub code: EventCode = .EncoderStarted
+    pub value: i64 = 0
+}
+
+/// The complete allowlisted crash or problem report payload.
+@derive(Eq) pub struct Report {
+    /// Names this one report; never a stable user or machine identifier.
+    pub id: str = ""
+    /// When it happened, in seconds since 1970; 0 is unknown.
+    pub at: i64 = 0
+    pub category: Category = .Crash
+    pub component: Component = .Recorder
+    pub version: str = ""
+    pub build: str = ""
+    pub windows: str = ""
+    pub cpu: str = ""
+    pub gpu: str = ""
+    pub driver: str = ""
+    pub ram_mb: Option<u32> = .None
+    pub uptime_s: Option<u64> = .None
+    pub exception: Option<u32> = .None
+    pub module: str = ""
+    /// What Phial's own code ran into, in which function, and in which line of its source.
+    pub fault: str = ""
+    pub function: str = ""
+    pub line: str = ""
+    /// The way there, as `read_fault` has it.
+    pub stack: Vec<str> = []
+    pub offset: Option<u64> = .None
+    pub width: Option<u32> = .None
+    pub height: Option<u32> = .None
+    pub fps: Option<u32> = .None
+    pub encoder: Encoder = .Unknown
+    pub codec: Codec = .Unknown
+    pub writer: Writer = .Unknown
+    pub recording: Recording = .Unknown
+    pub recovery: Recovery = .Unknown
+    pub events: Vec<ReportEvent> = []
+}
+
+priv const TOKEN_MOST: u64 = 64
+priv const LABEL_MOST: u64 = 96
+
+/// Alphanumeric token fields (versions, builds, drivers, report IDs).
+priv fn token(s: str, most: u64) -> str {
+    if s.len() == 0 || s.len() > most { return "" }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' || b == '+'
+        if !ok { return "" }
+    }
+    s.clone()
+}
+
+/// Printable hardware/OS labels; rejects paths, commands, quotes and control characters.
+priv fn label(s: str, most: u64) -> str {
+    let t = s.trim()
+    if t.len() == 0 || t.len() > most { return "" }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        let bad = b < 0x20 || b > 0x7e || b == 0x5c || b == 0x2f || b == 0x3a || b == 0x3b || b == 0x22 || b == 0x27 ||
+            b == 0x3c || b == 0x3e || b == 0x7c || b == 0x26 || b == 0x3d || b == 0x3f || b == 0x21
+        if bad { return "" }
+    }
+    t.clone()
+}
+
+/// Only safe module file names (`*.dll` or `*.exe`) are allowed.
+priv fn module_name(s: str) -> str {
+    let t = token(s, TOKEN_MOST)
+    if t.len() == 0 { return "" }
+    let low = std.text.ascii_lower_str(t)
+    if low.ends_with(".dll") || low.ends_with(".exe") { t } else { "" }
+}
+
+/// Drops unsafe values to empty/Unknown and keeps only the newest 32 events.
+pub fn Report.clean(r: Report) -> Report {
+    let skip = if r.events.len() > MAX_EVENTS { r.events.len() - MAX_EVENTS } else { 0 }
+    let kept = if skip == 0 { r.events.clone() } else { r.events[skip..r.events.len()].to_vec() }
+    Report {
+        id: token(r.id, TOKEN_MOST),
+        at: r.at,
+        category: r.category,
+        component: r.component,
+        version: token(r.version, 32),
+        build: token(r.build, TOKEN_MOST),
+        windows: label(r.windows, 48),
+        cpu: label(r.cpu, LABEL_MOST),
+        gpu: label(r.gpu, LABEL_MOST),
+        driver: token(r.driver, 48),
+        ram_mb: r.ram_mb,
+        uptime_s: r.uptime_s,
+        exception: r.exception,
+        module: module_name(r.module),
+        fault: plain(r.fault),
+        function: plain(r.function),
+        line: source_line(r.line),
+        stack: [s.clone() for s in r.stack if is_place(s)],
+        offset: r.offset,
+        width: r.width,
+        height: r.height,
+        fps: r.fps,
+        encoder: r.encoder,
+        codec: r.codec,
+        writer: r.writer,
+        recording: r.recording,
+        recovery: r.recovery,
+        events: kept,
+    }
+}
+
+/// Adds a recent event, keeping only the newest `MAX_EVENTS`.
+pub fn Report.add_event(mut r: Report, at_ms: u32, code: EventCode, value: i64) {
+    if r.events.len() >= MAX_EVENTS { r.events = r.events[1..r.events.len()].to_vec() }
+    r.events.push(ReportEvent { at_ms, code, value })
+}
+
+priv fn or_unknown(s: str) -> str { if s.len() == 0 { "Unknown" } else { s.clone() } }
+priv fn number(v: Option<u32>) -> str { if v is .Some(n) { "${n}" } else { "Unknown" } }
+priv fn hex(v: Option<u64>, digits: u64) -> str { if v is .Some(n) { "0x${std.text.fmt_hex_u64(n, digits)}" } else { "Unknown" } }
+priv fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+priv fn moment(at: i64) -> str {
+    if at <= 0 { return "Unknown" }
+    let d = std.time.at_offset(std.time.Timestamp { ns: at * 1_000_000_000 }, 0).date
+    "${d.year}-${two(d.month.to_i64())}-${two(d.day.to_i64())} ${two(at % 86_400 / 3600)}:${two(at % 3600 / 60)} UTC"
+}
+priv fn ram(v: Option<u32>) -> str { if v is .Some(n) { "${n} MB" } else { "Unknown" } }
+priv fn uptime(v: Option<u64>) -> str { if v is .Some(n) { "${n} s" } else { "Unknown" } }
+priv fn resolution(w: Option<u32>, h: Option<u32>) -> str {
+    if w is .Some(x) && h is .Some(y) { "${x}x${y}" } else { "Unknown" }
+}
+
+/// Safe, deterministic plain-text preview/export with all raw values sanitized.
+pub fn Report.text(r: Report) -> str {
+    let c = r.clean()
+    let out = "Phial diagnostics report ${REPORT_SCHEMA}\n"
+    out.push("Category: ${c.category.label()}\n")
+    out.push("Component: ${c.component.label()}\n")
+    out.push("Report ID: ${or_unknown(c.id)}\n")
+    out.push("Time: ${moment(c.at)}\n")
+    out.push("Version: ${or_unknown(c.version)}\n")
+    out.push("Build: ${or_unknown(c.build)}\n")
+    out.push("Windows: ${or_unknown(c.windows)}\n")
+    out.push("CPU: ${or_unknown(c.cpu)}\n")
+    out.push("GPU: ${or_unknown(c.gpu)}\n")
+    out.push("Driver: ${or_unknown(c.driver)}\n")
+    out.push("RAM: ${ram(c.ram_mb)}\n")
+    out.push("Uptime: ${uptime(c.uptime_s)}\n")
+    out.push("Exception: ${hex(if c.exception is .Some(v) { Option<u64>.Some(v.to_u64()) } else { .None }, 8)}\n")
+    out.push("Module: ${or_unknown(c.module)}\n")
+    if c.fault.len() > 0 { out.push("Fault: ${c.fault}\n") }
+    if c.function.len() > 0 { out.push("Function: ${c.function}\n") }
+    if c.line.len() > 0 { out.push("Line: ${c.line}\n") }
+    out.push("Offset: ${hex(c.offset, 1)}\n")
+    out.push("Resolution: ${resolution(c.width, c.height)}\n")
+    out.push("FPS target: ${number(c.fps)}\n")
+    out.push("Encoder: ${c.encoder.label()}\n")
+    out.push("Codec: ${c.codec.label()}\n")
+    out.push("Writer: ${c.writer.label()}\n")
+    out.push("Recording: ${c.recording.label()}\n")
+    out.push("Recovery: ${c.recovery.label()}\n")
+    if c.stack.len() > 0 { out.push("Stack: ${c.stack.len()}\n") }
+    for s in c.stack { out.push("  ${s}\n") }
+    out.push("Events: ${c.events.len()}\n")
+    for e in c.events {
+        let code = e.code.name()
+        out.push("  ${e.at_ms} ms ${code} value=${e.value}\n")
+    }
+    out
+}
+
+@derive(std.Json) priv struct WireEvent {
+    at_ms: u32 = 0
+    code: str = ""
+    value: i64 = 0
+}
+
+@derive(std.Json) priv struct WireReport {
+    schema: u32 = 0
+    id: str = ""
+    at: i64 = 0
+    category: str = ""
+    component: str = ""
+    version: str = ""
+    build: str = ""
+    windows: str = ""
+    cpu: str = ""
+    gpu: str = ""
+    driver: str = ""
+    ram_mb: Option<u32> = .None
+    uptime_s: Option<u64> = .None
+    exception: Option<u32> = .None
+    module: str = ""
+    fault: str = ""
+    function: str = ""
+    line: str = ""
+    stack: Vec<str> = []
+    offset: Option<u64> = .None
+    width: Option<u32> = .None
+    height: Option<u32> = .None
+    fps: Option<u32> = .None
+    encoder: str = ""
+    codec: str = ""
+    writer: str = ""
+    recording: str = ""
+    recovery: str = ""
+    events: Vec<WireEvent> = []
+}
+
+/// Versioned JSON payload for local queue/export and later transport.
+pub fn Report.json(r: Report) -> str {
+    let c = r.clean()
+    let events: Vec<WireEvent> = []
+    for e in c.events {
+        events.push(WireEvent { at_ms: e.at_ms, code: e.code.name(), value: e.value })
+    }
+    std.json.encode(WireReport {
+        schema: REPORT_SCHEMA,
+        id: c.id.clone(),
+        at: c.at,
+        category: c.category.name(),
+        component: c.component.name(),
+        version: c.version.clone(),
+        build: c.build.clone(),
+        windows: c.windows.clone(),
+        cpu: c.cpu.clone(),
+        gpu: c.gpu.clone(),
+        driver: c.driver.clone(),
+        ram_mb: c.ram_mb,
+        uptime_s: c.uptime_s,
+        exception: c.exception,
+        module: c.module.clone(),
+        fault: c.fault.clone(),
+        function: c.function.clone(),
+        line: c.line.clone(),
+        stack: c.stack.clone(),
+        offset: c.offset,
+        width: c.width,
+        height: c.height,
+        fps: c.fps,
+        encoder: c.encoder.name(),
+        codec: c.codec.name(),
+        writer: c.writer.name(),
+        recording: c.recording.name(),
+        recovery: c.recovery.name(),
+        events: events,
+    })
+}
+
+/// How crash reports are handled. Defaults to asking for every report.
+@derive(Copy, Eq) pub enum Consent { Ask, Never, Automatic }
+
+pub fn Consent.label(c: Consent) -> str {
+    match c { .Ask => "Ask after a crash", .Never => "Never", .Automatic => "Automatically send" }
+}
+
+/// Stored, versioned consent preference. Missing, unreadable, old or unknown values mean `Ask`.
+@derive(Eq) pub struct Preference {
+    pub version: u32 = CONSENT_SCHEMA
+    pub choice: Consent = .Ask
+    /// Recipient granted automatic sending; empty unless automatic was chosen.
+    pub recipient: str = ""
+    /// Report data version granted automatic sending; 0 unless automatic was chosen.
+    pub data: u32 = 0
+}
+
+@derive(std.Json) priv struct ConsentWire {
+    version: u32 = 0
+    choice: u32 = 0
+    recipient: str = ""
+    data: u32 = 0
+}
+
+priv fn choice_code(c: Consent) -> u32 { match c { .Ask => 0, .Never => 1, .Automatic => 2 } }
+
+/// Reads the stored preference safely; anything missing, unknown or unreadable becomes Ask.
+pub fn Preference.read(text: str) -> Preference {
+    let w = try { std.json.decode<ConsentWire>(text)? } catch { std.json.Bad { .. } => return Preference {} }
+    if w.version != CONSENT_SCHEMA { return Preference {} }
+    if w.choice == 2 {
+        if w.recipient.len() == 0 || w.data != REPORT_SCHEMA { return Preference {} }
+        return Preference { version: CONSENT_SCHEMA, choice: .Automatic, recipient: w.recipient.clone(), data: w.data }
+    }
+    if w.choice == 1 { return Preference { choice: .Never } }
+    Preference {}
+}
+
+/// Encodes the stored preference with its schema version.
+pub fn Preference.text(p: Preference) -> str {
+    std.json.encode(ConsentWire {
+        version: CONSENT_SCHEMA,
+        choice: choice_code(p.choice),
+        recipient: p.recipient.clone(),
+        data: p.data,
+    })
+}
+
+/// Records a new choice. Choosing automatic binds it to the current recipient and data version.
+pub fn Preference.choose(mut p: Preference, choice: Consent, recipient: str) {
+    p.version = CONSENT_SCHEMA
+    p.choice = choice
+    if choice == .Automatic {
+        p.recipient = recipient.clone()
+        p.data = REPORT_SCHEMA
+    } else {
+        p.recipient = ""
+        p.data = 0
+    }
+}
+
+/// The choice that currently applies. A changed recipient or expanded data contract drops to Ask.
+pub fn Preference.effective(p: Preference, recipient: str) -> Consent {
+    if p.version != CONSENT_SCHEMA { return .Ask }
+    match p.choice {
+        .Ask => .Ask
+        .Never => .Never
+        .Automatic => if recipient.len() > 0 && p.recipient == recipient && p.data == REPORT_SCHEMA { .Automatic } else { .Ask }
+    }
+}
+
+/// Drops an old or out-of-date automatic grant to Ask for good, and returns what now applies.
+pub fn Preference.recheck(mut p: Preference, recipient: str) -> Consent {
+    let now = p.effective(recipient)
+    if p.version != CONSENT_SCHEMA || (p.choice == .Automatic && now != .Automatic) { p.choose(.Ask, recipient) }
+    now
+}
+
+/// What the look at Phial's own crashes means for the notice at start.
+@derive(Copy, Eq) pub enum CrashDecision {
+    /// Nothing new to show, and nothing to remember.
+    Quiet
+    /// A fresh install learns where to start without announcing old crashes.
+    Remember { at: i64 }
+    /// Crashes newer than the newest one already dealt with.
+    Announce { count: u64, newest: i64 }
+}
+
+/// Decides from the times of recent crashes. A fresh install (`seen == 0`) never announces old
+/// crashes; it only remembers the newest one's time, or `now` when there are none.
+pub fn decide_crash(seen: i64, times: [i64], now: i64) -> CrashDecision {
+    let newest: i64 = 0
+    let count: u64 = 0
+    for at in times {
+        if at > newest { newest = at }
+        if seen > 0 && at > seen { count += 1 }
+    }
+    if seen <= 0 {
+        return if times.len() == 0 { .Remember { at: now } } else { .Remember { at: newest } }
+    }
+    if count > 0 { .Announce { count, newest } } else { .Quiet }
+}
+
+/// How one exact report was approved. `None` never authorizes sending.
+@derive(Copy, Eq) pub enum Approval { None, Once, Automatic }
+
+/// Frozen approval for a report, bound to its recipient and data version.
+@derive(Eq) pub struct Grant {
+    pub approval: Approval = .None
+    pub payload: str = ""
+    pub recipient: str = ""
+    pub data: u32 = 0
+}
+
+/// User approved this exact report once (Ask mode).
+pub fn Grant.once(recipient: str, payload: str) -> Grant { Grant { payload: payload.clone(), approval: .Once, recipient: recipient.clone(), data: REPORT_SCHEMA } }
+/// Report was approved under the automatic choice.
+pub fn Grant.automatic(recipient: str, payload: str) -> Grant { Grant { payload: payload.clone(), approval: .Automatic, recipient: recipient.clone(), data: REPORT_SCHEMA } }
+
+/// Rechecks consent before every attempt: no retroactive approval, recipient/data binding, and
+/// switching away from automatic cancels automatic retries.
+pub fn Preference.may_send(p: Preference, recipient: str, payload: str, grant: Grant) -> bool {
+    if payload.len() == 0 || grant.payload != payload { return false }
+    if recipient.len() == 0 || grant.recipient != recipient || grant.data != REPORT_SCHEMA { return false }
+    let now = p.effective(recipient)
+    if now == .Never { return false }
+    match grant.approval {
+        .None => false
+        .Once => true
+        .Automatic => now == .Automatic
+    }
+}
+
+test "reports sanitize paths, titles, secrets and control characters" {
+    let r = Report {
+        id: "bad id/../../x",
+        category: .Crash,
+        component: .Recorder,
+        version: "0.1.0",
+        build: "abc123+dev",
+        windows: "Windows 11 24H2",
+        cpu: "AMD Ryzen 9 7950X3D 16-Core Processor",
+        gpu: "C:\\Users\\secret\\gpu",
+        driver: "31.0.15.5222",
+        ram_mb: .Some(32768),
+        uptime_s: .Some(3600),
+        exception: .Some(3221225477),
+        module: "ntdll.dll",
+        offset: .Some(4660),
+        width: .Some(2560),
+        height: .Some(1440),
+        fps: .Some(60),
+        encoder: .Gpu,
+        codec: .Hevc,
+        writer: .HybridMp4,
+        recording: .Recording,
+        recovery: .Recovered,
+    }
+    let text = r.text()
+    assert text.contains("Phial diagnostics report 1")
+    assert text.contains("Category: Crash") && text.contains("Component: Recorder")
+    assert text.contains("Report ID: Unknown") && text.contains("GPU: Unknown")
+    assert text.contains("CPU: AMD Ryzen 9 7950X3D 16-Core Processor")
+    assert text.contains("Module: ntdll.dll") && text.contains("Recovery: Recovered")
+    assert text.contains("Resolution: 2560x1440") && text.contains("Writer: Hybrid MP4")
+    assert !text.contains("secret") && !text.contains("Users") && !text.contains("../../")
+    let json = r.json()
+    assert json.contains("\"schema\"") && json.contains("\"crash\"") && json.contains("\"ntdll.dll\"")
+    assert !json.contains("secret") && !json.contains("Users")
+    let bad = Report { module: "C:\\Windows\\System32\\ntdll.dll", windows: "Windows\nbreak", cpu: "user@email/secret" }
+    let shown = bad.text()
+    assert shown.contains("Module: Unknown") && shown.contains("Windows: Unknown") && shown.contains("CPU: Unknown")
+    assert !shown.contains("break") && !shown.contains("email")
+}
+
+test "reports keep only the newest 32 events and show unknown measurements" {
+    let r = Report {}
+    for i in 0..40u32 { r.add_event(i * 100, .SaveCompleted, i.to_i64()) }
+    assert r.events.len() == MAX_EVENTS
+    assert r.events[0].at_ms == 800 && r.events[MAX_EVENTS - 1].value == 39
+    r.events.push(ReportEvent { at_ms: 9999, code: .WriteFailed, value: -1 })
+    let cleaned = r.clean()
+    assert cleaned.events.len() == MAX_EVENTS && cleaned.events[MAX_EVENTS - 1].at_ms == 9999
+    let text = cleaned.text()
+    assert text.contains("RAM: Unknown") && text.contains("Uptime: Unknown")
+    assert text.contains("Exception: Unknown") && text.contains("Resolution: Unknown")
+    assert text.contains("Events: 32") && text.contains(" 9999 ms write_failed value=-1")
+}
+
+test "consent defaults safely on missing, corrupt, old and unknown preferences" {
+    assert Preference.read("").choice == .Ask
+    assert Preference.read("not json").choice == .Ask
+    assert Preference.read("{}").choice == .Ask
+    assert Preference.read("{\"version\":0,\"choice\":2,\"recipient\":\"https://r.test\",\"data\":1}").choice == .Ask
+    assert Preference.read("{\"version\":9,\"choice\":2,\"recipient\":\"https://r.test\",\"data\":1}").choice == .Ask
+    assert Preference.read("{\"version\":1,\"choice\":7}").choice == .Ask
+    let p = Preference.read("{\"version\":1,\"choice\":2,\"recipient\":\"https://r.test\",\"data\":2}")
+    assert p.choice == .Ask && p.effective("https://r.test") == .Ask
+}
+
+test "consent persists choices and automatic binds recipient and data version" {
+    let to = "https://reports.example/r"
+    let other = "https://other.example/r"
+    let p = Preference {}
+    p.choose(.Automatic, to)
+    let saved = Preference.read(Preference.text(p))
+    assert saved.choice == .Automatic && saved.effective(to) == .Automatic
+    assert saved.effective(other) == .Ask
+    assert p.recheck(other) == .Ask && p.choice == .Ask
+    assert p.recheck(to) == .Ask && p.choice == .Ask
+    p.choose(.Never, to)
+    let never = Preference.read(Preference.text(p))
+    assert never.choice == .Never && never.effective(to) == .Never
+    assert never.recheck(other) == .Never && never.choice == .Never
+    p.choose(.Ask, to)
+    assert p.recipient == "" && p.data == 0
+    let stale = Preference { choice: .Automatic, recipient: to.clone(), data: 0 }
+    assert stale.recheck(to) == .Ask && stale.choice == .Ask
+}
+
+test "crashes are only announced when newer than the one already dealt with" {
+    assert decide_crash(0, [], 500) == .Remember { at: 500 }
+    assert decide_crash(0, [100, 300], 500) == .Remember { at: 300 }
+    assert decide_crash(300, [100, 300], 500) == .Quiet
+    assert decide_crash(300, [150, 400, 450], 500) == .Announce { count: 2, newest: 450 }
+    assert decide_crash(500, [450], 500) == .Quiet
+}
+
+test "every send attempt rechecks consent without retroactive approval" {
+    let to = "https://reports.example/r"
+    let other = "https://other.example/r"
+    let p = Preference {}
+    let auto = Grant.automatic(to, "report")
+    let once = Grant.once(to, "report")
+    assert !p.may_send(to, "report", auto) && !p.may_send(to, "changed", once) && !p.may_send(to, "report", Grant {})
+    p.choose(.Ask, to)
+    assert p.may_send(to, "report", once) && !p.may_send(to, "report", auto) && !p.may_send(other, "report", once)
+    p.choose(.Never, to)
+    assert !p.may_send(to, "report", once) && !p.may_send(to, "report", auto)
+    p.choose(.Automatic, to)
+    assert p.may_send(to, "report", auto) && p.may_send(to, "report", once)
+    p.choose(.Ask, to)
+    assert !p.may_send(to, "report", auto) && p.may_send(to, "report", once)
+    assert !p.may_send(other, "report", auto) && !p.may_send(other, "report", once)
+    let old = Grant { payload: "report", approval: .Automatic, recipient: to.clone(), data: 0 }
+    assert !p.may_send(to, "report", old)
+    p.choose(.Automatic, to)
+    assert !p.may_send(to, "report", old)
+    let gone = Preference.read("broken")
+    assert !gone.may_send(to, "report", auto)
+}

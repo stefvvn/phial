@@ -1,0 +1,124 @@
+/// Keeps what Phial's programs say when they crash. They say it where a program with a window has nothing, so that is
+/// made a small file of each. Nothing is written to it while all is well.
+namespace win
+
+/// At most this many are kept. Older ones are deleted.
+priv const FAULTS_KEPT: u64 = 10
+priv const FAULT_BYTES: u64 = 65_536
+
+priv fn faults_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_path())}\\crashes" }
+
+/// The version Velopack installed, or empty.
+pub fn own_version() -> str needs { Os, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text("${folder_of(program_path())}\\sq.version")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return "" }
+    let from = try { text.find("<version>")? } catch { std.NotFound {} => return "" }
+    let to = try { text.find("</version>")? } catch { std.NotFound {} => return "" }
+    if to <= from + 9 { "" } else { text[from + 9..to].clone() }
+}
+
+/// From now on a crash of this program is kept. To be called once, by the only copy of it that runs.
+pub fn keep_faults(who: clip.Component) needs { Os, std.Unsafe, std.sys.Fs } { keep_faults_in(faults_folder(), who, own_version()) }
+
+priv fn keep_faults_in(folder: str, who: clip.Component, version: str) needs { Os, std.Unsafe, std.sys.Fs } {
+    let ready = try { std.sys.Fs.make_dir_all(folder)?; true } catch { std.sys.IoError { .. } => false }
+    if !ready { return }
+    put_aside(folder, who.name())
+    // FILE_APPEND_DATA, shared with all; CREATE_ALWAYS
+    let file = Api.create_file(wide("${folder}\\${who.name()}.txt").view_of(), 4, 7, 0, 2, 128, 0)
+    if file == 0 || file == 0xffff_ffff_ffff_ffff { return }
+    let bytes = std.bytes.of_str("Phial ${version}\n")
+    let wrote: u32 = 0
+    let _ = Api.write_file(file, bytes.view_of(), bytes.len().to_u32(), mut wrote, 0)
+    // STD_ERROR_HANDLE. The file stays open until the program ends.
+    let _ = Api.set_std_handle(0xffff_fff4u32, file)
+}
+
+/// The file is written anew at each start, so a crash that is in it gets a name of its own, with its time.
+priv fn put_aside(folder: str, who: str) needs { std.sys.Fs } {
+    let live = "${folder}\\${who}.txt"
+    let _ = try {
+        if std.sys.Fs.exists(live)? && fault_in(live)?.is_some() { std.sys.Fs.rename(live, "${folder}\\${who}-${std.sys.Fs.stat(live)?.modified.ns}.txt")? }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let old: Vec<(i64, str)> = []
+    for name in fault_files(folder) {
+        if whose(name) is .Some((_, at)) { if at > 0 { old.push((at, name.clone())) } }
+    }
+    old.sort_by_key({ o => 0 - o.0 })
+    for i in FAULTS_KEPT..std.num.max(old.len(), FAULTS_KEPT) { let _ = try { std.sys.Fs.remove("${folder}\\${old[i].1}")?; true } catch { std.sys.IoError { .. } => false } }
+}
+
+/// Whose file it is, and the time in its name, which is 0 for the one in use. Nothing for any other file.
+priv fn whose(name: str) -> Option<(clip.Component, i64)> {
+    for who in [clip.Component.Recorder, clip.Component.Library] {
+        let own = who.name()
+        if name == "${own}.txt" { return .Some((who, 0)) }
+        if name.starts_with("${own}-") && name.ends_with(".txt") && name.len() > own.len() + 5 {
+            let at = std.num.parse_u64(name[own.len() + 1..name.len() - 4]) ?? 0
+            if at > 0 && at < 9_000_000_000_000_000_000 { return .Some((who, at.to_i64())) }
+        }
+    }
+    .None
+}
+
+priv fn fault_files(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return out } { if whose(e.name).is_some() { out.push(e.name.clone()) } }
+    out
+}
+
+/// The crash in a file, and the version that had it.
+priv fn fault_in(path: str) -> Option<(str, clip.Fault)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.stat(path)?.len > FAULT_BYTES { return .None }
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of())
+    let .Some(fault) = clip.read_fault(text) else { return .None }
+    let lines = text.lines()
+    let version = if lines.len() > 0 && lines[0].starts_with("Phial ") { lines[0][6..lines[0].len()].trim().clone() } else { "" }
+    .Some((version, fault))
+}
+
+/// The crashes that were kept, in no order.
+priv fn read_faults(folder: str) -> Vec<Incident> needs { std.sys.Fs } {
+    let out: Vec<Incident> = []
+    for name in fault_files(folder) {
+        let .Some((component, _)) = whose(name) else { continue }
+        let path = "${folder}\\${name}"
+        let one = try {
+            if fault_in(path)? is .Some((version, fault)) { Option<Incident>.Some(Incident { at: std.sys.Fs.stat(path)?.modified.ns, component, exception: fault.exception, offset: fault.offset, module: fault.module.clone(), version, fault }) } else { Option<Incident>.None }
+        } catch { std.sys.IoError { .. } => .None }
+        if move one is .Some(i) { out.push(move i) }
+    }
+    out
+}
+
+/// The latest crashes of this copy's programs, newest first: those they kept themselves, and those that Windows had to
+/// end, which are in its log only.
+pub fn read_crashes(limit: u64) -> Vec<Incident> needs { Os, std.Unsafe, std.sys.Fs } {
+    let all = read_incidents(limit)
+    for i in read_faults(faults_folder()) { all.push(i.clone()) }
+    all.sort_by_key({ i => 0 - i.at })
+    all[0..std.num.min(all.len(), limit)].to_vec()
+}
+
+test "a crash is kept through the next start, with its time and version" {
+    provide { std.Unsafe } { provide { Api, Call, std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_faults")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path()
+        let said = "Phial 0.1.28\nblood trap: bounds_check in library:library.x at library/x.blood:3: index 1 out of bounds for len 0\n"
+        std.sys.Fs.write("${dir}\\library.txt", std.bytes.of_str(said).view_of().to_vec())?
+        std.sys.Fs.write("${dir}\\recorder.txt", std.bytes.of_str("Phial 0.1.28\n").view_of().to_vec())?
+        std.sys.Fs.write("${dir}\\recorder-mine.txt", std.bytes.of_str(said).view_of().to_vec())?
+        let before = read_faults(dir)
+        assert before.len() == 1 && before[0].component == .Library && before[0].version == "0.1.28" && before[0].fault.line == "library/x.blood:3"
+        put_aside(dir, "library")
+        put_aside(dir, "recorder")
+        let after = read_faults(dir)
+        assert after == before
+        assert !std.sys.Fs.exists("${dir}\\library.txt")? && std.sys.Fs.exists("${dir}\\recorder.txt")?
+        // Only the newest are kept, and what is not Phial's stays.
+        for i in 1..15u64 { std.sys.Fs.write("${dir}\\recorder-${i}.txt", std.bytes.of_str(said).view_of().to_vec())? }
+        put_aside(dir, "recorder")
+        assert fault_files(dir).len() == FAULTS_KEPT + 1 && !std.sys.Fs.exists("${dir}\\recorder-1.txt")? && std.sys.Fs.exists("${dir}\\recorder-mine.txt")?
+    } }
+}

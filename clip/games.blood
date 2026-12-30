@@ -82,6 +82,12 @@ pub fn is_refused(refused: [str], path: str, name: str) -> bool {
     refused.any({ r => { let one = std.text.ascii_lower_str(r); one == called || exe.len() > 0 && one == exe } })
 }
 
+/// Whether `path` is either of Counter-Strike's game programs.
+pub fn is_cs(path: str) -> bool {
+    let exe = program(std.text.ascii_lower_str(path))
+    exe == "cs2" || exe == "csgo"
+}
+
 /// Whether `low` (a lowercased full path) and its executable name `exe` are a World of Warcraft client.
 priv fn is_wow_install(low: str, exe: str) -> bool {
     if !(exe == "wow" || exe == "wowclassic" || exe == "wowt" || exe == "wowb") { return false }
@@ -102,6 +108,12 @@ pub fn file_name(name: str) -> str {
     let t = out.trim()
     while end > 0 && (t.byte(end - 1) == '.' || t.byte(end - 1) == ' ') { end -= 1 }
     if end == 0 { "Clip" } else { t[0..end].clone() }
+}
+
+/// The file Phial names for a clip or screenshot of `source` at `stamp`, with `ending` and, from 2, a number.
+pub fn stamped_name(source: str, stamp: str, ending: str, n: u64) -> str {
+    let name = file_name(source)
+    if n <= 1 { "${name} ${stamp}${ending}" } else { "${name} ${stamp} (${n})${ending}" }
 }
 
 test "games are recognised by where they live" {

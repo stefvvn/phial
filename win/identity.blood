@@ -24,47 +24,171 @@ priv fn settings_of(dev: bool) -> str needs { Os, std.Unsafe } { "${known_folder
 
 pub fn settings_path() -> str needs { Os, std.Unsafe } { settings_of(is_dev()) }
 
+/// Whether `path` is there, and its text when it can be read. A file that is there but cannot be
+/// read still counts as there, so an unreadable old settings file never looks like a new install.
+priv fn settings_text(path: str) -> (bool, Option<str>) needs { std.sys.Fs } {
+    let present = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
+    if !present { return (false, Option<str>.None) }
+    let text = try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => Option<str>.None }
+    (true, text)
+}
+
+/// Whether Phial was used here before, for one who never changed a setting and so has no file of them:
+/// it saved a clip, or keeps stars, tags or trims.
+priv fn used_before(dev: bool) -> bool needs { Os, std.Unsafe, std.sys.Fs } { left_behind(folder_of(settings_of(dev)), clips_of(dev)) }
+
+priv fn left_behind(kept: str, clips: str) -> bool needs { std.sys.Fs } {
+    for name in ["stars.json", "tags.json", "sessions.json", "cuts.json", "picks.json"] {
+        if try { std.sys.Fs.exists("${kept}\\${name}")? } catch { std.sys.IoError { .. } => true } { return true }
+    }
+    try { std.sys.Fs.list(clips)?.len() > 0 } catch { std.sys.IoError { .. } => false }
+}
+
 /// The settings. A dev build starts with those of the released Phial; a fresh install of Phial
-/// seeds from an older Vial settings file if present, without writing back to it.
+/// seeds from an older Vial settings file if present, without writing back to it. Nothing is written
+/// here: a file is there once something is changed or the welcome page is left.
 pub fn load_settings() -> clip.Settings needs { Os, std.Unsafe, std.sys.Fs } {
     let dev = is_dev()
-    if text_of(settings_of(dev)) is .Some(text) { return clip.Settings.read(text) }
+    let (present, text) = settings_text(settings_of(dev))
+    if present { return clip.loaded_settings(true, text, true) }
     if !dev {
         let legacy = "${known_folder(FOLDER_ROAMING)}\\Vial\\settings.json"
-        return clip.Settings.read(text_of(legacy) ?? "{}")
+        let (old, old_text) = settings_text(legacy)
+        return clip.loaded_settings(old, old_text, used_before(false))
     }
-    let s = clip.Settings.read(text_of(settings_of(false)) ?? "{}")
+    let (released, released_text) = settings_text(settings_of(false))
+    let s = clip.loaded_settings(released, released_text, used_before(false) || used_before(true))
     // Beside the clips folder the user picked, and not in it.
     if s.folder.len() > 0 { s.folder = "${s.folder} Dev" }
     move s
 }
 
-priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
-    try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+/// Writes the settings, making the folder first. False when it could not be written.
+pub fn save_settings(s: clip.Settings) -> bool needs { Os, std.Unsafe, std.sys.Fs } {
+    write_settings_at(settings_path(), s)
+}
+
+priv fn write_settings_at(path: str, s: clip.Settings) -> bool needs { std.sys.Fs } {
+    write_whole(path, std.json.encode(s))
+}
+
+/// Writes a small file whole or not at all, so a crash or a full disk cannot leave half of it, and makes its folder
+/// first. False when it did not work, and then the file is as it was.
+pub fn write_whole(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let part = "${path}.part"
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.write(part, std.bytes.of_str(text))?
+        std.sys.Fs.rename(part, path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn stars_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\stars.json" }
 
+priv fn tags_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\tags.json" }
+
+priv fn sessions_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\sessions.json" }
+
 /// The keys of what the user gave a star (`clip.star_key`). Nothing when they are there but cannot be read.
 pub fn load_stars() -> Option<Vec<str>> needs { Os, std.Unsafe, std.sys.Fs } {
     let path = stars_path()
-    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => return .None }
+    let (there, found) = settings_text(path)
     if !there { return .Some([]) }
-    let .Some(text) = text_of(path) else { return .None }
+    let .Some(text) = found else { return .None }
     clip.read_stars(text)
 }
 
-/// Whole or not at all, so a crash cannot lose them. False when it did not work.
+/// False when it did not work.
 pub fn save_stars(all: Vec<str>) -> bool needs { Os, std.Unsafe, std.sys.Fs } {
     let path = stars_path()
-    let bytes: Vec<u8> = []
-    bytes.push_str(clip.stars_text(all))
-    try {
-        std.sys.Fs.make_dir_all(folder_of(path))?
-        std.sys.Fs.write("${path}.part", bytes)?
-        std.sys.Fs.rename("${path}.part", path)?
-        true
-    } catch { std.sys.IoError { .. } => false }
+    write_whole(path, clip.stars_text(all))
+}
+
+/// The tags of clips (`clip.star_key`), by the folder and file name their files have. Nothing when
+/// the file is there but cannot be read.
+pub fn load_tags() -> Option<Vec<clip.TagClip>> needs { Os, std.Unsafe, std.sys.Fs } { load_tags_at(tags_path()) }
+
+priv fn load_tags_at(path: str) -> Option<Vec<clip.TagClip>> needs { std.sys.Fs } {
+    let (there, found) = settings_text(path)
+    if !there { return .Some([]) }
+    let .Some(text) = found else { return .None }
+    clip.read_tags(text)
+}
+
+/// False when it did not work.
+pub fn save_tags(all: [clip.TagClip]) -> bool needs { Os, std.Unsafe, std.sys.Fs } { save_tags_at(tags_path(), all) }
+
+priv fn save_tags_at(path: str, all: [clip.TagClip]) -> bool needs { std.sys.Fs } {
+    write_whole(path, clip.tags_text(all))
+}
+
+priv fn picks_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\picks.json" }
+
+/// The user's answers about reaction auto clips (`clip.Pick`). Nothing when the file is there
+/// but cannot be read.
+pub fn load_picks() -> Option<Vec<clip.Pick>> needs { Os, std.Unsafe, std.sys.Fs } { load_picks_at(picks_path()) }
+
+priv fn load_picks_at(path: str) -> Option<Vec<clip.Pick>> needs { std.sys.Fs } {
+    let (there, found) = settings_text(path)
+    if !there { return .Some([]) }
+    let .Some(text) = found else { return .None }
+    clip.read_picks(text)
+}
+
+/// False when it did not work.
+pub fn save_picks(all: [clip.Pick]) -> bool needs { Os, std.Unsafe, std.sys.Fs } { save_picks_at(picks_path(), all) }
+
+priv fn save_picks_at(path: str, all: [clip.Pick]) -> bool needs { std.sys.Fs } {
+    write_whole(path, clip.picks_text(all))
+}
+
+/// What the user decided about starts of sessions (`clip.star_key`). Nothing when the file is
+/// there but cannot be read.
+pub fn load_sessions() -> Option<Vec<clip.SessionEdit>> needs { Os, std.Unsafe, std.sys.Fs } { load_sessions_at(sessions_path()) }
+
+priv fn load_sessions_at(path: str) -> Option<Vec<clip.SessionEdit>> needs { std.sys.Fs } {
+    let (there, found) = settings_text(path)
+    if !there { return .Some([]) }
+    let .Some(text) = found else { return .None }
+    clip.read_sessions(text)
+}
+
+/// False when it did not work.
+pub fn save_sessions(all: [clip.SessionEdit]) -> bool needs { Os, std.Unsafe, std.sys.Fs } { save_sessions_at(sessions_path(), all) }
+
+priv fn save_sessions_at(path: str, all: [clip.SessionEdit]) -> bool needs { std.sys.Fs } {
+    write_whole(path, clip.sessions_text(all))
+}
+
+priv fn troubles_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\troubles.json" }
+
+/// The remembered failures (`clip.Trouble`). Nothing when the file is there but cannot be read:
+/// then it is left alone. A missing file is no failures.
+pub fn load_troubles() -> Option<Vec<clip.Trouble>> needs { Os, std.Unsafe, std.sys.Fs } { load_troubles_at(troubles_path()) }
+
+priv fn load_troubles_at(path: str) -> Option<Vec<clip.Trouble>> needs { std.sys.Fs } {
+    let (there, found) = settings_text(path)
+    if !there { return .Some([]) }
+    let .Some(text) = found else { return .None }
+    clip.read_troubles(text)
+}
+
+/// False when it did not work.
+pub fn save_troubles(all: [clip.Trouble]) -> bool needs { Os, std.Unsafe, std.sys.Fs } { save_troubles_at(troubles_path(), all) }
+
+priv fn save_troubles_at(path: str, all: [clip.Trouble]) -> bool needs { std.sys.Fs } {
+    write_whole(path, clip.troubles_text(all))
+}
+
+/// Adds one failure to the file, silent when it cannot. A file that cannot be read is left alone.
+pub fn append_trouble(kind: clip.TroubleKind, why: str, game: str) -> bool needs { Os, std.Unsafe, std.sys.Fs } {
+    append_trouble_at(troubles_path(), unix_time(), kind, why, game)
+}
+
+priv fn append_trouble_at(path: str, at: i64, kind: clip.TroubleKind, why: str, game: str) -> bool needs { std.sys.Fs } {
+    let .Some(all) = load_troubles_at(path) else { return false }
+    save_troubles_at(path, clip.add_trouble(all, at, kind, why, game))
 }
 
 /// Before the released Phial gives way to a dev build: that starts with the settings as they are now,
@@ -74,7 +198,9 @@ pub fn forget_dev_settings() needs { Os, std.Unsafe, std.sys.Fs } {
 }
 
 /// Where clips go when the user picked no folder.
-pub fn clips_folder() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_VIDEOS)}\\${if is_dev() { "Phial Dev" } else { "Phial" }}" }
+pub fn clips_folder() -> str needs { Os, std.Unsafe } { clips_of(is_dev()) }
+
+priv fn clips_of(dev: bool) -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_VIDEOS)}\\${if dev { "Phial Dev" } else { "Phial" }}" }
 
 /// Where `voice.bin` is kept once it was downloaded.
 pub fn model_path() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_LOCAL)}\\${if is_dev() { "Phial Dev" } else { "Phial" }}\\voice.bin" }
@@ -87,6 +213,156 @@ pub fn discord_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_pat
 
 test "a program's folder" {
     assert folder_of("C:\\a\\b.exe") == "C:\\a" && folder_of("b.exe") == ""
+}
+
+test "who used Phial before is known without a settings file, and a file that cannot be read is still one" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_settings")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let (kept, clips) = ("${td.path()}\\Phial", "${td.path()}\\Clips")
+        let path = "${kept}\\settings.json"
+        assert settings_text(path) == (false, Option<str>.None) && !left_behind(kept, clips)
+        // An empty folder is there after looking into it, which says nothing.
+        std.sys.Fs.make_dir_all(clips)?
+        assert !left_behind(kept, clips)
+        std.sys.Fs.make_dir_all("${clips}\\DOOM")?
+        assert left_behind(kept, clips) && !left_behind(kept, "${clips}\\none")
+        assert write_settings_at(path, clip.Settings { welcomed: false, seconds: 60 })
+        assert !left_behind(kept, "${clips}\\none")
+        let (there, text) = settings_text(path)
+        assert there && clip.welcome_shown(true, text, true)
+        assert write_settings_at("${kept}\\cuts.json", clip.Settings {}) && left_behind(kept, "${clips}\\none")
+        let (fresh, none) = ("${td.path()}\\Fresh", "${td.path()}\\NoClips")
+        assert !left_behind(fresh, none)
+        assert write_settings_at("${fresh}\\picks.json", clip.Settings {}) && left_behind(fresh, none)
+        std.sys.Fs.write(path, [0xffu8, 0xfe])?
+        let (there, unread) = settings_text(path)
+        assert there && unread.is_none() && !clip.welcome_shown(true, unread, false)
+    }
+}
+
+test "settings are written whole, also while the other program reads them, and an old file is replaced" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_whole")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\Phial\\settings.json"
+        assert write_settings_at(path, clip.Settings { seconds: 60 })
+        let reader = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => { assert false; return } }
+        assert write_settings_at(path, clip.Settings { seconds: 45 })
+        std.sys.Fs.close_quiet(move reader)
+        let (there, text) = settings_text(path)
+        let .Some(kept) = text else { assert false; return }
+        assert there && clip.Settings.read(kept).seconds == 45
+        let left = try { std.sys.Fs.list(folder_of(path))? } catch { std.sys.IoError { .. } => [] }
+        assert left.len() == 1 && left[0].name == "settings.json"
+    }
+}
+
+test "tags are kept whole in a file, and one that cannot be read is left alone" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_tags")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\Phial\\tags.json"
+        // A file that is not there yet reads as no tags.
+        let .Some(empty) = load_tags_at(path) else { assert false; return }
+        assert empty.len() == 0
+        let all = [clip.TagClip { key: "doom\\one.mp4", tags: ["Funny", "for the montage"] }]
+        assert save_tags_at(path, all)
+        let .Some(back) = load_tags_at(path) else { assert false; return }
+        assert back == all
+        let parts = try { std.sys.Fs.list(folder_of(path))? } catch { std.sys.IoError { .. } => [] }
+        assert parts.len() == 1 && parts[0].name == "tags.json"
+        // A damaged file is not replaced by an empty one.
+        let broken: Vec<u8> = []
+        broken.push_str("{\"clips\":[")
+        std.sys.Fs.write(path, broken)?
+        assert load_tags_at(path).is_none()
+        let kept = std.sys.Fs.read_text(path)?
+        assert kept == "{\"clips\":["
+    }
+}
+
+test "reaction picks are kept whole in a file, and one that cannot be read is left alone" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_picks")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\Phial\\picks.json"
+        // A file that is not there yet reads as no answers.
+        let .Some(empty) = load_picks_at(path) else { assert false; return }
+        assert empty.len() == 0
+        let all = [clip.Pick { key: "doom\\one.mp4", kind: "laughter", good: true, at: 1_800_000_000_000_000_000 }, clip.Pick { key: "", kind: "yelling", good: false, at: 1_800_000_000_000_000_000 }]
+        assert save_picks_at(path, all)
+        let .Some(back) = load_picks_at(path) else { assert false; return }
+        assert back == all
+        let parts = try { std.sys.Fs.list(folder_of(path))? } catch { std.sys.IoError { .. } => [] }
+        assert parts.len() == 1 && parts[0].name == "picks.json"
+        // A damaged file is not replaced by an empty one.
+        let broken: Vec<u8> = []
+        broken.push_str("{\"picks\":[")
+        std.sys.Fs.write(path, broken)?
+        assert load_picks_at(path).is_none()
+        let kept = std.sys.Fs.read_text(path)?
+        assert kept == "{\"picks\":["
+        // Neither is one that says no kind of reaction or a time before it could be.
+        let bytes: Vec<u8> = []
+        bytes.push_str("{\"picks\":[{\"key\":\"a\",\"kind\":\"music\",\"good\":true,\"at\":1}]}")
+        std.sys.Fs.write(path, bytes)?
+        assert load_picks_at(path).is_none()
+    }
+}
+
+test "session changes are kept whole in a file, and one that cannot be read is left alone" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_sessions")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\Phial\\sessions.json"
+        // A file that is not there yet reads as no hand changes.
+        let .Some(empty) = load_sessions_at(path) else { assert false; return }
+        assert empty.len() == 0
+        let all = [clip.SessionEdit { key: "doom\\one.mp4", start: true }, clip.SessionEdit { key: "doom\\two.mp4", start: false }]
+        assert save_sessions_at(path, all)
+        let .Some(back) = load_sessions_at(path) else { assert false; return }
+        assert back == all
+        let parts = try { std.sys.Fs.list(folder_of(path))? } catch { std.sys.IoError { .. } => [] }
+        assert parts.len() == 1 && parts[0].name == "sessions.json"
+        // A damaged file is not replaced by an empty one.
+        let broken: Vec<u8> = []
+        broken.push_str("{\"edits\":[")
+        std.sys.Fs.write(path, broken)?
+        assert load_sessions_at(path).is_none()
+        let kept = std.sys.Fs.read_text(path)?
+        assert kept == "{\"edits\":["
+    }
+}
+
+test "failures are kept whole in a file, a damaged one is left alone, and no temporary name stays" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_troubles")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\Phial\\troubles.json"
+        // A file that is not there yet reads as no failures.
+        let .Some(empty) = load_troubles_at(path) else { assert false; return }
+        assert empty.len() == 0
+        assert append_trouble_at(path, 1_800_000_000_000_000_000, .Disk, "Could not write to D:\\Secret\\Phial. Is the disk full?", "DOOM")
+        assert append_trouble_at(path, 1_800_000_000_010_000_000, .Disk, "Could not write to D:\\Secret\\Phial. Is the disk full?", "DOOM")
+        let .Some(back) = load_troubles_at(path) else { assert false; return }
+        assert back.len() == 1 && back[0].count == 2 && back[0].kind == "Disk"
+        assert back[0].why == "Could not write to Phial. Is the disk full?" && back[0].game == "DOOM"
+        let parts = try { std.sys.Fs.list(folder_of(path))? } catch { std.sys.IoError { .. } => [] }
+        assert parts.len() == 1 && parts[0].name == "troubles.json"
+        // A damaged file is left alone, and adding does not overwrite it.
+        let broken: Vec<u8> = []
+        broken.push_str("{\"troubles\":[")
+        std.sys.Fs.write(path, broken)?
+        assert load_troubles_at(path).is_none()
+        assert !append_trouble_at(path, 1_800_000_000_020_000_000, .Clip, "Nothing has been recorded yet", "DOOM")
+        let kept = std.sys.Fs.read_text(path)?
+        assert kept == "{\"troubles\":["
+        // Clearing empties the file through the same whole write.
+        assert save_troubles_at(path, [])
+        let .Some(gone) = load_troubles_at(path) else { assert false; return }
+        assert gone.len() == 0
+    }
 }
 
 /// Only local post-game totals, separate for dev installs.

@@ -30,8 +30,20 @@ priv const KEYS_APART: f32 = KEY_GAP * 2.0
 pub fn is_cut(o: Opened) -> bool { o.from > 0.0 || o.to < o.item.seconds || is_remixed(o) }
 priv fn is_remixed(o: Opened) -> bool { o.multi_audio && (!o.keep_game || !o.keep_voice) }
 
+/// How long the highlights of a recording are in all, in seconds.
+pub fn highlights_time(o: Opened) -> f64 { clip.total_time(o.highlights).to_f64() / 10_000_000.0 }
+
+priv const MOMENTS: str = "\u{e762}"
+
+/// Whether the recording has moments to choose from, watched, or saved.
+pub fn can_choose_highlights(o: Opened) -> bool { o.item.taped && o.highlight_candidates.len() > 0 }
+
 priv fn tracks(o: Opened) -> Vec<Switch> {
     let out: Vec<Switch> = [Switch { key: "loop", label: "Loop", said: "Repeat what is between the grips", glyph: "\u{e8ee}", on: o.loop_trim, msg: .ToggleLoop }]
+    if can_choose_highlights(o) {
+        let said = if o.highlights.len() > 0 { "Play the highlights, ${clock(highlights_time(o))}" } else { "Choose moments to watch" }
+        out.push(Switch { key: "highlights", label: "Highlights", said, glyph: "\u{e786}", on: o.highlighting, msg: .Highlights })
+    }
     if o.multi_audio {
         out.push(Switch { key: "game_audio", label: "Game", said: "Game sound, here and when you save", glyph: "\u{e7fc}", on: o.keep_game, msg: .ToggleGame })
         out.push(Switch { key: "voice_audio", label: "Voice", said: "Your voice, here and when you save", glyph: "\u{e720}", on: o.keep_voice, msg: .ToggleVoice })
@@ -77,6 +89,7 @@ priv fn trim_width(o: Opened, long: bool, mut v: ui.View<Msg>) -> f32 {
     save + KEY_GAP + widest(mut v, ["Undo trim", if o.multi_audio { "Reset audio" } else { "Undo trim" }])
 }
 
+
 /// The most the keys for the file take.
 priv fn file_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
     let w = if o.item.video { discord_most(mut v, s.discord_limit(), fit != .Wide && fit != .Long) + KEY_GAP } else { 0.0 }
@@ -91,7 +104,8 @@ priv fn file_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
 priv fn side_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
     let files = file_width(s, o, fit, mut v)
     let trim = trim_width(o, fit == .Wide || fit == .Long, mut v)
-    if fit == .Wide { files + KEY_GAP + trim } else { std.num.max(files, trim + KEY_GAP + discord_most(mut v, s.discord_limit(), true)) }
+    let choose = if can_choose_highlights(o) { (if fit == .Wide || fit == .Two { button_width(mut v, "Moments") } else { BUTTON_H }) + KEY_GAP } else { 0.0 }
+    choose + if fit == .Wide { files + KEY_GAP + trim } else { std.num.max(files, trim + KEY_GAP + discord_most(mut v, s.discord_limit(), true)) }
 }
 
 pub fn fit_of(s: State, o: Opened, room: f32, mut v: ui.View<Msg>) -> Fit {
@@ -170,14 +184,21 @@ pub fn State.discord_limit(s: State) -> u32 { if s.settings.discord_mb > 0 { s.s
 pub fn live_discord_estimate(s: State, o: Opened) -> clip.DiscordEstimate {
     let total = std.num.max(o.item.seconds, 0.2)
     let dur = std.num.max(o.to - o.from, 0.2)
-    let trimmed = o.from > 0.05 || o.to + 0.05 < total
-    let has_audio = !o.multi_audio || o.keep_game || o.keep_voice
-    let src_fps = if o.frame_sec > 0.001 { std.f64.round(1.0 / o.frame_sec).to_u32() } else { 60 }
+    // Discord shows no MKV, so its frames go into an MP4 at least.
+    let trimmed = o.from > 0.05 || o.to + 0.05 < total || clip.is_mkv(o.item.path)
+    let has_audio = o.has_audio && (!o.multi_audio || o.keep_game || o.keep_voice)
+    let src_fps = clip.usual_rate(o.frame_sec)
     clip.discord_estimate(dur, total, o.w, o.h, src_fps, o.hevc, trimmed, is_remixed(o), o.item.bytes, s.discord_limit(), has_audio)
 }
 
+/// Copy for Discord. While the highlights are played it is Save highlights: that key is never wider, so the others stay
+/// where they are, and Copy for Discord is still in the clip's menu.
 priv fn discord_key(s: State, o: Opened, compact: bool, mut v: ui.View<Msg>) needs { Skin } {
-    if o.item.video { discord_vessel_button(mut v, "discord", live_discord_estimate(s, o), s.discord.is_some(), compact, .CopyDiscord) }
+    if o.item.taped && o.highlighting && o.highlights.len() > 0 {
+        let w = std.num.min(button_width(mut v, "Save highlights"), discord_most(mut v, s.discord_limit(), compact))
+        wide_button(mut v, "save_highlights", if o.saving_highlights { "Saving" } else { "Save highlights" }, .Glass, w, .SaveHighlights)
+        tell(mut v, "Save them as one new clip", .SaveHighlights)
+    } else if o.item.video { discord_vessel_button(mut v, "discord", live_discord_estimate(s, o), s.exporting.is_some(), compact, .CopyDiscord) }
 }
 
 priv fn file_actions(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) needs { Skin } {
@@ -196,6 +217,10 @@ pub fn controls(s: State, o: Opened, fit: Fit, room: f32, mut v: ui.View<Msg>) n
                 playback_row(s, o, false, room, mut v)
             }
             v.row("actions", ui.Box { gap: KEY_GAP, align: .Center }) { mut v =>
+                if can_choose_highlights(o) {
+                    button(mut v, "choose", "Moments", .Glass, .ChooseHighlights)
+                    tell(mut v, "Choose which moments to watch or save", .ChooseHighlights)
+                }
                 if cut { trim_controls(o, false, mut v) }
                 v.space()
                 file_actions(s, o, fit, mut v)
@@ -212,6 +237,11 @@ pub fn controls(s: State, o: Opened, fit: Fit, room: f32, mut v: ui.View<Msg>) n
         // As wide with a trim as without, so the time and the key beside it stay where they are.
         let w = side_width(s, o, fit, mut v)
         v.row("side", ui.Box { w: .Fixed(w), gap: KEY_GAP, align: .Center, justify: .End }) { mut v =>
+            if can_choose_highlights(o) {
+                // Words only where they take none from the keys beside it.
+                if fit == .Wide { button(mut v, "choose", "Moments", .Glass, .ChooseHighlights); tell(mut v, "Choose which moments to watch or save", .ChooseHighlights) }
+                else { glyph_button(mut v, "choose", "Choose which moments to watch or save", MOMENTS, .ChooseHighlights) }
+            }
             if cut && fit != .Wide { discord_key(s, o, true, mut v) }
             if cut { trim_controls(o, fit == .Wide || fit == .Long, mut v) }
             if !cut || fit == .Wide { file_actions(s, o, fit, mut v) }

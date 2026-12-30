@@ -1,0 +1,386 @@
+/// What one game does differently from the rest: automatic recording, auto clips, the microphone,
+/// how many auto clips of one game are kept, how much replay is held and how it is recorded.
+/// Everything not set here is as it is everywhere.
+namespace clip
+
+/// One game's settings of its own. Missing is as everywhere, and `false` is off.
+@derive(std.Json, Eq)
+pub struct Profile {
+    /// The game's program in small letters, without `.exe`, such as `doom` or `league of legends`.
+    pub program: str = ""
+    /// What to call the game in the window.
+    pub name: str = ""
+    pub auto_record: Option<bool> = .None
+    pub auto_clip: Option<bool> = .None
+    pub microphone: Option<bool> = .None
+    pub auto_limit: Option<u32> = .None
+    /// Seconds of replay held, or none for the general setting.
+    pub seconds: Option<u32> = .None
+    /// Lines of video, or 0 for the display's own size; none for the general setting.
+    pub height: Option<u32> = .None
+    pub fps: Option<u32> = .None
+    pub mbps: Option<u32> = .None
+    pub hevc: Option<bool> = .None
+}
+
+/// In the window, a game's limit that is as it is everywhere.
+pub const PROFILE_INHERIT: u32 = 0xffff_fffe
+
+/// The values that can differ for a game, once resolved.
+@derive(Copy, Eq) pub struct GameSettings {
+    pub auto_record: bool = false
+    pub auto_clip: bool = false
+    pub microphone: bool = false
+    pub auto_limit: u32 = 3
+    pub seconds: u32 = 120
+    pub height: u32 = 1080
+    pub fps: u32 = 60
+    pub mbps: u32 = 15
+    pub hevc: bool = false
+}
+
+/// The key a game is kept under: its program's file name in small letters, without `.exe`.
+/// WoW's clients and Counter-Strike's two programs are one game each, as everywhere else in Phial.
+pub fn game_key(path: str) -> str {
+    let exe = program(std.text.ascii_lower_str(path))
+    if exe.len() == 0 { return "" }
+    if is_wow(exe) { return "wow" }
+    if exe == "cs2" || exe == "csgo" { return "cs2" }
+    if is_lol(exe) { return "league of legends" }
+    exe
+}
+
+/// The key of the game a clip is of, from its program or from what Phial knows of it by itself.
+/// Nothing when the program cannot be told for certain: its shown name alone is not enough.
+pub fn clip_game(program: str, source: str, match_summary: bool, wow_summary: bool) -> Option<str> {
+    let key = game_key(program)
+    if key.len() > 0 { return .Some(key) }
+    if source == "Desktop" { return .None }
+    if is_lol(source) || match_summary { return .Some("league of legends") }
+    let low = std.text.ascii_lower_str(source)
+    if low == "world of warcraft" || wow_summary { return .Some("wow") }
+    if low == "counter-strike global offensive" || low == "counter-strike 2" || low == "csgo legacy" { return .Some("cs2") }
+    .None
+}
+
+/// Whether any game's profile records it, or the global setting does.
+pub fn any_auto_record(s: Settings) -> bool {
+    if s.auto_record { return true }
+    s.profiles.any({ p => p.auto_record is .Some(true) })
+}
+
+/// Whether any game's profile saves clips on its own, or the global setting does.
+pub fn any_auto_clip(s: Settings) -> bool {
+    if s.auto_clip { return true }
+    s.profiles.any({ p => p.auto_clip is .Some(true) })
+}
+
+/// Whether any game's profile records the microphone, or the global setting does.
+pub fn any_microphone(s: Settings) -> bool {
+    if s.microphone { return true }
+    s.profiles.any({ p => p.microphone is .Some(true) })
+}
+
+/// Whether the listener for what games report is wanted, before any game is known. Auto clips everywhere alone
+/// never wanted it, so only those a profile turned on do.
+pub fn wants_game_listener(s: Settings) -> bool { s.marks || any_auto_record(s) || s.profiles.any({ p => p.auto_clip is .Some(true) }) }
+
+/// The settings for a game, its profile laid over the global ones. A program the user said is no
+/// game keeps the global settings.
+pub fn effective(s: Settings, program: str) -> GameSettings { resolve(s, program, "") }
+
+/// The same, also knowing the game's shown name, since `not_games` may hold either.
+pub fn effective_named(s: Settings, program: str, name: str) -> GameSettings { resolve(s, program, name) }
+
+/// The settings as they are in force for a game: its profile laid over the general ones.
+/// The video task uses this when the game or the settings change, never for each frame.
+pub fn video_settings(s: Settings, program: str, name: str) -> Settings {
+    let g = resolve(s, program, name)
+    let out = s.clone()
+    out.auto_record = g.auto_record
+    out.auto_clip = g.auto_clip
+    out.microphone = g.microphone
+    out.auto_limit = g.auto_limit
+    out.seconds = g.seconds
+    out.height = g.height
+    out.fps = g.fps
+    out.mbps = g.mbps
+    out.hevc = g.hevc
+    out
+}
+
+pub fn limits_seconds(v: u32) -> u32 { std.num.clamp(v, 10, 600) }
+pub fn limits_height(v: u32) -> u32 { if v == 0 { 0 } else { std.num.clamp(v, 360, 2160) } }
+pub fn limits_fps(v: u32) -> u32 { std.num.clamp(v, 15, 120) }
+pub fn limits_mbps(v: u32) -> u32 { std.num.clamp(v, 2, 150) }
+
+priv fn resolve(s: Settings, program: str, name: str) -> GameSettings {
+    let global = GameSettings {
+        auto_record: s.auto_record, auto_clip: s.auto_clip, microphone: s.microphone, auto_limit: s.auto_limit
+        seconds: s.seconds, height: s.height, fps: s.fps, mbps: s.mbps, hevc: s.hevc
+    }
+    let key = game_key(program)
+    if key.len() == 0 { return global }
+    let who = if name.len() > 0 { name } else { program }
+    let refused = is_refused(s.not_games, program, who)
+        || key == "wow" && is_refused(s.not_games, program, "World of Warcraft")
+        || key == "cs2" && (is_refused(s.not_games, program, "Counter-Strike Global Offensive") || is_refused(s.not_games, program, "Counter-Strike 2"))
+    if refused { return global }
+    for p in s.profiles {
+        if game_key(p.program) != key { continue }
+        let out = global
+        if p.auto_record is .Some(v) { out.auto_record = v }
+        if p.auto_clip is .Some(v) { out.auto_clip = v }
+        if p.microphone is .Some(v) { out.microphone = v }
+        if p.auto_limit is .Some(v) { out.auto_limit = std.num.min(v, 20) }
+        if p.seconds is .Some(v) { out.seconds = limits_seconds(v) }
+        if p.height is .Some(v) { out.height = limits_height(v) }
+        if p.fps is .Some(v) { out.fps = limits_fps(v) }
+        if p.mbps is .Some(v) { out.mbps = limits_mbps(v) }
+        if p.hevc is .Some(v) { out.hevc = v }
+        return out
+    }
+    global
+}
+
+/// Drops what is damaged from `profiles` in a settings text, keeping every valid profile and the
+/// rest of the settings. Text that is not a JSON object is returned as it is.
+pub fn repaired_profiles_text(text: str) -> str {
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return text.clone() }
+    match v {
+        .Object { keys, values } => {
+            let out = std.json.object()
+            let n = keys.len()
+            for i in 0..n {
+                let k = keys.get(i)
+                let val = if k == "profiles" { clean_profile_list(values.get(i).clone()) } else { values.get(i).clone() }
+                out.push(k.clone(), val)
+            }
+            std.json.Value.encode(out.finish())
+        }
+        _ => text.clone()
+    }
+}
+
+priv fn clean_profile_list(v: std.json.Value) -> std.json.Value {
+    let empty = std.json.Value.List { items: std.buf.new<std.json.Value>() }
+    let .List { items } = v else { return empty }
+    let kept = std.buf.new<std.json.Value>()
+    let n = items.len()
+    for i in 0..n {
+        let raw = std.json.Value.encode(items.get(i))
+        let p = try { std.json.decode<Profile>(raw)? } catch { std.json.Bad { .. } => continue }
+        let clean = clean_profile(p)
+        if clean.program.len() == 0 { continue }
+        let text = std.json.encode(clean)
+        let val = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => continue }
+        std.buf.push(mut kept, move val)
+    }
+    std.json.Value.List { items: kept }
+}
+
+/// Keeps a profile's program and name tidy, clamps silly values to the limits of the general
+/// settings, and leaves what is missing as it is everywhere.
+pub fn clean_profile(p: Profile) -> Profile {
+    let out = p.clone()
+    out.program = game_key(p.program)
+    if out.name.len() == 0 { out.name = out.program.clone() }
+    if out.auto_limit is .Some(n) { out.auto_limit = .Some(std.num.min(n, 20)) }
+    if out.seconds is .Some(n) { out.seconds = .Some(limits_seconds(n)) }
+    if out.height is .Some(n) { out.height = .Some(limits_height(n)) }
+    if out.fps is .Some(n) { out.fps = .Some(limits_fps(n)) }
+    if out.mbps is .Some(n) { out.mbps = .Some(limits_mbps(n)) }
+    out
+}
+
+test "old settings have no profiles, and no profile leaves settings as they are" {
+    let s = Settings.read("{\"auto_record\":true,\"microphone\":true,\"auto_limit\":5}")
+    assert s.profiles.len() == 0 && s.auto_record && s.microphone && s.auto_limit == 5
+    let same = effective(s, "doom")
+    assert same.auto_record && same.microphone && !same.auto_clip && same.auto_limit == 5
+    let none = effective(Settings {}, "doom")
+    assert !none.auto_record && !none.auto_clip && !none.microphone && none.auto_limit == 3
+}
+
+test "each field can be on or off, and missing stays as everywhere" {
+    let s = Settings { auto_record: true, auto_clip: false, microphone: true, auto_limit: 5 }
+    s.profiles = [Profile { program: "doom", name: "DOOM" }]
+    let same = effective(s, "doom")
+    assert same.auto_record && !same.auto_clip && same.microphone && same.auto_limit == 5
+    s.profiles[0] = Profile { program: "doom", name: "DOOM", auto_record: .Some(false), auto_clip: .Some(true), microphone: .Some(false), auto_limit: .Some(0) }
+    let one = effective(s, "doom")
+    assert !one.auto_record && one.auto_clip && !one.microphone && one.auto_limit == 0
+    // Each field on its own.
+    for which in 0..4 {
+        let p = Profile { program: "doom", name: "DOOM" }
+        if which == 0 { p.auto_record = .Some(false) }
+        if which == 1 { p.auto_clip = .Some(true) }
+        if which == 2 { p.microphone = .Some(false) }
+        if which == 3 { p.auto_limit = .Some(10) }
+        s.profiles[0] = p
+        let r = effective(s, "doom")
+        assert r.auto_record == !(which == 0) && r.auto_clip == (which == 1) && r.microphone == !(which == 2) && r.auto_limit == if which == 3 { 10 } else { 5 }
+    }
+}
+
+test "a game is told by its program, whatever its case, and never by its shown name alone" {
+    let s = Settings {}
+    s.profiles = [Profile { program: "Doom.EXE", name: "DOOM", auto_clip: .Some(true) }]
+    assert effective(s, "doom").auto_clip && effective(s, "DOOM.EXE").auto_clip && effective(s, "C:\\Games\\DOOM.exe").auto_clip
+    // Another program with the same shown name is another game.
+    s.profiles[0].name = "DOOM"
+    assert !effective(s, "doom2").auto_clip
+    // Names of games Phial knows by themselves even when their program differs a little.
+    s.profiles = [Profile { program: "wow", name: "World of Warcraft", auto_record: .Some(true) }]
+    assert effective(s, "C:\\World of Warcraft\\_classic_\\WowClassic.exe").auto_record
+    s.profiles = [Profile { program: "cs2", name: "Counter-Strike", auto_clip: .Some(true) }]
+    assert effective(s, "csgo").auto_clip
+    assert effective(s, "league of legends").auto_clip == Settings {}.auto_clip
+    s.profiles = [Profile { program: "league of legends", name: "League of Legends", microphone: .Some(true) }]
+    assert effective(s, "C:\\Riot Games\\League of Legends\\Game\\League of Legends.exe").microphone
+    // Two programs with one shown name are kept apart.
+    assert clip_game("doom.exe", "DOOM", false, false) == .Some("doom")
+    assert clip_game("doom2.exe", "DOOM", false, false) == .Some("doom2")
+    assert clip_game("", "DOOM", false, false).is_none()
+}
+
+test "a profile or the global switch can want recording, clips or the game listener" {
+    let s = Settings {}
+    assert !any_auto_record(s) && !any_auto_clip(s) && wants_game_listener(s)
+    s.marks = false
+    assert !wants_game_listener(s)
+    s.profiles = [Profile { program: "doom", name: "DOOM", auto_record: .Some(true) }]
+    assert any_auto_record(s) && wants_game_listener(s)
+    s.profiles[0].auto_record = .None
+    assert !any_auto_record(s) && !wants_game_listener(s)
+    s.profiles[0].auto_limit = .Some(5)
+    assert !wants_game_listener(s)
+    s.profiles[0].auto_clip = .Some(true)
+    assert any_auto_clip(s) && wants_game_listener(s)
+    assert !any_microphone(s)
+    s.profiles[0].microphone = .Some(true)
+    assert any_microphone(s)
+    // Without profiles it is as it was before there were any.
+    assert !wants_game_listener(Settings { marks: false, auto_clip: true })
+}
+
+test "what the user said is no game wins over a profile" {
+    let s = Settings {}
+    s.not_games = ["player.exe"]
+    s.profiles = [Profile { program: "player", name: "Player", auto_record: .Some(true), auto_clip: .Some(true), microphone: .Some(true), auto_limit: .Some(10) }]
+    let r = effective(s, "player")
+    assert !r.auto_record && !r.auto_clip && !r.microphone && r.auto_limit == 3
+    let named = effective_named(s, "player", "Player")
+    assert !named.auto_record && !named.auto_clip && !named.microphone && named.auto_limit == 3
+    // A name refused for older clips too.
+    let old = Settings {}
+    old.not_games = ["Some Game"]
+    old.profiles = [Profile { program: "player", name: "Some Game", auto_record: .Some(true) }]
+    assert !effective_named(old, "player", "Some Game").auto_record
+    // Games Phial knows by themselves, refused under the name they are shown by.
+    let known = Settings {}
+    known.not_games = ["World of Warcraft", "Counter-Strike Global Offensive"]
+    known.profiles = [Profile { program: "wow", name: "World of Warcraft", auto_record: .Some(true) }, Profile { program: "cs2", name: "Counter-Strike Global Offensive", auto_clip: .Some(true) }]
+    assert !effective(known, "wowclassic").auto_record && !effective(known, "csgo").auto_clip
+}
+
+test "profiles survive JSON, old or newer fields are ignored, and damaged entries are dropped" {
+    let s = Settings { auto_record: true, microphone_id: "mic-1" }
+    s.profiles = [Profile { program: "Doom.EXE", name: "DOOM", auto_clip: .Some(true), auto_limit: .Some(10) }]
+    let again = Settings.read(std.json.encode(s))
+    assert again.profiles.len() == 1 && again.profiles[0].program == "doom" && again.profiles[0].name == "DOOM"
+    assert again.profiles[0].auto_clip == .Some(true) && again.profiles[0].auto_limit == .Some(10)
+    assert again.profiles[0].auto_record is .None && again.profiles[0].microphone is .None
+    assert again.auto_record && again.microphone_id == "mic-1"
+    // An older settings file has no profiles. Unknown fields do not hurt either.
+    let newer = Settings.read("{\"seconds\":60,\"future\":{\"x\":1},\"profiles\":[{\"program\":\"doom\",\"name\":\"DOOM\",\"future\":2,\"auto_record\":false}]}")
+    assert newer.seconds == 60 && newer.profiles.len() == 1 && newer.profiles[0].auto_record == .Some(false)
+    // A damaged entry goes, the others and the rest of the settings stay.
+    let damaged = Settings.read("{\"seconds\":45,\"microphone\":true,\"record_space\":4294967295,\"profiles\":[{\"program\":\"doom\",\"name\":\"DOOM\",\"auto_clip\":true},{\"program\":7,\"auto_record\":true},\"x\",{\"name\":\"No program\",\"auto_record\":true},{\"program\":\"quak\",\"name\":\"QUAKE\",\"auto_limit\":999}]}")
+    assert damaged.seconds == 45 && damaged.microphone && damaged.record_space == RECORD_SPACE_AUTO && damaged.profiles.len() == 2
+    assert damaged.profiles[0].program == "doom" && damaged.profiles[0].auto_clip == .Some(true)
+    assert damaged.profiles[1].program == "quak" && damaged.profiles[1].auto_limit == .Some(20)
+    // Not even a list of profiles loses the other settings.
+    let wrong = Settings.read("{\"seconds\":90,\"profiles\":\"broken\",\"auto_clip\":true}")
+    assert wrong.seconds == 90 && wrong.auto_clip && wrong.profiles.len() == 0
+}
+
+test "a profile lays replay length and quality over the settings, and missing leaves them as everywhere" {
+    let s = Settings { seconds: 120, height: 1080, fps: 60, mbps: 15, hevc: false, auto_record: true, microphone: true }
+    let same = video_settings(s, "doom", "DOOM")
+    assert same.seconds == 120 && same.height == 1080 && same.fps == 60 && same.mbps == 15 && !same.hevc
+    assert same.auto_record && same.microphone && same.auto_limit == 3
+    s.profiles = [Profile {
+        program: "doom", name: "DOOM", auto_record: .Some(false), auto_clip: .Some(true), microphone: .Some(false), auto_limit: .Some(10)
+        seconds: .Some(60), height: .Some(720), fps: .Some(30), mbps: .Some(8), hevc: .Some(true)
+    }]
+    let over = video_settings(s, "doom", "DOOM")
+    assert over.seconds == 60 && over.height == 720 && over.fps == 30 && over.mbps == 8 && over.hevc
+    assert !over.auto_record && over.auto_clip && !over.microphone && over.auto_limit == 10
+    // Other settings stay global.
+    assert over.sound == s.sound && over.hotkeys.len() == s.hotkeys.len()
+    // Each field can be inherited on its own while the others differ.
+    for which in 0..5 {
+        let p = Profile { program: "doom", name: "DOOM", seconds: .Some(60), height: .Some(720), fps: .Some(30), mbps: .Some(8), hevc: .Some(true) }
+        if which == 0 { p.seconds = .None }
+        if which == 1 { p.height = .None }
+        if which == 2 { p.fps = .None }
+        if which == 3 { p.mbps = .None }
+        if which == 4 { p.hevc = .None }
+        s.profiles[0] = p
+        let r = video_settings(s, "doom", "DOOM")
+        assert r.seconds == if which == 0 { 120 } else { 60 }
+        assert r.height == if which == 1 { 1080 } else { 720 }
+        assert r.fps == if which == 2 { 60 } else { 30 }
+        assert r.mbps == if which == 3 { 15 } else { 8 }
+        assert r.hevc == (which != 4)
+        // The resolved values are also in `effective_named`.
+        let g = effective_named(s, "doom", "DOOM")
+        assert g.seconds == r.seconds && g.height == r.height && g.fps == r.fps && g.mbps == r.mbps && g.hevc == r.hevc
+    }
+}
+
+test "a refused program keeps the general replay and quality, whatever its profile says" {
+    let s = Settings { seconds: 120, height: 1080, fps: 60, mbps: 15, hevc: false }
+    s.not_games = ["player.exe"]
+    s.profiles = [Profile {
+        program: "player", name: "Player", seconds: .Some(60), height: .Some(720), fps: .Some(30), mbps: .Some(8), hevc: .Some(true)
+    }]
+    let r = video_settings(s, "player", "Player")
+    assert r.seconds == 120 && r.height == 1080 && r.fps == 60 && r.mbps == 15 && !r.hevc
+    let g = effective_named(s, "player", "Player")
+    assert g.seconds == 120 && g.height == 1080 && g.fps == 60 && g.mbps == 15 && !g.hevc
+}
+
+test "profiles keep replay and quality through JSON, older files keep defaults, and damaged values are clamped or dropped" {
+    let s = Settings { seconds: 90, height: 720, fps: 30, mbps: 8, hevc: true }
+    s.profiles = [Profile {
+        program: "Doom.EXE", name: "DOOM", seconds: .Some(60), height: .Some(1440), fps: .Some(120), mbps: .Some(50), hevc: .Some(true)
+    }]
+    let again = Settings.read(std.json.encode(s))
+    assert again.profiles.len() == 1 && again.profiles[0].seconds == .Some(60) && again.profiles[0].height == .Some(1440)
+    assert again.profiles[0].fps == .Some(120) && again.profiles[0].mbps == .Some(50) && again.profiles[0].hevc == .Some(true)
+    // A profile written before these fields has them missing, so it inherits them.
+    let old = Settings.read("{\"seconds\":45,\"height\":1440,\"fps\":120,\"mbps\":50,\"hevc\":true,\"profiles\":[{\"program\":\"doom\",\"name\":\"DOOM\",\"auto_clip\":true}]}")
+    assert old.profiles.len() == 1 && old.profiles[0].auto_clip == .Some(true)
+    assert old.profiles[0].seconds is .None && old.profiles[0].height is .None && old.profiles[0].fps is .None && old.profiles[0].mbps is .None && old.profiles[0].hevc is .None
+    let old_in_force = video_settings(old, "doom", "DOOM")
+    assert old_in_force.seconds == 45 && old_in_force.height == 1440 && old_in_force.fps == 120 && old_in_force.mbps == 50 && old_in_force.hevc
+    // A newer file's extra fields do not hurt, and an older Phial ignores the new ones.
+    let newer = Settings.read("{\"profiles\":[{\"program\":\"doom\",\"name\":\"DOOM\",\"seconds\":60,\"future\":1}]}")
+    assert newer.profiles.len() == 1 && newer.profiles[0].seconds == .Some(60)
+    // Clamped like the general settings.
+    let clamped = Settings.read("{\"seconds\":30,\"profiles\":[{\"program\":\"doom\",\"seconds\":999,\"height\":1,\"fps\":1,\"mbps\":999,\"auto_limit\":999}]}")
+    assert clamped.seconds == 30 && clamped.profiles.len() == 1
+    assert clamped.profiles[0].seconds == .Some(600) && clamped.profiles[0].height == .Some(360)
+    assert clamped.profiles[0].fps == .Some(15) && clamped.profiles[0].mbps == .Some(150) && clamped.profiles[0].auto_limit == .Some(20)
+    // Same as display stays 0.
+    let display = Settings.read("{\"profiles\":[{\"program\":\"doom\",\"height\":0}]}")
+    assert display.profiles.len() == 1 && display.profiles[0].height == .Some(0)
+    // A damaged profile is dropped, the others and every other setting stay.
+    let damaged = Settings.read("{\"seconds\":120,\"microphone\":true,\"profiles\":[{\"program\":\"doom\",\"seconds\":\"long\"},{\"program\":\"quak\",\"name\":\"QUAKE\",\"seconds\":60,\"hevc\":true}]}")
+    assert damaged.seconds == 120 && damaged.microphone && damaged.profiles.len() == 1
+    assert damaged.profiles[0].program == "quak" && damaged.profiles[0].seconds == .Some(60) && damaged.profiles[0].hevc == .Some(true)
+    let g = effective_named(damaged, "quak", "QUAKE")
+    assert g.seconds == 60 && g.hevc && g.microphone
+}

@@ -1,0 +1,270 @@
+/// Everything copied, saved or sent here is shown in About. Never include the source title,
+/// recording folder, microphone identifier, raw errors or other user strings.
+namespace library
+
+priv fn writer_of(c: clip.Settings) -> clip.Writer { match c.container() { .Hybrid => .HybridMp4, .Classic => .Mp4, .Mkv => .Mkv } }
+
+pub fn diagnostic_lines(s: State) -> Vec<str> {
+    let c = s.settings
+    let (w, h) = c.size(s.screen_w, s.screen_h)
+    let r = clip.Report {
+        category: .Other, version: s.version.clone(),
+        codec: if c.hevc { .Hevc } else { .H264 },
+        writer: writer_of(c), encoder: .Gpu
+    }.clean()
+    let version = if r.version.len() > 0 { r.version.clone() } else { "unknown version" }
+    let status = if !s.recorder.running { "Offline" } else if s.recorder.failed { "Failed" } else if s.recorder.taping.is_some() { "Recording" } else { "Running" }
+    let replay = if s.recorder.replay_limit >= 10 { s.recorder.replay_limit } else { c.seconds }
+    let lines: Vec<str> = [
+        "Phial ${version} / Recorder: ${status}",
+        "Target: ${w} x ${h} / ${c.fps} FPS / ${c.mbps} Mbps",
+        "Settings: ${r.encoder.label()} / ${r.codec.label()} / ${r.writer.label()} / ${replay} s replay",
+    ]
+    // Only the numbers of the user's reaction picks, never a clip's key or kind text.
+    let picks = clip.pick_tally(s.picks)
+    if picks.total > 0 { lines.push("Reaction picks: ${picks.total} judged / ${picks.good} good / ${picks.total - picks.good} false") }
+    if s.crashes is .Some(rows) {
+        if rows.len() == 0 { lines.push("No recent Phial crashes found.") }
+        for row in rows {
+            let d = std.time.at_offset(std.time.Timestamp { ns: row.at }, 0).date
+            let seconds = row.at / 1_000_000_000 % 86_400
+            let minute = seconds % 3600 / 60
+            let code = std.text.fmt_hex_u64(row.exception.to_u64(), 8)
+            let offset = std.text.fmt_hex_u64(row.offset, 1)
+            let what = if row.exception != 0 { "0x${code} · offset 0x${offset}" } else { "${row.fault.what} · ${row.fault.line}" }
+            lines.push("${d.year}/${d.month.to_u64()}/${d.day.to_u64()} ${seconds / 3600}:${if minute < 10 { "0" } else { "" }}${minute} UTC · ${row.component.label()} · ${what}")
+        }
+    }
+    // What went wrong lately, without the reason text or the game: people paste this in public.
+    for t in clip.recent_troubles(s.troubles, s.today) {
+        let kind = match clip.TroubleKind.of(t.kind) { .Some(k) => k.name(), .None => "Failure" }
+        let day = clip.day_of(t.at, s.zone)
+        let d = std.time.at_offset(std.time.Timestamp { ns: day * 86_400_000_000_000 }, 0).date
+        let seconds = (t.at / 1_000_000_000 + s.zone) % 86_400
+        let hour = seconds / 3600
+        let minute = seconds % 3600 / 60
+        let clock = if hour < 10 { "0${hour}" } else { "${hour}" }
+        lines.push("Failure: ${kind} · ${d.year}/${d.month.to_u64()}/${d.day.to_u64()} ${clock}:${if minute < 10 { "0" } else { "" }}${minute} · ${clip.times_text(t.count)}")
+    }
+    lines
+}
+
+pub fn diagnostic_summary(s: State) -> str {
+    let text = ""
+    for line in diagnostic_lines(s) { text.push(line); text.push("\r\n") }
+    text
+}
+
+/// The crash the report is about: a pending one while the notice is up, otherwise the newest read.
+pub fn report_incident(s: State) -> Option<win.Incident> {
+    if s.crash_pending.len() > 0 {
+        let top = s.crash_pending[0].clone()
+        for r in s.crash_pending { if r.at > top.at { top = r.clone() } }
+        return .Some(top)
+    }
+    if s.crashes is .Some(rows) {
+        if rows.len() == 0 { return .None }
+        let top = rows[0].clone()
+        for r in rows { if r.at > top.at { top = r.clone() } }
+        return .Some(top)
+    }
+    .None
+}
+
+/// The exact allowlisted report text for the crash being shown, through `clip.Report`.
+pub fn crash_report(s: State) -> str {
+    if report_incident(s) is .Some(r) { incident_report(s, r).text() } else { "" }
+}
+
+/// All that a report on this crash says.
+pub fn incident_report(s: State, r: win.Incident) -> clip.Report {
+    let (w, h) = s.settings.size(s.screen_w, s.screen_h)
+    clip.Report {
+        id: clip.report_id(r.at, r.component, r.exception, r.module, r.offset, r.fault.line),
+        at: r.at / 1_000_000_000,
+        category: .Crash,
+        component: r.component,
+        // It may have been updated since.
+        version: if r.version.len() > 0 { r.version.clone() } else { s.version.clone() },
+        build: if s.version.len() == 0 { "local" } else if s.mine.is_some() { "dev" } else { "release" },
+        exception: if r.exception != 0 { .Some(r.exception) } else { .None },
+        module: r.module.clone(),
+        offset: if r.exception != 0 { .Some(r.offset) } else { .None },
+        fault: r.fault.what.clone(),
+        function: r.fault.function.clone(),
+        line: r.fault.line.clone(),
+        stack: r.fault.stack.clone(),
+        width: .Some(w),
+        height: .Some(h),
+        fps: .Some(s.settings.fps),
+        encoder: .Gpu,
+        codec: if s.settings.hevc { .Hevc } else { .H264 },
+        writer: writer_of(s.settings),
+    }.clean()
+}
+
+/// The words of the crash notice, with the count when there was more than one.
+pub fn crash_title(count: u64) -> str {
+    if count == 1 { "Phial closed unexpectedly" } else { "Phial closed unexpectedly (${count} times)" }
+}
+
+/// Marks the shown crashes as dealt with and remembers the newest one's time.
+pub fn State.ack_crash(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if report_incident(s) is .Some(r) {
+        if r.at > s.settings.crash_seen {
+            s.settings.crash_seen = r.at
+            s.save_settings()
+        }
+    }
+    s.crash_pending = []
+    s.dirty = true
+}
+
+/// Writes the exact report text into the clips folder and shows it in Explorer.
+pub fn State.save_report(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let text = crash_report(s)
+    if text.len() == 0 { s.say("There is no crash report to save"); return }
+    let folder = s.folder()
+    let path = "${folder}\\Phial report ${win.time_stamp()}.txt"
+    let done = try {
+        std.sys.Fs.make_dir_all(folder)?
+        let bytes: Vec<u8> = []
+        bytes.push_str(text.clone())
+        std.sys.Fs.write(path, bytes)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !done { s.say("Could not save the report"); return }
+    s.ack_crash()
+    s.say("Saved the report")
+    win.reveal(path)
+}
+
+/// One quiet notice at the bottom of the window. It lies over the page, which stays where it is.
+pub fn crash_notice(s: State, lift: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let count = s.crash_pending.len()
+    let title = crash_title(count)
+    let w = std.num.min(v.width() - EDGE * 2.0, 560.0)
+    let area = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: std.num.max(lift, 20.0) } })
+    let panel = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0), fade_enter: true, ..sheet(12.0) })
+    v.col("crash_notice", ui.Box { h: .Fill, align: .Center, justify: .End, style: area }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(w), gap: 10.0, style: panel }) { mut v =>
+            edge(mut v, w)
+            v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+                    v.text("title", title, v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
+                    v.text("note", "You can read a report and send it. Nothing is sent before that.", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+                }
+                v.space()
+                button(mut v, "dismiss", "Dismiss", .Glass, .DismissCrash)
+                button(mut v, "view", "View report", .Glass, .ViewCrashReport)
+            }
+        }
+    }
+}
+
+pub fn diagnostics_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    section(mut v, "diagnostics", "Diagnostics", "A crash report is what you can read here and nothing else: no clips, no names of files or windows. It goes to the maker of Phial through Sentry, in the EU, which does not keep your network address.") { mut v =>
+        diagnostic_rows(s, mut v)
+    }
+}
+
+priv fn plain_lines(key: str, lines: [str], mut v: ui.View<Msg>) needs { Skin } {
+    v.col(key, ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+        for i in 0..lines.len() {
+            v.row_ix(i, ui.Box { h: .Fixed(22.0), align: .Center, pad: ROW }) { mut v =>
+                v.text("line", lines[i], v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
+            }
+        }
+    }
+}
+
+priv fn diagnostic_rows(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    switch(mut v, "crash_notice", "Tell me when Phial has crashed", s.settings.crash_notice, .Set(.CrashNotice))
+    switch(mut v, "crash_reports", "Send crash reports automatically", s.sends_reports(), .Set(.CrashReports))
+    let report = crash_report(s)
+    if report.len() > 0 {
+        fold_row(s, .Report, "report_line", "The last crash", if s.is_open(.Report) { "" } else { "Read or send the report" }, false, mut v)
+        if s.is_open(.Report) {
+            plain_lines("report", report.lines(), mut v)
+            if report_incident(s) is .Some(r) {
+                v.row("report_actions", ui.Box { h: .Fixed(46.0), gap: 10.0, align: .Center, pad: ROW }) { mut v =>
+                    let w = widest(mut v, ["Send report", "Sending…", "Sent"])
+                    let label = if s.report_sending { "Sending…" } else if s.report_sent == r.at { "Sent" } else { "Send report" }
+                    wide_button(mut v, "send_report", label, .Glass, w, .SendReport)
+                    button(mut v, "save_report", "Save report", .Glass, .SaveReport)
+                }
+            }
+        }
+    }
+    fold_row(s, .Details, "details_line", "Details for a bug report", if s.is_open(.Details) { "" } else { "What Copy diagnostics starts with" }, false, mut v)
+    if s.is_open(.Details) { plain_lines("details", diagnostic_lines(s), mut v) }
+    v.row("actions", ui.Box { h: .Fixed(46.0), gap: 10.0, align: .Center, pad: ROW }) { mut v =>
+        button(mut v, "crashes", if s.checking_crashes { "Checking…" } else { "Look for crashes" }, .Glass, .CheckCrashes)
+        button(mut v, "copy", "Copy diagnostics", .Glass, .CopyDiagnostics)
+    }
+}
+
+test "local diagnostics only include recording settings and status" {
+    let s = State { host: 0, version: "0.1.28", settings: clip.Settings { folder: "private-folder", microphone_id: "private-mic", hevc: true } }
+    s.recorder.text = "private-window"
+    let text = diagnostic_summary(s)
+    assert text.contains("HEVC") && text.contains("0.1.28") && text.contains("Offline")
+    assert !text.contains("private")
+    // The replay length is the one in force in the recorder, or the settings when it does not say.
+    s.recorder.running = true
+    s.recorder.replay_limit = 60
+    assert diagnostic_lines(s).any({ line => line.contains("60 s replay") })
+    s.recorder.replay_limit = 0
+    assert diagnostic_lines(s).any({ line => line.contains("120 s replay") })
+    s.crashes = .Some([win.Incident { component: .Library, exception: 0xc0000005, offset: 0x1234 }])
+    let report = diagnostic_summary(s)
+    assert report.contains("Library") && report.contains("1234") && report.contains("UTC")
+    assert !report.contains("private")
+    // The report itself goes through the allowlist and keeps only safe fields.
+    let crash = crash_report(s)
+    assert crash.contains("Category: Crash") && crash.contains("Component: Library") && crash.contains("Exception: 0xc0000005")
+    assert crash.contains("Offset: 0x1234") && crash.contains("Build: release") && !crash.contains("private") && !crash.contains("Videos")
+    assert crash_title(1) == "Phial closed unexpectedly" && crash_title(3).contains("3")
+}
+
+test "diagnostics copy only the numbers of reaction picks, never their keys, and no report has them" {
+    let s = State { host: 0, settings: clip.Settings {} }
+    s.picks = [
+        clip.Pick { key: "secret\\one.mp4", kind: "laughter", good: true, at: 1 }
+        clip.Pick { key: "secret\\two.mp4", kind: "yelling", good: false, at: 2 }
+        clip.Pick { key: "", kind: "yelling", good: false, at: 3 }
+    ]
+    let text = diagnostic_summary(s)
+    assert text.contains("Reaction picks: 3 judged / 1 good / 2 false")
+    assert !text.contains("secret") && !text.contains("laughter") && !text.contains("yelling")
+    let r = win.Incident { component: .Library, exception: 0xc0000005, offset: 0x1234 }
+    let crash = incident_report(s, r).text()
+    let envelope = clip.sentry_envelope(incident_report(s, r))
+    assert !crash.contains("Reaction picks") && !crash.contains("secret")
+    assert !envelope.contains("Reaction picks") && !envelope.contains("secret")
+}
+
+test "diagnostics list recent failures by kind, time and count, never reason or game, and no report has them" {
+    let now = 1_800_000_000_000_000_000
+    let day = 86_400_000_000_000
+    let s = State { host: 0, today: now, zone: 0, settings: clip.Settings {} }
+    s.troubles = [
+        clip.Trouble { at: now - 1_000_000_000, kind: "Clip", why: "private-reason", game: "Secret Game", count: 3 }
+        clip.Trouble { at: now - 6 * day, kind: "Disk", why: "D:\\Secret\\Videos\\Phial. Is the disk full?", game: "Other Game", count: 1 }
+        clip.Trouble { at: now - 8 * day, kind: "Sound", why: "old reason", game: "Old Game", count: 2 }
+    ]
+    let text = diagnostic_summary(s)
+    assert text.contains("Failure: Clip") && text.contains("3 times")
+    assert text.contains("Failure: Disk") && text.contains("1 time")
+    assert !text.contains("private-reason") && !text.contains("Secret Game") && !text.contains("Other Game")
+    assert !text.contains("Is the disk full?") && !text.contains("old reason") && !text.contains("Old Game")
+    let lines = diagnostic_lines(s)
+    let failures = lines.any({ line => line.contains("Failure:") })
+    assert failures && lines.filter({ line => line.contains("Failure:") }).len() == 2
+    let r = win.Incident { component: .Library, exception: 0xc0000005, offset: 0x1234 }
+    let crash = incident_report(s, r).text()
+    let envelope = clip.sentry_envelope(incident_report(s, r))
+    assert !crash.contains("private-reason") && !crash.contains("Secret Game") && !crash.contains("Failure:")
+    assert !envelope.contains("private-reason") && !envelope.contains("Secret Game") && !envelope.contains("Failure:")
+}

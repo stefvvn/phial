@@ -13,33 +13,50 @@ pub struct Gpu {
     pub luid: u64
 }
 
-pub fn Gpu.open() -> Gpu needs { Os, std.Unsafe } fails { Error } {
+/// Opens the default hardware device, or the one on `adapter` when one is chosen. The device's own
+/// adapter is read back and checked against the requested one before it can be used.
+pub fn Gpu.open(adapter: Option<Adapter> = .None) -> Gpu needs { Os, std.Unsafe } fails { Error } {
+    let raw: u64 = 0
+    if adapter is .Some(a) {
+        raw = live(a)
+        if raw == 0 { fail Error { what: "use the selected graphics adapter, which is not connected", hr: 0x887a_0002u32 } }
+    }
+    defer release(raw)
     let device: u64 = 0
     let context: u64 = 0
-    // BGRA and video support.
-    ok(Api.d3d11_create_device(0, 1, 0, 0x820, 0, 0, 7, mut device, 0, mut context), "D3D11CreateDevice")?
+    // BGRA and video support. With an explicit adapter the driver type must be UNKNOWN.
+    let driver: u32 = if raw != 0 { 0 } else { 1 }
+    let what = if raw != 0 { "create a graphics device on the selected adapter" } else { "D3D11CreateDevice" }
+    ok(Api.d3d11_create_device(raw, driver, 0, 0x820, 0, 0, 7, mut device, 0, mut context), what)?
+    let winrt: u64 = 0
+    let video_device: u64 = 0
+    let video_context: u64 = 0
+    let whole = false
+    // What was opened is let go of when a later step fails: the recorder tries again and again.
+    defer { if !whole { for p in [video_context, video_device, winrt, context, device] { release(p) } } }
     let lock = query(device, IID_ID3D10Multithread)
     if lock != 0 { let _ = Call.i1(method(lock, ID3D10Multithread_SetMultithreadProtected), lock, 1); release(lock) }
     let dxgi = some(query(device, IID_IDXGIDevice), "IDXGIDevice")?
+    defer release(dxgi)
     // Ask for GPU time ahead of a game that is using all of it. Refusal is fine.
     let _ = Call.i1(method(dxgi, IDXGIDevice_SetGPUThreadPriority), dxgi, 7)
-    let winrt: u64 = 0
     ok(Api.winrt_device(dxgi, mut winrt), "CreateDirect3D11DeviceFromDXGIDevice")?
     let luid: u64 = 0
-    let adapter: u64 = 0
-    if Call.out1(method(dxgi, IDXGIDevice_GetAdapter), dxgi, mut adapter) >= 0 {
+    let actual: u64 = 0
+    if Call.out1(method(dxgi, IDXGIDevice_GetAdapter), dxgi, mut actual) >= 0 {
         // DXGI_ADAPTER_DESC is DXGI_ADAPTER_DESC1 without its last field.
         let desc = zalloc(SIZEOF_DXGI_ADAPTER_DESC1)
-        if Call.i1(method(adapter, 8), adapter, desc) >= 0 { luid = rd64(desc, DXGI_ADAPTER_DESC1_AdapterLuid) }
+        if Call.i1(method(actual, 8), actual, desc) >= 0 { luid = rd64(desc, DXGI_ADAPTER_DESC1_AdapterLuid) }
         Api.mem_free(desc)
-        release(adapter)
+        release(actual)
     }
-    release(dxgi)
-    Gpu {
-        device, context, winrt, luid
-        video_device: some(query(device, IID_ID3D11VideoDevice), "ID3D11VideoDevice")?
-        video_context: some(query(context, IID_ID3D11VideoContext), "ID3D11VideoContext")?
+    if adapter is .Some(a) && luid != a.luid {
+        fail Error { what: "use the selected graphics adapter, because Windows created a device on another adapter", hr: 0x887a_0001u32 }
     }
+    video_device = some(query(device, IID_ID3D11VideoDevice), "ID3D11VideoDevice")?
+    video_context = some(query(context, IID_ID3D11VideoContext), "ID3D11VideoContext")?
+    whole = true
+    Gpu { device, context, winrt, luid, video_device, video_context }
 }
 
 pub fn Gpu.close(g: Gpu) needs { Os, std.Unsafe } {

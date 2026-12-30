@@ -47,9 +47,26 @@ pub fn ask(message: u32, id: u64, arg: u64) -> bool needs { Os } {
     Trouble
     /// Flags added at the end so older Stream Deck plugins stay compatible.
     WowLog
+    /// Optional writer metrics, beyond the existing text regions.
+    WriterStarted, WriterBytes, WriterPhase, Repaired, Unfinished
+    VideoEpoch, VideoAt, Pictures, Repeats, Payload
+    /// The replay length in force, in seconds.
+    ReplaySeconds
+    /// Counts the clips asked for, at the moment they are. `Request` is only for who waits for an answer.
+    Asked
+    /// Counts failures kept in `troubles.json`; the file says what and when.
+    Troubles
+    /// When something was last heard from each of these games in this run of the recorder (`unix_time`), or 0.
+    HeardCs, HeardLol, HeardWow
+    /// `HEARD_TIMES` in a recorder that keeps those three; 0 in an older one.
+    HeardTimes
 }
 
 pub const WOW_LOG_MISSING: u64 = 1
+pub const HEARD_TIMES: u64 = 1
+
+/// Whether a recorder keeps the last-heard times.
+pub fn heard_kept(mark: u64) -> bool { mark == HEARD_TIMES }
 
 pub const STATE_STARTING: u64 = 0
 pub const STATE_RECORDING: u64 = 1
@@ -66,7 +83,7 @@ priv const TEXT_UNITS: u64 = 512
 
 priv fn text_at(t: Text) -> u64 { TEXT_AT + TEXT_UNITS * 2 * match t { .Source => 0, .Error => 1, .File => 2 } }
 priv fn slot_at(s: Slot) -> u64 {
-    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13, .WowLog => 14 }
+    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13, .WowLog => 14, .WriterStarted => 448, .WriterBytes => 449, .WriterPhase => 450, .Repaired => 451, .Unfinished => 452, .VideoEpoch => 453, .VideoAt => 454, .Pictures => 455, .Repeats => 456, .Payload => 457, .ReplaySeconds => 458, .Asked => 459, .Troubles => 460, .HeardCs => 461, .HeardLol => 462, .HeardWow => 463, .HeardTimes => 464 }
 }
 
 /// Makes the page; the recorder does this once.
@@ -91,3 +108,17 @@ pub fn Page.get(p: Page, s: Slot) -> u64 needs { std.Unsafe } { rd64(p.at, slot_
 pub fn Page.set(p: Page, s: Slot, v: u64) needs { std.Unsafe } { wr64(p.at, slot_at(s), v) }
 pub fn Page.text(p: Page, t: Text) -> str needs { Os, std.Unsafe } { narrow_at(p.at + text_at(t)) }
 pub fn Page.set_text(p: Page, t: Text, s: str) needs { std.Unsafe } { put_wide(p.at + text_at(t), s, TEXT_UNITS) }
+
+test "writer counters stay past the legacy text regions inside the status page" {
+    assert slot_at(.WowLog) == 112
+    assert slot_at(.WriterStarted) >= text_at(.File) + TEXT_UNITS * 2
+    assert slot_at(.Payload) + 8 <= 4096
+    assert slot_at(.ReplaySeconds) == slot_at(.Payload) + 8 && slot_at(.Asked) == slot_at(.ReplaySeconds) + 8 && slot_at(.Troubles) == slot_at(.Asked) + 8 && slot_at(.Troubles) + 8 <= 4096
+}
+
+test "last-heard times sit after Troubles and an old recorder keeps none" {
+    assert slot_at(.Asked) == 459 * 8
+    assert slot_at(.HeardCs) == slot_at(.Troubles) + 8 && slot_at(.HeardLol) == slot_at(.HeardCs) + 8
+    assert slot_at(.HeardWow) == slot_at(.HeardLol) + 8 && slot_at(.HeardTimes) == slot_at(.HeardWow) + 8 && slot_at(.HeardTimes) + 8 <= 4096
+    assert !heard_kept(0) && heard_kept(HEARD_TIMES) && !heard_kept(2)
+}

@@ -1,0 +1,56 @@
+/// Films as Windows' source reader (`IMFSourceReader` in `mfreadwrite.dll`) sees them: opening one, and which streams it has.
+namespace win
+
+/// One of the two makers in `mfreadwrite.dll`, by its name.
+fn film_maker(name: str) -> u64 needs { Os } fails { Error } {
+    let _ = Api.mf_startup(MF_VERSION, 1)
+    let module = Api.load_library(wide("mfreadwrite.dll").view_of(), 0, 0x800)
+    if module == 0 { fail Error { what: "load Media Foundation", hr: 0x8007_007eu32 } }
+    let symbol = std.bytes.of_str("${name}\0")
+    let made = Api.proc_address(module, symbol.view_of())
+    if made == 0 { fail Error { what: "find ${name}", hr: 0x8007_007fu32 } }
+    made
+}
+
+/// A reader of the film at `path`, which the caller releases. `attrs` says how it decodes, or is 0; it stays the caller's.
+fn open_film(path: str, attrs: u64) -> u64 needs { Os, std.Unsafe } fails { Error } {
+    let make = film_maker("MFCreateSourceReaderFromURL")?
+    let name = Api.text_new(wide(path).view_of())
+    if name == 0 { fail Error { what: "allocate source path", hr: 0x8007_000eu32 } }
+    let out = zalloc(8)
+    let hr = Call.i2(make, name, attrs, out)
+    let reader = rd64(out, 0)
+    Api.mem_free(out)
+    Api.text_free(name)
+    ok(hr, "open this clip")?
+    if reader == 0 { fail Error { what: "open this clip", hr: 0x8000_4005u32 } }
+    reader
+}
+
+/// What stream `index` holds in the file, which the caller releases, or 0 when there is no such stream.
+fn stream_type(reader: u64, index: u64) -> u64 needs { Os, std.Unsafe } {
+    let out = zalloc(8)
+    let hr = Call.i3(method(reader, IMFSourceReader_GetNativeMediaType), reader, index, 0, out)
+    let kind = rd64(out, 0)
+    Api.mem_free(out)
+    if hr < 0 { 0 } else { kind }
+}
+
+/// The places of a film's picture and sounds among its streams, as Windows lists them. An MP4's sounds may come before its picture.
+fn film_streams(reader: u64) -> (Option<u64>, Vec<u64>) needs { Os, std.Unsafe } {
+    let video = Option<u64>.None
+    let sounds: Vec<u64> = []
+    let out = zalloc(16)
+    for index in 0..16u64 {
+        let kind = stream_type(reader, index)
+        if kind == 0 { break }
+        let hr = Call.guid_1(method(kind, IMFAttributes_GetGUID), kind, [MF_MT_MAJOR_TYPE], out)
+        release(kind)
+        if hr < 0 { continue }
+        let major = Guid { lo: rd64(out, 0), hi: rd64(out, 8) }
+        if major == MFMediaType_Video && video.is_none() { video = .Some(index) }
+        else if major == MFMediaType_Audio { sounds.push(index) }
+    }
+    Api.mem_free(out)
+    (video, sounds)
+}

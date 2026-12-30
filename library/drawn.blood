@@ -35,10 +35,25 @@ priv fn some_clip(path: str, marked: bool) -> Item {
 }
 
 priv fn on_page(item: Item, move items: Vec<Item>, full: bool, classic: bool = false, hover_at: Option<f32> = .None) -> Drawn {
-    let s = State { host: 0, settings: clip.Settings { vial_style: classic }, items, page: .Clip, open: .Some(Opened { to: item.seconds, item: item.clone(), hover_at }), now: clip.SECOND }
+    let o = Opened { to: item.seconds, item: item.clone(), hover_at }
+    if item.taped {
+        o.highlight_candidates = clip.candidates(item.marks, (item.seconds * 10_000_000.0).to_i64())
+        for c in o.highlight_candidates { o.highlight_picked.push(c.phial) }
+        o.highlights = clip.chosen_ranges(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
+    }
+    let s = State { host: 0, settings: clip.Settings { vial_style: classic }, items, page: .Clip, open: .Some(o), now: clip.SECOND }
     s.full.on = full
     s.full.shown = true
     Drawn { s }
+}
+
+/// The switches of the keys of a clip, as drawn: inside the strip when they have words, or beside each other.
+priv fn switches_at(w: ui.Scene<Msg>, full: bool) -> ui.Id {
+    let clip_page = ui.key("window").child("root").child("clip")
+    let row = if full { ui.key("window").child("full").child("over").child("bar").child("controls").child("actions") }
+        else if w.rect_of(clip_page.child("actions_stack")).is_some() { clip_page.child("actions_stack").child("playback") } else { clip_page.child("actions") }
+    let strip = row.child("switches")
+    if w.rect_of(strip.child("inner")).is_some() { strip.child("inner") } else { strip }
 }
 
 test "the picture is above the bar, at the place pointed at, and stays in the window" {
@@ -59,6 +74,18 @@ test "the picture is above the bar, at the place pointed at, and stays in the wi
         let middle = r.x + r.w / 2.0
         assert if part == 0.5 { std.f32.abs(middle - size[0] / 2.0) < 3.0 } else if part == 0.0 { r.x < EDGE + 0.5 } else { r.x + r.w > size[0] - EDGE - 0.5 }
     } } } }
+}
+
+test "what Phial says under an open clip is not over its time and keys" {
+    for size in [[1280.0f32, 800.0], [1900.0, 1000.0], [820.0, 600.0]] { for marked in [false, true] {
+        let i = some_clip("a.mp4", marked)
+        let d = on_page(i.clone(), [i], false, false, .None)
+        d.s.notice = "Saved the covered copy (429 KB)"
+        let w = drawn_at(d, size)
+        let .Some(pill) = w.rect_of(ui.key("window").child("notice").child("pill")) else { assert false; return }
+        let .Some(bar) = w.rect_of(ui.key("window").child("root").child("clip").child("times").child("timeline")) else { assert false; return }
+        assert pill.y + pill.h <= bar.y && pill.y > size[1] / 3.0
+    } }
 }
 
 test "the arrows at the sides of a clip go to the ones beside it" {
@@ -101,6 +128,127 @@ test "a clip's menu says what is no game" {
     assert all.y >= 0.0 && all.y + all.h <= 800.0
     press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .NotGame
+    let .Some(profile) = w.rect_of(panel.child("profile")) else { assert false; return }
+    press_at(mut d, mut w, [profile.x + 40.0, profile.y + profile.h / 2.0])
+    assert d.said.len() == 2 && d.said[1] is .SettingsForGame
+}
+
+test "a game's settings fit the narrowest window, and each press says what it changes" {
+    let s = clip.Settings {}
+    s.profiles = [clip.Profile { program: "doom", name: "DOOM", auto_record: .Some(true), auto_limit: .Some(10) }]
+    let doom = some_clip("a.mp4", false)
+    let hades = some_clip("h.mp4", false)
+    hades.source = "Hades"
+    hades.program = "hades.exe"
+    hades.path = "Hades\\h.mp4"
+    let d = Drawn { s: State { host: 0, settings: s, page: .Settings, settings_tab: TAB_GAMES, unfolded: [.Profile { index: 0 }], all_items: [hades, doom] } }
+    let w = drawn_at(d, [760.0, 1600.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_2").child("profiles").child("box")
+    let .Some(all) = w.rect_of(box) else { assert false; return }
+    assert all.x >= 0.0 && all.x + all.w <= 760.0 && all.y >= 0.0 && all.y + all.h <= 1600.0
+    let rows = [box.child("profile_0").child("head"), box.child("profile_0").child("auto_record"), box.child("profile_0").child("auto_clip"), box.child("profile_0").child("microphone"), box.child("profile_0").child("auto_limit"), box.child("profile_0").child("quality").child("head"), box.child("profile_0").child("quality").child("seconds"), box.child("profile_0").child("quality").child("height"), box.child("profile_0").child("quality").child("fps"), box.child("profile_0").child("quality").child("mbps"), box.child("profile_0").child("quality").child("codec"), box.child("profile_0").child("quality").child("size"), box.child("add")]
+    for row in rows {
+        let .Some(r) = w.rect_of(row) else { assert false; return }
+        assert r.x >= 0.0 && r.x + r.w <= 760.0 && r.y >= 0.0 && r.y + r.h <= 1600.0
+    }
+    let one = box.child("profile_0")
+    for key in ["auto_record", "auto_clip", "microphone", "auto_limit"] {
+        let .Some(track) = w.rect_of(one.child(key).child("track")) else { assert false; return }
+        assert track.x >= 0.0 && track.x + track.w <= 760.0 && track.y >= 0.0 && track.y + track.h <= 1600.0
+    }
+    for key in ["seconds", "height", "fps", "mbps", "codec"] {
+        let .Some(track) = w.rect_of(one.child("quality").child(key).child("track")) else { assert false; return }
+        assert track.x >= 0.0 && track.x + track.w <= 760.0 && track.y >= 0.0 && track.y + track.h <= 1600.0
+    }
+    for (path, wait) in [
+        (one.child("auto_record").child("track").child("Off").child("hit"), 1u64),
+        (one.child("auto_clip").child("track").child("On").child("hit"), 2),
+        (one.child("microphone").child("track").child("Off").child("hit"), 3),
+        (one.child("auto_limit").child("track").child("5").child("hit"), 4),
+    ] {
+        let .Some(r) = w.rect_of(path) else { assert false; return }
+        press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+        assert d.said.len() == wait
+    }
+    assert d.said[0] is .Set(_) && d.said[1] is .Set(_) && d.said[2] is .Set(_) && d.said[3] is .Set(_)
+    let .Set(first) = d.said[0] else { assert false; return }
+    let .Set(second) = d.said[1] else { assert false; return }
+    let .Set(third) = d.said[2] else { assert false; return }
+    let .Set(fourth) = d.said[3] else { assert false; return }
+    assert first == Change.ProfileFlag { index: 0, field: 0, choice: 2 }
+    assert second == Change.ProfileFlag { index: 0, field: 1, choice: 1 }
+    assert third == Change.ProfileFlag { index: 0, field: 2, choice: 2 }
+    assert fourth == Change.ProfileLimit { index: 0, value: 5 }
+    let .Some(gone) = w.rect_of(one.child("last").child("gone")) else { assert false; return }
+    press_at(mut d, mut w, [gone.x + gone.w / 2.0, gone.y + gone.h / 2.0])
+    assert d.said.len() == 5 && d.said[4] is .ProfileGone { index: 0 }
+    // The list to add a game from is in the window too, and adds the one pressed.
+    d.s.adding_profile = true
+    let w = drawn_at(d, [760.0, 1600.0])
+    let .Some(row) = w.rect_of(box.child("choose").child("game_0")) else { assert false; return }
+    assert row.x >= 0.0 && row.x + row.w <= 760.0 && row.y + row.h <= 1600.0
+    let .Some(add) = w.rect_of(box.child("choose").child("game_0").child("add")) else { assert false; return }
+    press_at(mut d, mut w, [add.x + add.w / 2.0, add.y + add.h / 2.0])
+    assert d.said.len() == 6 && d.said[5] is .ProfileAdd { program: "hades", name: "Hades" }
+}
+
+test "a game's quality rows fit at 760 and 1120, send their own or inherited, and do not move" {
+    for wide in [760.0f32, 1120.0] {
+        let s = clip.Settings { hotkeys: [] }
+        s.profiles = [clip.Profile { program: "doom", name: "DOOM", seconds: .Some(60), height: .Some(720), fps: .Some(30), mbps: .Some(8), hevc: .Some(true) }]
+        let d = Drawn { s: State { host: 0, settings: s, page: .Settings, settings_tab: TAB_GAMES, unfolded: [.Profile { index: 0 }] } }
+        let h: f32 = 1400.0
+        let w = drawn_at(d, [wide, h])
+        let box = ui.key("window").child("root").child("settings_page").child("settings_2").child("profiles").child("box")
+        let one = box.child("profile_0")
+        let q = one.child("quality")
+        for row in [one.child("head"), q.child("head"), q.child("seconds"), q.child("height"), q.child("fps"), q.child("mbps"), q.child("codec"), q.child("size"), box.child("add")] {
+            let .Some(r) = w.rect_of(row) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= wide && r.y >= 0.0 && r.y + r.h <= h
+        }
+        for key in ["seconds", "height", "fps", "mbps", "codec"] {
+            let .Some(track) = w.rect_of(q.child(key).child("track")) else { assert false; return }
+            assert track.x >= 0.0 && track.x + track.w <= wide
+        }
+        for (key, label, expected) in [
+            ("seconds", "2 min", Change.ProfileSeconds { index: 0, value: 120 }),
+            ("height", "1080p", Change.ProfileHeight { index: 0, value: 1080 }),
+            ("fps", "120", Change.ProfileFps { index: 0, value: 120 }),
+            ("mbps", "50", Change.ProfileMbps { index: 0, value: 50 }),
+            ("codec", "H.264", Change.ProfileCodec { index: 0, value: 0 }),
+        ] {
+            let .Some(hit) = w.rect_of(q.child(key).child("track").child(label).child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+            let .Set(got) = d.said[d.said.len() - 1] else { assert false; return }
+            assert got == expected
+        }
+        for (key, expected) in [
+            ("seconds", Change.ProfileSeconds { index: 0, value: clip.PROFILE_INHERIT }),
+            ("height", Change.ProfileHeight { index: 0, value: clip.PROFILE_INHERIT }),
+            ("fps", Change.ProfileFps { index: 0, value: clip.PROFILE_INHERIT }),
+            ("mbps", Change.ProfileMbps { index: 0, value: clip.PROFILE_INHERIT }),
+            ("codec", Change.ProfileCodec { index: 0, value: clip.PROFILE_INHERIT }),
+        ] {
+            let .Some(hit) = w.rect_of(q.child(key).child("track").child("Default").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+            let .Set(got) = d.said[d.said.len() - 1] else { assert false; return }
+            assert got == expected
+        }
+        // Changing a value moves nothing on the page.
+        let before_seconds = w.rect_of(q.child("seconds"))
+        let before_size = w.rect_of(q.child("size"))
+        let before_add = w.rect_of(box.child("add"))
+        d.s.settings.profiles[0].seconds = .Some(600)
+        d.s.settings.profiles[0].height = .Some(2160)
+        d.s.settings.profiles[0].fps = .Some(120)
+        d.s.settings.profiles[0].mbps = .Some(80)
+        d.s.settings.profiles[0].hevc = .Some(false)
+        let w2 = drawn_at(d, [wide, h])
+        assert w2.rect_of(q.child("seconds")) == before_seconds && w2.rect_of(q.child("size")) == before_size
+        assert w2.rect_of(box.child("add")) == before_add
+        assert w2.rect_of(q.child("seconds").child("track").child("10 min").child("hit")).is_some()
+        assert w2.rect_of(q.child("size").child("at_600").child("size")).is_some()
+    }
 }
 
 /// How the icons of a match's augments are: there, not there yet, not to be had, or only the first is missing.
@@ -233,6 +381,53 @@ test "the keys under a clip fit at every width, and stay where they are while it
     // With everything there can be: two rows where it is narrow, then pictures on one, then words. Windows' font is some
     // 30 % narrower than the one of these tests, so words come earlier there.
     assert fits[0] == .Two && fits[4] == .Icons && fits[6] == .Short && fits[fits.len() - 1] == .Short
+    // A recording with Highlights in the strip fits too, and nothing moves while it is trimmed.
+    for wide in [760.0f32, 820.0, 900.0, 1000.0, 1122.0, 1200.0, 1300.0, 1450.0, 1600.0, 1900.0, 2560.0] { for both in [false, true] {
+        let i = some_clip("a.mp4", true)
+        i.taped = true
+        i.seconds = 1232.0
+        i.bytes = 2_500_000_000
+        let d = on_page(i.clone(), [i], false, both)
+        change(mut d, { mut o => o.multi_audio = both; o.at = 1007.0 })
+        if d.s.open is .Some(o) { assert o.highlights.len() == 1 }
+        let page = ui.key("window").child("root").child("clip")
+        let was: Vec<ui.Rect> = []
+        for state in 0..4 {
+            if state == 1 { change(mut d, { mut o => o.from = 990.0; o.to = 1034.8 }) }
+            if state == 2 { change(mut d, { mut o => o.from = 0.0; o.to = 1100.0; o.speed = 25 }) }
+            if state == 3 { change(mut d, { mut o => o.to = 1232.0; o.keep_voice = false }) }
+            let w = drawn_at(d, [wide, 790.0])
+            let end = wide - EDGE
+            let two = w.rect_of(page.child("actions_stack")).is_some()
+            let cut = state == 1 || state == 2 || state == 3 && both
+            let plays = if two { page.child("actions_stack").child("playback") } else { page.child("actions") }
+            assert in_order(w, plays, PLAYS, end) == 9
+            let .Some(sr) = w.rect_of(plays.child("switches")) else { assert false; return }
+            let strip = if w.rect_of(plays.child("switches").child("inner")).is_some() { plays.child("switches").child("inner") } else { plays.child("switches") }
+            let .Some(hr) = w.rect_of(strip.child("highlights")) else { assert false; return }
+            assert hr.x >= sr.x - 0.6 && hr.x + hr.w <= sr.x + sr.w + 0.6 && hr.w >= BUTTON_H - 0.1
+            if two {
+                let row = page.child("actions_stack").child("actions")
+                assert in_order(w, row, FILES, end) == 4 + if cut { 2 } else { 0 }
+            } else {
+                let side = plays.child("side")
+                let .Some(s) = w.rect_of(side) else { assert false; return }
+                let .Some(f) = w.rect_of(plays.child("fill")) else { assert false; return }
+                assert s.x >= f.x + f.w && s.x + s.w <= end + 0.6
+                let files = w.rect_of(side.child("copy")).is_some()
+                if files { assert in_order(w, side, FILES, end) == 4 + if cut { 2 } else { 0 } } else { assert cut && in_order(w, side, TRIMS, end) == 3 }
+            }
+            let now: Vec<ui.Rect> = []
+            for id in [page.child("stage"), page.child("times"), plays.child("speed"), plays.child("switches"), plays.child("time_box"), plays.child("fill")] {
+                let .Some(r) = w.rect_of(id) else { assert false; return }
+                now.push(r)
+            }
+            let last = if two { page.child("actions_stack") } else { page.child("actions") }
+            let .Some(foot) = w.rect_of(last) else { assert false; return }
+            assert std.f32.abs(790.0 - foot.y - foot.h - FOOT) < 0.6
+            if state == 0 { was = now } else { for k in 0..now.len() { assert std.f32.abs(now[k].x - was[k].x) < 0.1 && now[k].y == was[k].y && std.f32.abs(now[k].w - was[k].w) < 0.1 && now[k].h == was[k].h } }
+        }
+    } }
 }
 
 test "loop and the tracks are switched, as words and as pictures" {
@@ -256,6 +451,70 @@ test "loop and the tracks are switched, as words and as pictures" {
         let off = drawn_at(d, [wide, 790.0])
         assert off.rect_of(strip.child("loop").child("lit")).is_none() && off.rect_of(strip.child("voice_audio").child("lit")).is_some()
     }
+}
+
+test "Highlights plays a recording's best moments, and is only under one that has them" {
+    let i = some_clip("a.mp4", false)
+    i.taped = true
+    i.seconds = 20.0
+    i.marks = [clip.Mark { at: 10 * clip.SECOND, what: .Kill }]
+    for full in [false, true] {
+        let d = on_page(i.clone(), [i.clone()], full)
+        let w = drawn_at(d, [1122.0, 790.0])
+        let strip = switches_at(w, full)
+        let .Some(r) = w.rect_of(strip.child("highlights")) else { assert false; return }
+        // What is pointed at says how long the highlights are.
+        w.input_with(mut d, .Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, show_drawn, hear_drawn)
+        let .Some(t) = d.tip else { assert false; return }
+        assert t.said == "Play the highlights, 0:15" && t.keys == "H"
+        press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Highlights
+        w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 'h' } }, show_drawn, hear_drawn)
+        assert d.said.len() == 2 && d.said[1] is .Highlights
+        // When it is on it looks on, as the other switches do.
+        change(mut d, { mut o => o.highlighting = true })
+        let on = drawn_at(d, [1122.0, 790.0])
+        assert on.rect_of(strip.child("highlights").child("lit")).is_some()
+        change(mut d, { mut o => o.highlighting = false })
+        let off = drawn_at(d, [1122.0, 790.0])
+        assert off.rect_of(strip.child("highlights").child("lit")).is_none()
+    }
+    // A recording with nothing worth watching has no such key.
+    let quiet = some_clip("b.mp4", false)
+    quiet.taped = true
+    quiet.marks = [clip.Mark { at: 5 * clip.SECOND, what: .Death }, clip.Mark { at: 8 * clip.SECOND, what: .Assist }]
+    let none = on_page(quiet.clone(), [quiet], false)
+    let w = drawn_at(none, [1122.0, 790.0])
+    assert w.rect_of(switches_at(w, false).child("highlights")).is_none()
+    // A short clip has none either.
+    let short = some_clip("c.mp4", true)
+    let d = on_page(short.clone(), [short], false)
+    let w2 = drawn_at(d, [1122.0, 790.0])
+    assert w2.rect_of(switches_at(w2, false).child("highlights")).is_none()
+}
+
+test "highlights go to the next range only after the needle is in the one it was sent to" {
+    let ranges = [
+        clip.Highlight { from: 10 * clip.SECOND, to: 25 * clip.SECOND, why: "Kill" }
+        clip.Highlight { from: 40 * clip.SECOND, to: 55 * clip.SECOND, why: "Baron" }
+    ]
+    // The old place, after pressing Highlights later in the recording, does not skip the first range.
+    assert highlight_move(100.0, 0, false, false, ranges) == .Stay
+    assert highlight_move(10.0, 0, false, false, ranges) == .Arrive
+    // Also when the computer was too busy to look at once.
+    assert highlight_move(14.0, 0, false, false, ranges) == .Arrive
+    assert highlight_move(12.0, 0, true, false, ranges) == .Stay
+    assert highlight_move(25.0, 0, true, false, ranges) == .Next { index: 1 }
+    // Nor does the end of the last range, while the player is still on its way to the next.
+    assert highlight_move(25.0, 1, false, false, ranges) == .Stay
+    assert highlight_move(100.0, 1, false, false, ranges) == .Stay
+    assert highlight_move(40.0, 1, false, false, ranges) == .Arrive
+    assert highlight_move(54.9, 1, true, false, ranges) == .Stay
+    assert highlight_move(55.0, 1, true, false, ranges) == .Done
+    // A film can be over a little before its last range.
+    assert highlight_move(54.6, 1, true, true, ranges) == .Done
+    assert highlight_move(10.0, 5, false, false, ranges) == .Done
+    assert highlight_label(ranges, 1, 0).said == "Baron, 2 of 2"
 }
 
 test "the marks to show open right above their key" {
@@ -471,10 +730,10 @@ test "the page of a match is headed with what kind it was, as the band says who 
 }
 
 test "all seven themes fit and can be picked in Appearance at minimum width" {
-    let track = ui.key("window").child("root").child("settings_page").child("settings_4").child("look").child("box").child("theme").child("track")
+    let track = ui.key("window").child("root").child("settings_page").child("settings_6").child("look").child("box").child("theme").child("track")
     let labels = ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound"]
     for i in 0..7 {
-        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 4 } }
+        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_LOOK } }
         d.s.settings.set_theme(((i + 6) % 7).to_u32())
         let w = drawn_at(d, [760.0, 600.0])
         let .Some(r) = w.rect_of(track.child(labels[i]).child("hit")) else { assert false; return }
@@ -487,10 +746,10 @@ test "all seven themes fit and can be picked in Appearance at minimum width" {
 }
 
 test "the preview of a theme fits, and what is pressed on it is said of the sample" {
-    let page = ui.key("window").child("root").child("settings_page").child("settings_4").child("preview")
+    let page = ui.key("window").child("root").child("settings_page").child("settings_6").child("preview")
     let sample = page.child("box").child("sample")
     for theme in 0u32..clip.THEMES { for size in [[760.0f32, 900.0], [1280.0, 900.0]] {
-        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 4, sample: .Some(new_sample()) } }
+        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_LOOK, sample: .Some(new_sample()) } }
         d.s.settings.set_theme(theme)
         let w = drawn_at(d, size)
         let .Some(pane) = w.rect_of(page.child("box")) else { assert false; return }
@@ -517,20 +776,2350 @@ test "the preview of a theme fits, and what is pressed on it is said of the samp
     } }
 }
 
+test "on the disk shows the largest games and nothing in it can be pressed" {
+    let names = ["A very long game name that will not fit in a row", "DOOM", "League of Legends", "World of Warcraft", "Counter-Strike 2", "Hades", "Hollow Knight", "Baldur's Gate 3", "Factorio", "Terraria"]
+    let items: Vec<Item> = []
+    for i in 0..names.len() {
+        let game = names[i]
+        let stem = "${game} 2026-12-30 10.00.00"
+        items.push(Item {
+            path: "C:\\Clips\\${game}\\${stem}.mp4", source: game.clone(), video: true,
+            bytes: (10 - i) * 100_000_000, saved: i.to_i64() * clip.SECOND, seconds: 20.0,
+            marks: [], place: "", auto: "", focus: .None, taped: true, session: true,
+        })
+    }
+    for size in [[760.0f32, 2000.0], [1280.0, 2000.0]] {
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings { auto_record: true, record_space: 1 }, all_items: items.clone(), items: [items[0].clone()]
+            page: .Settings, settings_tab: TAB_FILES, scanned: true,
+            disk: .Some(DiskStats { free: 500_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+        } }
+        d.s.refresh_storage()
+        let w = drawn_at(d, size)
+        let storage = ui.key("window").child("root").child("settings_page").child("settings_4").child("disk").child("box").child("storage")
+        let .Some(box_) = w.rect_of(storage) else { assert false; return }
+        assert box_.x >= 0.0 && box_.x + box_.w <= size[0] && box_.y >= 0.0 && box_.y + box_.h <= size[1]
+        let rows: Vec<ui.Rect> = []
+        let .Some(total) = w.rect_of(storage.child("total")) else { assert false; return }
+        rows.push(total)
+        for i in 0..8u64 {
+            let row = storage.child("game${i}")
+            let .Some(r) = w.rect_of(row) else { assert false; return }
+            rows.push(r)
+            for k in ["name", "bar", "size"] {
+                let .Some(part) = w.rect_of(row.child(k)) else { assert false; return }
+                assert part.x >= r.x - 0.5 && part.x + part.w <= r.x + r.w + 0.5
+            }
+        }
+        assert w.rect_of(storage.child("game8")).is_none()
+        let .Some(other) = w.rect_of(storage.child("other")) else { assert false; return }
+        rows.push(other)
+        let .Some(safe) = w.rect_of(storage.child("safe")) else { assert false; return }
+        rows.push(safe)
+        let .Some(next) = w.rect_of(storage.child("next")) else { assert false; return }
+        rows.push(next)
+        for r in rows {
+            assert r.x >= box_.x - 0.5 && r.x + r.w <= box_.x + box_.w + 0.5 && r.y >= box_.y - 0.5 && r.y + r.h <= box_.y + box_.h + 0.5
+            assert r.x >= 0.0 && r.x + r.w <= size[0] && r.y >= 0.0 && r.y + r.h <= size[1]
+        }
+        // All of them count, also while the list shows one game only.
+        assert d.s.storage is .Some(st) && st.games.len() == names.len()
+        // Nothing can be pressed anywhere in the rows but the next clean-up's key.
+        for i in 0..rows.len() {
+            if i + 1 < rows.len() { let r = rows[i]; press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0]) }
+        }
+        assert d.said.len() == 0
+        let .Some(show) = w.rect_of(storage.child("next").child("show_them").child("hit")) else { assert false; return }
+        assert show.x >= box_.x - 0.5 && show.x + show.w <= box_.x + box_.w + 0.5 && show.w > 48.0
+        press_at(mut d, mut w, [show.x + show.w / 2.0, show.y + show.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .ShowGoing
+    }
+}
+
+priv fn listed(path: str, game: str, saved: i64, video: bool, taped: bool) -> Item {
+    Item { path: path.clone(), source: game.clone(), video, taped, bytes: 1, saved, seconds: 20.0, marks: [], place: "", auto: "", focus: .None }
+}
+
+test "what Phial knows of your games fits at 760 and 1120, and each row opens its lines" {
+    let keys = ["lol", "cs2", "wow", "other"]
+    for size in [[760.0f32, 1200.0], [1120.0, 1200.0]] {
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, settings_tab: TAB_GAMES
+            recorder: Recorder { running: true, heard_cs: .Some(0), heard_lol: .Some(1_800_000_000_000_000_000), heard_wow: .Some(0) }
+        } }
+        let box_id = ui.key("window").child("root").child("settings_page").child("settings_2").child("known").child("box")
+        let w = drawn_at(d, size)
+        let .Some(box_) = w.rect_of(box_id) else { assert false; return }
+        assert box_.x >= 0.0 && box_.x + box_.w <= size[0] + 0.5 && box_.y >= 0.0 && box_.y + box_.h <= size[1] + 0.5
+        assert w.rect_of(ui.key("window").child("root").child("settings_page").child("settings_2").child("games").child("box").child("wow_hint")).is_none()
+        // Every row is one line with its name, what is marked, its state and a hit to open it.
+        for i in 0..4 {
+            let row = box_id.child(keys[i])
+            let .Some(head) = w.rect_of(row.child("head")) else { assert false; return }
+            assert head.x >= box_.x - 0.5 && head.x + head.w <= box_.x + box_.w + 0.5 && head.y >= box_.y - 0.5 && head.y + head.h <= size[1] + 0.5
+            for part in [row.child("head").child("face").child("name_box").child("name"), row.child("head").child("face").child("brief").child("text"), row.child("head").child("face").child("state").child("text")] {
+                let .Some(r) = w.rect_of(part) else { assert false; return }
+                assert r.x >= box_.x + ROW.left - 0.5 && r.x + r.w <= box_.x + box_.w - ROW.right + 0.5 && r.y >= 0.0 && r.y + r.h <= size[1] + 0.5
+            }
+            assert w.rect_of(row.child("open")).is_none()
+            let .Some(hit) = w.rect_of(row.child("head").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+        }
+        assert d.said.len() == 4
+        for i in 0..4 {
+            let .Known { index } = d.said[i] else { assert false; return }
+            assert index == i
+        }
+        // Each row opens its own three or four lines and closes the others.
+        for i in 0..4 {
+            d.s.known_open = .Some(i)
+            let w = drawn_at(d, size)
+            for j in 0..4 {
+                let row = box_id.child(keys[j])
+                if j == i {
+                    let .Some(open_box) = w.rect_of(row.child("open")) else { assert false; return }
+                    assert open_box.x >= box_.x - 0.5 && open_box.x + open_box.w <= box_.x + box_.w + 0.5 && open_box.y + open_box.h <= size[1] + 0.5
+                    let count: u64 = if keys[i] == "other" { 3 } else { 4 }
+                    for line in 0..count {
+                        let .Some(r) = w.rect_of(row.child("open").child("line_${line}")) else { assert false; return }
+                        assert r.x >= 0.0 && r.x + r.w <= size[0] - EDGE + 0.5 && r.y >= open_box.y - 0.5 && r.y + r.h <= open_box.y + open_box.h + 0.5
+                    }
+                    assert w.rect_of(row.child("open").child("line_${count}")).is_none()
+                } else { assert w.rect_of(row.child("open")).is_none() }
+            }
+        }
+        // With no new recorder behind it, the last-heard line is left out.
+        d.s.recorder = Recorder {}
+        d.s.known_open = .Some(0)
+        let w = drawn_at(d, size)
+        assert w.rect_of(box_id.child("lol").child("open").child("line_2")).is_some()
+        assert w.rect_of(box_id.child("lol").child("open").child("line_3")).is_none()
+    }
+}
+
+test "the list groups by day or by session, and its name lines fit at 760 and 1280" {
+    let day: i64 = 20_000
+    let base = day * 86_400_000_000_000
+    let long_game = "A very long game title that must be cut at the narrowest window"
+    let items: Vec<Item> = [
+        listed("a.mp4", "League of Legends", base + 23 * 3_600_000_000_000 + 30 * 60_000_000_000, true, true),
+        listed("b.mp4", "League of Legends", base + 23 * 3_600_000_000_000 + 20 * 60_000_000_000, true, false),
+        listed("c.mp4", long_game, base - 12 * 3_600_000_000_000, true, false),
+        listed("d.png", long_game, base - 12 * 3_600_000_000_000 - 10 * 60_000_000_000, false, false)
+    ]
+    for session in [false, true] { for size in [[760.0f32, 760.0], [1280.0, 800.0]] {
+        let d = Drawn { s: State { host: 0, scanned: true, today: base, all_items: items.clone(), items: items.clone(), settings: clip.Settings { by_session: session } } }
+        d.s.evenings = clip.evenings(plays_for(d.s, d.s.items))
+        d.s.evening_of = session_keys(d.s.evenings)
+        let w = drawn_at(d, size)
+        let rows = ui.key("window").child("root").child("clips").child("rows")
+        let keys: Vec<i64> = if session { d.s.evening_of.clone() } else { [day_of(i.saved, d.s.zone) for i in d.s.items] }
+        let (across, card) = columns(size[0])
+        let all = lines(keys, across, card * 9.0 / 16.0 + WORDS_H)
+        let names: u64 = 0
+        let bottom: f32 = 0.0
+        for line in all {
+            if !line.names { continue }
+            let row = rows.child("day").index(line.first)
+            let .Some(r) = w.rect_of(row) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= size[0] + 0.5 && r.y >= 0.0 && r.y + r.h <= size[1] + 0.5
+            if names > 0 { assert r.y >= bottom - 0.5 }
+            bottom = r.y + r.h
+            names += 1
+            let .Some(name) = w.rect_of(row.child("name")) else { assert false; return }
+            assert name.x >= r.x - 0.5 && name.x + name.w <= r.x + r.w + 0.5 && name.y >= r.y - 0.5 && name.y + name.h <= r.y + r.h + 0.5
+            if session {
+                let .Some(detail) = w.rect_of(row.child("detail")) else { assert false; return }
+                assert detail.x >= name.x + name.w - 0.5
+                assert detail.x + detail.w <= r.x + r.w + 0.5 && detail.y >= r.y - 0.5 && detail.y + detail.h <= r.y + r.h + 0.5
+            } else { assert w.rect_of(row.child("detail")).is_none() }
+        }
+        assert names == 2
+    } }
+}
+
+test "the list's switch sends whether it is by session" {
+    let i = some_clip("a.mp4", false)
+    for (on, name, expected) in [(false, "By session", true), (true, "By day", false)] {
+        let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings { by_session: on } } }
+        let w = drawn_at(d, [760.0, 600.0])
+        let key = ui.key("window").child("root").child("header").child("grouping").child("track").child(name).child("hit")
+        let .Some(r) = w.rect_of(key) else { assert false; return }
+        assert r.x >= 0.0 && r.x + r.w <= 760.0 - EDGE + 0.5 && r.y >= 0.0 && r.y + r.h <= 600.0
+        let .Some(settings) = w.rect_of(ui.key("window").child("root").child("header").child("settings")) else { assert false; return }
+        assert r.x + r.w <= settings.x + 0.5
+        if w.rect_of(ui.key("window").child("root").child("header").child("status")) is .Some(status) { assert status.x + status.w <= r.x + 0.5 }
+        press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+        assert d.said.len() == 1
+        let .Grouping { by_session } = d.said[0] else { assert false; return }
+        assert by_session == expected
+    }
+    // It stays where it is whatever the recorder says, and Windows does not take a press on it for the header's.
+    let at = Option<f32>.None
+    for (running, text) in [(true, "Starting"), (true, "A game with quite a long name"), (true, "")] {
+        for w in [760.0f32, 1280.0] {
+            let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings {}, recorder: Recorder { running, text: text.clone() } } }
+            let scene = drawn_at(d, [w, 600.0])
+            let seen = Seen {}
+            scene.invalidate()
+            let sh = ui.Window.headless(.Dark)
+            let _ = scene.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => seen = draw(d.s, mut v) })
+            let .Some(g) = scene.rect_of(ui.key("window").child("root").child("header").child("grouping")) else { assert false; return }
+            let .Some(free) = seen.free else { assert false; return }
+            assert free[1] <= g.x + 0.5 && (free[3] <= g.x + 0.5 || free[2] >= g.x + g.w - 0.5)
+            if w == 1280.0 { if at is .Some(x) { assert std.f32.abs(x - g.x) < 0.1 } else { at = .Some(g.x) } }
+        }
+    }
+    // The same while it is off, with Start beside what it says.
+    let off = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings {} } }
+    let scene = drawn_at(off, [1280.0, 600.0])
+    let seen = Seen {}
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(off, mut sh, ui.OutlineText {}, { d, mut v => seen = draw(d.s, mut v) })
+    let .Some(there) = scene.rect_of(ui.key("window").child("root").child("header").child("grouping")) else { assert false; return }
+    assert seen.free is .Some(free) && free[1] <= there.x + 0.5 && free[3] <= there.x + 0.5 && free[3] > free[2]
+    // While the recorder runs and offers Record too, the switch still fits beside the window's keys.
+    let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings {}, recorder: Recorder { running: true, text: "2:00" } } }
+    let w = drawn_at(d, [760.0, 600.0])
+    let grouping = ui.key("window").child("root").child("header").child("grouping")
+    let .Some(g) = w.rect_of(grouping) else { assert false; return }
+    let .Some(record) = w.rect_of(ui.key("window").child("root").child("header").child("record")) else { assert false; return }
+    let .Some(settings) = w.rect_of(ui.key("window").child("root").child("header").child("settings")) else { assert false; return }
+    assert g.x + g.w <= record.x + 0.5 && record.x + record.w <= settings.x + 0.5 && settings.x + settings.w <= 760.0 - EDGE + 0.5
+}
+
+test "the find bar keeps room for the search at 760" {
+    let i = some_clip("a.mp4", false)
+    let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings {} } }
+    let w = drawn_at(d, [760.0, 600.0])
+    let find = ui.key("window").child("root").child("find")
+    let .Some(search) = w.rect_of(find.child("search")) else { assert false; return }
+    let .Some(game) = w.rect_of(find.child("game")) else { assert false; return }
+    let .Some(kinds) = w.rect_of(find.child("track")) else { assert false; return }
+    assert search.w > 100.0
+    assert search.x + search.w <= game.x + 0.5
+    assert game.x + game.w <= kinds.x + 0.5
+    assert kinds.x + kinds.w <= 760.0 - EDGE + 0.5
+}
+
 test "updates are on a page of their own, which can be picked in the narrowest window" {
     let page = ui.key("window").child("root").child("settings_page")
     for size in [[760.0f32, 600.0], [1280.0, 800.0]] {
-        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 4 } }
+        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_LOOK } }
         let w = drawn_at(d, size)
-        assert w.rect_of(page.child("settings_4").child("about")).is_none()
+        assert w.rect_of(page.child("settings_6").child("about")).is_none()
         let .Some(tab) = w.rect_of(page.child("tabs").child("track").child("About").child("hit")) else { assert false; return }
         assert tab.x + tab.w <= size[0] - EDGE
         press_at(mut d, mut w, [tab.x + tab.w / 2.0, tab.y + tab.h / 2.0])
-        assert d.said.len() == 1 && d.said[0] is .SettingsTab(5)
-        d.s.settings_tab = 5
+        assert d.said.len() == 1 && d.said[0] is .SettingsTab(7)
+        d.s.settings_tab = TAB_ABOUT
         redraw(d, mut w)
-        let .Some(check) = w.rect_of(page.child("settings_5").child("about").child("box").child("row").child("check")) else { assert false; return }
+        let .Some(check) = w.rect_of(page.child("settings_7").child("about").child("box").child("row").child("check")) else { assert false; return }
         press_at(mut d, mut w, [check.x + check.w / 2.0, check.y + check.h / 2.0])
         assert d.said.len() == 2 && d.said[1] is .Check
     }
+}
+
+test "Settings shows how things are set in lines that fit, and opens the one that is pressed" {
+    let s = clip.Settings { microphone: true, auto_record: true }
+    s.profiles = [clip.Profile { program: "a", name: "A game with a name that is far too long to fit beside anything else", auto_record: .Some(true), auto_limit: .Some(10), seconds: .Some(600), height: .Some(0), fps: .Some(120), mbps: .Some(80), hevc: .Some(true) }]
+    let page = ui.key("window").child("root").child("settings_page")
+    for wide in [760.0f32, 1120.0] {
+        for (tab, section, line, what) in [
+            (TAB_RECORDING, "recording", "video", Fold.Video), (TAB_AUDIO, "voice", "microphone", .Microphone), (TAB_ABOUT, "diagnostics", "details_line", .Details)
+        ] {
+            let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: tab } }
+            let w = drawn_at(d, [wide, 1000.0])
+            let .Some(tabs) = w.rect_of(page.child("tabs").child("track")) else { assert false; return }
+            assert tabs.x + tabs.w <= wide - EDGE
+            let row = page.child("settings_${tab}").child(section).child("box").child(line)
+            let .Some(title) = w.rect_of(row.child("face").child("title")) else { assert false; return }
+            let .Some(said) = w.rect_of(row.child("face").child("said")) else { assert false; return }
+            let .Some(arrow) = w.rect_of(row.child("face").child("arrow")) else { assert false; return }
+            assert title.x + title.w <= said.x && said.x + said.w <= arrow.x && arrow.x + arrow.w <= wide - EDGE
+            press_at(mut d, mut w, [title.x + 4.0, title.y + title.h / 2.0])
+            assert d.said.len() == 1
+            let .Unfold { what: got } = d.said[0] else { assert false; return }
+            assert got == what
+        }
+        let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: TAB_GAMES } }
+        let w = drawn_at(d, [wide, 1000.0])
+        let one = page.child("settings_2").child("profiles").child("box").child("profile_0")
+        let .Some(title) = w.rect_of(one.child("head").child("face").child("title")) else { assert false; return }
+        let .Some(said) = w.rect_of(one.child("head").child("face").child("said")) else { assert false; return }
+        assert title.x + title.w <= said.x && said.x + said.w <= wide - EDGE && w.rect_of(one.child("auto_record")).is_none()
+        // A hotkey says what it does until Change is pressed, and then offers the rest in the same place.
+        let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings } }
+        let w = drawn_at(d, [wide, 1000.0])
+        let row = page.child("settings_0").child("keys").child("box").index(0)
+        let .Some(shut) = w.rect_of(row) else { assert false; return }
+        let .Some(change) = w.rect_of(row.child("change").child("hit")) else { assert false; return }
+        assert w.rect_of(row.child("track")).is_none()
+        press_at(mut d, mut w, [change.x + change.w / 2.0, change.y + change.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Unfold { what: .Hotkey { index: 0 } }
+        d.s.unfold(.Hotkey { index: 0 })
+        let w = drawn_at(d, [wide, 1000.0])
+        let .Some(open) = w.rect_of(row) else { assert false; return }
+        let .Some(gone) = w.rect_of(row.child("gone")) else { assert false; return }
+        assert open.y == shut.y && open.h == shut.h && gone.x + gone.w <= wide - EDGE && w.rect_of(row.child("track")).is_some()
+    }
+}
+
+test "preset quality still offers HEVC without opening Custom" {
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, unfolded: [.Video] } }
+    let w = drawn_at(d, [760.0f32, 980.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_0").child("recording").child("box")
+    let .Some(hit) = w.rect_of(box.child("codec").child("track").child("HEVC (H.265)").child("hit")) else { assert false; return }
+    assert hit.x + hit.w <= 760.0 - EDGE
+    press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Set(.Hevc(true))
+}
+
+test "a graphics card and the file format are chosen beside the codec" {
+    let cards: Vec<win.Adapter> = [win.Adapter { key: "One|1", name: "One" }, win.Adapter { key: "Two|2", name: "Two" }]
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, adapters: cards, unfolded: [.Video] } }
+    let w = drawn_at(d, [760.0f32, 1200.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_0").child("recording").child("box")
+    let .Some(mkv) = w.rect_of(box.child("file").child("track").child("MKV").child("hit")) else { assert false; return }
+    assert mkv.x + mkv.w <= 760.0 - EDGE && FORMATS[2] == .Mkv
+    press_at(mut d, mut w, [mkv.x + mkv.w / 2.0, mkv.y + mkv.h / 2.0])
+    let .Some(second) = w.rect_of(box.child("gpu_choices").index(1)) else { assert false; return }
+    press_at(mut d, mut w, [second.x + 12.0, second.y + second.h / 2.0])
+    assert d.said.len() == 2 && d.said[0] is .Set(.FileFormat(2)) && d.said[1] is .Set(.Gpu(2))
+    // One that was taken out stays chosen, and there is a way back.
+    d.s.settings.gpu_adapter = "Gone|3"
+    redraw(d, mut w)
+    let .Some(back) = w.rect_of(box.child("gpu_choices").child("missing").child("use_auto").child("hit")) else { assert false; return }
+    assert back.x + back.w <= 760.0 - EDGE
+    press_at(mut d, mut w, [back.x + back.w / 2.0, back.y + back.h / 2.0])
+    assert d.said.len() == 3 && d.said[2] is .Set(.Gpu(0))
+}
+
+test "About offers a local copy of the displayed diagnostics" {
+    let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_ABOUT } }
+    let w = drawn_at(d, [760.0f32, 720.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_7").child("diagnostics").child("box")
+    let .Some(hit) = w.rect_of(box.child("actions").child("copy").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .CopyDiagnostics
+}
+
+test "a new crash shows one quiet notice, and its keys say what to do" {
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { crash_seen: 100 }, page: .Clips } }
+    let without = drawn_at(d, [1122.0f32, 790.0])
+    assert without.rect_of(ui.key("window").child("crash_notice")).is_none()
+    let .Some(before) = without.rect_of(ui.key("window").child("root").child("header")) else { assert false; return }
+    d.s.crash_pending = [win.Incident { at: 200, component: .Recorder, exception: 0xc0000005, offset: 0x1234 }]
+    let w = drawn_at(d, [1122.0f32, 790.0])
+    let card = ui.key("window").child("crash_notice").child("card")
+    let .Some(place) = w.rect_of(card) else { assert false; return }
+    let .Some(after) = w.rect_of(ui.key("window").child("root").child("header")) else { assert false; return }
+    // It lies over the page, which did not move, and stays inside the window.
+    assert place.x >= 0.0 && place.x + place.w <= 1122.0 && place.y + place.h <= 790.0
+    assert after.x == before.x && after.y == before.y && after.w == before.w && after.h == before.h
+    let .Some(view) = w.rect_of(card.child("top").child("view").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [view.x + view.w / 2.0, view.y + view.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .ViewCrashReport
+    d.said.clear()
+    let .Some(dismiss) = w.rect_of(card.child("top").child("dismiss").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [dismiss.x + dismiss.w / 2.0, dismiss.y + dismiss.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .DismissCrash
+    // Without a new crash there is no notice.
+    d.s.crash_pending = []
+    let clean = drawn_at(d, [1122.0f32, 790.0])
+    assert clean.rect_of(ui.key("window").child("crash_notice")).is_none()
+}
+
+test "About shows the crash report, its switches, Send and Save" {
+    let d = Drawn { s: State { host: 0, version: "0.1.28", settings: clip.Settings { crash_seen: 100 }, page: .Settings, settings_tab: TAB_ABOUT, unfolded: [.Report], crash_pending: [win.Incident { at: 200, component: .Library, exception: 0xc0000005, offset: 0x1234 }] } }
+    let w = drawn_at(d, [760.0f32, 1500.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_7").child("diagnostics").child("box")
+    assert w.rect_of(box.child("report")).is_some()
+    // Nothing is sent on its own until the user says so.
+    assert !d.s.sends_reports()
+    let .Some(send) = w.rect_of(box.child("report_actions").child("send_report").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [send.x + send.w / 2.0, send.y + send.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SendReport
+    d.said.clear()
+    let .Some(auto) = w.rect_of(box.child("crash_reports").child("action")) else { assert false; return }
+    press_at(mut d, mut w, [auto.x + auto.w / 2.0, auto.y + auto.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Set(.CrashReports)
+    d.said.clear()
+    let .Some(save) = w.rect_of(box.child("report_actions").child("save_report").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [save.x + save.w / 2.0, save.y + save.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SaveReport
+    d.said.clear()
+    let .Some(sw) = w.rect_of(box.child("crash_notice").child("action")) else { assert false; return }
+    press_at(mut d, mut w, [sw.x + sw.w / 2.0, sw.y + sw.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Set(.CrashNotice)
+}
+
+test "other folders show their paths, counts and Remove keys, and fit at 760" {
+    let long = "D:\\A very long folder path that keeps going and going\\Medal\\Apex Legends\\Clips\\2026"
+    let s = clip.Settings { hotkeys: [] }
+    for i in 0..4u64 {
+        s.other_folders.push(if i == 0 { long.clone() } else { "E:\\Folder ${i}\\Videos" })
+    }
+    let scans: Vec<FolderScan> = [
+        FolderScan { path: s.other_folders[0].clone(), videos: .Some(12) },
+        FolderScan { path: s.other_folders[1].clone(), videos: .Some(1) },
+        FolderScan { path: s.other_folders[2].clone(), videos: .Some(0) },
+        FolderScan { path: s.other_folders[3].clone(), videos: .None },
+    ]
+    for size in [[760.0f32, 1600.0], [1280.0, 1600.0]] {
+        let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: TAB_FILES, other_scans: scans.clone() } }
+        let w = drawn_at(d, size)
+        let box = ui.key("window").child("root").child("settings_page").child("settings_4").child("other_folders").child("box")
+        let .Some(b) = w.rect_of(box) else { assert false; return }
+        assert b.x >= 0.0 && b.x + b.w <= size[0] && b.y >= 0.0 && b.y + b.h <= size[1]
+        for i in 0..4u64 {
+            let row = box.child("folder_${i}")
+            let .Some(r) = w.rect_of(row) else { assert false; return }
+            assert r.x >= b.x - 0.5 && r.x + r.w <= b.x + b.w + 0.5 && r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5
+            let .Some(path) = w.rect_of(row.child("path")) else { assert false; return }
+            let .Some(count) = w.rect_of(row.child("count")) else { assert false; return }
+            let .Some(remove) = w.rect_of(row.child("remove").child("hit")) else { assert false; return }
+            assert path.x >= r.x - 0.5 && path.x + path.w <= r.x + r.w + 0.5
+            assert count.x >= r.x - 0.5 && count.x + count.w <= r.x + r.w + 0.5 && count.w == 96.0
+            assert remove.x >= r.x - 0.5 && remove.x + remove.w <= r.x + r.w + 0.5
+        }
+        let .Some(add_row) = w.rect_of(box.child("add")) else { assert false; return }
+        let .Some(add) = w.rect_of(box.child("add").child("add").child("hit")) else { assert false; return }
+        assert add_row.x >= b.x - 0.5 && add_row.x + add_row.w <= b.x + b.w + 0.5 && add.x + add.w <= b.x + b.w + 0.5
+        let .Some(rm) = w.rect_of(box.child("folder_0").child("remove").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [rm.x + rm.w / 2.0, rm.y + rm.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .RemoveOtherFolder { index: 0 }
+        press_at(mut d, mut w, [add.x + add.w / 2.0, add.y + add.h / 2.0])
+        assert d.said.len() == 2 && d.said[1] is .AddOtherFolder
+    }
+    // Before the counts are known, their room and the rows are already the same.
+    let before = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: TAB_FILES } }
+    let wb = drawn_at(before, [760.0f32, 1600.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_4").child("other_folders").child("box")
+    let .Some(was) = wb.rect_of(box.child("folder_0").child("count")) else { assert false; return }
+    let .Some(add_before) = wb.rect_of(box.child("add")) else { assert false; return }
+    let after = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: TAB_FILES, other_scans: scans.clone() } }
+    let wa = drawn_at(after, [760.0f32, 1600.0])
+    let .Some(now) = wa.rect_of(box.child("folder_0").child("count")) else { assert false; return }
+    let .Some(add_after) = wa.rect_of(box.child("add")) else { assert false; return }
+    assert was.w == now.w && add_before.y == add_after.y && add_before.h == add_after.h
+}
+
+test "a clip's tags are in its menu, a selection, the panel and the find bar" {
+    let one = some_clip("D:\\Clips\\DOOM\\One.mp4", false)
+    let two = some_clip("D:\\Clips\\DOOM\\Two.mp4", false)
+    let tags: Vec<clip.TagClip> = [
+        clip.TagClip { key: "doom\\one.mp4", tags: ["Funny", "Montage"] }
+        clip.TagClip { key: "doom\\two.mp4", tags: ["Funny"] }
+    ]
+    // The right-click menu opens the tags.
+    let d = Drawn { s: State { host: 0, scanned: true, all_items: [one.clone(), two.clone()], items: [one.clone(), two.clone()], tags: tags.clone(), tags_ok: true, settings: clip.Settings {} } }
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 80.0 })
+    let w = drawn_at(d, [1122.0, 790.0])
+    let opened = d.s.tags.clone()
+    let .Some(row) = w.rect_of(ui.key("window").child("menu").child("place").child("panel").child("tags")) else { assert false; return }
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Tags
+    // With several selected, the header offers Tags too, and Windows can press it.
+    let d2 = Drawn { s: State { host: 0, scanned: true, all_items: [one.clone(), two.clone()], items: [one.clone(), two.clone()], selected: [one.path.clone(), two.path.clone()], tags: opened, tags_ok: true, settings: clip.Settings {} } }
+    let scene = drawn_at(d2, [760.0, 600.0])
+    let seen = Seen {}
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(d2, mut sh, ui.OutlineText {}, { d, mut v => seen = draw(d.s, mut v) })
+    let .Some(hit) = scene.rect_of(ui.key("window").child("root").child("header").child("tags").child("hit")) else { assert false; return }
+    let .Some(free) = seen.free else { assert false; return }
+    assert free[3] <= hit.x + 0.5 && hit.x + hit.w <= 760.0 - EDGE + 0.5
+    press_at(mut d2, mut scene, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+    assert d2.said.len() == 1 && d2.said[0] is .Tags
+    // The panel lists the most used first, on for all, partly for some, and presses to toggle.
+    let panel = Drawn { s: State {
+        host: 0, scanned: true, all_items: [one.clone(), two.clone()], items: [one.clone(), two.clone()], tags: tags.clone(), tags_ok: true
+        tagging: .Some(Tagging { paths: [one.path.clone(), two.path.clone()] }), settings: clip.Settings {}
+    } }
+    let w = drawn_at(panel, [1122.0, 790.0])
+    let root = ui.key("window").child("question").child("place").child("panel")
+    let .Some(funny) = w.rect_of(root.child("tag_list").child("row0").child("tag_0").child("hit")) else { assert false; return }
+    let montage_stack = root.child("tag_list").child("row0").child("tag_1")
+    // Funny is on for both; Montage is partly on, so it has a shorter line.
+    assert w.rect_of(root.child("tag_list").child("row0").child("tag_0").child("lit")).is_some()
+    assert w.rect_of(montage_stack.child("lit")).is_none() && w.rect_of(montage_stack.child("part")).is_some()
+    assert w.rect_of(root.child("tag").child("text")).is_some()
+    press_at(mut panel, mut w, [funny.x + funny.w / 2.0, funny.y + funny.h / 2.0])
+    assert panel.said.len() == 1 && panel.said[0] is .Tag { word: "Funny" }
+    panel.said.clear()
+    let .Some(montage) = w.rect_of(montage_stack.child("hit")) else { assert false; return }
+    press_at(mut panel, mut w, [montage.x + montage.w / 2.0, montage.y + montage.h / 2.0])
+    assert panel.said.len() == 1 && panel.said[0] is .Tag { word: "Montage" }
+    panel.said.clear()
+    w.input_with(mut panel, .Key { key: .Enter }, show_drawn, hear_drawn)
+    assert panel.said.len() == 1 && panel.said[0] is .AddTag
+    // A refused tag says why.
+    panel.s.tagging = .Some(Tagging { paths: [one.path.clone(), two.path.clone()], said: clip.TagIssue.Long.why() })
+    let refused = drawn_at(panel, [1122.0, 790.0])
+    let .Some(why) = refused.rect_of(root.child("said").child("why")) else { assert false; return }
+    assert why.w > 0.0 && why.x + why.w <= 1122.0 - EDGE
+}
+
+test "the find bar fits a tag button and a long tag at 760, and picks one" {
+    let i = some_clip("a.mp4", false)
+    let long = "for the montage clips"
+    let tags: Vec<clip.TagClip> = [clip.TagClip { key: "a.mp4", tags: [long.clone()] }]
+    let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], tags, tags_ok: true, narrow: Narrow { tag: long.clone() }, settings: clip.Settings {} } }
+    let w = drawn_at(d, [760.0, 600.0])
+    let find = ui.key("window").child("root").child("find")
+    let .Some(search) = w.rect_of(find.child("search")) else { assert false; return }
+    let .Some(game) = w.rect_of(find.child("game")) else { assert false; return }
+    let .Some(tag) = w.rect_of(find.child("tag")) else { assert false; return }
+    let .Some(kinds) = w.rect_of(find.child("track")) else { assert false; return }
+    assert search.w > 100.0
+    assert search.x + search.w <= game.x + 0.5 && game.x + game.w <= tag.x + 0.5 && tag.x + tag.w <= kinds.x + 0.5
+    assert kinds.x + kinds.w <= 760.0 - EDGE + 0.5 && tag.x + tag.w <= 760.0 - EDGE + 0.5
+    // The list of tags is under its button and picks one.
+    d.s.choosing_tag = true
+    let w = drawn_at(d, [760.0, 600.0])
+    let menu = ui.key("window").child("tag_menu").child("place").child("panel")
+    let .Some(tag0) = w.rect_of(menu.child("list").child("tag_0").child("hit")) else { assert false; return }
+    let .Some(tag1) = w.rect_of(menu.child("list").child("tag_1").child("hit")) else { assert false; return }
+    let .Some(place) = w.rect_of(menu) else { assert false; return }
+    assert tag0.y < tag1.y && place.x >= 0.0 && place.x + place.w <= 760.0
+    press_at(mut d, mut w, [tag1.x + tag1.w / 2.0, tag1.y + tag1.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .PickTag { index: .Some(0) }
+    // With no tags at all there is no tag button.
+    d.s.tags = []
+    d.s.choosing_tag = false
+    let plain = drawn_at(d, [760.0, 600.0])
+    assert plain.rect_of(find.child("tag")).is_none()
+}
+
+test "an open clip's tags sit in its header, shortened, without moving what is below" {
+    let i = some_clip("D:\\Clips\\DOOM\\One.mp4", false)
+    let plain = on_page(i.clone(), [i.clone()], false)
+    let before = drawn_at(plain, [760.0, 790.0])
+    let stage = ui.key("window").child("root").child("clip").child("stage")
+    let .Some(was) = before.rect_of(stage) else { assert false; return }
+    let d = on_page(i.clone(), [i.clone()], false)
+    let tags: Vec<clip.TagClip> = [clip.TagClip { key: "doom\\one.mp4", tags: ["Funny", "for the montage", "clip of the night", "another", "one more"] }]
+    d.s.tags = tags
+    let w = drawn_at(d, [760.0, 790.0])
+    let header = ui.key("window").child("root").child("header")
+    let .Some(tag) = w.rect_of(header.child("tags")) else { assert false; return }
+    let .Some(now) = w.rect_of(stage) else { assert false; return }
+    assert tag.w > 0.0 && tag.x >= 0.0 && tag.x + tag.w <= 760.0 - EDGE + 0.5 && tag.y >= 0.0 && tag.y + tag.h <= HEAD_H + 0.5
+    assert now.y == was.y && now.h == was.h && now.x == was.x && now.w == was.w
+    // A clip whose tags cannot be read is left alone and says so once.
+    let s = State { host: 0, now: 10, tags_ok: false, settings: clip.Settings {} }
+    let paths: Vec<str> = ["D:\\Clips\\DOOM\\One.mp4"]
+    s.open_tags(paths)
+    assert s.tagging.is_none() && s.notice.contains("could not be read") && s.tags.len() == 0
+}
+
+test "push to talk sits under the microphone, and its rows fit with a key or without one" {
+    let page = ui.key("window").child("root").child("settings_page")
+    let box = page.child("settings_3").child("voice").child("box")
+    // Only while the microphone is recorded.
+    let off = Drawn { s: State { host: 0, settings: clip.Settings { microphone: false, push_to_talk: true, talk_key: 0x56, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUDIO } }
+    let w = drawn_at(off, [760.0f32, 1200.0])
+    assert w.rect_of(box.child("push_to_talk")).is_none()
+    // With the microphone on, the switch is there; the key row only when it is on.
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { microphone: true, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUDIO } }
+    let w = drawn_at(d, [760.0f32, 1200.0])
+    let .Some(sw) = w.rect_of(box.child("push_to_talk").child("talk").child("action")) else { assert false; return }
+    assert w.rect_of(box.child("push_to_talk").child("talk_key")).is_none()
+    press_at(mut d, mut w, [sw.x + sw.w / 2.0, sw.y + sw.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Set(.PushToTalk)
+
+    // On with no key: the key row says so, and all of it fits at both widths.
+    d.said.clear()
+    d.s.settings.push_to_talk = true
+    for size in [[760.0f32, 1200.0], [1280.0, 900.0]] {
+        let w = drawn_at(d, size)
+        for id in [box.child("push_to_talk").child("talk_key"), box.child("push_to_talk").child("talk_notes")] {
+            let .Some(r) = w.rect_of(id) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= size[0] + 0.5 && r.y >= 0.0 && r.y + r.h <= size[1]
+        }
+        for key in ["name", "title"] {
+            let .Some(r) = w.rect_of(box.child("push_to_talk").child("talk_key").child(key)) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= size[0] + 0.5
+        }
+        for key in ["no_key", "game"] {
+            let .Some(r) = w.rect_of(box.child("push_to_talk").child("talk_notes").child(key)) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= size[0] + 0.5
+        }
+        let .Some(pick) = w.rect_of(box.child("push_to_talk").child("talk_key").child("keys").child("hit")) else { assert false; return }
+        assert pick.x + pick.w <= size[0] - EDGE + 0.5
+    }
+
+    // With a key chosen: its name is there, the note about recording all the time is gone, and
+    // pressing the key button asks for another.
+    d.s.settings.talk_key = 0x05
+    let w = drawn_at(d, [760.0f32, 1200.0])
+    assert w.rect_of(box.child("push_to_talk").child("talk_notes").child("no_key")).is_none()
+    let .Some(note) = w.rect_of(box.child("push_to_talk").child("talk_notes").child("game")) else { assert false; return }
+    assert note.x + note.w <= 760.0 - EDGE + 0.5
+    let .Some(name) = w.rect_of(box.child("push_to_talk").child("talk_key").child("name")) else { assert false; return }
+    assert name.x >= 0.0 && name.x + name.w <= 760.0 - EDGE + 0.5
+    let .Some(pick) = w.rect_of(box.child("push_to_talk").child("talk_key").child("keys").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [pick.x + pick.w / 2.0, pick.y + pick.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .ChooseTalkKey
+}
+
+test "the upright frame stays inside the picture and its keys do not overlap" {
+    for wide in [760.0f32, 1280.0, 1900.0] { for focus in [0.0f32, 0.5, 1.0] {
+        let i = some_clip("a.mp4", false)
+        let d = on_page(i.clone(), [i], false)
+        change(mut d, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(focus) })
+        let w = drawn_at(d, [wide, 790.0])
+        let stage_id = ui.key("window").child("root").child("clip").child("stage")
+        let pic_id = stage_id.child("upright_layer").child("upright_pic")
+        let frame_id = pic_id.child("edges").child("frame")
+        let actions_id = ui.key("window").child("root").child("clip").child("upright_actions")
+        let .Some(stage) = w.rect_of(stage_id) else { assert false; return }
+        let .Some(pic) = w.rect_of(pic_id) else { assert false; return }
+        let .Some(frame) = w.rect_of(frame_id) else { assert false; return }
+        let .Some(actions) = w.rect_of(actions_id) else { assert false; return }
+        let .Some(times) = w.rect_of(ui.key("window").child("root").child("clip").child("times")) else { assert false; return }
+        // The picture is where it is drawn, inside the stage.
+        assert pic.x >= stage.x - 0.5 && pic.x + pic.w <= stage.x + stage.w + 0.5 && pic.y >= stage.y - 0.5 && pic.y + pic.h <= stage.y + stage.h + 0.5
+        let (ew, eh) = contain(1920, 1080, wide - EDGE * 2.0, stage.h)
+        assert std.f32.abs(pic.w - ew) < 1.0 && std.f32.abs(pic.h - eh) < 1.0
+        // The frame is inside the picture and reaches its edge at both ends.
+        assert frame.x >= pic.x - 0.5 && frame.x + frame.w <= pic.x + pic.w + 0.5
+        assert frame.y >= pic.y - 0.5 && frame.y + frame.h <= pic.y + pic.h + 0.5 && frame.w > 0.0 && std.f32.abs(frame.h - pic.h) < 0.6
+        if focus == 0.0 { assert std.f32.abs(frame.x - pic.x) < 1.0 }
+        if focus == 1.0 { assert std.f32.abs(frame.x + frame.w - (pic.x + pic.w)) < 1.0 }
+        // The keys are in one row, in order, under the timeline, and overlap nothing.
+        assert in_order(w, actions_id, ["hint", "cancel", "save"], actions.x + actions.w + 0.6) == 3
+        assert stage.y + stage.h <= times.y + 0.5 && times.y + times.h <= actions.y + 1.0
+        assert actions.x >= wide - EDGE - actions.w - 1.0 && actions.x + actions.w <= wide - EDGE + 0.6
+    } }
+}
+
+test "dragging the upright frame sends the right focus and stops at both ends" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i.clone()], false)
+    change(mut d, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(0.5) })
+    let w = drawn_at(d, [1280.0, 800.0])
+    let pic_id = ui.key("window").child("root").child("clip").child("stage").child("upright_layer").child("upright_pic")
+    let .Some(pic) = w.rect_of(pic_id) else { assert false; return }
+    let u = clip.upright(1920, 1080, 0.5)
+    let y = pic.y + pic.h * 0.5
+    let beside = pic.x + 0.25 * pic.w
+    let middle = pic.x + 0.5 * pic.w
+    let beyond_right = pic.x + 1.2 * pic.w
+    // A press beside the frame puts its middle there, then it is dragged to the right end and stops.
+    w.input_with(mut d, .Move { x: beside, y }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Down { x: beside, y }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Move { x: middle, y }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Move { x: beyond_right, y }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Up { x: beyond_right, y }, show_drawn, hear_drawn)
+    let focuses: Vec<f32> = []
+    for m in d.said { if m is .UprightFocus { focus } { focuses.push(focus) } else { assert !(m is .Press) } }
+    assert focuses.len() >= 3
+    assert std.f32.abs(focuses[0] - u.focus_at(0.25)) < 0.001
+    assert std.f32.abs(focuses[0] - 0.135) < 0.01
+    assert std.f32.abs(focuses[1] - u.focus_at(0.5)) < 0.001
+    assert std.f32.abs(focuses[1] - 0.5) < 0.002
+    assert focuses[2] == 1.0 && focuses[focuses.len() - 1] == 1.0
+    // The same from the other side stops at the left end.
+    let d2 = on_page(i.clone(), [i], false)
+    change(mut d2, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(0.5) })
+    let w2 = drawn_at(d2, [1280.0, 800.0])
+    let .Some(pic2) = w2.rect_of(pic_id) else { assert false; return }
+    let y2 = pic2.y + pic2.h * 0.5
+    let near_left = pic2.x + 0.02 * pic2.w
+    w2.input_with(mut d2, .Move { x: near_left, y: y2 }, show_drawn, hear_drawn)
+    w2.input_with(mut d2, .Down { x: near_left, y: y2 }, show_drawn, hear_drawn)
+    w2.input_with(mut d2, .Move { x: pic2.x - 0.2 * pic2.w, y: y2 }, show_drawn, hear_drawn)
+    w2.input_with(mut d2, .Up { x: pic2.x - 0.2 * pic2.w, y: y2 }, show_drawn, hear_drawn)
+    let lefts: Vec<f32> = []
+    for m in d2.said { if m is .UprightFocus { focus } { lefts.push(focus) } else { assert !(m is .Press) } }
+    assert lefts.len() >= 1 && lefts[0] == 0.0
+}
+
+test "the upright choice offers Fill and Whole picture only where there are sides to keep" {
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let i = some_clip("a.mp4", false)
+        let d = on_page(i.clone(), [i], false)
+        change(mut d, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(0.5) })
+        let w = drawn_at(d, size)
+        let actions = ui.key("window").child("root").child("clip").child("upright_actions")
+        let .Some(a) = w.rect_of(actions) else { assert false; return }
+        assert a.x >= -0.5 && a.x + a.w <= size[0] + 0.5
+        assert a.x >= size[0] - EDGE - a.w - 1.0 && a.x + a.w <= size[0] - EDGE + 0.6
+        assert in_order(w, actions, ["hint", "mode", "cancel", "save"], a.x + a.w + 0.6) == 4
+        let track = actions.child("mode").child("track")
+        let .Some(fill) = w.rect_of(track.child("Fill").child("hit")) else { assert false; return }
+        let .Some(whole) = w.rect_of(track.child("Whole picture").child("hit")) else { assert false; return }
+        assert fill.x >= a.x - 0.5 && whole.x + whole.w <= a.x + a.w + 0.5 && whole.x > fill.x
+        // Neither is under the key beside them.
+        let .Some(cancel) = w.rect_of(actions.child("cancel")) else { assert false; return }
+        assert whole.x + whole.w <= cancel.x
+        // The first press chooses Fill, and the second chooses Whole picture.
+        press_at(mut d, mut w, [fill.x + fill.w / 2.0, fill.y + fill.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .UprightWhole { whole: false }
+        press_at(mut d, mut w, [whole.x + whole.w / 2.0, whole.y + whole.h / 2.0])
+        assert d.said.len() == 2 && d.said[1] is .UprightWhole { whole: true }
+        // A clip already upright, or taller, has no choice and no key for one.
+        for (cw, ch) in [(1080u32, 1920u32), (1080, 2400)] {
+            let i2 = some_clip("b.mp4", false)
+            let d2 = on_page(i2.clone(), [i2], false)
+            change(mut d2, { mut o => o.w = cw; o.h = ch; o.whole = [cw, ch]; o.upright = .Some(0.5) })
+            let w2 = drawn_at(d2, size)
+            let actions2 = ui.key("window").child("root").child("clip").child("upright_actions")
+            let .Some(a2) = w2.rect_of(actions2) else { assert false; return }
+            assert in_order(w2, actions2, ["hint", "cancel", "save"], a2.x + a2.w + 0.6) == 3
+            assert w2.rect_of(actions2.child("mode")).is_none()
+        }
+    }
+}
+
+test "the whole picture preview puts the picture in the middle with dark bands around it" {
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let i = some_clip("a.mp4", false)
+        let d = on_page(i.clone(), [i], false)
+        change(mut d, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(0.5); o.upright_whole = true; o.image = ui.ImageId { raw: 7 } })
+        let w = drawn_at(d, size)
+        let stage = ui.key("window").child("root").child("clip").child("stage")
+        let .Some(s) = w.rect_of(stage) else { assert false; return }
+        let canvas = stage.child("still").child("whole_canvas")
+        let .Some(c) = w.rect_of(canvas) else { assert false; return }
+        let .Some(top) = w.rect_of(canvas.child("top")) else { assert false; return }
+        let .Some(pic) = w.rect_of(canvas.child("picture")) else { assert false; return }
+        let .Some(bottom) = w.rect_of(canvas.child("bottom")) else { assert false; return }
+        let .Some(frame) = w.rect_of(stage.child("upright_layer").child("whole_frame")) else { assert false; return }
+        // The upright canvas is in the stage, the frame is around it, and there is no drag frame.
+        assert c.x >= s.x - 0.5 && c.x + c.w <= s.x + s.w + 0.5 && c.y >= s.y - 0.5 && c.y + c.h <= s.y + s.h + 0.5
+        assert std.f32.abs(c.w / c.h - 9.0 / 16.0) < 0.02
+        assert std.f32.abs(frame.x - c.x) < 1.0 && std.f32.abs(frame.y - c.y) < 1.0 && std.f32.abs(frame.w - c.w) < 1.0 && std.f32.abs(frame.h - c.h) < 1.0
+        assert w.rect_of(stage.child("upright_layer").child("upright_pic")).is_none()
+        // The picture keeps its shape at the middle, with dark bands above and below.
+        assert std.f32.abs(pic.w - c.w) < 0.6 && std.f32.abs(pic.w / pic.h - 1920.0 / 1080.0) < 0.02
+        assert top.y >= c.y - 0.5 && top.h > 0.0 && std.f32.abs(top.y + top.h - pic.y) < 0.6
+        assert pic.y + pic.h <= bottom.y + 0.6 && bottom.h > 0.0 && std.f32.abs(bottom.y + bottom.h - (c.y + c.h)) < 0.6
+        assert std.f32.abs(top.h - bottom.h) < 1.5
+        assert pic.y >= s.y && pic.y + pic.h <= s.y + s.h
+        // Dragging in the whole picture sends no focus, since nothing is cut from its width.
+        let mid = [pic.x + pic.w / 2.0, pic.y + pic.h / 2.0]
+        w.input_with(mut d, .Move { x: mid[0], y: mid[1] }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Down { x: mid[0], y: mid[1] }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Move { x: pic.x + 0.9 * pic.w, y: mid[1] }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Up { x: pic.x + 0.9 * pic.w, y: mid[1] }, show_drawn, hear_drawn)
+        for m in d.said { assert !(m is .UprightFocus) }
+        // Back on Fill, the drag frame and the ordinary picture come back.
+        change(mut d, { mut o => o.upright_whole = false })
+        let w2 = drawn_at(d, size)
+        assert w2.rect_of(stage.child("upright_layer").child("upright_pic")).is_some()
+        assert w2.rect_of(stage.child("still").child("whole_canvas")).is_none()
+    }
+}
+
+test "a key pressed while something is asked never reaches the clip behind it" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i.clone()], false)
+    let base = drawn_at(d, [1280.0, 800.0])
+    base.input_with(mut d, .Key { key: .Space }, show_drawn, hear_drawn)
+    assert d.said.len() == 1
+    for what in 0..7u64 { for page in [Page.Clip, .Clips] {
+        let d = on_page(i.clone(), [i.clone()], false)
+        d.s.page = page
+        d.s.tags_ok = true
+        d.s.selected = [i.path.clone()]
+        if what == 0 { d.s.tagging = .Some(Tagging { paths: [i.path.clone()] }) }
+        else if what == 1 { d.s.doomed = [i.path.clone()] }
+        else if what == 2 { d.s.naming = .Some(Naming { path: i.path.clone() }) }
+        else if what == 3 { d.s.joining = .Some(Joining {}) }
+        else if what == 4 { d.s.recapping = .Some(Recapping {}) }
+        else if what == 5 { d.s.asking_slow = .Some(SlowAsk { path: i.path.clone() }) }
+        else { d.s.stop_asked = true }
+        assert d.s.asks()
+        let w = drawn_at(d, [1280.0, 800.0])
+        for key in [ui.KeyIn.Space, .Delete, .Char { ch: 's' }, .Char { ch: 'm' }, .Left, .Home] { w.input_with(mut d, .Key { key }, show_drawn, hear_drawn) }
+        assert d.said.len() == 0
+        // Escape leaves the question and not the page.
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && !(d.said[0] is .Go(_) | .SelectNone)
+    } }
+}
+
+test "Save upright, Cancel and Escape send their messages" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    change(mut d, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(0.5) })
+    let w = drawn_at(d, [1280.0, 800.0])
+    let actions = ui.key("window").child("root").child("clip").child("upright_actions")
+    let .Some(save) = w.rect_of(actions.child("save").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [save.x + save.w / 2.0, save.y + save.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SaveUpright
+    d.said.clear()
+    let .Some(cancel) = w.rect_of(actions.child("cancel").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .CancelUpright
+    d.said.clear()
+    w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+    assert d.said.len() == 1 && d.said[0] is .CancelUpright
+}
+
+test "the menu offers Save upright only for videos" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    d.s.page = .Clips
+    d.s.open = .None
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
+    let w = drawn_at(d, [1280.0, 800.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    let .Some(row) = w.rect_of(aside.child("upright")) else { assert false; return }
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .StartUpright
+    // A screenshot has nothing to turn upright.
+    let picture = Item { path: "a.png", source: "DOOM", video: false, bytes: 1, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+    let d2 = on_page(picture.clone(), [picture], false)
+    d2.s.page = .Clips
+    d2.s.open = .None
+    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
+    let w2 = drawn_at(d2, [1280.0, 800.0])
+    assert w2.rect_of(aside.child("upright")).is_none()
+}
+
+test "the menu offers Join into one video for two or more videos and leaves screenshots out" {
+    let a = listed("a.mp4", "DOOM", 1_000, true, false)
+    let b = listed("b.mkv", "DOOM", 2_000, true, false)
+    let shot = listed("c.png", "DOOM", 3_000, false, false)
+    let d = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, all_items: [a.clone(), b.clone(), shot.clone()], items: [a.clone(), b.clone(), shot.clone()],
+        selected: ["a.mp4", "b.mkv", "c.png"], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    } }
+    let w = drawn_at(d, [760.0, 540.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let .Some(row) = w.rect_of(panel.child("join")) else { assert false; return }
+    let .Some(all) = w.rect_of(panel) else { assert false; return }
+    assert all.y >= 0.0 && all.y + all.h <= 540.0
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Join
+    // One video and one screenshot is not two videos.
+    let d2 = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, all_items: [a.clone(), shot.clone()], items: [a, shot.clone()],
+        selected: ["a.mp4", "c.png"], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    } }
+    let w2 = drawn_at(d2, [760.0, 540.0])
+    assert w2.rect_of(panel.child("join")).is_none()
+}
+
+/// One moment for the recap panel tests.
+priv fn recap_moment(i: u64, day: i64) -> clip.RecapMoment {
+    let at = day * 86_400_000_000_000 + (20 * 3600 + i.to_i64() * 60) * 1_000_000_000
+    let game = if i % 2 == 0 { "DOOM" } else { "Halo" }
+    clip.RecapMoment {
+        path: "${game}\\a${i}.mp4", source: game.clone(), from: 0, to: 15 * clip.SECOND
+        at, start: at, end: at + 15 * clip.SECOND, why: "3 kills", worth: (100 - i).to_u32()
+        pinned: i == 0, starred: i == 0, day
+    }
+}
+
+test "a day with two moments has a quiet Recap key at every width, and one moment does not" {
+    let day: i64 = 20_644
+    let base = day * 86_400_000_000_000
+    let a = listed("DOOM\\a.mp4", "DOOM", base + 1_000_000_000, true, false)
+    let b = listed("DOOM\\b.mp4", "DOOM", base + 2_000_000_000, true, false)
+    let alone = listed("DOOM\\c.mp4", "DOOM", base + 86_400_000_000_000 + 1_000_000_000, true, false)
+    let items: Vec<Item> = [a.clone(), b.clone(), alone.clone()]
+    for size in [[760.0f32, 600.0], [1120.0, 800.0]] {
+        let d = Drawn { s: State { host: 0, scanned: true, today: base, all_items: items.clone(), items: items.clone(), settings: clip.Settings {} } }
+        d.s.refresh_recap_days()
+        let w = drawn_at(d, size)
+        let rows = ui.key("window").child("root").child("clips").child("rows")
+        let .Some(r0) = w.rect_of(rows.child("day").index(0)) else { assert false; return }
+        let .Some(key) = w.rect_of(rows.child("day").index(0).child("recap").child("hit")) else { assert false; return }
+        assert key.x >= r0.x - 0.5 && key.x + key.w <= r0.x + r0.w + 0.5
+        assert key.y >= r0.y - 0.5 && key.y + key.h <= r0.y + r0.h + 0.5
+        assert key.x + key.w <= size[0] - EDGE + 0.5 && key.w > 20.0
+        // The second day has one moment, so it has no Recap key.
+        assert w.rect_of(rows.child("day").index(2).child("recap")).is_none()
+        // Pressing it asks for that day.
+        press_at(mut d, mut w, [key.x + key.w / 2.0, key.y + key.h / 2.0])
+        assert d.said.len() == 1
+        let .Recap { day: asked } = d.said[0] else { assert false; return }
+        assert asked == day
+        // The heading is exactly as high as when no day has a key, and the cards do not move.
+        let plain = Drawn { s: State { host: 0, scanned: true, today: base, all_items: items.clone(), items: items.clone(), settings: clip.Settings {} } }
+        let wo = drawn_at(plain, size)
+        let .Some(p0) = wo.rect_of(rows.child("day").index(0)) else { assert false; return }
+        let .Some(card) = w.rect_of(rows.child("line").index(0)) else { assert false; return }
+        let .Some(card_plain) = wo.rect_of(rows.child("line").index(0)) else { assert false; return }
+        assert r0.h == p0.h && r0.y == p0.y && card.y == card_plain.y && card.h == card_plain.h
+    }
+}
+
+test "the recap panel fits at 760 and 1120 with 0, 2 and 60 moments and draws only what is on show" {
+    let day: i64 = 20_644
+    let today = day * 86_400_000_000_000
+    for size in [[760.0f32, 610.0], [1120.0, 790.0]] { for n in [0u64, 2, 60] {
+        let all: Vec<clip.RecapMoment> = []
+        for i in 0..n { all.push(recap_moment(i, day)) }
+        let d = Drawn { s: State {
+            host: 0, scanned: true, today, settings: clip.Settings {}
+            recapping: .Some(Recapping { day, length: 1, all: all.clone(), chosen: all.clone() })
+        } }
+        let w = drawn_at(d, size)
+        let panel = ui.key("window").child("question").child("place").child("panel")
+        let .Some(p) = w.rect_of(panel) else { assert false; return }
+        assert p.x >= -0.5 && p.x + p.w <= size[0] + 0.5 && p.y >= -0.5 && p.y + p.h <= size[1] + 0.5
+        let .Some(summary) = w.rect_of(panel.child("summary")) else { assert false; return }
+        assert summary.x >= p.x - 0.5 && summary.x + summary.w <= p.x + p.w + 0.5
+        let .Some(title) = w.rect_of(panel.child("title")) else { assert false; return }
+        assert title.x >= p.x && title.x + title.w <= p.x + p.w + 0.5
+        for label in ["1 min", "2 min", "5 min", "Everything"] {
+            let .Some(chip) = w.rect_of(panel.child("length").child("track").child(label).child("hit")) else { assert false; return }
+            assert chip.x >= p.x - 0.5 && chip.x + chip.w <= p.x + p.w + 0.5
+        }
+        let .Some(cancel) = w.rect_of(panel.child("answers").child("cancel").child("hit")) else { assert false; return }
+        let .Some(save) = w.rect_of(panel.child("answers").child("save").child("hit")) else { assert false; return }
+        assert cancel.x >= p.x && save.x + save.w <= p.x + p.w + 0.5 && save.x >= cancel.x + cancel.w - 0.5
+        if n == 0 {
+            assert w.rect_of(panel.child("empty")).is_some() && w.rect_of(panel.child("list")).is_none()
+        } else {
+            let .Some(list) = w.rect_of(panel.child("list")) else { assert false; return }
+            assert list.x >= p.x - 0.5 && list.x + list.w <= p.x + p.w + 0.5
+            let shown = 0u64
+            for i in 0..n {
+                if w.rect_of(panel.child("list").child("moment").index(i)) is .Some(row) {
+                    shown += 1
+                    assert row.x >= list.x - 0.5 && row.x + row.w <= list.x + list.w + 0.5
+                }
+            }
+            assert shown > 0 && shown < ((RECAP_LIST_H / RECAP_ROW_H).to_u64() + 2)
+            if n == 60 {
+                assert shown < n && w.rect_of(panel.child("list").child("moment").index(59)).is_none()
+                // Scrolled to the end, the last moment is drawn and the first is not.
+                let d2 = Drawn { s: State {
+                    host: 0, scanned: true, today, settings: clip.Settings {}
+                    recapping: .Some(Recapping { day, length: 1, all: all.clone(), chosen: all.clone(), scroll: 60.0 * RECAP_ROW_H - RECAP_LIST_H })
+                } }
+                let w2 = drawn_at(d2, size)
+                assert w2.rect_of(panel.child("list").child("moment").index(59)).is_some()
+                assert w2.rect_of(panel.child("list").child("moment").index(0)).is_none()
+                // The wheel asks to scroll the list.
+                let .Some(list2) = w2.rect_of(panel.child("list")) else { assert false; return }
+                w2.input_with(mut d2, .Wheel { x: list2.x + list2.w / 2.0, y: list2.y + list2.h / 2.0, dy: 120.0 }, show_drawn, hear_drawn)
+                assert d2.said.any({ m => m is .RecapScroll { by } && by == 120.0 })
+            }
+        }
+        if n > 0 {
+            let .Some(check) = w.rect_of(panel.child("list").child("moment").index(0).child("check").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [check.x + check.w / 2.0, check.y + check.h / 2.0])
+            assert d.said.any({ m => m is .RecapToggle { .. } })
+            let .Some(length) = w.rect_of(panel.child("length").child("track").child("5 min").child("hit")) else { assert false; return }
+            d.said.clear()
+            press_at(mut d, mut w, [length.x + length.w / 2.0, length.y + length.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .RecapLength { choice: 2 }
+            d.said.clear()
+            let .Some(save_hit) = w.rect_of(panel.child("answers").child("save").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [save_hit.x + save_hit.w / 2.0, save_hit.y + save_hit.h / 2.0])
+            if d.said.len() == 0 { assert false; return }
+            assert d.said.any({ m => m is .RecapSave })
+            d.said.clear()
+            w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+            assert d.said.len() == 1 && d.said[0] is .RecapClose
+        }
+    } }
+}
+
+test "the join panel fits at 760 and 1120 with 2, 8 and 60 clips and its keys press" {
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] { for n in [2u64, 8, 60] {
+        let rows: Vec<JoinRow> = []
+        for i in 0..n {
+            let game = if i % 2 == 0 { "DOOM" } else { "Halo" }
+            rows.push(JoinRow {
+                path: "a${i}.mp4", heading: "A long heading of clip ${i} that must fit", game: game.clone()
+                from: 0.0, to: 20.0, bytes: 100_000_000, seconds: 20.0
+            })
+        }
+        let behind = listed("z.mp4", "DOOM", 1, true, false)
+        let d = Drawn { s: State {
+            host: 0, scanned: true, settings: clip.Settings {}, page: .Clips
+            all_items: [behind.clone()], items: [behind], selected: ["z.mp4".clone()]
+            joining: .Some(Joining { rows: rows.clone(), first: rows.clone() })
+        } }
+        let w = drawn_at(d, size)
+        let panel = ui.key("window").child("question").child("place").child("panel")
+        let .Some(p) = w.rect_of(panel) else { assert false; return }
+        assert p.x >= -0.5 && p.x + p.w <= size[0] + 0.5 && p.y >= -0.5 && p.y + p.h <= size[1] + 0.5
+        let .Some(summary) = w.rect_of(panel.child("summary")) else { assert false; return }
+        assert summary.x >= p.x - 0.5 && summary.x + summary.w <= p.x + p.w + 0.5
+        for key in ["reverse", "again"] {
+            let .Some(hit) = w.rect_of(panel.child("order").child(key).child("hit")) else { assert false; return }
+            assert hit.x >= p.x - 0.5 && hit.x + hit.w <= p.x + p.w + 0.5 && hit.y >= p.y && hit.y + hit.h <= p.y + p.h
+        }
+        let .Some(cancel) = w.rect_of(panel.child("answers").child("cancel").child("hit")) else { assert false; return }
+        let .Some(join) = w.rect_of(panel.child("answers").child("join_key").child("join").child("hit")) else { assert false; return }
+        assert cancel.x >= p.x && join.x + join.w <= p.x + p.w + 0.5 && join.x >= cancel.x + cancel.w - 0.5
+        let .Some(list) = w.rect_of(panel.child("list")) else { assert false; return }
+        let shown = 0u64
+        for i in 0..n {
+            if w.rect_of(panel.child("list").child("clip").index(i)) is .Some(row) {
+                shown += 1
+                assert row.x >= list.x - 0.5 && row.x + row.w <= list.x + list.w + 0.5
+                for part in ["number", "heading", "game", "length"] {
+                    let .Some(r) = w.rect_of(panel.child("list").child("clip").index(i).child(part).child("text")) else { assert false; return }
+                    assert r.x >= row.x - 0.5 && r.x + r.w <= row.x + row.w + 0.5
+                }
+                for key in ["up", "down", "out"] {
+                    let .Some(r) = w.rect_of(panel.child("list").child("clip").index(i).child("keys").child(key).child("hit")) else { assert false; return }
+                    assert r.x >= row.x - 0.5 && r.x + r.w <= row.x + row.w + 0.5 && r.y >= row.y - 0.5 && r.y + r.h <= row.y + row.h + 0.5
+                }
+            }
+        }
+        assert shown > 0 && shown <= ((JOIN_LIST_H / JOIN_ROW_H).to_u64() + 2)
+        if n == 60 {
+            assert shown < n && w.rect_of(panel.child("list").child("clip").index(59)).is_none()
+        }
+        // The order keys and each row's keys send what they say.
+        let .Some(newest) = w.rect_of(panel.child("order").child("reverse").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [newest.x + newest.w / 2.0, newest.y + newest.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .JoinReverse
+        let .Some(again) = w.rect_of(panel.child("order").child("again").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [again.x + again.w / 2.0, again.y + again.h / 2.0])
+        assert d.said.len() == 2 && d.said[1] is .JoinAgain
+        for (key, want) in [("up", true), ("down", false)] {
+            d.said.clear()
+            let .Some(hit) = w.rect_of(panel.child("list").child("clip").index(0).child("keys").child(key).child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+            let .JoinMove { path, up } = d.said[0] else { assert false; return }
+            assert path == "a0.mp4" && up == want
+        }
+        d.said.clear()
+        let .Some(out) = w.rect_of(panel.child("list").child("clip").index(0).child("keys").child("out").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [out.x + out.w / 2.0, out.y + out.h / 2.0])
+        let .JoinLeave { path } = d.said[0] else { assert false; return }
+        assert path == "a0.mp4"
+        d.said.clear()
+        press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .JoinClose
+        d.said.clear()
+        press_at(mut d, mut w, [join.x + join.w / 2.0, join.y + join.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .JoinStart
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && d.said[0] is .JoinClose
+        // The list's keys behind the panel are not heard.
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Down }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Key { key: .Delete }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, show_drawn, hear_drawn)
+        assert d.said.is_empty()
+        if n == 60 {
+            let d2 = Drawn { s: State {
+                host: 0, scanned: true, settings: clip.Settings {}, page: .Clips
+                joining: .Some(Joining { rows: rows.clone(), first: rows.clone(), scroll: 60.0 * JOIN_ROW_H - JOIN_LIST_H })
+            } }
+            let w2 = drawn_at(d2, size)
+            assert w2.rect_of(panel.child("list").child("clip").index(59)).is_some()
+            assert w2.rect_of(panel.child("list").child("clip").index(0)).is_none()
+            let .Some(list2) = w2.rect_of(panel.child("list")) else { assert false; return }
+            w2.input_with(mut d2, .Wheel { x: list2.x + list2.w / 2.0, y: list2.y + list2.h / 2.0, dy: 120.0 }, show_drawn, hear_drawn)
+            assert d2.said.any({ m => m is .JoinScroll { by } && by == 120.0 })
+        }
+    } }
+}
+
+test "the join panel says why Join is dimmed when fewer than two clips are left" {
+    for n in [0u64, 1] {
+        let rows: Vec<JoinRow> = []
+        for i in 0..n {
+            rows.push(JoinRow {
+                path: "a${i}.mp4", heading: "Clip ${i}", game: "DOOM"
+                from: 0.0, to: 20.0, bytes: 100_000_000, seconds: 20.0
+            })
+        }
+        let d = Drawn { s: State {
+            host: 0, scanned: true, settings: clip.Settings {}, page: .Clips
+            joining: .Some(Joining { rows: rows.clone(), first: rows.clone() })
+        } }
+        let w = drawn_at(d, [760.0, 560.0])
+        let panel = ui.key("window").child("question").child("place").child("panel")
+        let .Some(why) = w.rect_of(panel.child("why").child("text")) else { assert false; return }
+        assert why.x >= 0.0 && why.x + why.w <= 760.0
+        let .Some(join) = w.rect_of(panel.child("answers").child("join_key").child("join").child("hit")) else { assert false; return }
+        assert join.x + join.w <= 760.0
+        assert join_why(n).len() > 0
+    }
+}
+
+test "the choose panel lists every moment, scrolls and its keys press at 760 and 1120" {
+    let item = some_clip("a.mp4", false)
+    item.taped = true
+    item.seconds = 1230.0
+    item.marks = []
+    for i in 0..40i64 { item.marks.push(clip.Mark { at: (30 + i * 30) * clip.SECOND, what: .Kill }) }
+    let cands = clip.candidates(item.marks.view_of(), (item.seconds * 10_000_000.0).to_i64())
+    assert cands.len() == 40
+    // The Moments key is on a recording with moments, and opens the panel.
+    let plain = on_page(item.clone(), [item.clone()], false)
+    let we = drawn_at(plain, [760.0f32, 560.0])
+    let page = ui.key("window").child("root").child("clip")
+    let row_id = if we.rect_of(page.child("actions_stack")).is_some() { page.child("actions_stack").child("actions") } else { page.child("actions").child("side") }
+    let .Some(choose) = we.rect_of(row_id.child("choose").child("hit")) else { assert false; return }
+    assert choose.x >= 0.0 && choose.x + choose.w <= 760.0 - EDGE + 0.6
+    press_at(mut plain, mut we, [choose.x + choose.w / 2.0, choose.y + choose.h / 2.0])
+    assert plain.said.len() == 1 && plain.said[0] is .ChooseHighlights
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let d = on_page(item.clone(), [item.clone()], false)
+        d.s.choosing_highlights = .Some(HighlightPanel {})
+        let w = drawn_at(d, size)
+        let panel = ui.key("window").child("question").child("place").child("panel")
+        let .Some(p) = w.rect_of(panel) else { assert false; return }
+        assert p.x >= -0.5 && p.x + p.w <= size[0] + 0.5 && p.y >= -0.5 && p.y + p.h <= size[1] + 0.5
+        let .Some(list) = w.rect_of(panel.child("list")) else { assert false; return }
+        assert list.x >= p.x - 0.5 && list.x + list.w <= p.x + p.w + 0.5
+        let .Some(summary) = w.rect_of(panel.child("summary")) else { assert false; return }
+        assert summary.x >= p.x - 0.5 && summary.x + summary.w <= p.x + p.w + 0.5 && summary.y >= list.y + list.h - 0.5
+        for key in ["save", "watch"] {
+            let .Some(key_hit) = w.rect_of(panel.child("answers").child("${key}_key").child(key).child("hit")) else { assert false; return }
+            assert key_hit.x >= p.x - 0.5 && key_hit.x + key_hit.w <= p.x + p.w + 0.5 && key_hit.y >= list.y + list.h - 0.5 && key_hit.y + key_hit.h <= p.y + p.h
+        }
+        // At first the choices are Phial's, so there is nothing to go back to.
+        assert w.rect_of(panel.child("answers").child("choice").child("hit")).is_none()
+        let shown = 0u64
+        for i in 0..cands.len() {
+            let row = panel.child("list").child("moment").index(cands[i].from.to_u64())
+            if w.rect_of(row) is .Some(r) {
+                shown += 1
+                assert r.x >= list.x - 0.5 && r.x + r.w <= list.x + list.w + 0.5 && r.y >= list.y - 0.5 && r.y < list.y + list.h
+                let cells = [
+                    row.child("time").child("hit")
+                    row.child("pick").child("hit")
+                    row.child("pick").child("face").child("why").child("text")
+                    row.child("pick").child("face").child("length").child("text")
+                    row.child("pick").child("face").child("check")
+                ]
+                for cell_id in cells {
+                    let .Some(cell) = w.rect_of(cell_id) else { assert false; return }
+                    assert cell.x >= r.x - 0.5 && cell.x + cell.w <= r.x + r.w + 0.5 && cell.y >= r.y - 0.5 && cell.y + cell.h <= r.y + r.h + 0.5
+                }
+                if i < 6 {
+                    assert w.rect_of(row.child("pick").child("face").child("check").child("tick")).is_some()
+                } else if i == 7 {
+                    assert w.rect_of(row.child("pick").child("face").child("check").child("tick")).is_none()
+                }
+            }
+        }
+        assert shown > 0 && shown < ((PICK_LIST_H / PICK_ROW_H).to_u64() + 2)
+        assert shown < cands.len() && w.rect_of(panel.child("list").child("moment").index(cands[39].from.to_u64())).is_none()
+        // A row toggles, its time goes there, and the wheel scrolls the list.
+        let .Some(row0) = w.rect_of(panel.child("list").child("moment").index(cands[0].from.to_u64())) else { assert false; return }
+        press_at(mut d, mut w, [row0.x + row0.w / 2.0, row0.y + row0.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .PickHighlight { .. }
+        let .PickHighlight { from: toggled } = d.said[0] else { assert false; return }
+        assert toggled == cands[0].from
+        d.said.clear()
+        let .Some(time_hit) = w.rect_of(panel.child("list").child("moment").index(cands[0].from.to_u64()).child("time").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [time_hit.x + time_hit.w / 2.0, time_hit.y + time_hit.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .PickHighlightTime { .. }
+        let .PickHighlightTime { from: went } = d.said[0] else { assert false; return }
+        assert went == cands[0].from
+        d.said.clear()
+        w.input_with(mut d, .Wheel { x: list.x + list.w / 2.0, y: list.y + list.h / 2.0, dy: 120.0 }, show_drawn, hear_drawn)
+        assert d.said.any({ m => m is .PickHighlightScroll { by } && by == 120.0 })
+        d.said.clear()
+        let .Some(save_hit) = w.rect_of(panel.child("answers").child("save_key").child("save").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [save_hit.x + save_hit.w / 2.0, save_hit.y + save_hit.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .PickHighlightSave
+        d.said.clear()
+        let .Some(watch_hit) = w.rect_of(panel.child("answers").child("watch_key").child("watch").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [watch_hit.x + watch_hit.w / 2.0, watch_hit.y + watch_hit.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .PickHighlightWatch
+        // Keys of the clip behind are silent. Escape closes the panel only.
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Delete }, show_drawn, hear_drawn)
+        assert !d.said.any({ m => m is .Delete })
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Space }, show_drawn, hear_drawn)
+        assert !d.said.any({ m => m is .Play })
+        d.said.clear()
+        w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 'h' } }, show_drawn, hear_drawn)
+        assert !d.said.any({ m => m is .Highlights })
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && d.said[0] is .CloseHighlights
+        if size[0] == 760.0 {
+            // Scrolled to the end, the last moment is drawn and the first is not.
+            let d2 = on_page(item.clone(), [item.clone()], false)
+            d2.s.choosing_highlights = .Some(HighlightPanel { scroll: 40.0 * PICK_ROW_H - PICK_LIST_H })
+            let w2 = drawn_at(d2, size)
+            assert w2.rect_of(panel.child("list").child("moment").index(cands[39].from.to_u64())).is_some()
+            assert w2.rect_of(panel.child("list").child("moment").index(cands[0].from.to_u64())).is_none()
+        }
+    }
+    // Turning a moment off shows Phial's choice, and leaves the choice panel with nothing chosen.
+    let off = on_page(item.clone(), [item.clone()], false)
+    change(mut off, { mut o =>
+        o.highlight_picked[0] = false
+        o.highlights = clip.chosen_ranges(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
+    })
+    off.s.choosing_highlights = .Some(HighlightPanel {})
+    let wo = drawn_at(off, [760.0f32, 560.0])
+    let panel = ui.key("window").child("question").child("place").child("panel")
+    let .Some(choice) = wo.rect_of(panel.child("answers").child("choice").child("hit")) else { assert false; return }
+    press_at(mut off, mut wo, [choice.x + choice.w / 2.0, choice.y + choice.h / 2.0])
+    assert off.said.len() == 1 && off.said[0] is .PickHighlightChoice
+    let none = on_page(item.clone(), [item.clone()], false)
+    change(mut none, { mut o =>
+        for i in 0..o.highlight_picked.len() { o.highlight_picked[i] = false }
+        o.highlights = []
+    })
+    none.s.choosing_highlights = .Some(HighlightPanel {})
+    let wn = drawn_at(none, [760.0f32, 560.0])
+    assert wn.rect_of(panel.child("answers").child("save_key")).is_some() && wn.rect_of(panel.child("answers").child("watch_key")).is_some()
+    assert wn.rect_of(panel.child("summary")).is_some()
+}
+
+test "the export strip shows a join and its Cancel sends CancelExport" {
+    let d = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, page: .Clips,
+        exporting: .Some(ExportWork { title: "Join 3 clips", kind: .Join, percent: 42 })
+    } }
+    let w = drawn_at(d, [900.0, 700.0])
+    let card = ui.key("window").child("export_strip").child("card")
+    assert w.rect_of(card.child("top").child("words").child("status")).is_some()
+    let .Some(cancel) = w.rect_of(card.child("top").child("cancel").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .CancelExport
+}
+
+priv fn welcome_state(with_imports: bool, disk: bool) -> State {
+    let imports: Vec<clip.ImportFolder> = []
+    if with_imports {
+        imports.push(clip.ImportFolder { name: "Medal", path: "C:\\Videos\\Medal" })
+        imports.push(clip.ImportFolder { name: "Outplayed", path: "C:\\Videos\\Outplayed" })
+        imports.push(clip.ImportFolder { name: "NVIDIA", path: "C:\\Videos\\NVIDIA" })
+    }
+    State {
+        host: 0, settings: clip.Settings { welcomed: false }, page: .Welcome
+        total_memory: 32_000_000_000
+        adapters: [win.Adapter { key: "Card|1", name: "Card", memory: 8_000_000_000, luid: 1 }]
+        disk: if disk { Option<DiskStats>.Some(DiskStats { free: 500_000_000_000, total: 1_000_000_000_000 }) } else { Option<DiskStats>.None }
+        welcome_imports: imports
+        imports_looked: true
+    }
+}
+
+test "the welcome page fits at 760 and 1120, and each control says what it changes" {
+    let page = ui.key("window").child("root").child("welcome_page").child("welcome")
+    let header = ui.key("window").child("root").child("header")
+    // The page itself fits in the smallest window; only the folders that arrive later add scroll.
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let d = Drawn { s: welcome_state(false, true) }
+        let w = drawn_at(d, size)
+        for id in [
+            header.child("title"), header.child("start_clipping"),
+            page.child("welcome_hotkey").child("box").child("hotkey").child("keys"),
+            page.child("welcome_quality").child("box").child("pick"),
+            page.child("welcome_quality").child("box").child("details"),
+            page.child("welcome_quality").child("box").child("advice"),
+            page.child("welcome_files").child("box").child("folder"),
+            page.child("welcome_files").child("box").child("free"),
+            page.child("welcome_recording").child("box").child("microphone"),
+            page.child("welcome_recording").child("box").child("autostart"),
+            page.child("privacy"),
+        ] {
+            let .Some(r) = w.rect_of(id) else { assert false; return }
+            assert r.x >= -0.5 && r.x + r.w <= size[0] + 0.5 && r.y >= -0.5 && r.y + r.h <= size[1] + 0.5
+        }
+    }
+    for width in [760.0f32, 1120.0] {
+        let size = [width, 1100.0]
+        let d = Drawn { s: welcome_state(true, true) }
+        let w = drawn_at(d, size)
+        let hotkey = page.child("welcome_hotkey").child("box").child("hotkey")
+        let quality = page.child("welcome_quality").child("box")
+        let files = page.child("welcome_files").child("box")
+        let recording = page.child("welcome_recording").child("box")
+        let .Some(start) = w.rect_of(header.child("start_clipping").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [start.x + start.w / 2.0, start.y + start.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .LeaveWelcome
+        d.said.clear()
+        let .Some(keys) = w.rect_of(hotkey.child("keys").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [keys.x + keys.w / 2.0, keys.y + keys.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .ChooseKey { index: 0 }
+        for (name, code) in [("Light", 0u32), ("Good", 1), ("Best", 2)] {
+            d.said.clear()
+            let .Some(hit) = w.rect_of(quality.child("pick").child("track").child(name).child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .Set(_)
+            let .Set(changed) = d.said[0] else { assert false; return }
+            assert changed == Change.WelcomeQuality { v: code }
+        }
+        d.said.clear()
+        let .Some(change) = w.rect_of(files.child("folder").child("change").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [change.x + change.w / 2.0, change.y + change.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .PickFolder
+        d.said.clear()
+        let .Some(open) = w.rect_of(files.child("folder").child("open").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [open.x + open.w / 2.0, open.y + open.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .OpenFolder
+        d.said.clear()
+        let .Some(mic) = w.rect_of(recording.child("microphone").child("action")) else { assert false; return }
+        press_at(mut d, mut w, [mic.x + mic.w / 2.0, mic.y + mic.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Set(.Microphone)
+        d.said.clear()
+        let .Some(auto) = w.rect_of(recording.child("autostart").child("action")) else { assert false; return }
+        press_at(mut d, mut w, [auto.x + auto.w / 2.0, auto.y + auto.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Set(.Autostart)
+        d.said.clear()
+        let .Some(add) = w.rect_of(page.child("welcome_imports").child("box").child("import_0").child("add").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [add.x + add.w / 2.0, add.y + add.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .ImportFolder { index: 0 }
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && d.said[0] is .LeaveWelcome
+    }
+}
+
+test "the welcome page does not move when the folders or free space arrive" {
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let before = Drawn { s: welcome_state(false, false) }
+        let wb = drawn_at(before, size)
+        let after = Drawn { s: welcome_state(true, true) }
+        let wa = drawn_at(after, size)
+        let page = ui.key("window").child("root").child("welcome_page").child("welcome")
+        for id in [
+            ui.key("window").child("root").child("header").child("start_clipping"),
+            page.child("welcome_hotkey").child("box").child("hotkey").child("keys"),
+            page.child("welcome_quality").child("box").child("pick"),
+            page.child("welcome_quality").child("box").child("details").child("option_0"),
+            page.child("welcome_files").child("box").child("folder").child("change"),
+            page.child("welcome_files").child("box").child("free"),
+            page.child("welcome_recording").child("box").child("microphone"),
+            page.child("welcome_recording").child("box").child("autostart"),
+            page.child("privacy"),
+        ] {
+            assert wb.rect_of(id) == wa.rect_of(id)
+        }
+        // The imports come last, in the window's width, and never cover the page above them.
+        let box = page.child("welcome_imports").child("box")
+        let .Some(above) = wa.rect_of(page.child("privacy")) else { assert false; return }
+        for i in 0..3u64 {
+            let .Some(row) = wa.rect_of(box.child("import_${i}")) else { assert false; return }
+            assert row.x >= 0.0 && row.x + row.w <= size[0] + 0.5 && row.y >= above.y + above.h - 0.5
+        }
+    }
+}
+
+test "the header of the welcome page can still be dragged, and About opens it again" {
+    let d = Drawn { s: welcome_state(false, true) }
+    let scene = ui.Scene.open<Msg>(4096, 760.0, 560.0)
+    scene.prefer(.Instant)
+    let seen = Seen {}
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => seen = draw(d.s, mut v) })
+    let .Some(free) = seen.free else { assert false; return }
+    let .Some(start) = scene.rect_of(ui.key("window").child("root").child("header").child("start_clipping").child("hit")) else { assert false; return }
+    assert free[1] > 100.0 && free[1] <= start.x - 4.0 && free[3] >= 0.0
+    // Settings > About shows the welcome page again.
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { welcomed: true }, page: .Settings, settings_tab: TAB_ABOUT } }
+    let w = drawn_at(d, [760.0f32, 1200.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_7").child("about").child("box")
+    let .Some(hit) = w.rect_of(box.child("welcome_page").child("show").child("hit")) else { assert false; return }
+    assert hit.x + hit.w <= 760.0 - EDGE + 0.5
+    press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Go(.Welcome)
+}
+
+test "Save highlights is offered for a recording with highlights, fits at every width, and sends its message" {
+    // In the clip's menu it is there only for a recording that has highlights.
+    let plain = some_clip("a.mp4", true)
+    let d0 = Drawn { s: State { host: 0, settings: clip.Settings {}, items: [plain.clone()], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true }) } }
+    let w0 = drawn_at(d0, [760.0f32, 540.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    assert w0.rect_of(aside.child("save_highlights")).is_none()
+    let recorded = some_clip("b.mp4", true)
+    recorded.taped = true
+    let d = Drawn { s: State { host: 0, settings: clip.Settings {}, items: [recorded.clone()], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true }) } }
+    let w = drawn_at(d, [760.0f32, 540.0])
+    let .Some(row) = w.rect_of(aside.child("save_highlights")) else { assert false; return }
+    let .Some(all) = w.rect_of(panel) else { assert false; return }
+    assert all.y >= 0.0 && all.y + all.h <= 540.0
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SaveHighlights
+
+    // Under the clip it takes the place of Copy for Discord while Highlights is on, trimmed or not.
+    for wide in [760.0f32, 1122.0, 1900.0] { for cut in [false, true] {
+        let item = some_clip("c.mp4", true)
+        item.taped = true
+        item.seconds = 20.0
+        let d = on_page(item.clone(), [item], false)
+        if cut { change(mut d, { mut o => o.from = 1.0; o.to = 18.0 }) }
+        let page = ui.key("window").child("root").child("clip")
+        let off = drawn_at(d, [wide, 790.0])
+        let keys = if off.rect_of(page.child("actions_stack")).is_some() { page.child("actions_stack").child("actions") } else { page.child("actions").child("side") }
+        assert off.rect_of(keys.child("save_highlights")).is_none() && off.rect_of(keys.child("discord")).is_some()
+        change(mut d, { mut o => o.highlighting = true })
+        let on = drawn_at(d, [wide, 790.0])
+        let two = on.rect_of(page.child("actions_stack")).is_some()
+        let row_id = if two { page.child("actions_stack").child("actions") } else { page.child("actions").child("side") }
+        let .Some(r) = on.rect_of(row_id.child("save_highlights")) else { assert false; return }
+        assert r.x >= 0.0 && r.x + r.w <= wide - EDGE + 0.6 && r.y >= 0.0 && r.y + r.h <= 790.0
+        assert on.rect_of(row_id.child("discord")).is_none()
+        // Nothing to the right of it moves.
+        for k in ["copy", "show", "delete"] {
+            if off.rect_of(keys.child(k)) is .Some(a) { let .Some(b) = on.rect_of(row_id.child(k)) else { assert false; return }; assert std.f32.abs(a.x - b.x) < 0.6 }
+        }
+        if two { assert r.w <= wide }
+        else {
+            let .Some(s) = on.rect_of(row_id) else { assert false; return }
+            let .Some(f) = on.rect_of(page.child("actions").child("fill")) else { assert false; return }
+            assert s.x >= f.x + f.w && s.x + s.w <= wide - EDGE + 0.6
+            assert r.x >= s.x - 0.6
+        }
+        press_at(mut d, mut on, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+        assert d.said.any({ m => m is .SaveHighlights })
+    } }
+    // A recording without highlights never offers it, even with Highlights on and trimmed.
+    let quiet = some_clip("d.mp4", false)
+    quiet.taped = true
+    let d = on_page(quiet.clone(), [quiet], false)
+    change(mut d, { mut o => o.from = 1.0; o.to = 18.0; o.highlighting = true })
+    let w = drawn_at(d, [1900.0f32, 790.0])
+    let page = ui.key("window").child("root").child("clip")
+    let row_id = if w.rect_of(page.child("actions_stack")).is_some() { page.child("actions_stack").child("actions") } else { page.child("actions").child("side") }
+    assert w.rect_of(row_id.child("save_highlights")).is_none()
+}
+test "the menu offers Cover parts only for videos and fits at 760" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    d.s.page = .Clips
+    d.s.open = .None
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
+    let w = drawn_at(d, [760.0f32, 540.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    let .Some(row) = w.rect_of(aside.child("cover")) else { assert false; return }
+    let .Some(all) = w.rect_of(panel) else { assert false; return }
+    assert all.y >= 0.0 && all.y + all.h <= 540.0
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .StartCover
+    // A screenshot has no picture to cover.
+    let picture = Item { path: "a.png", source: "DOOM", video: false, bytes: 1, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+    let d2 = on_page(picture.clone(), [picture], false)
+    d2.s.page = .Clips
+    d2.s.open = .None
+    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
+    let w2 = drawn_at(d2, [760.0f32, 540.0])
+    assert w2.rect_of(aside.child("cover")).is_none()
+}
+
+test "cover mode draws, moves, resizes and removes parts inside the picture at 760 and 1120" {
+    for wide in [760.0f32, 1120.0] {
+        let i = some_clip("a.mp4", false)
+        let d = on_page(i.clone(), [i.clone()], false)
+        change(mut d, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers {}) })
+        let w = drawn_at(d, [wide, 790.0])
+        let page_id = ui.key("window").child("root").child("clip")
+        let stage_id = page_id.child("stage")
+        let pic_id = stage_id.child("cover_layer").child("cover_pic")
+        let actions_id = page_id.child("cover_actions")
+        let .Some(stage) = w.rect_of(stage_id) else { assert false; return }
+        let .Some(pic) = w.rect_of(pic_id) else { assert false; return }
+        let .Some(actions) = w.rect_of(actions_id) else { assert false; return }
+        // The picture sits inside the stage, with the covered layer exactly over it.
+        assert pic.x >= stage.x - 0.5 && pic.x + pic.w <= stage.x + stage.w + 0.5
+        assert pic.y >= stage.y - 0.5 && pic.y + pic.h <= stage.y + stage.h + 0.5
+        let (ew, eh) = contain(640, 480, wide - EDGE * 2.0, stage.h)
+        assert std.f32.abs(pic.w - ew) < 1.0 && std.f32.abs(pic.h - eh) < 1.0
+        // Cancel and the off Save button fit inside the window and do not overlap the hint.
+        let .Some(cancel) = w.rect_of(actions_id.child("cancel").child("hit")) else { assert false; return }
+        let .Some(save_off) = w.rect_of(actions_id.child("save")) else { assert false; return }
+        assert actions.x >= 0.0 && actions.x + actions.w <= wide - EDGE + 0.6
+        assert cancel.x + cancel.w <= save_off.x + 0.6 && save_off.x + save_off.w <= wide - EDGE + 0.6
+        if w.rect_of(actions_id.child("hint")) is .Some(h) {
+            assert h.x < cancel.x && h.x + h.w <= cancel.x + 0.6
+        }
+        // Dragging on the picture draws a part, with the fractions of the picture itself.
+        let x0 = pic.x + 0.2 * pic.w
+        let y0 = pic.y + 0.3 * pic.h
+        let x1 = pic.x + 0.6 * pic.w
+        let y1 = pic.y + 0.7 * pic.h
+        w.input_with(mut d, .Move { x: x0, y: y0 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Down { x: x0, y: y0 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Move { x: x1, y: y1 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Up { x: x1, y: y1 }, show_drawn, hear_drawn)
+        let begins = 0u64
+        let drags = 0u64
+        let dones = 0u64
+        for m in d.said {
+            match m {
+                .CoverBegin { x, y } => { begins += 1; assert std.f32.abs(x - 0.2) < 0.01 && std.f32.abs(y - 0.3) < 0.01 }
+                .CoverDrag { dx, dy } => { drags += 1; assert std.f32.abs(dx - 0.4) < 0.01 && std.f32.abs(dy - 0.4) < 0.01 }
+                .CoverDone => dones += 1
+                .Press => assert false
+                _ => {}
+            }
+        }
+        assert begins == 1 && drags >= 1 && dones == 1
+
+        // One part is exactly where its fractions put it in the picture, even with bars beside it.
+        let d2 = on_page(i.clone(), [i.clone()], false)
+        let box = clip.Cover { x: 0.25, y: 0.25, w: 0.4, h: 0.3 }
+        change(mut d2, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers { boxes: [box] }) })
+        let w2 = drawn_at(d2, [wide, 790.0])
+        let .Some(pic2) = w2.rect_of(pic_id) else { assert false; return }
+        let .Some(face) = w2.rect_of(pic_id.child("box_0").child("face")) else { assert false; return }
+        assert std.f32.abs(face.x - (pic2.x + 0.25 * pic2.w)) < 1.5 && std.f32.abs(face.w - 0.4 * pic2.w) < 1.5
+        assert std.f32.abs(face.y - (pic2.y + 0.25 * pic2.h)) < 1.5 && std.f32.abs(face.h - 0.3 * pic2.h) < 1.5
+        assert face.x >= pic2.x - 0.5 && face.x + face.w <= pic2.x + pic2.w + 0.5
+        // Dragging inside it moves it.
+        let cx = face.x + face.w / 2.0
+        let cy = face.y + face.h / 2.0
+        w2.input_with(mut d2, .Move { x: cx, y: cy }, show_drawn, hear_drawn)
+        w2.input_with(mut d2, .Down { x: cx, y: cy }, show_drawn, hear_drawn)
+        w2.input_with(mut d2, .Move { x: cx + 0.1 * pic2.w, y: cy + 0.1 * pic2.h }, show_drawn, hear_drawn)
+        w2.input_with(mut d2, .Up { x: cx + 0.1 * pic2.w, y: cy + 0.1 * pic2.h }, show_drawn, hear_drawn)
+        let grabbed = false
+        let moved = false
+        for m in d2.said {
+            if m is .CoverGrab { index } { assert index == 0; grabbed = true }
+            if m is .CoverDrag { dx, dy } { assert std.f32.abs(dx - 0.1) < 0.01 && std.f32.abs(dy - 0.1) < 0.01; moved = true }
+        }
+        assert grabbed && moved
+        // Its small x removes it.
+        let .Some(close) = w2.rect_of(pic_id.child("close_0").child("hit")) else { assert false; return }
+        d2.said.clear()
+        press_at(mut d2, mut w2, [close.x + close.w / 2.0, close.y + close.h / 2.0])
+        assert d2.said.any({ m => m is .CoverRemove { index: 0 } })
+        // Its lower right corner resizes it.
+        let d3 = on_page(i.clone(), [i.clone()], false)
+        change(mut d3, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers { boxes: [box] }) })
+        let w3 = drawn_at(d3, [wide, 790.0])
+        let .Some(pic3) = w3.rect_of(pic_id) else { assert false; return }
+        let .Some(resize) = w3.rect_of(pic_id.child("box_0").child("resize_at").child("resize").child("hit")) else { assert false; return }
+        let rx = resize.x + resize.w / 2.0
+        let ry = resize.y + resize.h / 2.0
+        w3.input_with(mut d3, .Move { x: rx, y: ry }, show_drawn, hear_drawn)
+        w3.input_with(mut d3, .Down { x: rx, y: ry }, show_drawn, hear_drawn)
+        w3.input_with(mut d3, .Move { x: rx + 0.1 * pic3.w, y: ry - 0.1 * pic3.h }, show_drawn, hear_drawn)
+        w3.input_with(mut d3, .Up { x: rx + 0.1 * pic3.w, y: ry - 0.1 * pic3.h }, show_drawn, hear_drawn)
+        let resized = false
+        let dragged = false
+        for m in d3.said {
+            if m is .CoverResize { index } { assert index == 0; resized = true }
+            if m is .CoverDrag { dx, dy } { assert std.f32.abs(dx - 0.1) < 0.01 && std.f32.abs(dy + 0.1) < 0.01; dragged = true }
+        }
+        assert resized && dragged
+    }
+}
+
+test "the Save covered copy button is off until a part is covered, and Cancel and Escape leave" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    change(mut d, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers {}) })
+    let w = drawn_at(d, [1120.0, 790.0])
+    let actions = ui.key("window").child("root").child("clip").child("cover_actions")
+    assert w.rect_of(actions.child("save").child("hit")).is_none()
+    let .Some(off_save) = w.rect_of(actions.child("save")) else { assert false; return }
+    d.said.clear()
+    press_at(mut d, mut w, [off_save.x + off_save.w / 2.0, off_save.y + off_save.h / 2.0])
+    assert d.said.is_empty()
+    let .Some(cancel) = w.rect_of(actions.child("cancel").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .CancelCover
+    d.said.clear()
+    w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+    assert d.said.len() == 1 && d.said[0] is .CancelCover
+    // With a part covered, Save is on and sends its message.
+    let box = clip.Cover { x: 0.2, y: 0.2, w: 0.3, h: 0.3 }
+    change(mut d, { mut o => o.cover = .Some(Covers { boxes: [box] }) })
+    let w2 = drawn_at(d, [1120.0, 790.0])
+    let .Some(save) = w2.rect_of(actions.child("save").child("hit")) else { assert false; return }
+    d.said.clear()
+    press_at(mut d, mut w2, [save.x + save.w / 2.0, save.y + save.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SaveCover
+}
+
+test "the fourth part grows with the pointer like the others, and nothing copies the clip uncovered meanwhile" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    let boxes: Vec<clip.Cover> = [clip.Cover { x: 0.05 + k.to_f32() * 0.2, y: 0.05, w: 0.1, h: 0.1 } for k in 0..3u64]
+    change(mut d, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers { boxes: boxes.clone() }) })
+    let w = drawn_at(d, [1120.0, 790.0])
+    let pic_id = ui.key("window").child("root").child("clip").child("stage").child("cover_layer").child("cover_pic")
+    let .Some(pic) = w.rect_of(pic_id) else { assert false; return }
+    let (x, y) = (pic.x + 0.5 * pic.w, pic.y + 0.5 * pic.h)
+    w.input_with(mut d, .Move { x, y }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Down { x, y }, show_drawn, hear_drawn)
+    assert d.said.any({ m => m is .CoverBegin { .. } })
+    // The window has taken it in by the next move: there are four now.
+    boxes.push(clip.Cover.at(0.5, 0.5))
+    change(mut d, { mut o => o.cover = .Some(Covers { boxes: boxes.clone() }) })
+    d.said.clear()
+    w.input_with(mut d, .Move { x: x + 0.2 * pic.w, y: y + 0.2 * pic.h }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Move { x: x + 0.3 * pic.w, y: y + 0.3 * pic.h }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Up { x: x + 0.3 * pic.w, y: y + 0.3 * pic.h }, show_drawn, hear_drawn)
+    let far: f32 = 0.0
+    for m in d.said { if m is .CoverDrag { dx, .. } { far = dx } }
+    assert std.f32.abs(far - 0.3) < 0.01 && d.said.any({ m => m is .CoverDone })
+    d.said.clear()
+    w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Key { key: .PageDown }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Key { key: .Delete }, show_drawn, hear_drawn)
+    assert d.said.is_empty()
+}
+
+test "the key that removes a covered part is in the picture, and beside a part that is small" {
+    assert cover_close(clip.Cover { x: 0.2, y: 0.2, w: 0.3, h: 0.3 }, 1000.0, 500.0) == (480.0, 100.0)
+    for (x, y) in [(0.0f32, 0.0f32), (0.5, 0.5), (0.98, 0.98), (0.98, 0.0), (0.0, 0.98)] {
+        let b = clip.Cover { x, y, w: 0.02, h: 0.02 }
+        let (cx, cy) = cover_close(b, 550.0, 310.0)
+        assert cx >= 0.0 && cy >= 0.0 && cx + 20.0 <= 550.0 && cy + 20.0 <= 310.0
+        assert cx >= (b.x + b.w) * 550.0 || cx + 20.0 <= b.x * 550.0
+    }
+}
+
+test "four covered parts fill the set and say so, with no fifth drawn" {
+    assert cover_hint(0).contains("Drag on the picture") && cover_hint(4).contains("4 of 4")
+    let i = some_clip("a.mp4", false)
+    for wide in [760.0f32, 1120.0] {
+        let d = on_page(i.clone(), [i.clone()], false)
+        let boxes: Vec<clip.Cover> = [
+            clip.Cover { x: 0.05, y: 0.05, w: 0.15, h: 0.15 },
+            clip.Cover { x: 0.25, y: 0.05, w: 0.15, h: 0.15 },
+            clip.Cover { x: 0.05, y: 0.25, w: 0.15, h: 0.15 },
+            clip.Cover { x: 0.25, y: 0.25, w: 0.15, h: 0.15 },
+        ]
+        change(mut d, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers { boxes: boxes.clone() }) })
+        let w = drawn_at(d, [wide, 790.0])
+        let pic_id = ui.key("window").child("root").child("clip").child("stage").child("cover_layer").child("cover_pic")
+        let .Some(pic) = w.rect_of(pic_id) else { assert false; return }
+        for k in 0..4u64 { assert w.rect_of(pic_id.child("box_${k}")).is_some() }
+        let actions = ui.key("window").child("root").child("clip").child("cover_actions")
+        assert w.rect_of(actions.child("hint")).is_some() && w.rect_of(actions.child("save").child("hit")).is_some()
+        // Dragging in an empty part of the picture does not draw a fifth.
+        let x0 = pic.x + 0.8 * pic.w
+        let y0 = pic.y + 0.8 * pic.h
+        w.input_with(mut d, .Move { x: x0, y: y0 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Down { x: x0, y: y0 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Move { x: x0 + 20.0, y: y0 + 20.0 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Up { x: x0 + 20.0, y: y0 + 20.0 }, show_drawn, hear_drawn)
+        for m in d.said { assert !(m is .CoverBegin { .. }) }
+    }
+}
+
+test "the menu offers Make smaller for one and several videos and fits at 760 and 1120" {
+    let a = listed("a.mp4", "DOOM", 1_000, true, false)
+    let b = listed("b.mkv", "DOOM", 2_000, true, false)
+    let shot = listed("c.png", "DOOM", 3_000, false, false)
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    for wide in [760.0f32, 1120.0] {
+        // One video.
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [a.clone()], items: [a.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
+        } }
+        let w = drawn_at(d, [wide, 540.0])
+        let .Some(row) = w.rect_of(aside.child("smaller")) else { assert false; return }
+        let .Some(all) = w.rect_of(panel) else { assert false; return }
+        assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= 540.0
+        press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .MakeSmaller
+        // Several, with a screenshot left out of the work.
+        let d2 = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [a.clone(), b.clone(), shot.clone()], items: [a.clone(), b.clone(), shot.clone()],
+            selected: ["a.mp4", "b.mkv", "c.png"], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
+        } }
+        let w2 = drawn_at(d2, [wide, 540.0])
+        let .Some(row2) = w2.rect_of(panel.child("smaller")) else { assert false; return }
+        let .Some(all2) = w2.rect_of(panel) else { assert false; return }
+        assert all2.x >= 0.0 && all2.x + all2.w <= wide + 0.6 && all2.y >= 0.0 && all2.y + all2.h <= 540.0
+        press_at(mut d2, mut w2, [row2.x + 40.0, row2.y + row2.h / 2.0])
+        assert d2.said.len() == 1 && d2.said[0] is .MakeSmaller
+        // A screenshot has no picture to make smaller.
+        let d3 = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [shot.clone()], items: [shot.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
+        } }
+        let w3 = drawn_at(d3, [wide, 540.0])
+        assert w3.rect_of(aside.child("smaller")).is_none()
+    }
+}
+
+test "the question for making smaller shows its sizes and picks at 760 and 1120" {
+    for wide in [760.0f32, 1120.0] {
+        for offers in [false, true] {
+            let w0: u32 = if offers { 3840 } else { 1920 }
+            let h0: u32 = if offers { 2160 } else { 1080 }
+            let ask = SmallerAsk {
+                parts: [SmallerPart { path: "a.mp4", bytes: 700_000_000, seconds: 600.0, folder: "" }],
+                sources: [clip.SmallerSource { bytes: 700_000_000, seconds: 600.0, w: w0, h: h0, fps: 60, audio_bps: clip.SMALLER_AUDIO_BPS }],
+                total_bytes: 700_000_000, choice: .Half, offers_1080p: offers
+            }
+            let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Clips, asking_smaller: .Some(ask) } }
+            let w = drawn_at(d, [wide, 540.0])
+            let panel = ui.key("window").child("question").child("place").child("panel")
+            let .Some(all) = w.rect_of(panel) else { assert false; return }
+            assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= 540.0
+            for key in ["smaller_half", "smaller_quarter"] {
+                let .Some(row) = w.rect_of(panel.child(key)) else { assert false; return }
+                assert row.x >= all.x && row.x + row.w <= all.x + all.w && row.y >= all.y && row.y + row.h <= all.y + all.h
+                let .Some(lbl) = w.rect_of(panel.child(key).child("face").child("label")) else { assert false; return }
+                let .Some(about) = w.rect_of(panel.child(key).child("face").child("about")) else { assert false; return }
+                assert lbl.x >= row.x && about.x + about.w <= row.x + row.w + 0.6 && lbl.x + lbl.w <= about.x + 0.6
+            }
+            if offers {
+                let .Some(row) = w.rect_of(panel.child("smaller_1080p")) else { assert false; return }
+                assert row.x >= all.x && row.x + row.w <= all.x + all.w
+            } else { assert w.rect_of(panel.child("smaller_1080p")).is_none() }
+            let .Some(half) = w.rect_of(panel.child("smaller_half").child("hit")) else { assert false; return }
+            let .Some(quarter) = w.rect_of(panel.child("smaller_quarter").child("hit")) else { assert false; return }
+            let .Some(cancel) = w.rect_of(panel.child("answers").child("cancel").child("hit")) else { assert false; return }
+            let .Some(make) = w.rect_of(panel.child("answers").child("make").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [half.x + half.w / 2.0, half.y + half.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .PickSmaller { choice: clip.SmallerChoice.Half }
+            press_at(mut d, mut w, [quarter.x + quarter.w / 2.0, quarter.y + quarter.h / 2.0])
+            assert d.said.len() == 2 && d.said[1] is .PickSmaller { choice: clip.SmallerChoice.Quarter }
+            if offers {
+                let .Some(p1080) = w.rect_of(panel.child("smaller_1080p").child("hit")) else { assert false; return }
+                press_at(mut d, mut w, [p1080.x + p1080.w / 2.0, p1080.y + p1080.h / 2.0])
+                assert d.said.len() == 3 && d.said[2] is .PickSmaller { choice: clip.SmallerChoice.P1080 }
+            }
+            press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+            assert d.said[d.said.len() - 1] is .CloseSmaller
+            press_at(mut d, mut w, [make.x + make.w / 2.0, make.y + make.h / 2.0])
+            assert d.said[d.said.len() - 1] is .StartSmaller
+            w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+            assert d.said[d.said.len() - 1] is .CloseSmaller
+            w.input_with(mut d, .Key { key: .Enter }, show_drawn, hear_drawn)
+            assert d.said[d.said.len() - 1] is .StartSmaller
+        }
+    }
+}
+
+test "the open clip's menu offers Slow motion, fits at 760 and 1120, and the list's does not" {
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        for maxed in [false, true] {
+            let i = some_clip("a.mp4", true)
+            if maxed { i.taped = true; i.auto = "Laughter" }
+            let d = on_page(i.clone(), [i.clone()], false)
+            d.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0, copies: true })
+            let w = drawn_at(d, [wide, high])
+            let .Some(row) = w.rect_of(aside.child("slow")) else { assert false; return }
+            let .Some(all) = w.rect_of(panel) else { assert false; return }
+            let .Some(last) = w.rect_of(panel.child("delete")) else { assert false; return }
+            assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= high + 0.5
+            assert last.y + last.h <= high + 0.5 && last.h >= 26.0
+            let .Some(lbl) = w.rect_of(aside.child("slow").child("face").child("label")) else { assert false; return }
+            assert lbl.x >= row.x - 0.5 && lbl.x + lbl.w <= row.x + row.w + 0.5 && row.h >= 26.0
+            press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .SlowMotion
+            // From the list the clip is not open, so its menu has no Slow motion.
+            let d2 = Drawn { s: State {
+                host: 0, settings: clip.Settings {}, all_items: [i.clone()], items: [i.clone()],
+                page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 300.0, copies: true })
+            } }
+            let w2 = drawn_at(d2, [wide, high])
+            assert w2.rect_of(aside.child("slow")).is_none()
+        }
+    }
+}
+
+test "the slow motion panel shows length, pictures and no sound, and its keys press at 760 and 1120" {
+    let panel = ui.key("window").child("question").child("place").child("panel")
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        for (choice, fps) in [(clip.SlowChoice.Half, 30u32), (clip.SlowChoice.Quarter, 30u32), (clip.SlowChoice.Half, 60u32)] {
+            let ask = SlowAsk { path: "a.mp4", from: 3.4, to: 5.0, key_from: 2.0, fps, choice, folder: "", title: "A" }
+            let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Clips, asking_slow: .Some(ask) } }
+            let w = drawn_at(d, [wide, high])
+            let .Some(all) = w.rect_of(panel) else { assert false; return }
+            assert all.x >= -0.5 && all.x + all.w <= wide + 0.5 && all.y >= -0.5 && all.y + all.h <= high + 0.5
+            for part in ["what", "length", "fps", "start"] {
+                let .Some(txt) = w.rect_of(panel.child(part)) else { assert false; return }
+                assert txt.x >= all.x - 0.5 && txt.x + txt.w <= all.x + all.w + 0.5
+            }
+            for key in ["slow_half", "slow_quarter"] {
+                let .Some(row) = w.rect_of(panel.child(key)) else { assert false; return }
+                let .Some(lbl) = w.rect_of(panel.child(key).child("face").child("label")) else { assert false; return }
+                assert row.x >= all.x - 0.5 && row.x + row.w <= all.x + all.w + 0.5
+                assert lbl.x >= row.x - 0.5 && lbl.x + lbl.w <= row.x + row.w + 0.5
+            }
+            let .Some(cancel) = w.rect_of(panel.child("answers").child("cancel").child("hit")) else { assert false; return }
+            let .Some(save) = w.rect_of(panel.child("answers").child("save").child("hit")) else { assert false; return }
+            assert cancel.x >= all.x && save.x + save.w <= all.x + all.w + 0.5 && save.x >= cancel.x + cancel.w - 0.5
+            let .Some(half) = w.rect_of(panel.child("slow_half").child("hit")) else { assert false; return }
+            let .Some(quarter) = w.rect_of(panel.child("slow_quarter").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [half.x + half.w / 2.0, half.y + half.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .PickSlow { choice: clip.SlowChoice.Half }
+            press_at(mut d, mut w, [quarter.x + quarter.w / 2.0, quarter.y + quarter.h / 2.0])
+            assert d.said.len() == 2 && d.said[1] is .PickSlow { choice: clip.SlowChoice.Quarter }
+            press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+            assert d.said[d.said.len() - 1] is .CloseSlow
+            press_at(mut d, mut w, [save.x + save.w / 2.0, save.y + save.h / 2.0])
+            assert d.said[d.said.len() - 1] is .StartSlow
+            w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+            assert d.said[d.said.len() - 1] is .CloseSlow
+            w.input_with(mut d, .Key { key: .Enter }, show_drawn, hear_drawn)
+            assert d.said[d.said.len() - 1] is .StartSlow
+        }
+    }
+}
+
+test "the open clip's menu offers Sound levels only with both tracks, fits at 760 and 1120, and presses" {
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        for maxed in [false, true] {
+            let i = some_clip("a.mp4", true)
+            if maxed { i.taped = true; i.auto = "Laughter" }
+            let d = on_page(i.clone(), [i.clone()], false)
+            d.s.with_open({ mut o => o.multi_audio = true })
+            d.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0, copies: true })
+            let w = drawn_at(d, [wide, high])
+            let .Some(row) = w.rect_of(aside.child("levels")) else { assert false; return }
+            let .Some(all) = w.rect_of(panel) else { assert false; return }
+            let .Some(last) = w.rect_of(panel.child("delete")) else { assert false; return }
+            assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= high + 0.5
+            assert last.y + last.h <= high + 0.5 && last.h >= 26.0
+            let .Some(lbl) = w.rect_of(aside.child("levels").child("face").child("label")) else { assert false; return }
+            assert lbl.x >= row.x - 0.5 && lbl.x + lbl.w <= row.x + row.w + 0.5 && row.h >= 26.0
+            press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .SoundLevels
+            // Without separate game and microphone tracks there is no row.
+            let d0 = on_page(i.clone(), [i.clone()], false)
+            d0.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0, copies: true })
+            let w0 = drawn_at(d0, [wide, high])
+            assert w0.rect_of(aside.child("levels")).is_none()
+            // And the list's menu does not offer it either.
+            let d2 = Drawn { s: State {
+                host: 0, settings: clip.Settings {}, all_items: [i.clone()], items: [i.clone()],
+                page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 300.0, copies: true })
+            } }
+            let w2 = drawn_at(d2, [wide, high])
+            assert w2.rect_of(aside.child("levels")).is_none()
+        }
+    }
+}
+
+test "the sound levels question has both sliders and numbers, fits at 760 and 1120, and offers Save only when changed" {
+    let panel = ui.key("window").child("question").child("place").child("panel")
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        for (game, voice) in [(100u32, 100u32), (50u32, 200u32), (200u32, 25u32)] {
+            let ask = LevelsAsk { path: "a.mp4", from: 0.5, to: 2.5, levels: clip.Levels { game, voice }, folder: "", title: "A" }
+            let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Clips, asking_levels: .Some(ask) } }
+            let w = drawn_at(d, [wide, high])
+            let .Some(all) = w.rect_of(panel) else { assert false; return }
+            assert all.x >= -0.5 && all.x + all.w <= wide + 0.5 && all.y >= -0.5 && all.y + all.h <= high + 0.5
+            let .Some(what) = w.rect_of(panel.child("what")) else { assert false; return }
+            assert what.x >= all.x - 0.5 && what.x + what.w <= all.x + all.w + 0.5 && what.y >= all.y - 0.5 && what.y + what.h <= all.y + all.h + 0.5
+            for key in ["game", "microphone"] {
+                let .Some(row) = w.rect_of(panel.child(key)) else { assert false; return }
+                let .Some(lbl) = w.rect_of(panel.child(key).child("name").child("label")) else { assert false; return }
+                let .Some(sl) = w.rect_of(panel.child(key).child("slider")) else { assert false; return }
+                let .Some(pc) = w.rect_of(panel.child(key).child("percent").child("n")) else { assert false; return }
+                assert row.x >= all.x - 0.5 && row.x + row.w <= all.x + all.w + 0.5
+                assert row.y >= all.y - 0.5 && row.y + row.h <= all.y + all.h + 0.5
+                assert lbl.x >= row.x - 0.5 && lbl.x + lbl.w <= row.x + row.w + 0.5
+                assert sl.x >= lbl.x + lbl.w - 0.5 && sl.x + sl.w <= pc.x + 0.5
+                assert pc.x + pc.w <= row.x + row.w + 0.5
+            }
+            let .Some(cancel) = w.rect_of(panel.child("answers").child("cancel").child("hit")) else { assert false; return }
+            let changed = game != 100 || voice != 100
+            if changed {
+                let .Some(save) = w.rect_of(panel.child("answers").child("save").child("hit")) else { assert false; return }
+                assert save.x >= all.x && save.x + save.w <= all.x + all.w + 0.5 && save.x >= cancel.x + cancel.w - 0.5
+                press_at(mut d, mut w, [save.x + save.w / 2.0, save.y + save.h / 2.0])
+                assert d.said.len() == 1 && d.said[0] is .StartLevels
+                w.input_with(mut d, .Key { key: .Enter }, show_drawn, hear_drawn)
+                assert d.said[d.said.len() - 1] is .StartLevels
+            } else {
+                assert w.rect_of(panel.child("answers").child("save")).is_none()
+                w.input_with(mut d, .Key { key: .Enter }, show_drawn, hear_drawn)
+                assert d.said.len() == 0
+            }
+            press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+            assert d.said[d.said.len() - 1] is .CloseLevels
+            w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+            assert d.said[d.said.len() - 1] is .CloseLevels
+        }
+    }
+    // Each slider steps by 5 and says which side changed.
+    let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Clips, asking_levels: .Some(LevelsAsk { path: "a.mp4", from: 0.0, to: 2.0, levels: clip.Levels { game: 100, voice: 195 }, title: "A" }) } }
+    let w = drawn_at(d, [1120.0, 760.0])
+    let .Some(gs) = w.rect_of(panel.child("game").child("slider")) else { assert false; return }
+    let gy = gs.y + gs.h / 2.0
+    w.input_with(mut d, .Down { x: gs.x + gs.w / 2.0, y: gy }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Move { x: gs.x + gs.w - 4.0, y: gy }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Up { x: gs.x + gs.w - 4.0, y: gy }, show_drawn, hear_drawn)
+    assert d.said.len() >= 1 && d.said[d.said.len() - 1] is .PickLevel { game: true, value: 200 }
+    let .Some(vs) = w.rect_of(panel.child("microphone").child("slider")) else { assert false; return }
+    let vy = vs.y + vs.h / 2.0
+    let before = d.said.len()
+    w.input_with(mut d, .Down { x: vs.x + 20.0, y: vy }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Move { x: vs.x + 4.0, y: vy }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Up { x: vs.x + 4.0, y: vy }, show_drawn, hear_drawn)
+    assert d.said.len() > before && d.said[d.said.len() - 1] is .PickLevel { game: false, value: 0 }
+}
+
+test "the menu offers session changes only by session, fits the smallest window and a usual one, and presses" {
+    let t0: i64 = 1_700_000_000_000_000_000
+    let min: i64 = 60_000_000_000
+    let items: Vec<Item> = [
+        listed("DOOM\\a.mp4", "DOOM", t0 + 60 * min, true, false),
+        listed("DOOM\\b.mp4", "DOOM", t0 + 59 * min, true, false),
+        listed("DOOM\\c.mp4", "DOOM", t0 + 58 * min, true, false),
+        listed("DOOM\\d.mp4", "DOOM", t0 + 20 * min, true, false),
+        listed("DOOM\\e.mp4", "DOOM", t0 + 19 * min, true, false)
+    ]
+    let edits: Vec<clip.SessionEdit> = [clip.SessionEdit { key: "doom\\a.mp4", start: true }]
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    for by_session in [false, true] { for size in [[760.0f32, 560.0], [1120.0, 790.0]] {
+        let d = Drawn { s: State {
+            host: 0, scanned: true, all_items: items.clone(), items: items.clone(), sessions: edits.clone(), sessions_ok: true
+            settings: clip.Settings { by_session }, page: .Clips, menu: .Some(Menu { index: 1, x: 300.0, y: 780.0 })
+        } }
+        d.s.evenings = clip.evenings_with(plays_for(d.s, d.s.items), d.s.sessions)
+        d.s.evening_of = session_keys(d.s.evenings)
+        let w = drawn_at(d, size)
+        let .Some(all) = w.rect_of(panel) else { assert false; return }
+        assert all.x >= 0.0 && all.x + all.w <= size[0] + 0.6 && all.y >= 0.0 && all.y + all.h <= size[1]
+        let .Some(last) = w.rect_of(panel.child("delete")) else { assert false; return }
+        assert last.y + last.h <= size[1] && last.h >= 26.0
+        for key in ["session_split", "session_join", "session_undo"] {
+            let row = panel.child(key)
+            if !by_session {
+                assert w.rect_of(row).is_none()
+                continue
+            }
+            let .Some(r) = w.rect_of(row) else { assert false; return }
+            let .Some(lbl) = w.rect_of(row.child("face").child("label")) else { assert false; return }
+            assert lbl.x >= r.x - 0.5 && lbl.x + lbl.w <= r.x + r.w + 0.5
+            assert r.x >= all.x - 0.5 && r.x + r.w <= all.x + all.w + 0.5 && r.y >= all.y - 0.5 && r.y + r.h <= all.y + all.h + 0.5
+        }
+        if by_session {
+            let .Some(split) = w.rect_of(panel.child("session_split").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [split.x + split.w / 2.0, split.y + split.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .SessionSplit
+            let .Some(join) = w.rect_of(panel.child("session_join").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [join.x + join.w / 2.0, join.y + join.h / 2.0])
+            assert d.said.len() == 2 && d.said[1] is .SessionJoin
+            let .Some(undo) = w.rect_of(panel.child("session_undo").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [undo.x + undo.w / 2.0, undo.y + undo.h / 2.0])
+            assert d.said.len() == 3 && d.said[2] is .SessionUndo
+        }
+    } }
+}
+
+test "the menu starts a new session only inside one, joins only the same game, and undoes only edits" {
+    let t0: i64 = 1_700_000_000_000_000_000
+    let min: i64 = 60_000_000_000
+    let items: Vec<Item> = [
+        listed("DOOM\\a.mp4", "DOOM", t0 + 60 * min, true, false),
+        listed("DOOM\\b.mp4", "DOOM", t0 + 59 * min, true, false),
+        listed("DOOM\\c.mp4", "DOOM", t0 + 58 * min, true, false),
+        listed("Apex\\d.mp4", "Apex", t0 + 20 * min, true, false),
+        listed("DOOM\\e.mp4", "DOOM", t0 + 19 * min, true, false)
+    ]
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    // The first clip in time cannot start a session; the previous one is another game, and nothing was edited.
+    let d = Drawn { s: State {
+        host: 0, scanned: true, all_items: items.clone(), items: items.clone(),
+        settings: clip.Settings { by_session: true }, page: .Clips, menu: .Some(Menu { index: 2, x: 300.0, y: 80.0 })
+    } }
+    let w = drawn_at(d, [1120.0, 790.0])
+    assert w.rect_of(panel.child("session_split")).is_none()
+    assert w.rect_of(panel.child("session_join")).is_none()
+    assert w.rect_of(panel.child("session_undo")).is_none()
+    // The newest clip of a session may start one; the older Apex session is between, so no join.
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 80.0 })
+    let w2 = drawn_at(d, [1120.0, 790.0])
+    assert w2.rect_of(panel.child("session_split")).is_some()
+    assert w2.rect_of(panel.child("session_join")).is_none()
+}
+
+test "on the disk shows Show them and the rate at 760 and 1120, with and without something to go" {
+    let day_ns: i64 = 86_400_000_000_000
+    let today = 200 * day_ns
+    let items: Vec<Item> = []
+    for i in 0..4u64 {
+        let it = listed("C:\\Clips\\DOOM\\DOOM 2026-12-30 10.00.0${i}.mp4", "DOOM", today - 28 * day_ns + i.to_i64() * 7 * day_ns, true, false)
+        it.bytes = 14_000_000_000
+        items.push(move it)
+    }
+    for i in 0..3u64 {
+        let it = listed("C:\\Clips\\DOOM\\DOOM 2026-12-30 09.00.0${i}.mp4", "DOOM", today - 40 * day_ns + i.to_i64() * day_ns, true, true)
+        it.bytes = 600_000_000
+        it.session = true
+        items.push(move it)
+    }
+    for wide in [760.0f32, 1120.0] {
+        for space in [1u32, 0u32] {
+            let d = Drawn { s: State {
+                host: 0, settings: clip.Settings { hotkeys: [], auto_record: true, record_space: space }, all_items: items.clone(), items: [items[0].clone()],
+                page: .Settings, settings_tab: TAB_FILES, scanned: true, today,
+                disk: .Some(DiskStats { free: 151_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+            } }
+            d.s.refresh_storage()
+            let w = drawn_at(d, [wide, 2200.0])
+            let storage = ui.key("window").child("root").child("settings_page").child("settings_4").child("disk").child("box").child("storage")
+            let .Some(box_) = w.rect_of(storage) else { assert false; return }
+            assert box_.x >= 0.0 && box_.x + box_.w <= wide + 0.5
+            let .Some(growth) = w.rect_of(storage.child("growth")) else { assert false; return }
+            let .Some(gtext) = w.rect_of(storage.child("growth").child("text")) else { assert false; return }
+            assert growth.x >= box_.x - 0.5 && growth.x + growth.w <= box_.x + box_.w + 0.5
+            assert gtext.x >= growth.x - 0.5 && gtext.x + gtext.w <= growth.x + growth.w + 0.5
+            let .Some(st) = d.s.storage else { assert false; return }
+            assert st.growth is .Some(g) && g.weekly == 14_000_000_000 && g.lasting == .Weeks { weeks: 9 }
+            if space == 1 {
+                assert st.going.len() == 2
+                let .Some(next_) = w.rect_of(storage.child("next")) else { assert false; return }
+                let .Some(ntext) = w.rect_of(storage.child("next").child("text")) else { assert false; return }
+                let .Some(show) = w.rect_of(storage.child("next").child("show_them").child("hit")) else { assert false; return }
+                assert next_.x >= box_.x - 0.5 && next_.x + next_.w <= box_.x + box_.w + 0.5
+                assert ntext.x >= next_.x - 0.5 && ntext.x + ntext.w <= show.x + 0.5
+                assert show.x + show.w <= next_.x + next_.w + 0.5 && show.w > 48.0
+                assert growth.y >= next_.y + next_.h - 0.5
+                press_at(mut d, mut w, [show.x + show.w / 2.0, show.y + show.h / 2.0])
+                assert d.said.len() == 1 && d.said[0] is .ShowGoing
+            } else {
+                assert st.going.len() == 0 && w.rect_of(storage.child("next")).is_none()
+            }
+            // The same width in the smallest and the usual window keeps every row inside it.
+            let small_h = if wide == 760.0 { 560.0 } else { 760.0 }
+            let d2 = Drawn { s: State {
+                host: 0, settings: clip.Settings { hotkeys: [], auto_record: true, record_space: space }, all_items: items.clone(), items: [items[0].clone()],
+                page: .Settings, settings_tab: TAB_FILES, scanned: true, today,
+                disk: .Some(DiskStats { free: 151_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+            } }
+            d2.s.refresh_storage()
+            let ws = drawn_at(d2, [wide, small_h])
+            let .Some(sbox) = ws.rect_of(storage) else { assert false; return }
+            assert sbox.x >= 0.0 && sbox.x + sbox.w <= wide + 0.5
+            let .Some(sg) = ws.rect_of(storage.child("growth")) else { assert false; return }
+            let .Some(sgt) = ws.rect_of(storage.child("growth").child("text")) else { assert false; return }
+            assert sg.x >= 0.0 && sg.x + sg.w <= wide + 0.5 && sgt.x >= sg.x - 0.5 && sgt.x + sgt.w <= sg.x + sg.w + 0.5
+            if space == 1 {
+                let .Some(sn) = ws.rect_of(storage.child("next")) else { assert false; return }
+                let .Some(snt) = ws.rect_of(storage.child("next").child("text")) else { assert false; return }
+                let .Some(ss) = ws.rect_of(storage.child("next").child("show_them").child("hit")) else { assert false; return }
+                assert sn.x >= 0.0 && sn.x + sn.w <= wide + 0.5 && ss.x + ss.w <= sn.x + sn.w + 0.5
+                assert snt.x >= sn.x - 0.5 && snt.x + snt.w <= ss.x + 0.5
+            }
+        }
+    }
+}
+
+test "the list of the next clean-up says why, fits 760 and 1120, and can be left" {
+    let day_ns: i64 = 86_400_000_000_000
+    let today = 200 * day_ns
+    let items: Vec<Item> = []
+    for i in 0..3u64 {
+        let it = listed("C:\\Clips\\DOOM\\DOOM 2026-12-30 10.00.0${i}.mp4", "DOOM", today - 2 * day_ns + i.to_i64() * 60 * 60 * 1_000_000_000, true, true)
+        it.bytes = 600_000_000
+        it.session = true
+        items.push(move it)
+    }
+    // A starred one is safe and never on the next clean-up's list.
+    let safe = listed("C:\\Clips\\DOOM\\DOOM 2026-12-30 08.00.00.mp4", "DOOM", today - 3 * day_ns, true, true)
+    safe.bytes = 600_000_000
+    safe.session = true
+    items.push(safe)
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings { hotkeys: [], auto_record: true, record_space: 1 }, all_items: items.clone(), items: [],
+            page: .Clips, scanned: true, today,
+            stars: [clip.star_key("C:\\Clips\\DOOM\\DOOM 2026-12-30 08.00.00.mp4")],
+            disk: .Some(DiskStats { free: 500_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+            narrow: Narrow { going: true },
+        } }
+        d.s.apply_filter()
+        assert d.s.items.len() == 2
+        let w = drawn_at(d, size)
+        let root = ui.key("window").child("root")
+        let .Some(line) = w.rect_of(root.child("going_line")) else { assert false; return }
+        let .Some(text) = w.rect_of(root.child("going_line").child("text")) else { assert false; return }
+        let .Some(leave) = w.rect_of(root.child("going_line").child("show_all").child("hit")) else { assert false; return }
+        assert line.x >= 0.0 && line.x + line.w <= size[0] + 0.5 && line.y >= HEAD_H && line.y + line.h <= size[1]
+        assert text.x >= line.x - 0.5 && text.x + text.w <= leave.x + 0.5
+        assert leave.x + leave.w <= line.x + line.w + 0.5 && leave.w > 40.0
+        let .Some(clips) = w.rect_of(root.child("clips")) else { assert false; return }
+        assert clips.y >= line.y + line.h - 0.5
+        press_at(mut d, mut w, [leave.x + leave.w / 2.0, leave.y + leave.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Everything
+        d.said.clear()
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && d.said[0] is .Everything
+    }
+}
+
+test "the strip says making smaller with its place and percent and fits at 760 and 1120" {
+    let card = ui.key("window").child("export_strip").child("card")
+    for wide in [760.0f32, 1120.0] {
+        for (at, total) in [(2u32, 5u32), (0u32, 1u32)] {
+            let d = Drawn { s: State {
+                host: 0, settings: clip.Settings {}, page: .Clips,
+                exporting: .Some(ExportWork { title: "Dragon steal · Ahri", kind: .Smaller, percent: 40, at, total })
+            } }
+            let w = drawn_at(d, [wide, 600.0])
+            let .Some(c) = w.rect_of(card) else { assert false; return }
+            assert c.x >= 0.0 && c.x + c.w <= wide + 0.6 && c.y >= 0.0 && c.y + c.h <= 600.0
+            assert w.rect_of(card.child("top").child("words").child("title")).is_some()
+            assert w.rect_of(card.child("top").child("words").child("status")).is_some()
+            let .Some(cancel) = w.rect_of(card.child("top").child("cancel").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .CancelExport
+        }
+    }
+}
+
+priv fn pick_answers(laugh_good: u64, laugh_bad: u64, yell_good: u64, yell_bad: u64) -> Vec<clip.Pick> {
+    let out: Vec<clip.Pick> = []
+    for i in 0..laugh_good { out.push(clip.Pick { key: "lg${i}.mp4", kind: "laughter", good: true, at: i.to_i64() }) }
+    for i in 0..laugh_bad { out.push(clip.Pick { key: "lb${i}.mp4", kind: "laughter", good: false, at: i.to_i64() }) }
+    for i in 0..yell_good { out.push(clip.Pick { key: "yg${i}.mp4", kind: "yelling", good: true, at: i.to_i64() }) }
+    for i in 0..yell_bad { out.push(clip.Pick { key: "yb${i}.mp4", kind: "yelling", good: false, at: i.to_i64() }) }
+    out
+}
+
+test "the menu offers Good pick and False alarm for reaction auto clips at 760 and 1120" {
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        let item = listed("DOOM\\a.mp4", "DOOM", 1_000, true, false)
+        item.auto = "Laughter"
+        let key = clip.star_key(item.path)
+        let panel = ui.key("window").child("menu").child("place").child("panel")
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [item.clone()], items: [item.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: high - 40.0 })
+        } }
+        let w = drawn_at(d, [wide, high])
+        let .Some(all) = w.rect_of(panel) else { assert false; return }
+        assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= high + 0.6
+        let .Some(good) = w.rect_of(panel.child("good_pick")) else { assert false; return }
+        let .Some(bad) = w.rect_of(panel.child("false_alarm")) else { assert false; return }
+        assert w.rect_of(panel.child("good_pick").child("face").child("tick").child("check")).is_none()
+        assert w.rect_of(panel.child("false_alarm").child("face").child("tick").child("check")).is_none()
+        press_at(mut d, mut w, [good.x + 40.0, good.y + good.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Pick { good: true }
+        let d2 = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [item.clone()], items: [item.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: high - 40.0 })
+        } }
+        let w2 = drawn_at(d2, [wide, high])
+        let .Some(row2) = w2.rect_of(panel.child("false_alarm")) else { assert false; return }
+        press_at(mut d2, mut w2, [row2.x + 40.0, row2.y + row2.h / 2.0])
+        assert d2.said.len() == 1 && d2.said[0] is .Pick { good: false }
+        // The chosen one has a check mark.
+        let d3 = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [item.clone()], items: [item.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: high - 40.0 }),
+            picks: [clip.Pick { key: key.clone(), kind: "laughter", good: true, at: 10 }], picks_ok: true
+        } }
+        let w3 = drawn_at(d3, [wide, high])
+        assert w3.rect_of(panel.child("good_pick").child("face").child("tick").child("check")).is_some()
+        assert w3.rect_of(panel.child("false_alarm").child("face").child("tick").child("check")).is_none()
+        let d4 = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [item.clone()], items: [item.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: high - 40.0 }),
+            picks: [clip.Pick { key, kind: "laughter", good: false, at: 10 }], picks_ok: true
+        } }
+        let w4 = drawn_at(d4, [wide, high])
+        assert w4.rect_of(panel.child("good_pick").child("face").child("tick").child("check")).is_none()
+        assert w4.rect_of(panel.child("false_alarm").child("face").child("tick").child("check")).is_some()
+    }
+}
+
+test "the menu does not offer reaction answers for other clips" {
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    for auto in ["", "Ace", "3K", "Objective", "Pentakill"] {
+        let item = listed("DOOM\\a.mp4", "DOOM", 1_000, true, false)
+        item.auto = auto.clone()
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [item.clone()], items: [item.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+        } }
+        let w = drawn_at(d, [760.0, 560.0])
+        assert w.rect_of(panel.child("good_pick")).is_none() && w.rect_of(panel.child("false_alarm")).is_none()
+    }
+    // A selection of two is not one clip to judge.
+    let a = listed("DOOM\\a.mp4", "DOOM", 1_000, true, false)
+    a.auto = "Excitement"
+    let b = listed("DOOM\\b.mp4", "DOOM", 2_000, true, false)
+    b.auto = "Big play"
+    let d = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, all_items: [a.clone(), b.clone()], items: [a.clone(), b.clone()],
+        selected: [a.path.clone(), b.path.clone()], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    } }
+    let w = drawn_at(d, [760.0, 560.0])
+    assert w.rect_of(panel.child("good_pick")).is_none() && w.rect_of(panel.child("false_alarm")).is_none()
+}
+
+test "Settings shows the reaction tally and a lower sensitivity key at 760 and 1120" {
+    let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("auto").child("box")
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        // The example: 9 of 10 laughter, 8 of 13 yelling. No line under it.
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] },
+            page: .Settings, settings_tab: TAB_AUTOMATIC, picks: pick_answers(9, 1, 8, 5), picks_ok: true
+        } }
+        let w = drawn_at(d, [wide, high])
+        let .Some(b) = w.rect_of(box) else { assert false; return }
+        let summary = box.child("picks").child("picks_summary")
+        let .Some(line) = w.rect_of(summary.child("line_0").child("text")) else { assert false; return }
+        assert line.x >= b.x - 0.6 && line.x + line.w <= b.x + b.w + 0.6
+        assert line.y >= b.y - 0.6 && line.y + line.h <= b.y + b.h + 0.6
+        assert w.rect_of(summary.child("line_1")).is_none()
+        assert w.rect_of(box.child("picks").child("picks_alarm")).is_none()
+        // Most yelling were false alarms: a second line and a key one step lower.
+        let d2 = Drawn { s: State {
+            host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] },
+            page: .Settings, settings_tab: TAB_AUTOMATIC, picks: pick_answers(4, 0, 1, 5), picks_ok: true
+        } }
+        let w2 = drawn_at(d2, [wide, high])
+        let .Some(b2) = w2.rect_of(box) else { assert false; return }
+        let alarm = box.child("picks").child("picks_alarm")
+        let .Some(a) = w2.rect_of(alarm) else { assert false; return }
+        assert a.x >= b2.x - 0.6 && a.x + a.w <= b2.x + b2.w + 0.6 && a.y + a.h <= b2.y + b2.h + 0.6
+        let .Some(say) = w2.rect_of(alarm.child("words").child("line_0").child("text")) else { assert false; return }
+        assert say.x >= a.x - 0.6 && say.x + say.w <= a.x + a.w + 0.6
+        // The line is broken for the room beside the key, and has that room.
+        assert say.w > 380.0
+        let .Some(key) = w2.rect_of(alarm.child("sensitivity").child("hit")) else { assert false; return }
+        assert key.x + key.w <= a.x + a.w + 0.6 && key.x >= say.x + say.w
+        // Pressed where the whole page is in view.
+        let w2t = drawn_at(d2, [wide, 1400.0])
+        let .Some(key2) = w2t.rect_of(alarm.child("sensitivity").child("hit")) else { assert false; return }
+        press_at(mut d2, mut w2t, [key2.x + key2.w / 2.0, key2.y + key2.h / 2.0])
+        assert d2.said.len() == 1 && d2.said[0] is .Set(.AutoSensitivity(0))
+    }
+}
+
+test "reaction tally limits: five to show, ten and over half for the key, none at the lowest step" {
+    let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("auto").child("box")
+    // Fewer than five answers: nothing.
+    let four = Drawn { s: State {
+        host: 0, settings: clip.Settings { auto_clip: true, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUTOMATIC,
+        picks: pick_answers(4, 0, 0, 0), picks_ok: true
+    } }
+    let w4 = drawn_at(four, [760.0, 560.0])
+    assert w4.rect_of(box.child("picks")).is_none()
+    // Nine answers all wrong: still no second line.
+    let nine = Drawn { s: State {
+        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUTOMATIC,
+        picks: pick_answers(0, 9, 0, 0), picks_ok: true
+    } }
+    let w9 = drawn_at(nine, [760.0, 560.0])
+    assert w9.rect_of(box.child("picks").child("picks_summary").child("line_0").child("text")).is_some()
+    assert w9.rect_of(box.child("picks").child("picks_alarm")).is_none()
+    // Ten answers, exactly half of one kind wrong: not more than half.
+    let half = Drawn { s: State {
+        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUTOMATIC,
+        picks: pick_answers(2, 2, 6, 0), picks_ok: true
+    } }
+    let wh = drawn_at(half, [760.0, 560.0])
+    assert wh.rect_of(box.child("picks").child("picks_summary").child("line_0").child("text")).is_some()
+    assert wh.rect_of(box.child("picks").child("picks_alarm")).is_none()
+    // At the lowest step the line stays, with no key.
+    let low = Drawn { s: State {
+        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 0, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUTOMATIC,
+        picks: pick_answers(0, 10, 0, 0), picks_ok: true
+    } }
+    let wl = drawn_at(low, [760.0, 560.0])
+    assert wl.rect_of(box.child("picks").child("picks_alarm")).is_some()
+    assert wl.rect_of(box.child("picks").child("picks_alarm").child("sensitivity")).is_none()
+    // An unreadable file shows no tally.
+    let broken = Drawn { s: State {
+        host: 0, settings: clip.Settings { auto_clip: true, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUTOMATIC,
+        picks: pick_answers(9, 1, 8, 5), picks_ok: false
+    } }
+    let wb = drawn_at(broken, [760.0, 560.0])
+    assert wb.rect_of(box.child("picks")).is_none()
+}
+
+test "the open clip's menu offers Save picture and fits 760 by 560 with every row, not the list's" {
+    let i = some_clip("a.mp4", true)
+    i.taped = true
+    i.seconds = 20.0
+    i.auto = "Laughter"
+    let d = on_page(i.clone(), [i.clone()], false)
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
+    let w = drawn_at(d, [760.0, 560.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    let .Some(all) = w.rect_of(panel) else { assert false; return }
+    assert all.x >= -0.5 && all.x + all.w <= 760.5 && all.y >= -0.5 && all.y + all.h <= 560.5
+    for key in ["star", "tags", "good_pick", "false_alarm", "rename", "copy", "discord", "copies", "show", "upload", "game", "profile", "delete"] {
+        let .Some(row) = w.rect_of(panel.child(key)) else { assert false; return }
+        assert row.y >= all.y - 0.5 && row.y + row.h <= all.y + all.h + 0.5 && row.h == MENU_ROW
+    }
+    let .Some(row) = w.rect_of(aside.child("picture")) else { assert false; return }
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SavePicture
+    // In the list it is not offered.
+    let d2 = on_page(i.clone(), [i.clone()], false)
+    d2.s.page = .Clips
+    d2.s.open = .None
+    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 500.0, copies: true })
+    let w2 = drawn_at(d2, [760.0, 560.0])
+    assert w2.rect_of(aside.child("picture")).is_none()
+    // A screenshot has no picture of its own to save.
+    let shot = Item { path: "a.png", source: "DOOM", video: false, bytes: 1, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+    let d3 = on_page(shot.clone(), [shot], false)
+    d3.s.menu = .Some(Menu { index: 0, x: 300.0, y: 500.0, copies: true })
+    let w3 = drawn_at(d3, [1280.0, 800.0])
+    assert w3.rect_of(aside.child("picture")).is_none()
+}
+
+test "Save picture is on the S key on a clip's page and in full screen" {
+    for full in [false, true] {
+        let i = some_clip("a.mp4", false)
+        let d = on_page(i.clone(), [i], full)
+        let w = drawn_at(d, [1280.0, 800.0])
+        w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 's' } }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && d.said[0] is .SavePicture
+    }
+    let shot = Item { path: "a.png", source: "DOOM", video: false, bytes: 1, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+    let d = on_page(shot.clone(), [shot], false)
+    let w = drawn_at(d, [1280.0, 800.0])
+    w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 's' } }, show_drawn, hear_drawn)
+    assert d.said.len() == 0
+}
+
+test "Save a copy opens its rows beside the menu, in the window wherever the menu is" {
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    for full_rows in [false, true] { for size in [[760.0f32, 560.0f32], [1120.0, 760.0]] { for at in [[4.0f32, 4.0f32], [size[0] / 2.0, size[1] / 2.0], [size[0] - 4.0, size[1] - 4.0]] {
+        let i = some_clip("a.mp4", true)
+        i.taped = full_rows
+        let d = on_page(i.clone(), [i.clone()], false)
+        d.s.with_open({ mut o => o.multi_audio = full_rows })
+        d.s.menu = .Some(Menu { index: 0, x: at[0], y: at[1] })
+        let w = drawn_at(d, size)
+        let .Some(before) = w.rect_of(panel) else { assert false; return }
+        assert w.rect_of(aside).is_none()
+        let .Some(row) = w.rect_of(panel.child("copies")) else { assert false; return }
+        press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .MenuCopies
+        d.s.turn_copies()
+        redraw(d, mut w)
+        let .Some(after) = w.rect_of(panel) else { assert false; return }
+        assert after.x == before.x && after.y == before.y && after.h == before.h
+        let .Some(side) = w.rect_of(aside) else { assert false; return }
+        assert side.x >= 0.0 && side.x + side.w <= size[0] && side.y >= 0.0 && side.y + side.h <= size[1]
+        // Beside it, never over it.
+        assert side.x >= after.x + after.w || side.x + side.w <= after.x
+        let count: u64 = 0
+        for key in ["upright", "cover", "slow", "levels", "smaller", "save_highlights", "picture"] {
+            if w.rect_of(aside.child(key)) is .Some(r) { count += 1; assert r.y >= side.y && r.y + r.h <= side.y + side.h }
+        }
+        assert count == if full_rows { 7 } else { 5 }
+        // The first is where the pointer is, unless there is no room for all below it.
+        let .Some(first) = w.rect_of(aside.child("upright")) else { assert false; return }
+        assert std.f32.abs(first.y - row.y) < 1.0 || side.y + side.h > size[1] - 12.0
+        // Pressing it again closes them, and one of them is said as it is.
+        press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+        assert d.said.len() == 2 && d.said[1] is .MenuCopies
+        press_at(mut d, mut w, [first.x + 40.0, first.y + first.h / 2.0])
+        assert d.said.len() == 3 && d.said[2] is .StartUpright
+    } } }
 }

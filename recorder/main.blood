@@ -39,6 +39,7 @@ pub fn main() -> u8 {
             if first != "--background" { open_library("") }
             return 0
         }
+        win.keep_faults(.Recorder)
         run(first != "--background")
     } }
 }
@@ -95,10 +96,12 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     let _ = win.Api.co_initialize(0, 2)
     stay_awake()
     let page = try { win.Page.create()? } catch { win.Error { .. } => return 1 }
+    page.set(.HeardTimes, win.HEARD_TIMES)
     let settings = win.load_settings()
     set_autostart(settings.autostart)
+    let resolved = clip.effective_named(settings, "", "")
     let s = Shared {
-        control: std.sync.Mutex.new(Control { settings: settings.clone(), target: .Display(win.primary_monitor()) })
+        control: std.sync.Mutex.new(Control { settings: settings.clone(), video: clip.video_settings(settings.clone(), "", ""), target: .Display(win.primary_monitor()), game_settings: resolved })
         ring: std.sync.Mutex.new(clip.Ring {})
         wave: std.sync.Mutex.new(clip.WaveRing {})
         auto: std.sync.Mutex.new(AutoFeed {})
@@ -110,6 +113,8 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         tape_wake: win.Api.create_event(0, 0, 0, 0)
         sound_wake: win.Api.create_event(0, 0, 0, 0)
         auto_wake: win.Api.create_event(0, 0, 0, 0)
+        troubles: std.sync.Mutex.new([])
+        trouble_wake: win.Api.create_event(0, 0, 0, 0)
     }
     let hwnd = create_window()
     if show_library { open_library("") }
@@ -122,6 +127,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         let wow = fork { wow_task(s) }
         let auto = fork { auto_task(s) }
         let tape = fork { tape_task(s) }
+        let troubles = fork { trouble_task(s) }
         messages(s, hwnd)
         let _ = roll(s, 2)
         s.control.with { mut c => c.quit = true }
@@ -130,6 +136,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         let _ = win.Api.set_event(s.lol_wake)
         let _ = win.Api.set_event(s.wow_wake)
         let _ = win.Api.set_event(s.auto_wake)
+        let _ = win.Api.set_event(s.trouble_wake)
         wake_marks(s)
         video.join_ok()
         sound.join_ok()
@@ -139,12 +146,15 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         wow.join_ok()
         auto.join_ok()
         tape.join_ok()
+        troubles.join_ok()
+        keep_troubles(s)
     }
-    let Shared { control, ring, wave, auto, .. } = move s
+    let Shared { control, ring, wave, auto, troubles, .. } = move s
     let _ = control.into_inner()
     let _ = ring.into_inner()
     let _ = wave.into_inner()
     let _ = auto.into_inner()
+    let _ = troubles.into_inner()
     0
 }
 
@@ -205,12 +215,12 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 set_autostart(new.autostart)
                 hotkeys(s, hwnd, new.hotkeys)
                 let marks = s.control.with { mut c =>
-                    let marks = new.marks != c.settings.marks || new.auto_record != c.settings.auto_record
-                    // Only what changes the encoded video starts the recording again.
-                    let same = new.height == c.settings.height && new.fps == c.settings.fps && new.mbps == c.settings.mbps
-                        && new.hevc == c.settings.hevc && new.seconds == c.settings.seconds && new.display == c.settings.display
-                    if !same { c.version += 1 }
+                    let marks = new.marks != c.settings.marks || clip.wants_game_listener(new) != clip.wants_game_listener(c.settings)
+                    let old_gpu = c.settings.gpu_adapter.clone()
                     c.settings = new.clone()
+                    // Only what changes the encoded video in force, or its device, starts the recording again.
+                    resolve_game(mut c)
+                    if new.gpu_adapter != old_gpu { c.version += 1 }
                     c.model_check += 1
                     marks
                 }
@@ -237,7 +247,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 if what == CLICK { open_library("") }
                 if what == RIGHT_CLICK {
                     let recording = s.page.get(.Recording) != 0
-                    match tray.menu(s.control.with({ mut c => c.settings.clone() }), recording) {
+                    match tray.menu(s.control.with({ mut c => c.video.clone() }), recording) {
                         .Library => open_library("")
                         .Update => open_library("--update")
                         .Clip(seconds) => request(s, chimes, .Clip { id: 0, seconds, at: win.now() })
@@ -326,10 +336,11 @@ priv fn roll(s: Shared, what: u64) -> Option<bool> needs { win.Os, std.Unsafe } 
 /// Records the game (or match/encounter when the game reports match state), if the user wants
 /// automatic recordings. Makes no sound, and leaves a manual recording alone.
 priv fn follow_game(s: Shared, mut f: clip.Follow) needs { win.Os, std.Unsafe } {
+    let whom = f.whom()
     let (on, game, phase, refused, said, passed) = s.control.with { mut c =>
         let passed = c.passed
         c.passed = false
-        (c.settings.auto_record, c.game, c.match_phase, c.refused, c.soon, passed)
+        (records_followed(mut c, whom), c.game, c.match_phase, c.refused, c.soon, passed)
     }
     if passed { f.pass() }
     // It goes on, but is no game any more.
@@ -383,7 +394,9 @@ priv fn sound(s: Shared, chimes: Chimes, which: Sound) needs { win.Os, std.Unsaf
 priv fn request(s: Shared, chimes: Chimes, move r: Request) needs { win.Os, std.Unsafe } {
     sound(s, chimes, if r is .Screenshot(_) { .Screenshot } else { .Clip })
     if r is .Clip { seconds, at, .. } {
+        s.page.set(.Asked, s.page.get(.Asked) + 1)
         let from = at - seconds.to_i64() * clip.SECOND
+        s.control.with { mut c => c.saving += 1 }
         s.ring.with { mut g => g.keep(from) }
         let _ = s.auto.try_with { mut f => f.own.push((from, at)) }
         let _ = win.Api.set_event(s.auto_wake)

@@ -10,7 +10,8 @@ priv const REQUEST: str = "gamestate_integration_phial.cfg"
 pub fn marks_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
     let _ = win.Api.thread_priority(win.Api.current_thread(), -1)
     while !quitting(s) {
-        let on = s.control.with { mut c => c.settings.marks || c.settings.auto_record }
+        // Before a game is known: any game or profile may want these reports.
+        let on = s.control.with { mut c => clip.wants_game_listener(c.settings) }
         if ask_games(on) && on {
             // False when another program has the port.
             if try { hear_games(s)?; true } catch { std.sys.IoError { .. } => false } { continue }
@@ -50,7 +51,7 @@ pub fn ask_games(on: bool) -> bool needs { win.Os, std.sys.Fs } {
 priv fn address() -> std.sys.SocketAddr { .V4 { ip: std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port: clip.REPORT_PORT } }
 
 /// Listens until the setting is turned off or the recorder quits.
-priv fn hear_games(s: Shared) needs { win.Os, std.sys.Net } fails { std.sys.IoError } {
+priv fn hear_games(s: Shared) needs { win.Os, std.Unsafe, std.sys.Net } fails { std.sys.IoError } {
     let door = std.sys.Net.listen(address(), std.sys.ListenOptions {})?
     defer close(move door)
     s.control.with { mut c => c.hearing = true }
@@ -60,15 +61,16 @@ priv fn hear_games(s: Shared) needs { win.Os, std.sys.Net } fails { std.sys.IoEr
         let caller = std.sys.Net.accept_nonblocking(door)?
         let at = win.now()
         defer close(move caller)
-        if s.control.with({ mut c => c.quit || !(c.settings.marks || c.settings.auto_record) }) { return }
+        if s.control.with({ mut c => c.quit || !clip.wants_game_listener(c.settings) }) { return }
         let .Some(text) = report(caller) else { continue }
+        s.page.set(.HeardCs, win.unix_time().to_u64())
         let news = game.hear(text, at)
         let auto_on = s.control.with { mut c =>
             c.place = game.place.clone()
             c.heard = at
             c.match_phase = game.phase
             if c.settings.marks { for m in news { clip.add_mark(mut c.marks, m) } }
-            c.settings.auto_clip && (c.settings.auto_events || c.settings.auto_voice)
+            c.game_settings.auto_clip && (c.settings.auto_events || c.settings.auto_voice)
         }
         if auto_on && news.len() > 0 {
             let _ = s.auto.try_with { mut f => for m in news { f.cs_marks.push(m) } }

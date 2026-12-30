@@ -11,6 +11,10 @@ pub struct Settings {
     /// Megabits per second at most; still pictures use far less.
     pub mbps: u32 = 15
     pub hevc: bool = false
+    /// The graphics adapter for the encoder, as `win.Adapter.key`; empty follows the default.
+    pub gpu_adapter: str = ""
+    /// What recordings and clips are written as: `hybrid_mp4`, `mp4` or `mkv`. Empty is Phial's own choice. See `Container`.
+    pub file_format: str = ""
     pub sound: bool = true
     pub microphone: bool = false
     /// Keep the game and the microphone apart as well, so either can be left out later.
@@ -19,10 +23,16 @@ pub struct Settings {
     pub microphone_id: str = ""
     /// How loud the microphone is in clips and recordings, in percent of how it comes in. Up to 200.
     pub microphone_volume: u32 = 100
+    /// Only record the microphone while a key is held, and for a moment after.
+    pub push_to_talk: bool = false
+    /// The key held for that, as Windows' virtual-key code; 0 is none chosen.
+    pub talk_key: u32 = 0
     /// 0 follows the active window; otherwise a display, counting from 1.
     pub display: u32 = 0
     /// Where clips go; empty is `Videos\Phial`.
     pub folder: str = ""
+    /// Other folders whose videos are shown in the list, never changed or deleted by Phial.
+    pub other_folders: Vec<str> = []
     pub hotkeys: Vec<Hotkey> = first_hotkeys()
     /// The sounds when something is saved, and how loud they are, in percent.
     pub clip_sound: bool = true
@@ -47,18 +57,28 @@ pub struct Settings {
     pub auto_sensitivity: u32 = 1
     /// Record every game from its start until it is closed.
     pub auto_record: bool = false
+    /// Games that do a few things differently (`clip/profiles.blood`). Empty is as before.
+    pub profiles: Vec<Profile> = []
     /// How much room those recordings may take, in gigabytes, before the oldest are deleted; 0 is no limit, `RECORD_SPACE_AUTO` is automatic.
     pub record_space: u32 = 100
     /// What the user said is no game: a program such as `player.exe`, or the name clips of it have.
     pub not_games: Vec<str> = []
     /// Show the clips when a game is closed that some were saved from.
     pub open_after: bool = false
+    /// Say in the library when Phial itself has crashed since last time.
+    pub crash_notice: bool = true
+    /// Time of the newest crash already dealt with, in nanoseconds since 1970; 0 is a fresh install.
+    pub crash_seen: i64 = 0
+    /// What the user said about sending crash reports (`Preference`); empty is to ask for each.
+    pub crash_reports: str = ""
     /// Use the original crimson Vial color theme instead of Astral.
     pub vial_style: bool = false
     /// Non-classic appearance. Old copies still understand vial_style.
     pub elixir: u32 = 0
     /// How marks above the timeline are drawn: 0 Constellation, 1 Notches, 2 Ribbons, 3 Skyline.
     pub mark_style: u32 = 0
+    /// Group the list of clips by session instead of by day.
+    pub by_session: bool = false
     /// How loud the library plays clips, in percent.
     pub player_volume: u32 = 100
     /// Size limit in MB for "Copy for Discord" exports (10, 50, or 100).
@@ -70,7 +90,104 @@ pub struct Settings {
     pub show_deaths: bool = true
     pub show_reactions: bool = true
     pub show_objectives: bool = true
+    /// Whether the first-start page was left, or Phial was already used before it existed.
+    pub welcomed: bool = false
 }
+
+/// Reads the `welcomed` field only if the file has it, to tell an old file from a new one.
+@derive(std.Json) priv struct WelcomeMark {
+    welcomed: Option<bool> = .None
+}
+
+/// Whether a settings file as found at start shows the welcome page. A file that is not there
+/// yet does, unless Phial was `used` before: a file is only written when something is changed, so
+/// one who kept everything as it was has none. One written before the page was left does. An
+/// older file without the field, a damaged one, or one that cannot be read does not.
+pub fn welcome_shown(found: bool, text: Option<str>, used: bool) -> bool {
+    if !found { return !used }
+    let .Some(raw) = text else { return false }
+    let mark = try { std.json.decode<WelcomeMark>(raw)? } catch { std.json.Bad { .. } => return false }
+    match mark.welcomed {
+        .Some(false) => true
+        _ => false
+    }
+}
+
+/// Settings as loaded from a file that was there or not, with `welcomed` carried over so that
+/// an old or damaged file is never mistaken for a new user after the settings are saved again.
+pub fn loaded_settings(found: bool, text: Option<str>, used: bool) -> Settings {
+    let s = if text is .Some(t) { Settings.read(t) } else { Settings {} }
+    let out = s
+    out.welcomed = !welcome_shown(found, text, used)
+    out
+}
+
+/// The three choices on the welcome page.
+@derive(Copy, Eq) pub enum WelcomeQuality { Light, Good, Best }
+
+pub const WELCOME_QUALITIES: [WelcomeQuality; 3] = [.Light, .Good, .Best]
+
+/// Lines, frames per second and megabits per second for a welcome choice.
+pub fn WelcomeQuality.video(q: WelcomeQuality) -> (u32, u32, u32) {
+    match q {
+        .Light => (1080, 30, 8)
+        .Good => (1080, 60, 15)
+        .Best => (0, 60, 50)
+    }
+}
+
+pub fn WelcomeQuality.index(q: WelcomeQuality) -> u32 {
+    match q { .Light => 0, .Good => 1, .Best => 2 }
+}
+
+pub fn welcome_quality_of(v: u32) -> WelcomeQuality {
+    match v { 0 => .Light, 1 => .Good, _ => .Best }
+}
+
+pub fn WelcomeQuality.label(q: WelcomeQuality) -> str {
+    match q { .Light => "Light", .Good => "Good", .Best => "Best" }
+}
+
+/// The welcome choice these settings match, or none when they match none of them.
+pub fn Settings.welcome_quality(s: Settings) -> Option<WelcomeQuality> {
+    for q in [WelcomeQuality.Light, .Good, .Best] {
+        let (height, fps, mbps) = q.video()
+        if s.height == height && s.fps == fps && s.mbps == mbps { return .Some(q) }
+    }
+    .None
+}
+
+pub fn Settings.use_welcome_quality(mut s: Settings, q: WelcomeQuality) {
+    let (height, fps, mbps) = q.video()
+    s.height = height
+    s.fps = fps
+    s.mbps = mbps
+}
+
+/// A graphics card with this much memory of its own is a card of its own.
+pub const OWN_GRAPHICS_BYTES: u64 = 2_000_000_000
+/// Enough system memory that the largest replay fits without strain.
+pub const PLENTY_MEMORY_BYTES: u64 = 16_000_000_000
+
+/// Which quality is recommended from what is known without measuring: Best only with a graphics
+/// card of its own and enough memory, Good otherwise.
+pub fn recommended_quality(dedicated_graphics: u64, memory: u64) -> WelcomeQuality {
+    if dedicated_graphics >= OWN_GRAPHICS_BYTES && memory >= PLENTY_MEMORY_BYTES { .Best } else { .Good }
+}
+
+/// Why that one is recommended, in a few words.
+pub fn recommendation_why(dedicated_graphics: u64, memory: u64) -> str {
+    if recommended_quality(dedicated_graphics, memory) == .Best {
+        "It suits your graphics card and memory."
+    } else if dedicated_graphics < OWN_GRAPHICS_BYTES {
+        "It works with any graphics card."
+    } else {
+        "It takes less memory."
+    }
+}
+
+/// Whether a recording can be played by others before it is finished.
+pub fn Settings.container(s: Settings) -> Container { match s.file_format.clone() { "mp4" => .Classic, "mkv" => .Mkv, _ => .Hybrid } }
 
 /// Whether the library shows such marks.
 pub fn Settings.shows(s: Settings, what: What) -> bool {
@@ -104,13 +221,13 @@ priv const PRESETS: [(Preset, u32, u32, u32); 3] = [(.Low, 720, 60, 8), (.Medium
 
 /// Which preset these settings are.
 pub fn Settings.preset(s: Settings) -> Preset {
-    for p in PRESETS { if !s.hevc && s.height == p.1 && s.fps == p.2 && s.mbps == p.3 { return p.0 } }
+    for p in PRESETS { if s.height == p.1 && s.fps == p.2 && s.mbps == p.3 { return p.0 } }
     .Custom
 }
 
 /// Changes to a preset. `Custom` keeps everything as it is.
 pub fn Settings.use_preset(mut s: Settings, preset: Preset) {
-    for p in PRESETS { if p.0 == preset { s.height = p.1; s.fps = p.2; s.mbps = p.3; s.hevc = false } }
+    for p in PRESETS { if p.0 == preset { s.height = p.1; s.fps = p.2; s.mbps = p.3 } }
 }
 
 /// 0 Astral, 1 Vial, 2 Elderbloom, 3 Cloud, 4 Séance, 5 Flashpoint, 6 Rimebound.
@@ -127,7 +244,10 @@ pub fn Settings.set_theme(mut s: Settings, theme: u32) {
 
 /// Settings from `text`, with sane values whatever the file says.
 pub fn Settings.read(text: str) -> Settings {
-    let s = try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => Settings {} }
+    let s = try { std.json.decode<Settings>(text)? } catch {
+        // A damaged game profile must not lose the rest of the settings.
+        std.json.Bad { .. } => try { std.json.decode<Settings>(repaired_profiles_text(text))? } catch { std.json.Bad { .. } => Settings {} }
+    }
     s.seconds = std.num.clamp(s.seconds, 10, 600)
     s.fps = std.num.clamp(s.fps, 15, 120)
     s.mbps = std.num.clamp(s.mbps, 2, 150)
@@ -139,7 +259,16 @@ pub fn Settings.read(text: str) -> Settings {
     if s.auto_limit > 20 { s.auto_limit = 20 }
     if s.auto_sensitivity > 2 { s.auto_sensitivity = 1 }
     if s.mark_style > 3 { s.mark_style = 0 }
+    if s.talk_key > 0xff { s.talk_key = 0 }
+    if s.crash_seen < 0 { s.crash_seen = 0 }
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
+    let clean: Vec<Profile> = []
+    for p in s.profiles {
+        let one = clean_profile(p)
+        if one.program.len() > 0 { clean.push(one) }
+    }
+    s.profiles = clean
+    s.other_folders = clean_folders("", s.other_folders)
     move s
 }
 
@@ -167,6 +296,39 @@ test "settings keep defaults for missing fields and refuse silly ones" {
     assert s.seconds == 60 && s.fps == 120 && s.mbps == 15 && s.clip_sound && s.screenshot_sound
     assert Settings.read("not json") == Settings {}
     assert Settings.read(std.json.encode(s)) == s
+}
+
+test "quality presets preserve the selected video codec" {
+    let s = Settings { hevc: true }
+    assert s.preset() == .Medium
+    for preset in [Preset.Low, .Medium, .High] {
+        s.use_preset(preset)
+        assert s.hevc && s.preset() == preset
+        assert Settings.read(std.json.encode(s)).hevc
+    }
+}
+
+test "the selected graphics adapter defaults to automatic and survives presets and saves" {
+    let s = Settings.read("{}")
+    assert s.gpu_adapter == ""
+    let chosen = "Test GPU|10de:2684:00001234:a1"
+    s.gpu_adapter = chosen.clone()
+    for preset in [Preset.Low, .Medium, .High, .Custom] {
+        s.use_preset(preset)
+        assert s.gpu_adapter == chosen
+    }
+    assert Settings.read(std.json.encode(s)).gpu_adapter == chosen
+    s.gpu_adapter = ""
+    assert Settings.read(std.json.encode(s)).gpu_adapter == ""
+}
+
+test "the file format is kept beside every preset, and is hybrid until another is chosen" {
+    assert Settings {}.container() == .Hybrid && Settings.read("{}").container() == .Hybrid && Settings.read("{\"file_format\":\"other\"}").container() == .Hybrid
+    for (name, format) in [("hybrid_mp4", Container.Hybrid), ("mp4", Container.Classic), ("mkv", Container.Mkv)] {
+        let s = Settings { file_format: name.clone() }
+        for preset in [Preset.Low, .Medium, .High, .Custom] { s.use_preset(preset); assert s.container() == format }
+        assert Settings.read(std.json.encode(s)).container() == format && format.name() == name
+    }
 }
 
 test "presets are recognised and new installations start with the middle one" {
@@ -232,6 +394,17 @@ test "the microphone is as loud as it comes in until it is turned up or down" {
     assert Settings.read(std.json.encode(s)).microphone_volume == 0
 }
 
+test "push to talk is off until chosen, and an old settings file keeps working" {
+    let old = Settings.read("{\"microphone\":true}")
+    assert old.microphone && !old.push_to_talk && old.talk_key == 0
+    let s = Settings {}
+    s.push_to_talk = true
+    s.talk_key = 0x56
+    let again = Settings.read(std.json.encode(s))
+    assert again.push_to_talk && again.talk_key == 0x56
+    assert Settings.read("{\"push_to_talk\":true,\"talk_key\":999}").talk_key == 0
+}
+
 test "sizes keep the display's shape" {
     assert Settings { height: 1080 }.size(2560, 1440) == (1920, 1080)
     assert Settings { height: 1080 }.size(3440, 1440) == (2580, 1080)
@@ -251,6 +424,13 @@ test "themes survive saves and preserve the old classic flag" {
     assert Settings { elixir: 99 }.theme() == 0
 }
 
+test "the list is by day until sessions are picked" {
+    let s = Settings.read("{}")
+    assert !s.by_session
+    s.by_session = true
+    assert Settings.read(std.json.encode(s)).by_session
+}
+
 test "Astral is the default color theme and Vial style persists" {
     let s = Settings.read("{}")
     assert !s.vial_style && s.mark_style == 0
@@ -259,4 +439,74 @@ test "Astral is the default color theme and Vial style persists" {
     let again = Settings.read(std.json.encode(s))
     assert again.vial_style && again.mark_style == 2
     assert Settings.read("{\"mark_style\":99}").mark_style == 0
+}
+
+test "other folders are empty until added, cleaned, and kept when settings are saved" {
+    let old = Settings.read("{\"seconds\":60}")
+    assert old.other_folders.len() == 0
+    let s = Settings.read("{\"other_folders\":[\"\",\"D:\\\\Medal\\\\\",\"d:/medal\",\"D:\\\\Medal\\\\Apex\",\"E:\\\\Other\"]}")
+    assert s.other_folders == ["D:\\Medal", "E:\\Other"]
+    assert Settings.read(std.json.encode(s)) == s
+    let many = "{\"other_folders\":[\"A:\\\\1\",\"A:\\\\2\",\"A:\\\\3\",\"A:\\\\4\",\"A:\\\\5\",\"A:\\\\6\",\"A:\\\\7\",\"A:\\\\8\",\"A:\\\\9\"]}"
+    assert Settings.read(many).other_folders.len() == MOST_OTHER_FOLDERS
+}
+
+test "the crash notice starts on and older settings keep working" {
+    let old = Settings.read("{\"seconds\":60}")
+    assert old.crash_notice && old.crash_seen == 0
+    old.crash_notice = false
+    old.crash_seen = 123
+    let saved = Settings.read(std.json.encode(old))
+    assert !saved.crash_notice && saved.crash_seen == 123
+    assert Settings.read("{\"crash_notice\":false,\"crash_seen\":-5}").crash_seen == 0
+}
+
+test "only a new install with no settings file sees the welcome page" {
+    assert welcome_shown(false, .None, false)
+    // One who used Phial and never changed a setting has no file.
+    assert !welcome_shown(false, .None, true) && loaded_settings(false, .None, true).welcomed
+    let fresh = std.json.encode(Settings { welcomed: false })
+    assert welcome_shown(true, .Some(fresh.clone()), false)
+    let done = std.json.encode(Settings { welcomed: true })
+    assert !welcome_shown(true, .Some(done.clone()), false)
+    // An older file has no field, and a damaged or unreadable one is not new either.
+    assert !welcome_shown(true, .Some("{\"seconds\":60}"), false)
+    assert !welcome_shown(true, .Some("{}"), false)
+    assert !welcome_shown(true, .Some("not json"), false)
+    assert !welcome_shown(true, .None, false)
+    // Loading marks an old, damaged or unreadable file welcomed, so saving never brings the page back.
+    let old = loaded_settings(true, .Some("{\"seconds\":60}"), false)
+    assert old.welcomed && old.seconds == 60
+    assert loaded_settings(true, .Some("not json"), false).welcomed
+    assert loaded_settings(true, .None, false).welcomed
+    assert !loaded_settings(false, .None, false).welcomed
+    assert !loaded_settings(true, .Some(fresh), false).welcomed
+    assert loaded_settings(true, .Some(done), false).welcomed
+}
+
+test "the welcome qualities match only their own settings" {
+    let s = Settings.read("{}")
+    assert s.welcome_quality() == .Some(.Good)
+    for q in [WelcomeQuality.Light, .Good, .Best] {
+        s.use_welcome_quality(q)
+        assert s.welcome_quality() == .Some(q)
+        let (height, fps, mbps) = q.video()
+        assert s.height == height && s.fps == fps && s.mbps == mbps
+        assert Settings.read(std.json.encode(s)).welcome_quality() == .Some(q)
+    }
+    assert Settings { height: 1080, fps: 30, mbps: 15 }.welcome_quality().is_none()
+    assert Settings { height: 0, fps: 60, mbps: 30 }.welcome_quality().is_none()
+    assert Settings { height: 720, fps: 60, mbps: 8 }.welcome_quality().is_none()
+    assert WelcomeQuality.Best.video() == (0, 60, 50) && WelcomeQuality.Light.label() == "Light"
+}
+
+test "best is recommended only with a graphics card of its own and enough memory" {
+    assert recommended_quality(0, 64_000_000_000) == .Good
+    assert recommended_quality(OWN_GRAPHICS_BYTES - 1, 64_000_000_000) == .Good
+    assert recommended_quality(8_000_000_000, PLENTY_MEMORY_BYTES - 1) == .Good
+    assert recommended_quality(OWN_GRAPHICS_BYTES, PLENTY_MEMORY_BYTES) == .Best
+    assert recommended_quality(16_000_000_000, 32_000_000_000) == .Best
+    assert recommendation_why(0, 32_000_000_000).contains("any graphics card")
+    assert recommendation_why(8_000_000_000, 8_000_000_000).contains("less memory")
+    assert recommendation_why(8_000_000_000, 32_000_000_000).contains("graphics card")
 }

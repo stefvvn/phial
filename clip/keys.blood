@@ -29,6 +29,14 @@ pub fn first_hotkeys() -> Vec<Hotkey> {
 /// Whether it saves something, as `seconds` says.
 pub fn Hotkey.saves(h: Hotkey) -> bool { !h.record && !h.mark }
 
+/// The first hotkey that saves a clip with keys chosen.
+pub fn first_clip_hotkey(all: [Hotkey]) -> Option<u64> {
+    for i in 0..all.len() {
+        if all[i].saves() && all[i].seconds > 0 && all[i].key != 0 { return .Some(i) }
+    }
+    .None
+}
+
 /// `Ctrl + Alt + F8`
 pub fn Hotkey.name(h: Hotkey) -> str {
     let out = ""
@@ -47,7 +55,23 @@ priv const NAMES: [(u32, str); 40] = [
     (0xba, ";"), (0xbb, "="), (0xbc, ","), (0xbd, "-"), (0xbe, "."), (0xbf, "/"), (0xc0, "`"), (0xdb, "["), (0xdd, "]")
 ]
 
-priv fn key_name(key: u32) -> str {
+/// What a Windows virtual-key code is called, also for the mouse buttons push to talk can use.
+pub fn key_name(key: u32) -> str {
+    match key {
+        // The buttons of the mouse, as games call them.
+        0x04 => return "Middle mouse button"
+        0x05 => return "Mouse 4 (back)"
+        0x06 => return "Mouse 5 (forward)"
+        0x5b => return "Left Windows key"
+        0x5c => return "Right Windows key"
+        0xa0 => return "Left Shift"
+        0xa1 => return "Right Shift"
+        0xa2 => return "Left Ctrl"
+        0xa3 => return "Right Ctrl"
+        0xa4 => return "Left Alt"
+        0xa5 => return "Right Alt"
+        _ => {}
+    }
     for n in NAMES { if n.0 == key { return n.1.clone() } }
     if key >= 0x70 && key <= 0x87 { return "F${key - 0x6f}" }
     if key >= 0x60 && key <= 0x69 { return "Numpad ${key - 0x60}" }
@@ -55,6 +79,17 @@ priv fn key_name(key: u32) -> str {
     if key == 0xde { return "'" }
     if key >= 0x30 && key <= 0x39 || key >= 0x41 && key <= 0x5a { return std.text.from_utf8_lossy([key.to_u8()]) }
     "Key ${key}"
+}
+
+/// Which of the two keys this is, for Shift, Ctrl and Alt, from what Windows sends with a key that goes down.
+pub fn key_side(key: u32, sent: u64) -> u32 {
+    let far = sent >> 24 & 1 == 1
+    match key {
+        0x10 => if sent >> 16 & 0xff == 0x36 { 0xa1 } else { 0xa0 }
+        0x11 => if far { 0xa3 } else { 0xa2 }
+        0x12 => if far { 0xa5 } else { 0xa4 }
+        _ => key
+    }
 }
 
 /// Whether this is only a key that is held down with others.
@@ -82,9 +117,20 @@ test "hotkeys are named and only spare keys stand alone" {
     assert Hotkey { key: 0x53, with: CTRL | SHIFT }.name() == "Ctrl + Shift + S"
     assert !Hotkey { key: 0x78 }.typed() && Hotkey { key: 0x41, with: SHIFT }.typed() && !Hotkey { key: 0x41, with: ALT }.typed()
     assert is_modifier(0x11) && is_modifier(0xa4) && !is_modifier(0x41)
+    assert key_name(0x56) == "V" && key_name(0x05) == "Mouse 4 (back)"
+    assert key_name(key_side(0x12, 0x2038_0001)) == "Left Alt" && key_name(key_side(0x12, 0x2138_0001)) == "Right Alt"
+    assert key_name(key_side(0x10, 0x36_0001)) == "Right Shift" && key_side(0x10, 0x2a_0001) == 0xa0 && key_side(0x56, 0x2f_0001) == 0x56
 }
 
 test "a hotkey works while running and crouching" {
     assert Hotkey { key: 0x75, with: ALT }.also() == [ALT | CTRL, ALT | SHIFT, ALT | CTRL | SHIFT]
     assert Hotkey { key: 0x75, with: CTRL }.also() == [CTRL | SHIFT]
+}
+
+test "the first hotkey that saves a clip is the one the welcome page shows" {
+    let all = [Hotkey { key: 0x75, with: ALT, seconds: 0 }, Hotkey { key: 0x76, with: ALT, record: true }, Hotkey { key: 0x77, with: ALT, seconds: 30 }]
+    assert first_clip_hotkey(all) == .Some(2)
+    assert first_clip_hotkey([Hotkey { key: 0x76, with: ALT, record: true }, Hotkey { key: 0x77, with: ALT, seconds: 0 }]).is_none()
+    assert first_clip_hotkey([Hotkey { seconds: 30 }]).is_none()
+    assert first_clip_hotkey(first_hotkeys()) == .Some(0)
 }

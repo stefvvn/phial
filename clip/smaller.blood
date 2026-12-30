@@ -1,0 +1,280 @@
+/// Making a smaller copy of a clip: how much it may take, how small its picture may get,
+/// and what the question says the copies will take together.
+namespace clip
+
+/// What the user picked to make smaller.
+@derive(Copy, Eq) pub enum SmallerChoice { Half, Quarter, P1080 }
+
+/// How one smaller copy is encoded.
+@derive(Copy, Eq) pub struct SmallerPlan {
+    pub width: u32
+    pub height: u32
+    pub fps: u32
+    pub video_bps: u32
+    pub audio_bps: u32
+}
+
+/// A clip as the list knows it, for the estimate in the question and for the room check.
+@derive(Copy) pub struct SmallerSource {
+    pub bytes: u64
+    pub seconds: f64
+    pub w: u32
+    pub h: u32
+    pub fps: u32
+    /// The sound's share of the new file, or 0 when it has none.
+    pub audio_bps: u32
+}
+
+/// The sound of a smaller copy, as upright and covered copies have it.
+pub const SMALLER_AUDIO_BPS: u32 = 192_000
+/// The most frames a second a smaller copy keeps.
+pub const SMALLER_MOST_FPS: u32 = 60
+/// The largest short side a smaller copy keeps (4K in either shape).
+pub const SMALLER_MOST_SHORT: u32 = 2160
+/// The least video bits per pixel per frame before the picture steps down a size.
+/// At 0.03, 1080p60 gets about 3.7 Mbps and 720p60 about 1.7 Mbps: below that H.264
+/// blocks and smears in motion, while above it the same rate looks clean in fewer pixels.
+pub const SMALLER_MIN_BPP: f64 = 0.03
+/// The least video rate a copy is asked for, unless the original is slower still.
+pub const SMALLER_MIN_VIDEO_BPS: u64 = 120_000
+/// The rates Windows' AAC encoder takes, best first. With any other the copy would have no sound.
+priv const SMALLER_SOUNDS: [u32; 4] = [192_000, 160_000, 128_000, 96_000]
+/// What stays free on the disk besides what the copies take.
+pub const SMALLER_SPARE: u64 = 1024 * 1024 * 1024
+
+/// An even number nearest to `num / den`, at least 2.
+priv fn smaller_even_ratio(num: u64, den: u64) -> u32 {
+    if den == 0 { return 2 }
+    let n = (num + den) / (den * 2)
+    std.num.max(n * 2, 2).to_u32()
+}
+
+/// `w` by `h`, both even, in the same shape, with its short side no more than `short`.
+/// A picture already that small is not made larger.
+pub fn smaller_scaled(w: u32, h: u32, short: u32) -> (u32, u32) {
+    if w == 0 || h == 0 { return (2, 2) }
+    let was = std.num.min(w, h)
+    let cap = std.num.max(short & 0xffff_fffe, 2)
+    if was <= cap {
+        return (std.num.max(w & 0xffff_fffe, 2), std.num.max(h & 0xffff_fffe, 2))
+    }
+    let num = cap.to_u64()
+    let den = was.to_u64()
+    (smaller_even_ratio(w.to_u64() * num, den), smaller_even_ratio(h.to_u64() * num, den))
+}
+
+/// Whether a picture is larger than 1080p in its shape: its short side is over 1080 lines
+/// (so 1920 by 1080 and 1080 by 1920 are 1080p, while 1440p, ultrawide 1440 and 4K are over).
+pub fn over_1080p(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && std.num.min(w, h) > 1080
+}
+
+/// Whether any clip of those asked is over 1080p, so that the question offers 1080p.
+pub fn smaller_offers_1080p(sources: [SmallerSource]) -> bool {
+    for s in sources { if over_1080p(s.w, s.h) { return true } }
+    false
+}
+
+/// The sound's share: at most a sixth of what was there where that is a rate the encoder takes,
+/// so that a quarter of it still leaves a picture, and the lowest it takes otherwise.
+priv fn smaller_sound(asked: u32, total: f64) -> f64 {
+    if asked == 0 { return 0.0 }
+    for rate in SMALLER_SOUNDS {
+        if rate <= asked && rate.to_f64() <= total / 6.0 { return rate.to_f64() }
+    }
+    96_000.0
+}
+
+/// Plans one smaller copy from the original's bytes, length, shape, frame rate and the sound's
+/// share. The total rate never goes above the original's own: the picture takes what is left
+/// after the sound, capped at the original's video rate. When the video rate is under
+/// `SMALLER_MIN_BPP` bits per pixel per frame, the picture steps down through 1440p, 1080p
+/// and 720p in its own shape (never up). 1080p starts at no more than 1080p and keeps the
+/// original's bits per pixel.
+pub fn smaller_plan(
+    bytes: u64,
+    seconds: f64,
+    w: u32,
+    h: u32,
+    fps: u32,
+    audio_bps: u32,
+    choice: SmallerChoice,
+) -> SmallerPlan {
+    let dur = if seconds > 0.001 && std.f64.is_finite(seconds) { seconds } else { 1.0 }
+    let sw = if w == 0 { 1920 } else { w }
+    let sh = if h == 0 { 1080 } else { h }
+    let rate = std.num.clamp(if fps == 0 { 60 } else { fps }, 1, SMALLER_MOST_FPS)
+    let total = std.num.max(bytes.to_f64() * 8.0 / dur, 1.0)
+    let sound = smaller_sound(audio_bps, total)
+    let orig_video = std.num.max(total - sound, 1.0)
+    let wanted = match choice {
+        .Half => total / 2.0 - sound
+        .Quarter => total / 4.0 - sound
+        .P1080 => {
+            let (cw, ch) = smaller_scaled(sw, sh, 1080)
+            let full = sw.to_f64() * sh.to_f64()
+            let part = cw.to_f64() * ch.to_f64()
+            orig_video * std.num.min(part / std.num.max(full, 1.0), 1.0)
+        }
+    }
+    let least = std.num.min(SMALLER_MIN_VIDEO_BPS.to_f64(), orig_video)
+    let video = std.num.clamp(wanted, least, orig_video)
+    let sound_out = std.num.clamp(std.f64.round(sound), 0.0, 4_000_000_000.0).to_u32()
+    let video_out = std.num.clamp(std.f64.round(video), 1.0, 4_000_000_000.0).to_u32()
+    let cap = match choice { .P1080 => 1080u32, _ => SMALLER_MOST_SHORT }
+    let start = smaller_scaled(sw, sh, cap)
+    let ow = start.0
+    let oh = start.1
+    // Step the picture down a size while the rate is too thin for its pixels.
+    for _ in 0..4 {
+        let pixels = ow.to_f64() * oh.to_f64() * rate.to_f64()
+        let bpp = if pixels > 0.0 { video / pixels } else { 1.0 }
+        if bpp >= SMALLER_MIN_BPP { break }
+        let short = std.num.min(ow, oh)
+        let next = if short > 1440 { 1440u32 } else if short > 1080 { 1080 } else if short > 720 { 720 } else { break }
+        let (nw, nh) = smaller_scaled(ow, oh, next)
+        if nw == ow && nh == oh { break }
+        ow = nw
+        oh = nh
+    }
+    SmallerPlan { width: ow, height: oh, fps: rate, video_bps: video_out, audio_bps: sound_out }
+}
+
+/// What one smaller copy is expected to take, in bytes, from what the list already knows.
+pub fn smaller_estimate_one(s: SmallerSource, choice: SmallerChoice) -> u64 {
+    let plan = smaller_plan(s.bytes, s.seconds, s.w, s.h, s.fps, s.audio_bps, choice)
+    let dur = if s.seconds > 0.001 && std.f64.is_finite(s.seconds) { s.seconds } else { 1.0 }
+    let bytes = ((plan.video_bps.to_u64() + plan.audio_bps.to_u64()).to_f64() * dur / 8.0).to_u64()
+    std.num.max(bytes, 1)
+}
+
+/// What all the chosen smaller copies are expected to take together, in bytes.
+pub fn smaller_total(sources: [SmallerSource], choice: SmallerChoice) -> u64 {
+    let total: u64 = 0
+    for s in sources { total += smaller_estimate_one(s, choice) }
+    total
+}
+
+/// Whether the disk has room for what the copies take, with a gigabyte to spare.
+pub fn smaller_room(free: u64, need: u64) -> bool {
+    if free == 0xffff_ffff_ffff { return true }
+    free >= need && free - need >= SMALLER_SPARE
+}
+
+test "1080p is offered only when one asked is over 1080p" {
+    assert !over_1080p(1920, 1080) && !over_1080p(1080, 1920) && !over_1080p(1280, 720)
+    assert over_1080p(2560, 1440) && over_1080p(3840, 2160) && over_1080p(1440, 2160)
+    assert !over_1080p(1080, 2160) && !over_1080p(2560, 1080) && !over_1080p(2048, 1080)
+    assert over_1080p(1920, 1200) && over_1080p(3440, 1440)
+    let a = SmallerSource { bytes: 10_000, seconds: 1.0, w: 1920, h: 1080, fps: 60, audio_bps: 0 }
+    let b = SmallerSource { bytes: 10_000, seconds: 1.0, w: 1080, h: 1920, fps: 60, audio_bps: 0 }
+    let c = SmallerSource { bytes: 10_000, seconds: 1.0, w: 3840, h: 2160, fps: 60, audio_bps: 0 }
+    assert !smaller_offers_1080p([a, b])
+    assert smaller_offers_1080p([a, c])
+}
+
+test "pictures keep their shape and even sides at 1440p, 1080p and 720p" {
+    assert smaller_scaled(3840, 2160, 1080) == (1920, 1080)
+    assert smaller_scaled(2160, 3840, 1080) == (1080, 1920)
+    assert smaller_scaled(2560, 1440, 1440) == (2560, 1440)
+    assert smaller_scaled(3840, 2160, 1440) == (2560, 1440)
+    assert smaller_scaled(3440, 1440, 1080) == (2580, 1080)
+    assert smaller_scaled(1080, 1920, 1080) == (1080, 1920)
+    assert smaller_scaled(1280, 720, 1080) == (1280, 720)
+    assert smaller_scaled(1921, 1081, 1080) == (1920, 1080)
+    assert smaller_scaled(853, 479, 360) == (642, 360)
+    assert smaller_scaled(0, 0, 720) == (2, 2)
+    for (w, h) in [(3840u32, 2160u32), (1080, 1920), (3440, 1440), (853, 479), (1921, 1081)] {
+        for cap in [2160u32, 1440, 1080, 720] {
+            let (ow, oh) = smaller_scaled(w, h, cap)
+            assert ow % 2 == 0 && oh % 2 == 0 && ow >= 2 && oh >= 2
+            assert std.num.min(ow, oh) <= std.num.max(cap & 0xffff_fffe, 2)
+            assert std.num.min(ow, oh) >= std.num.min(std.num.min(w, h), cap) - 2
+            let want = w.to_f64() / h.to_f64()
+            let got = ow.to_f64() / oh.to_f64()
+            assert std.f64.abs(want - got) / want < 0.02
+        }
+    }
+}
+
+test "a smaller copy is half or a quarter, never above the original's rate" {
+    // 12 Mbps at 1080p60 for a minute, with 192k sound: 90 MB.
+    let half = smaller_plan(90_000_000, 60.0, 1920, 1080, 60, SMALLER_AUDIO_BPS, .Half)
+    assert half.width == 1920 && half.height == 1080 && half.fps == 60
+    assert half.audio_bps == 192_000 && half.video_bps > 5_800_000 && half.video_bps < 6_000_000
+    assert half.video_bps.to_u64() + half.audio_bps.to_u64() <= 12_000_000
+    let quarter = smaller_plan(90_000_000, 60.0, 1920, 1080, 60, SMALLER_AUDIO_BPS, .Quarter)
+    // Too thin for 1080p60: the picture steps down to 720p.
+    assert quarter.width == 1280 && quarter.height == 720 && quarter.fps == 60
+    assert quarter.video_bps > 2_800_000 && quarter.video_bps < 3_000_000
+    assert quarter.video_bps.to_u64() + quarter.audio_bps.to_u64() <= 6_000_000
+    // No sound leaves the whole rate to the picture.
+    let silent = smaller_plan(90_000_000, 60.0, 1920, 1080, 60, 0, .Half)
+    assert silent.audio_bps == 0 && silent.video_bps == 6_000_000
+    // Frame rate stays, at most 60.
+    let fast = smaller_plan(180_000_000, 60.0, 1920, 1080, 120, SMALLER_AUDIO_BPS, .Half)
+    assert fast.fps == 60
+    let slow = smaller_plan(45_000_000, 60.0, 1920, 1080, 30, SMALLER_AUDIO_BPS, .Half)
+    assert slow.fps == 30
+    // Never above the original's own rate, even when the sound alone is a large share.
+    let tiny = smaller_plan(300_000, 10.0, 1920, 1080, 60, SMALLER_AUDIO_BPS, .Half)
+    let tiny_rate = tiny.video_bps.to_u64() + tiny.audio_bps.to_u64()
+    assert tiny_rate <= 240_000 && tiny.audio_bps == 96_000
+}
+
+test "the sound always has a rate the encoder takes" {
+    for kbps in [100u64, 240, 500, 700, 900, 1_100, 2_000, 9_000] {
+        for choice in [SmallerChoice.Half, .Quarter, .P1080] {
+            let p = smaller_plan(kbps * 1000 / 8 * 30, 30.0, 1920, 1080, 60, SMALLER_AUDIO_BPS, choice)
+            assert SMALLER_SOUNDS.any({ r => r == p.audio_bps }) && p.video_bps > 0
+        }
+    }
+    assert smaller_plan(900_000 / 8 * 30, 30.0, 1920, 1080, 60, SMALLER_AUDIO_BPS, .Half).audio_bps == 128_000
+}
+
+test "a low rate steps 4K down through 1440p and 720p, and 1080p stays 1080p" {
+    // 4K60 at 24 Mbps (180 MB a minute): half is 12 Mbps, under 0.03 bpp at 4K, so 1440p.
+    let k4 = smaller_plan(180_000_000, 60.0, 3840, 2160, 60, SMALLER_AUDIO_BPS, .Half)
+    assert k4.width == 2560 && k4.height == 1440 && k4.fps == 60
+    // 4K60 at 48 Mbps: half is 24 Mbps, which holds 4K.
+    let rich = smaller_plan(360_000_000, 60.0, 3840, 2160, 60, SMALLER_AUDIO_BPS, .Half)
+    assert rich.width == 3840 && rich.height == 2160
+    // 4K60 at 10 Mbps picked as 1080p: a quarter of the rate is too thin for 1080p60, so 720p.
+    let low = smaller_plan(75_000_000, 60.0, 3840, 2160, 60, SMALLER_AUDIO_BPS, .P1080)
+    assert low.width == 1280 && low.height == 720
+    // 4K60 at 48 Mbps picked as 1080p: 1080p at a quarter of the picture's rate.
+    let full = smaller_plan(360_000_000, 60.0, 3840, 2160, 60, SMALLER_AUDIO_BPS, .P1080)
+    assert full.width == 1920 && full.height == 1080 && full.fps == 60
+    assert full.video_bps > 11_800_000 && full.video_bps < 12_100_000
+    assert full.video_bps < rich.video_bps && full.video_bps.to_u64() + full.audio_bps.to_u64() <= 48_000_000
+    // Upright 1080 by 1920 stays upright, and 720p stays 720 x 1280.
+    let tall = smaller_plan(90_000_000, 60.0, 1080, 1920, 60, SMALLER_AUDIO_BPS, .Quarter)
+    assert tall.width == 720 && tall.height == 1280
+    // An odd picture becomes even without losing its shape.
+    let odd = smaller_plan(20_000_000, 20.0, 853, 479, 30, SMALLER_AUDIO_BPS, .Half)
+    assert odd.width % 2 == 0 && odd.height % 2 == 0 && odd.width < 853 && odd.height <= 479
+    // 4K at 60 stays no more than 4K even at a very high rate.
+    let huge = smaller_plan(900_000_000, 60.0, 7680, 4320, 60, SMALLER_AUDIO_BPS, .Half)
+    assert huge.width <= 3840 && huge.height <= 2160
+}
+
+test "the estimates are what the copies take together, and room keeps 1 GB spare" {
+    let a = SmallerSource { bytes: 700_000_000, seconds: 600.0, w: 1920, h: 1080, fps: 60, audio_bps: SMALLER_AUDIO_BPS }
+    let b = SmallerSource { bytes: 300_000_000, seconds: 300.0, w: 3840, h: 2160, fps: 60, audio_bps: SMALLER_AUDIO_BPS }
+    let half_a = smaller_estimate_one(a, .Half)
+    assert half_a > 348_000_000 && half_a < 352_000_000
+    let quarter_a = smaller_estimate_one(a, .Quarter)
+    assert quarter_a > 173_000_000 && quarter_a < 177_000_000
+    let total_half = smaller_total([a, b], .Half)
+    assert total_half > 498_000_000 && total_half < 502_000_000
+    let total_quarter = smaller_total([a, b], .Quarter)
+    assert total_quarter > 248_000_000 && total_quarter < 252_000_000
+    // Picking 1080p on 4K takes about a quarter of the picture's bytes.
+    let one_k4 = smaller_estimate_one(b, .P1080)
+    assert one_k4 > 79_000_000 && one_k4 < 82_000_000
+    // Room: 1 GB stays free besides what is asked.
+    assert smaller_room(2_000_000_000, 700_000_000)
+    assert !smaller_room(1_699_999_999, 700_000_000)
+    assert smaller_room(0xffff_ffff_ffff, 10_000_000_000)
+    assert !smaller_room(1_000_000, 2_000_000)
+}

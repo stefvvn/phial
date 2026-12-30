@@ -63,10 +63,7 @@ pub fn root() -> str needs { win.Os, std.sys.Fs } {
 /// The installed version, from the manifest Velopack puts beside the program.
 pub fn installed() -> str needs { win.Os, std.sys.Fs } {
     if root().len() == 0 { return "" }
-    let text = try { std.sys.Fs.read_text("${win.folder_of(win.program_path())}\\sq.version")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return "" }
-    let from = try { text.find("<version>")? } catch { std.NotFound {} => return "" }
-    let to = try { text.find("</version>")? } catch { std.NotFound {} => return "" }
-    if to <= from + 9 { "" } else { text[from + 9..to].clone() }
+    win.own_version()
 }
 
 /// Looks for a release newer than this one. A dev build stays until the user changes to another.

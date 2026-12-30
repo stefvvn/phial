@@ -1,0 +1,137 @@
+/// Reading sound tracks of a clip through Media Foundation, one decoded AAC frame at a time.
+namespace win
+
+/// One decoded block of stereo sound: 48 kHz, 16 bits as floating point in -1..1, and when it
+/// starts in 100 ns units from the start of the track's first sample (`at` is the source reader's
+/// time, which begins at zero).
+pub struct AudioChunk {
+    pub at: i64 = 0
+    pub samples: Vec<f32> = []
+}
+
+/// Decodes sound from a clip's stream, chosen by its place among the file's sound tracks:
+/// 0 is the mixed track, 1 the game's and 2 the microphone's, as Phial saves them.
+pub struct AudioReader {
+    reader: u64 = 0
+    stream: u64 = 0
+    scratch: u64 = 0
+    done: bool = false
+}
+
+pub fn AudioReader.open(path: str, ordinal: u64) -> AudioReader needs { Os, std.Unsafe } fails { Error } {
+    let reader = open_film(path, 0)?
+    let scratch = zalloc(256)
+    let (_, sounds) = film_streams(reader)
+    // Windows lists an MP4's sound tracks from the last to the first; MKV keeps their order.
+    let ordered: Vec<u64> = if clip.is_mkv(path) || sounds.len() == 0 {
+        sounds.clone()
+    } else {
+        [sounds[sounds.len() - 1 - i] for i in 0..sounds.len()]
+    }
+    if ordinal >= ordered.len() {
+        release(reader)
+        Api.mem_free(scratch)
+        fail Error { what: "find the game and microphone tracks", hr: 0xc00d_36b3u32 }
+    }
+    let chosen = ordered[ordinal]
+    let _ = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, 0xffff_fffe, 0)
+    let sel = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, chosen, 1)
+    if sel < 0 { release(reader); Api.mem_free(scratch); ok(sel, "choose a sound track")? }
+    let out_type = try { media_type()? } catch { Error { what, hr } => {
+        release(reader); Api.mem_free(scratch); fail Error { what, hr }
+    } }
+    let _ = set_guid(out_type, MF_MT_MAJOR_TYPE, MFMediaType_Audio)
+    let _ = set_guid(out_type, MF_MT_SUBTYPE, MFAudioFormat_PCM)
+    let _ = set_u32(out_type, MF_MT_AUDIO_NUM_CHANNELS, 2)
+    let _ = set_u32(out_type, MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)
+    let _ = set_u32(out_type, MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
+    let _ = set_u32(out_type, MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)
+    let _ = set_u32(out_type, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 192_000)
+    let set_hr = Call.i3(method(reader, IMFSourceReader_SetCurrentMediaType), reader, chosen, 0, out_type)
+    release(out_type)
+    if set_hr < 0 {
+        release(reader)
+        Api.mem_free(scratch)
+        ok(set_hr, "decode sound from this clip")?
+    }
+    AudioReader { reader, stream: chosen, scratch }
+}
+
+/// Moves to `ticks` (100 ns units from the start of the track's first sample), or leaves it
+/// where it was when Windows cannot. Decoded times that follow stay on that same clock.
+pub fn AudioReader.seek(mut r: AudioReader, ticks: i64) -> bool needs { Os, std.Unsafe } {
+    if r.reader == 0 { return false }
+    let s = r.scratch
+    wr64(s, 64, 0)
+    wr64(s, 72, 0)
+    wr64(s, 80, 0)
+    wr16(s, 64, 20)
+    wr64(s, 72, ticks.to_u64())
+    let none = Guid { lo: 0, hi: 0 }
+    let hr = Call.guid_1(method(r.reader, IMFSourceReader_SetCurrentPosition), r.reader, [none], s + 64)
+    if hr >= 0 { r.done = false }
+    hr >= 0
+}
+
+/// The next decoded block, or None at the end. Silence in a track comes as zero samples.
+pub fn AudioReader.read(mut r: AudioReader) -> Option<AudioChunk> needs { Os, std.Unsafe } fails { Error } {
+    if r.done || r.reader == 0 { return .None }
+    let s = r.scratch
+    loop {
+        wr32(s, 0, 0)
+        wr32(s, 8, 0)
+        wr64(s, 16, 0)
+        wr64(s, 24, 0)
+        let hr = Call.i6(method(r.reader, IMFSourceReader_ReadSample), r.reader, r.stream, 0, s, s + 8, s + 16, s + 24)
+        ok(hr, "read sound from this clip")?
+        let flags = rd32(s, 8)
+        let at = rd64(s, 16).to_i64()
+        let sample = rd64(s, 24)
+        let end = flags & 2 != 0
+        if sample == 0 {
+            if end { r.done = true; return .None }
+            continue
+        }
+        let samples: Vec<f32> = []
+        let mbuf: u64 = 0
+        let cb = Call.out1(method(sample, IMFSample_ConvertToContiguousBuffer), sample, mut mbuf)
+        if cb < 0 || mbuf == 0 { release(sample); ok(cb, "read decoded sound")? }
+        wr64(s, 32, 0)
+        wr32(s, 40, 0)
+        wr32(s, 44, 0)
+        let lock = Call.i3(method(mbuf, IMFMediaBuffer_Lock), mbuf, s + 32, s + 40, s + 44)
+        if lock < 0 {
+            release(mbuf)
+            release(sample)
+            ok(lock, "read decoded sound")?
+        }
+        let ptr = rd64(s, 32)
+        let n = rd32(s, 44).to_u64()
+        let bytes = Vec.zeroed_u8(n)
+        let _ = Api.copy_out(mut bytes.view_of_mut(), ptr, n)
+        let _ = Call.i0(method(mbuf, IMFMediaBuffer_Unlock), mbuf)
+        release(mbuf)
+        release(sample)
+        let frames = n / 4
+        for i in 0..frames {
+            let lo = bytes[i * 4].to_u32()
+            let l1 = bytes[i * 4 + 1].to_u32()
+            let hi = bytes[i * 4 + 2].to_u32()
+            let h1 = bytes[i * 4 + 3].to_u32()
+            let ul = lo | (l1 << 8)
+            let uh = hi | (h1 << 8)
+            let left = if ul >= 32768 { ul.to_i32() - 65536 } else { ul.to_i32() }
+            let right = if uh >= 32768 { uh.to_i32() - 65536 } else { uh.to_i32() }
+            samples.push(left.to_f32() / 32768.0)
+            samples.push(right.to_f32() / 32768.0)
+        }
+        if end { r.done = true }
+        if frames == 0 { if r.done { return .None }; continue }
+        return .Some(AudioChunk { at, samples })
+    }
+}
+
+pub fn AudioReader.close(mut r: AudioReader) needs { Os, std.Unsafe } {
+    if r.reader != 0 { release(r.reader); r.reader = 0 }
+    if r.scratch != 0 { Api.mem_free(r.scratch); r.scratch = 0 }
+}

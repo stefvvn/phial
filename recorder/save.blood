@@ -13,11 +13,15 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     while !quitting(s) {
         let _ = win.Api.wait(s.wake, FOREVER)
         for r in s.control.with({ mut c => std.mem.take(mut c.requests) }) {
+            let clip_request = match r { .Clip { .. } => true, .AutoClip { .. } => true, _ => false }
+            let screenshot = r is .Screenshot(_)
             let answer: Option<u64> = match r { .Clip { id, .. } => .Some(id), .Screenshot(id) => .Some(id), .AutoClip { .. } => .None }
             let auto_meta: Option<(u64, Option<u64>, u32)> = match r {
                 .AutoClip { id, replace, session_game, .. } => .Some((id, replace, session_game))
                 _ => .None
             }
+            let game = s.control.with { mut c => c.source.clone() }
+            let why = ""
             let saved = try {
                 match move r {
                     .Clip { seconds, at, .. } => save_range(s, at - seconds.to_i64() * clip.SECOND, at, 0, 0, "")?
@@ -25,10 +29,30 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                     .Screenshot(_) => save_screenshot(s)?
                 }
             } catch {
-                SaveError { why } => { if answer.is_some() { s.page.set_text(.Error, why) }; "" }
-                win.Error { what, hr } => { if answer.is_some() { s.page.set_text(.Error, "Could not ${win.Error { what, hr }.text()}") }; "" }
-                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { if answer.is_some() { s.page.set_text(.Error, "Could not make a PNG") }; "" }
-                std.sys.IoError { .. } => { if answer.is_some() { s.page.set_text(.Error, "Could not write to ${folder(s)}") }; "" }
+                SaveError { why: w } => { why = w.clone(); if answer.is_some() { s.page.set_text(.Error, w) }; "" }
+                win.Error { what, hr } => {
+                    let w = "Could not ${win.Error { what, hr }.text()}"
+                    why = w.clone()
+                    if answer.is_some() { s.page.set_text(.Error, w) }
+                    ""
+                }
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                    let w = "Could not make a PNG"
+                    why = w.clone()
+                    if answer.is_some() { s.page.set_text(.Error, w) }
+                    ""
+                }
+                std.sys.IoError { .. } => {
+                    let w = "Could not write to ${folder(s)}"
+                    why = w.clone()
+                    if answer.is_some() { s.page.set_text(.Error, w) }
+                    ""
+                }
+            }
+            if why.len() > 0 {
+                let base = if screenshot { clip.TroubleKind.Screenshot } else { clip.TroubleKind.Clip }
+                let kind = clip.kind_for(base, why.clone())
+                note_trouble(s, kind, why, game)
             }
             if saved.len() > 0 {
                 if auto_meta is .Some((id, replace, sg)) {
@@ -49,6 +73,7 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                 s.page.set(.Result, if saved.len() > 0 { win.RESULT_SAVED } else { win.RESULT_FAILED })
                 s.page.set(.Request, id)
             }
+            if clip_request { s.control.with { mut c => if c.saving > 0 { c.saving -= 1 } } }
         }
     }
 }
@@ -69,10 +94,9 @@ pub fn path_for(root: str, source: str, stamp: str, ending: str) -> str needs { 
     let name = clip.file_name(source)
     let dir = "${root}\\${name}"
     std.sys.Fs.make_dir_all(dir)?
-    let base = "${dir}\\${name} ${stamp}"
-    let path = "${base}${ending}"
+    let path = "${dir}\\${clip.stamped_name(source, stamp, ending, 1)}"
     let n: u64 = 2
-    while std.sys.Fs.exists(path)? { path = "${base} (${n})${ending}"; n += 1 }
+    while std.sys.Fs.exists(path)? { path = "${dir}\\${clip.stamped_name(source, stamp, ending, n)}"; n += 1 }
     path
 }
 
@@ -142,10 +166,11 @@ priv fn write_clip(s: Shared, movie: clip.Movie) -> str needs { win.Os, std.Unsa
     if m.streams.len() > 1 { if m.streams[1].chunks.len() == 0 { m.streams.truncate(1) } }
     m.drop_quiet()
     let order = m.order()
-    let path = new_path(s, ".mp4")?
+    let container = s.control.with { mut c => c.settings.container() }
+    let path = new_path(s, container.ending())?
     // Under another name until it is whole, so the library never shows half a clip.
     let part = "${path}.part"
-    let failed = try { write_file(s, m, order, part)?; Option<SaveError>.None } catch {
+    let failed = try { write_file(s, m, order, part, container)?; Option<SaveError>.None } catch {
         SaveError { why } => .Some(SaveError { why })
         std.sys.IoError { .. } => .Some(SaveError { why: "Could not write to ${folder(s)}. Is the disk full?" })
     }
@@ -157,29 +182,37 @@ priv fn write_clip(s: Shared, movie: clip.Movie) -> str needs { win.Os, std.Unsa
     path
 }
 
-priv fn write_file(s: Shared, m: clip.Movie, order: Vec<clip.Place>, part: str) needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
+priv fn write_file(s: Shared, m: clip.Movie, order: Vec<clip.Place>, part: str, container: clip.Container) needs { win.Os, std.Unsafe, std.sys.Fs } fails { SaveError, std.sys.IoError } {
     let file = std.sys.Fs.open(part, .Truncate)?
     defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, m.header(order))?
-    let bytes: Vec<u8> = []
-    for p in order {
-        let c = m.streams[p.stream].chunks[p.chunk]
-        bytes.clear()
-        let there = if c.silent { bytes = clip.silence(c.samples.len()); true } else {
-            s.ring.with { mut r =>
-                match p.stream {
-                    0 => copy_block(r.video, c, mut bytes)
-                    1 => copy_block(r.audio, c, mut bytes)
-                    2 => copy_block(r.game_audio, c, mut bytes)
-                    _ => copy_block(r.mic_audio, c, mut bytes)
-                }
-            }
-        }
-        if !there { fail SaveError { why: "The recording restarted while the clip was being saved" } }
-        std.sys.Fs.write_all(file, bytes)?
-        // The game may need the disk too, and nobody waits for this.
-        if p.stream == 0 { win.Api.sleep(3) }
+    let gone = "The recording restarted while the clip was being saved"
+    if container == .Mkv {
+        if !write_mkv(file, m, { p => frames_of(s, m, p) })? { fail SaveError { why: gone } }
+        return
     }
+    std.sys.Fs.write_all(file, m.header(order))?
+    for p in order {
+        let .Some(bytes) = frames_of(s, m, p) else { fail SaveError { why: gone } }
+        std.sys.Fs.write_all(file, bytes)?
+    }
+}
+
+/// The frames of a chunk, out of the ring. Nothing when they are not there any more.
+priv fn frames_of(s: Shared, m: clip.Movie, p: clip.Place) -> Option<Vec<u8>> needs { win.Os, std.Unsafe } {
+    let c = m.streams[p.stream].chunks[p.chunk]
+    if c.silent { return .Some(clip.silence(c.samples.len())) }
+    // The game may need the disk too, and nobody waits for this.
+    if p.stream == 0 { win.Api.sleep(3) }
+    let bytes: Vec<u8> = []
+    let there = s.ring.with { mut r =>
+        match p.stream {
+            0 => copy_block(r.video, c, mut bytes)
+            1 => copy_block(r.audio, c, mut bytes)
+            2 => copy_block(r.game_audio, c, mut bytes)
+            _ => copy_block(r.mic_audio, c, mut bytes)
+        }
+    }
+    if there { .Some(bytes) } else { .None }
 }
 
 /// Copies a chunk's bytes out of the block it came from.

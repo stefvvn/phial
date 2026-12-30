@@ -1,0 +1,229 @@
+/// What makes a growing recording an MP4 that others can read before it is finished: a `moov` without
+/// frames, and a `moof` for each piece. How they go into the file is in `tape.blood`, which also hides
+/// them behind an ordinary index at the end.
+namespace clip
+
+/// Flags of a frame that decodes on its own, and of one that does not.
+priv const HY_SYNC: u32 = 0x0200_0000
+priv const HY_ASYNC: u32 = 0x0101_0000
+
+priv fn hy_scale(t: i64, rate: i64) -> i64 { (t * rate + SECOND / 2) / SECOND }
+
+priv fn hy_zeros(mut o: Vec<u8>, n: u64) { for _ in 0..n { o.push(0) } }
+
+priv fn hy_matrix(mut o: Vec<u8>) { for v in [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000] { o.push_u32_be(v) } }
+
+/// A `moov` with the streams and no frames, and `mvex`, which says that the frames are in `moof` boxes.
+pub fn Movie.hybrid_index(m: Movie) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let moov = open_box(mut o, "moov")
+    let b = open_box(mut o, "mvhd")
+    hy_zeros(mut o, 12)
+    o.push_u32_be(VIDEO_RATE.to_u32())
+    o.push_u32_be(0)
+    o.push_u32_be(0x10000)
+    o.push_u16_be(0x100)
+    hy_zeros(mut o, 10)
+    hy_matrix(mut o)
+    hy_zeros(mut o, 24)
+    o.push_u32_be(m.streams.len().to_u32() + 1)
+    close_box(mut o, b)
+    for i in 0..m.streams.len() { hy_track(mut o, m, m.streams[i], i.to_u32() + 1) }
+    let b = open_box(mut o, "mvex")
+    for i in 0..m.streams.len() {
+        let t = open_box(mut o, "trex")
+        o.push_u32_be(0)
+        o.push_u32_be(i.to_u32() + 1)
+        o.push_u32_be(1)
+        o.push_u32_be(0)
+        o.push_u32_be(0)
+        o.push_u32_be(0)
+        close_box(mut o, t)
+    }
+    close_box(mut o, b)
+    close_box(mut o, moov)
+    o
+}
+
+priv fn hy_track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32) {
+    let video = s.media == .Video
+    let rate = if video { VIDEO_RATE } else { s.rate.to_i64() }
+    let start = if s.chunks.len() > 0 { s.chunks[0].start } else { m.from }
+    let length = hy_scale(m.to - m.from, VIDEO_RATE)
+    let multi_alt = !video && m.streams.len() > 2 && id > 2
+    let trak = open_box(mut o, "trak")
+    let b = open_box(mut o, "tkhd")
+    o.push_u32_be(if multi_alt { 2 } else { 3 })
+    hy_zeros(mut o, 8)
+    o.push_u32_be(id)
+    hy_zeros(mut o, 4)
+    o.push_u32_be(0)
+    hy_zeros(mut o, 10)
+    o.push_u16_be(if !video && m.streams.len() > 2 { 1 } else { 0 })
+    o.push_u16_be(if video { 0 } else { 0x100 })
+    hy_zeros(mut o, 2)
+    hy_matrix(mut o)
+    o.push_u32_be(s.width << 16)
+    o.push_u32_be(s.height << 16)
+    close_box(mut o, b)
+    if m.to > m.from && length <= 0xffff_ffff {
+        let edts = open_box(mut o, "edts")
+        let b = open_box(mut o, "elst")
+        o.push_u32_be(0)
+        // A delayed track already carries its offset in tfdt.
+        o.push_u32_be(1)
+        o.push_u32_be(length.to_u32())
+        o.push_u32_be(hy_scale(std.num.max(m.from - start, 0), rate).to_u32())
+        o.push_u32_be(0x10000)
+        close_box(mut o, b)
+        close_box(mut o, edts)
+    }
+    let mdia = open_box(mut o, "mdia")
+    let b = open_box(mut o, "mdhd")
+    hy_zeros(mut o, 12)
+    o.push_u32_be(rate.to_u32())
+    o.push_u32_be(0)
+    o.push_u16_be(0x55c4)
+    hy_zeros(mut o, 2)
+    close_box(mut o, b)
+    let b = open_box(mut o, "hdlr")
+    hy_zeros(mut o, 8)
+    o.push_str(if video { "vide" } else { "soun" })
+    hy_zeros(mut o, 12)
+    o.push_str(if s.name.len() > 0 { s.name.clone() } else { "Phial" })
+    o.push(0)
+    close_box(mut o, b)
+    let minf = open_box(mut o, "minf")
+    if video {
+        let b = open_box(mut o, "vmhd")
+        o.push_u32_be(1)
+        hy_zeros(mut o, 8)
+        close_box(mut o, b)
+    } else {
+        let b = open_box(mut o, "smhd")
+        hy_zeros(mut o, 8)
+        close_box(mut o, b)
+    }
+    let dinf = open_box(mut o, "dinf")
+    let b = open_box(mut o, "dref")
+    hy_zeros(mut o, 4)
+    o.push_u32_be(1)
+    let u = open_box(mut o, "url ")
+    o.push_u32_be(1)
+    close_box(mut o, u)
+    close_box(mut o, b)
+    close_box(mut o, dinf)
+    let stbl = open_box(mut o, "stbl")
+    let b = open_box(mut o, "stsd")
+    hy_zeros(mut o, 4)
+    o.push_u32_be(1)
+    if video { video_entry(mut o, s) } else { audio_entry(mut o, s) }
+    close_box(mut o, b)
+    let b = open_box(mut o, "stts")
+    hy_zeros(mut o, 4)
+    o.push_u32_be(0)
+    close_box(mut o, b)
+    let b = open_box(mut o, "stsc")
+    hy_zeros(mut o, 4)
+    o.push_u32_be(0)
+    close_box(mut o, b)
+    let b = open_box(mut o, "stsz")
+    hy_zeros(mut o, 8)
+    o.push_u32_be(0)
+    close_box(mut o, b)
+    let b = open_box(mut o, "stco")
+    hy_zeros(mut o, 4)
+    o.push_u32_be(0)
+    close_box(mut o, b)
+    close_box(mut o, stbl)
+    close_box(mut o, minf)
+    close_box(mut o, mdia)
+    close_box(mut o, trak)
+}
+
+/// How long `hybrid_head` is for so many frames, with the start of the `mdat` behind it.
+pub fn hybrid_head_len(samples: u64) -> u64 { 96 + samples * 12 }
+
+/// The `moof` of one block and the start of its `mdat`, which holds `payload` bytes: the block's frames, and
+/// whatever else comes behind them. Times count from `origin`. `rate` is the track's.
+pub fn hybrid_head(video: bool, rate: i64, id: u32, sequence: u32, origin: i64, b: Block, payload: u64) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let n = b.samples.len()
+    let moof = open_box(mut o, "moof")
+    let at = open_box(mut o, "mfhd")
+    o.push_u32_be(0)
+    o.push_u32_be(sequence)
+    close_box(mut o, at)
+    let traf = open_box(mut o, "traf")
+    let at = open_box(mut o, "tfhd")
+    // Offsets count from this `moof`.
+    o.push_u32_be(0x0002_0000)
+    o.push_u32_be(id)
+    close_box(mut o, at)
+    let at = open_box(mut o, "tfdt")
+    o.push_u32_be(0x0100_0000)
+    o.push_u64_be(std.num.max(hy_scale(b.start - origin, rate), 0).to_u64())
+    close_box(mut o, at)
+    let at = open_box(mut o, "trun")
+    // It says where the frames start, and of each how long it lasts, its size and its flags.
+    o.push_u32_be(0x0000_0701)
+    o.push_u32_be(n.to_u32())
+    o.push_u32_be(hybrid_head_len(n).to_u32())
+    let last: i64 = rate / 60
+    for i in 0..n {
+        let f = b.samples[i]
+        if !video { last = 1024 }
+        else if i + 1 < n { last = std.num.max(hy_scale(b.samples[i + 1].at - origin, rate) - hy_scale(f.at - origin, rate), 1) }
+        o.push_u32_be(last.to_u32())
+        o.push_u32_be(f.size)
+        o.push_u32_be(if !video || i == 0 { HY_SYNC } else { HY_ASYNC })
+    }
+    close_box(mut o, at)
+    close_box(mut o, traf)
+    close_box(mut o, moof)
+    o.push_u32_be((payload + 8).to_u32())
+    o.push_str("mdat")
+    o
+}
+
+priv fn hy_child(d: [u8], kind: str) -> [u8] {
+    let at: u64 = 0
+    while box_at(d, at) is .Some(b) {
+        let (k, head, size) = b
+        if size < head || at + size > d.len() { return d[0..0] }
+        if k == kind { return d[at + head..at + size] }
+        at += size
+    }
+    d[0..0]
+}
+
+test "an index without frames says what the streams are and that frames follow" {
+    let v = Stream { media: .Video, width: 1920, height: 1080, config: b"\x01\x64\x00\x29conf".to_vec() }
+    let a = Stream { media: .Audio, config: b"\x11\x90".to_vec() }
+    let head = Movie { streams: [v, a] }.hybrid_index()
+    let .Some((kind, start, size)) = box_at(head, 0) else { assert false; return }
+    assert kind == "moov" && size == head.len()
+    let back = parse(head[start..size])?
+    assert back.streams.len() == 2 && back.streams[0].width == 1920 && back.streams[0].height == 1080
+    assert back.streams[0].config == b"\x01\x64\x00\x29conf".to_vec() && back.streams[1].config == b"\x11\x90".to_vec()
+    let mvex = hy_child(head[start..size], "mvex")
+    let .Some(first) = box_at(mvex, 0) else { assert false; return }
+    assert first.0 == "trex" && be32(mvex, 12) == 1 && be32(mvex, first.2 + 12) == 2
+}
+
+test "a fragment says where its frames are, when, and which decode on their own" {
+    let far = 14 * 3600 * SECOND
+    let b = Block { start: far, samples: [Sample { at: far, size: 3 }, Sample { at: far + 166_667, size: 2 }] }
+    let f = hybrid_head(true, VIDEO_RATE, 1, 7, 0, b, 5)
+    assert f.len() == hybrid_head_len(2)
+    let .Some((kind, start, size)) = box_at(f, 0) else { assert false; return }
+    // The `mdat` is right behind it.
+    assert kind == "moof" && size + 8 == f.len() && be32(f, size) == 13
+    let traf = hy_child(f[start..size], "traf")
+    assert be32(hy_child(f[start..size], "mfhd"), 4) == 7 && be32(hy_child(traf, "tfhd"), 4) == 1
+    // Later than 32 bits can say.
+    assert be64(hy_child(traf, "tfdt"), 4) == 4_536_000_000u64
+    let run = hy_child(traf, "trun")
+    assert be32(run, 4) == 2 && be32(run, 8).to_u64() == f.len()
+    assert [be32(run, i * 4) for i in 3..9u64] == [1500u32, 3, HY_SYNC, 1500, 2, HY_ASYNC]
+}

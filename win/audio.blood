@@ -366,6 +366,38 @@ pub fn Listener.drain_to(mut l: Listener, mut ear: clip.Ear) needs { Os, std.Uns
     }
 }
 
+/// Adds everything the device has recorded to `mix`, passing it through `talk` first.
+pub fn Listener.drain_talk(mut l: Listener, mut mix: Mix, mut talk: clip.Talk) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        let (from, to) = l.place(p)
+        if !p.silent {
+            let pcm = l.heard(p, from, to)
+            talk.apply(sample_time(l.next), mut pcm)
+            mix.add(l.next, pcm)
+        } else { talk.skip(sample_time(l.next), p.frames) }
+        l.next += p.frames.to_i64()
+        l.done(p)?
+    }
+}
+
+/// The same, and `ear` hears the same gated sound.
+pub fn Listener.drain_heard_talk(mut l: Listener, mut mix: Mix, mut ear: clip.Ear, mut talk: clip.Talk) needs { Os, std.Unsafe } fails { Error } {
+    while l.piece()? is .Some(p) {
+        let (from, to) = l.place(p)
+        if p.silent {
+            ear.silence(p.frames)
+            talk.skip(sample_time(l.next), p.frames)
+        } else {
+            let pcm = l.heard(p, from, to)
+            talk.apply(sample_time(l.next), mut pcm)
+            ear.hear(pcm)
+            mix.add(l.next, pcm)
+        }
+        l.next += p.frames.to_i64()
+        l.done(p)?
+    }
+}
+
 /// Follows Windows' volume, for a piece from `at`. The piece was recorded before now, so a volume that went
 /// down counts only for what comes after: too quiet for a moment is better than far too loud.
 priv fn Listener.follow(mut l: Listener, at: i64) needs { Os, std.Unsafe } {
@@ -517,7 +549,11 @@ priv fn Mix.search(m: Mix, at: i64, sound: [f32]) -> Option<Search> {
     if from < 0 { return .Some(Search { on: true }) }
     let first = from.to_u64()
     if m.samples.len() < (first + REACH * 2 + COMPARED) * 2 { return .None }
-    let s = Search { on: true, ours: edges(sound[0..COMPARED * 2]), all: edges(m.samples[first * 2..(first + REACH * 2 + COMPARED) * 2]) }
+    // Phial's sounds are nearly notes. Under a note of the game, or music, they fit about as well a little off
+    // their place. So what the game played until then is learned, and taken out of both.
+    let all = edges(m.samples[0..(first + REACH * 2 + COMPARED) * 2])
+    let habit = habits(all[0..first])
+    let s = Search { on: true, ours: news(edges(sound[0..COMPARED * 2]), habit, 0), all: news(all, habit, first) }
     for x in s.ours { s.power += x * x }
     .Some(s)
 }
@@ -550,6 +586,54 @@ priv fn edges(x: [f32]) -> Vec<f32> {
         let now = x[i * 2] + x[i * 2 + 1]
         out.push(now - 0.95 * before)
         before = now
+    }
+    out
+}
+
+/// How many samples before one tell what it will be.
+priv const HABIT: u64 = 32
+
+/// How `x` goes on, told from the samples before: linear prediction, found with Levinson's recursion. Nothing if
+/// it is too short or quiet to tell.
+priv fn habits(x: [f32]) -> Vec<f32> {
+    let n = x.len()
+    let habit: Vec<f32> = []
+    if n < HABIT * 16 { return habit }
+    // Faded at both ends, or the ends would count as something new.
+    let faded: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let w = 2.0 * i.to_f64() / n.to_f64() - 1.0
+        faded.push(x[i].to_f64() * (1.0 - w * w))
+    }
+    let alike: Vec<f64> = []
+    for k in 0..HABIT + 1 {
+        let sum: f64 = 0.0
+        for i in k..n { sum += faded[i] * faded[i - k] }
+        alike.push(sum)
+    }
+    if alike[0] < 0.000001 { return habit }
+    let left = alike[0] * 1.000001
+    let a: Vec<f64> = Vec.filled(HABIT, 0.0f64)
+    for i in 0..HABIT {
+        let k = alike[i + 1]
+        for j in 0..i { k -= a[j] * alike[i - j] }
+        k /= left
+        let before = a.clone()
+        for j in 0..i { a[j] = before[j] - k * before[i - 1 - j] }
+        a[i] = k
+        left *= 1.0 - k * k
+    }
+    for v in a { habit.push(v.to_f32()) }
+    habit
+}
+
+/// What is new in `x` from sample `from` on, for one who knows how it goes on by `habit`.
+priv fn news(x: [f32], habit: [f32], from: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(x.len() - from)
+    for i in from..x.len() {
+        let v = x[i]
+        for j in 0..std.num.min(habit.len(), i) { v -= habit[j] * x[i - 1 - j] }
+        out.push(v)
     }
     out
 }
@@ -752,6 +836,31 @@ test "a sound of Phial's own is found among others and taken out" {
     assert lag == 700
     mix.take_out(e.at + lag, e.sound)
     for i in 0..game.len() { assert std.f32.abs(mix.samples[i] - game[i]) < 0.0001 }
+}
+
+test "a sound of Phial's own is found under a steady note, whenever it starts" {
+    // A note that dies away, as Phial's are, and one of the game that goes on.
+    let sound: Vec<f32> = []
+    for i in 0..COMPARED {
+        let t = i.to_f32()
+        let x = 0.2 * std.f32.sin(t * 0.0325) * std.f32.exp(0.0 - t / 3000.0) * std.f32.min(t / 100.0, 1.0)
+        sound.push(x)
+        sound.push(x)
+    }
+    for turn in 0..16u64 {
+        let mix = Mix { start: 0 }
+        for i in 0..18_000u64 {
+            let x = 0.28 * std.f32.sin((i % 1200).to_f32() * 0.057595866 + turn.to_f32() * 0.4)
+            mix.samples.push(x)
+            mix.samples.push(x)
+        }
+        for i in 0..sound.len() { mix.samples[(7500 - 548) * 2 + i] += sound[i] }
+        let .Some(found) = mix.search(7500, sound) else { assert false; return }
+        let search = found
+        let lag = Option<i64>.None
+        while lag.is_none() { lag = search.step(STEP) }
+        assert lag == .Some(-548)
+    }
 }
 
 test "a volume that goes up counts at once, one that goes down only for later sound" {

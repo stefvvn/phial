@@ -11,8 +11,11 @@ priv const TICKS: i64 = 10_000_000
 @derive(Copy, Eq) pub enum Media { Video, Audio }
 
 /// A block's frames, without their bytes. Those start at `offset` in the file they
-/// are read from, or in block number `block` of a ring. A `silent` one has them in `silence`.
-pub struct Chunk { pub start: i64, pub samples: Vec<Sample>, pub bytes: u64, pub offset: u64 = 0, pub block: u64 = 0, pub silent: bool = false }
+/// are read from (`source` in a multi-file join), or in block number `block` of a ring.
+/// A `silent` one has them in `silence`. Video starts at a key frame, except in a `mid` one, which goes on with
+/// the picture group before it: other programs, and Windows' encoder, write files that way. Phial never does.
+/// `places` is how far behind `offset` each frame starts, when they do not follow each other, as in MKV.
+pub struct Chunk { pub start: i64, pub samples: Vec<Sample>, pub bytes: u64, pub offset: u64 = 0, pub block: u64 = 0, pub silent: bool = false, pub places: Vec<u32> = [], pub source: u32 = 0, pub mid: bool = false }
 
 /// An AAC frame of silence, and how many of them one chunk has at most: a second.
 priv const SILENT: [u8; 6] = [0x21, 0x10, 0, 0, 0, 0x1c]
@@ -94,6 +97,36 @@ priv fn zeros(mut o: Vec<u8>, n: u64) { for _ in 0..n { o.push(0) } }
 /// Time in 100 ns units to a stream's own clock.
 priv fn scale(t: i64, rate: i64) -> i64 { (t * rate + TICKS / 2) / TICKS }
 
+/// A stream's own clock to 100 ns units.
+priv fn to_ticks(v: i64, rate: i64) -> i64 {
+    if v >= 0 { (v * TICKS + rate / 2) / rate } else { -(((-v) * TICKS + rate / 2) / rate) }
+}
+
+/// Whether pictures are stored in another order than they are shown.
+pub fn Movie.has_shifts(m: Movie) -> bool { m.streams.any({ s => s.chunks.any({ c => c.samples.any({ f => f.offset != 0 }) }) }) }
+
+/// Whether this movie's length and tracks fit in the 32-bit time fields of an MP4.
+pub fn Movie.fits_times(m: Movie) -> bool {
+    let length = scale(m.to - m.from, VIDEO_RATE)
+    if length < 0 || length > 0xffff_ffff { return false }
+    for s in m.streams {
+        let rate = if s.media == .Video { VIDEO_RATE } else { s.rate.to_i64() }
+        if rate <= 0 { return false }
+        let first: Option<Sample> = .None
+        for c in s.chunks { if c.samples.len() > 0 { first = .Some(c.samples[0]); break } }
+        if first is .Some(f) {
+            let start = f.at - f.offset
+            let end = scale(m.to - start, rate)
+            if end < 0 || end > 0xffff_ffff { return false }
+            for c in s.chunks { if c.samples.len() > 0 {
+                let last = c.samples[c.samples.len() - 1]
+                if scale(last.at - start, rate) > 0xffff_ffff { return false }
+            } }
+        }
+    }
+    true
+}
+
 /// The bytes before the first frame: file type, index, and the start of the media data.
 pub fn Movie.header(m: Movie, order: Vec<Place>) -> Vec<u8> {
     let total: u64 = 0
@@ -119,7 +152,7 @@ priv fn write_header(m: Movie, order: Vec<Place>, base: u64, total: u64, wide: b
     let offsets: Vec<Vec<u64>> = [[0u64 for _ in s.chunks] for s in m.streams]
     let at = base
     for p in order { offsets[p.stream][p.chunk] = at; at += m.streams[p.stream].chunks[p.chunk].bytes }
-    m.index(offsets, wide, mut o)
+    m.index(offsets, wide, false, mut o)
 
     o.push_u32_be(1)
     o.push_str("mdat")
@@ -127,8 +160,9 @@ priv fn write_header(m: Movie, order: Vec<Place>, base: u64, total: u64, wide: b
     o
 }
 
-/// The `moov` box: all about the clip but its frames, whose chunks are at `offsets` in the file.
-pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>) {
+/// The `moov` box: all about the clip but its frames, whose chunks are at `offsets` in the file. With `apart` it also says
+/// where each frame of a chunk is, which only Phial reads.
+pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, apart: bool, mut o: Vec<u8>) {
     let length = scale(m.to - m.from, VIDEO_RATE).to_u32()
     let moov = open_box(mut o, "moov")
     let b = open_box(mut o, "mvhd")
@@ -143,8 +177,59 @@ pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, mut o: Vec<u8>)
     o.push_u32_be(m.streams.len().to_u32() + 1)
     close_box(mut o, b)
     notes(mut o, m)
-    for i in 0..m.streams.len() { track(mut o, m, m.streams[i], i.to_u32() + 1, length, offsets[i], wide) }
+    for i in 0..m.streams.len() { track(mut o, m, m.streams[i], i.to_u32() + 1, length, offsets[i], wide, apart) }
     close_box(mut o, moov)
+}
+
+/// The `udta` box of what Phial knows about a clip, or empty when there is nothing to say.
+pub fn notes_box(m: Movie) -> Vec<u8> {
+    let o: Vec<u8> = []
+    notes(mut o, m)
+    o
+}
+
+/// A `moov` with that `udta` box after the movie header and every chunk offset moved forward by
+/// its new size, so that it can be written before the frames it points at.
+pub fn moov_first(moov: [u8], m: Movie) -> Vec<u8> {
+    if moov.len() < 8 { return moov.to_vec() }
+    let udta = notes_box(m)
+    let first = if moov.len() >= 16 { be32(moov, 8).to_u64() } else { 0 }
+    let cut_at = if first >= 8 && 8 + first <= moov.len() { 8 + first } else { 8 }
+    let out: Vec<u8> = Vec.with_capacity(moov.len() + udta.len())
+    out.push_u32_be((moov.len() + udta.len()).to_u32())
+    out.push_bytes(moov[4..cut_at])
+    out.push_bytes(udta)
+    out.push_bytes(moov[cut_at..moov.len()])
+    shift_chunk_offsets(mut out, 8, out.len(), out.len())
+    out
+}
+
+/// Adds `delta` to every chunk offset in the tables below `start..end`.
+priv fn shift_chunk_offsets(mut o: Vec<u8>, start: u64, end: u64, delta: u64) {
+    let at = start
+    while at + 8 <= end {
+        let size = be32(o, at).to_u64()
+        if size < 8 || at + size > end { break }
+        let kind = std.text.from_utf8_lossy(o[at + 4..at + 8])
+        if kind == "stco" {
+            let n = be32(o, at + 12).to_u64()
+            for i in 0..n {
+                let pos = at + 16 + i * 4
+                if pos + 4 > at + size { break }
+                o.put_u32_be(pos, (be32(o, pos).to_u64() + delta).to_u32())
+            }
+        } else if kind == "co64" {
+            let n = be32(o, at + 12).to_u64()
+            for i in 0..n {
+                let pos = at + 16 + i * 8
+                if pos + 8 > at + size { break }
+                o.put_u64_be(pos, be64(o, pos) + delta)
+            }
+        } else if kind == "trak" || kind == "mdia" || kind == "minf" || kind == "stbl" {
+            shift_chunk_offsets(mut o, at + 8, at + size, delta)
+        }
+        at += size
+    }
 }
 
 /// What Phial knows about a clip, in boxes of its own that players skip. They come before the tracks,
@@ -193,6 +278,8 @@ priv fn notes(mut o: Vec<u8>, m: Movie) {
 }
 
 priv const MILLISECOND: i64 = 10_000
+/// Where each frame is in its chunk, in a film that is an MKV.
+priv const PLACES: str = "plac"
 
 /// The marks and the place from the start of a `moov` body, timed from the start of the clip.
 pub fn read_notes(moov: [u8]) -> (Vec<Mark>, str) {
@@ -245,19 +332,42 @@ pub fn read_focus(moov: [u8]) -> Option<(i64, i64)> {
 
 priv fn matrix(mut o: Vec<u8>) { for v in [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000] { o.push_u32_be(v) } }
 
-priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets: Vec<u64>, wide: bool) {
+priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets: Vec<u64>, wide: bool, apart: bool) {
     let video = s.media == .Video
     let rate = if video { VIDEO_RATE } else { s.rate.to_i64() }
-    let start = if s.chunks.len() > 0 { s.chunks[0].start } else { m.from }
+    let flat: Vec<Sample> = []
+    for c in s.chunks { for f in c.samples { flat.push(f) } }
+    let n = flat.len()
+    let shifted = flat.any({ f => f.offset != 0 })
+    // Decoding starts at the first frame's decoding time, which with B-frames is before its showing time.
+    let start = if n > 0 { flat[0].at - flat[0].offset } else { m.from }
 
     // Each frame lasts until the next; the last one until the clip ends.
-    let times: Vec<i64> = []
-    let sizes: Vec<u32> = []
-    for c in s.chunks { for f in c.samples { times.push(scale(f.at - start, rate)); sizes.push(f.size) } }
+    let times: Vec<i64> = [if !shifted { scale(flat[i].at - start, rate) } else { 0 } for i in 0..n]
+    let sizes: Vec<u32> = [f.size for f in flat]
+    let durs: Vec<i64> = []
+    let offs: Vec<i64> = []
+    let cur: i64 = 0
+    for i in 0..n {
+        let f = flat[i]
+        let d = if !shifted {
+            if !video { 1024 } else if i + 1 < n { std.num.max(times[i + 1] - times[i], 1) } else { std.num.max(scale(m.to - start, rate) - times[i], 1) }
+        } else if f.dur > 0 {
+            std.num.max(scale(f.dur, rate), 1)
+        } else if i + 1 < n {
+            let here = scale(f.at - f.offset - start, rate)
+            let next_ = scale(flat[i + 1].at - flat[i + 1].offset - start, rate)
+            std.num.max(next_ - here, 1)
+        } else {
+            std.num.max(scale(m.to - start, rate) - cur, 1)
+        }
+        if shifted { offs.push(scale(f.at - start, rate) - cur) }
+        durs.push(d)
+        cur += d
+    }
     let runs: Vec<(u32, u32)> = []
     let media_len: i64 = 0
-    for i in 0..times.len() {
-        let d = if !video { 1024 } else if i + 1 < times.len() { std.num.max(times[i + 1] - times[i], 1) } else { std.num.max(scale(m.to - start, rate) - times[i], 1) }
+    for d in durs {
         media_len += d
         let last = runs.len()
         if last > 0 { if runs[last - 1].1 == d.to_u32() { runs[last - 1] = (runs[last - 1].0 + 1, d.to_u32()); continue } }
@@ -354,12 +464,40 @@ priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets
     for r in runs { o.push_u32_be(r.0); o.push_u32_be(r.1) }
     close_box(mut o, b)
 
+    if shifted && offs.any({ sh => sh != 0 }) {
+        let b = open_box(mut o, "ctts")
+        let signed = offs.any({ sh => sh < 0 })
+        o.push_u32_be(if signed { 0x0100_0000 } else { 0 })
+        let at = o.len()
+        o.push_u32_be(0)
+        let entries: u32 = 0
+        let count: u32 = 0
+        let last: i64 = 0
+        for sh in offs {
+            if count > 0 && sh == last && count < 0xffff_ffff { count += 1; continue }
+            if count > 0 {
+                o.push_u32_be(count)
+                o.push_u32_be(if last < 0 { (0x1_0000_0000u64 - (-last).to_u64()).to_u32() } else { last.to_u32() })
+                entries += 1
+            }
+            last = sh
+            count = 1
+        }
+        if count > 0 {
+            o.push_u32_be(count)
+            o.push_u32_be(if last < 0 { (0x1_0000_0000u64 - (-last).to_u64()).to_u32() } else { last.to_u32() })
+            entries += 1
+        }
+        o.put_u32_be(at, entries)
+        close_box(mut o, b)
+    }
+
     if video {
         let b = open_box(mut o, "stss")
         zeros(mut o, 4)
-        o.push_u32_be(s.chunks.len().to_u32())
+        o.push_u32_be(s.chunks.count({ c => !c.mid }).to_u32())
         let n: u32 = 1
-        for c in s.chunks { o.push_u32_be(n); n += c.samples.len().to_u32() }
+        for c in s.chunks { if !c.mid { o.push_u32_be(n) }; n += c.samples.len().to_u32() }
         close_box(mut o, b)
     }
 
@@ -392,13 +530,21 @@ priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets
     o.push_u32_be(offsets.len().to_u32())
     for v in offsets { if wide { o.push_u64_be(v) } else { o.push_u32_be(v.to_u32()) } }
     close_box(mut o, b)
+    if apart {
+        let b = open_box(mut o, PLACES)
+        for c in s.chunks {
+            let at: u32 = 0
+            for i in 0..c.samples.len() { o.push_u32_be(if c.places.len() > 0 { c.places[i] } else { at }); at += c.samples[i].size }
+        }
+        close_box(mut o, b)
+    }
     close_box(mut o, stbl)
     close_box(mut o, minf)
     close_box(mut o, mdia)
     close_box(mut o, trak)
 }
 
-priv fn video_entry(mut o: Vec<u8>, s: Stream) {
+pub fn video_entry(mut o: Vec<u8>, s: Stream) {
     let e = open_box(mut o, if s.hevc { "hvc1" } else { "avc1" })
     zeros(mut o, 6)
     o.push_u16_be(1)
@@ -426,7 +572,7 @@ priv fn video_entry(mut o: Vec<u8>, s: Stream) {
     close_box(mut o, e)
 }
 
-priv fn audio_entry(mut o: Vec<u8>, s: Stream) {
+pub fn audio_entry(mut o: Vec<u8>, s: Stream) {
     let e = open_box(mut o, "mp4a")
     zeros(mut o, 6)
     o.push_u16_be(1)
@@ -510,6 +656,81 @@ pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     move m
 }
 
+/// The average duration of a frame of the video track in `moov`, in seconds. It reads only the
+/// video track's timing, so it works also for films of other programs whose sound or frame order
+/// Phial does not parse.
+pub fn video_frame_seconds(moov: [u8]) -> Option<f64> {
+    let at: u64 = 0
+    while box_at(moov, at) is .Some(b) {
+        let (kind, head, size) = b
+        if size < head || at + size > moov.len() { break }
+        if kind == "trak" {
+            let trak = moov[at + head..at + size]
+            let mdia = child(trak, "mdia")
+            let hdlr = child(mdia, "hdlr")
+            if hdlr.len() >= 12 && hdlr[8] == 'v' {
+                let mdhd = child(mdia, "mdhd")
+                let stts = child(child(child(mdia, "minf"), "stbl"), "stts")
+                if mdhd.len() >= 24 && stts.len() >= 16 {
+                    let long = mdhd[0] == 1
+                    let rate = if long { if mdhd.len() >= 32 { be32(mdhd, 20) } else { 0 } } else { be32(mdhd, 12) }
+                    let entries = std.num.min(be32(stts, 4).to_u64(), (stts.len() - 8) / 8)
+                    let k: u64 = 8
+                    let ticks: u64 = 0
+                    let frames: u64 = 0
+                    for _ in 0..entries {
+                        let n = be32(stts, k).to_u64()
+                        let d = be32(stts, k + 4).to_u64()
+                        ticks += n * d
+                        frames += n
+                        k += 8
+                    }
+                    if rate > 0 && ticks > 0 && frames > 0 {
+                        let seconds = ticks.to_f64() / frames.to_f64() / rate.to_f64()
+                        if seconds > 0.0001 && seconds < 1.0 { return .Some(seconds) }
+                    }
+                }
+            }
+        }
+        at += size
+    }
+    .None
+}
+
+/// The picture's size from the first video track's `tkhd` in a `moov` body, even when only
+/// the first part of a long `moov` was read. The width and height are fixed-point 16.16 there.
+pub fn video_dimensions(moov: [u8]) -> (u32, u32) {
+    let at: u64 = 0
+    while at + 8 <= moov.len() {
+        let .Some(b) = box_at(moov, at) else { break }
+        let (kind, head, size) = b
+        if size < 8 { break }
+        if kind == "trak" {
+            let end = std.num.min(at + size, moov.len())
+            if at + head <= end {
+                let body = moov[at + head..end]
+                if body.len() >= 8 {
+                    if box_at(body, 0) is .Some(t) {
+                        let (tk, th, ts) = t
+                        if tk == "tkhd" && th <= body.len() && ts <= body.len() && ts >= th {
+                            let d = body[th..ts]
+                            if d.len() >= 84 {
+                                let wide = d[0] == 1 && d.len() >= 96
+                                let off = if wide { 88u64 } else { 76 }
+                                let w = be32(d, off) >> 16
+                                let h = be32(d, off + 4) >> 16
+                                if w > 0 && h > 0 { return (w, h) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        at += size
+    }
+    (0, 0)
+}
+
 priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let mdia = child(trak, "mdia")
     let mdhd = child(mdia, "mdhd")
@@ -519,11 +740,20 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let stts = child(stbl, "stts")
     let stsc = child(stbl, "stsc")
     let stsz = child(stbl, "stsz")
-    if mdhd.len() < 20 || hdlr.len() < 12 || stsd.len() < 60 || stts.len() < 8 || stsc.len() < 8 || stsz.len() < 12 || be32(mdhd, 12) == 0 { fail BadMovie { why: "a track is incomplete" } }
-    // Pictures stored in another order than they are shown; Phial never does that.
-    if child(stbl, "ctts").len() > 0 { fail BadMovie { why: "it was not saved by Phial" } }
+    let long_mdhd = mdhd.len() > 0 && mdhd[0] == 1
+    let need = if long_mdhd { 32 } else { 20 }
+    let rate_at: u64 = if long_mdhd { 20 } else { 12 }
+    if mdhd.len() < need || hdlr.len() < 12 || stsd.len() < 60 || stts.len() < 8 || stsc.len() < 8 || stsz.len() < 12 { fail BadMovie { why: "a track is incomplete" } }
+    if mdhd[0] > 1 { fail BadMovie { why: "a track is incomplete" } }
+    let rate = be32(mdhd, rate_at)
+    if rate == 0 { fail BadMovie { why: "a track is incomplete" } }
+    // Showing times may differ from decoding times (B-frames). Phial copies them as they are.
+    let shifts = child(stbl, "ctts")
+    let cts_signed = shifts.len() > 0 && shifts[0] == 1
+    if shifts.len() > 0 && shifts[0] > 1 { fail BadMovie { why: "a track is incomplete" } }
+    let cts_runs = if shifts.len() >= 8 { be32(shifts, 4).to_u64() } else { 0 }
+    if shifts.len() > 0 && shifts.len() < 8 + cts_runs * 8 { fail BadMovie { why: "a track is incomplete" } }
     let video = hdlr[8] == 'v'
-    let rate = be32(mdhd, 12)
     let name = ""
     if hdlr.len() > 24 {
         let end = hdlr.len()
@@ -538,13 +768,17 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
         s.height = be16(entry, 34)
         s.hevc = entry[4] == 'h'
         s.config = child(entry[86..entry.len()], if s.hevc { "hvcC" } else { "avcC" }).to_vec()
+        if s.config.len() == 0 { fail BadMovie { why: "its picture is of a kind Phial cannot cut" } }
     } else {
         s.channels = be16(entry, 24)
         let esds = child(entry[36..entry.len()], "esds")
-        // Where Phial puts its length.
-        let n = if esds.len() < 28 { 0 } else { esds[25].to_u64() }
-        if n == 0 || 26 + n > esds.len() { fail BadMovie { why: "it was not saved by Phial" } }
-        s.config = esds[26..26 + n].to_vec()
+        let config = aac_config(esds)
+        let .Some(cfg) = config else { fail BadMovie { why: "a track is incomplete" } }
+        s.config = cfg
+        // Every frame of sound is taken to be 1024 long. Others make the first or the last one shorter.
+        let (most, long) = (0u32, 1024u32)
+        for i in 0..std.num.min(be32(stts, 4).to_u64(), (stts.len() - 8) / 8) { if be32(stts, 8 + i * 8) > most { most = be32(stts, 8 + i * 8); long = be32(stts, 12 + i * 8) } }
+        if long != 1024 { fail BadMovie { why: "its sound is of a kind Phial cannot cut" } }
     }
 
     // The edit list says where the clip starts in this stream.
@@ -552,6 +786,9 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let elst = child(child(trak, "edts"), "elst")
     if elst.len() >= 20 {
         let media = be32(elst, 12)
+        // Longer numbers, or more cuts than Phial makes.
+        let gap = media == 0xffff_ffff
+        if elst[0] != 0 || be32(elst, 4) > (if gap { 2 } else { 1 }) || gap && elst.len() >= 32 && be32(elst, 24) != 0 { fail BadMovie { why: "it was not saved by Phial" } }
         shift = if media == 0xffff_ffff { be32(elst, 8).to_i64() * TICKS / VIDEO_RATE } else { 0 - media.to_i64() * TICKS / rate.to_i64() }
     }
 
@@ -560,6 +797,10 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let samples: Vec<Sample> = []
     let clock: i64 = 0
     let at: u64 = 8
+    let rate_i = rate.to_i64()
+    let cts_i: u64 = 0
+    let cts_left: u64 = 0
+    let cts_val: i64 = 0
     for _ in 0..be32(stts, 4) {
         if at >= stts.len() { break }
         let n = be32(stts, at)
@@ -569,7 +810,19 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
             let i = samples.len()
             if i >= count { break }
             let size = if one_size > 0 { one_size } else { be32(stsz, 12 + i * 4) }
-            samples.push(Sample { at: shift + clock * TICKS / rate.to_i64(), size })
+            let ct: i64 = 0
+            if cts_runs > 0 {
+                while cts_left == 0 && cts_i < cts_runs {
+                    cts_left = be32(shifts, 8 + cts_i * 8).to_u64()
+                    let raw = be32(shifts, 12 + cts_i * 8)
+                    cts_val = if cts_signed { raw.to_i32().to_i64() } else { raw.to_i64() }
+                    cts_i += 1
+                }
+                if cts_left > 0 { ct = cts_val; cts_left -= 1 }
+            }
+            let dts = shift + clock * TICKS / rate_i
+            let pts = shift + (clock + ct) * TICKS / rate_i
+            samples.push(Sample { at: pts, size, offset: pts - dts, dur: to_ticks(d, rate_i) })
             clock += d
             // A month at any rate.
             if clock > 200_000_000_000 { fail BadMovie { why: "its times make no sense" } }
@@ -584,17 +837,75 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
     let runs = std.num.min(be32(stsc, 4).to_u64(), (stsc.len() - 8) / 12)
     let run: u64 = 0
     let next: u64 = 0
+    let apart = child(stbl, PLACES)
+    if apart.len() > 0 && apart.len() < samples.len() * 4 { fail BadMovie { why: "it does not say where its frames are" } }
+    // Which frames are key frames; without the table all of them are.
+    let stss = if video { child(stbl, "stss") } else { [] }
+    let keys = if stss.len() >= 8 { std.num.min(be32(stss, 4).to_u64(), (stss.len() - 8) / 4) } else { 0 }
+    let key: u64 = 0
     for i in 0..be32(table, 4).to_u64() {
         while run + 1 < runs && be32(stsc, 8 + (run + 1) * 12).to_u64() <= i + 1 { run += 1 }
         let n = be32(stsc, 8 + run * 12 + 4).to_u64()
         if next + n > samples.len() { fail BadMovie { why: "the sample table is short" } }
         if n == 0 || 8 + i * (if wide { 8 } else { 4 }) >= table.len() { break }
         let c = Chunk { start: samples[next].at, samples: samples[next..next + n].to_vec(), bytes: 0, offset: if wide { be64(table, 8 + i * 8) } else { be32(table, 8 + i * 4).to_u64() } }
-        for f in c.samples { c.bytes += f.size.to_u64() }
-        s.chunks.push(move c)
+        if apart.len() > 0 { c.places = [be32(apart, (next + k) * 4) for k in 0..n] }
+        if stss.len() < 8 {
+            for f in c.samples { c.bytes += f.size.to_u64() }
+            s.chunks.push(move c)
+            next += n
+            continue
+        }
+        // Apart at every key frame in it. One of Phial's has exactly one, at its start.
+        let done: u64 = 0
+        let offset = c.offset
+        while done < n {
+            while key < keys && be32(stss, 8 + key * 4).to_u64() < next + done + 1 { key += 1 }
+            let here = key < keys && be32(stss, 8 + key * 4).to_u64() == next + done + 1
+            let after = if here { key + 1 } else { key }
+            let end = if after < keys { std.num.min(be32(stss, 8 + after * 4).to_u64() - 1 - next, n) } else { n }
+            let part = Chunk { start: c.samples[done].at, samples: c.samples[done..end].to_vec(), bytes: 0, offset, mid: !here }
+            for f in part.samples { part.bytes += f.size.to_u64() }
+            if apart.len() > 0 { part.places = c.places[done..end].to_vec() } else { offset += part.bytes }
+            s.chunks.push(move part)
+            done = end
+        }
         next += n
     }
     move s
+}
+
+/// AAC's AudioSpecificConfig from an `esds` body, with the variable length descriptors that
+/// Windows writes as well as Phial's short ones.
+priv fn aac_config(esds: [u8]) -> Option<Vec<u8>> {
+    if esds.len() < 5 || esds[4] != 3 { return .None }
+    let p: u64 = 5
+    while p < esds.len() && esds[p] & 0x80 != 0 { p += 1 }
+    if p >= esds.len() { return .None }
+    p += 1 + 3
+    while p + 1 < esds.len() {
+        let tag = esds[p]
+        p += 1
+        let n: u64 = 0
+        let more = true
+        while p < esds.len() && more {
+            let b = esds[p]
+            p += 1
+            n = (n << 7) | (b & 0x7f).to_u64()
+            if b & 0x80 == 0 { more = false }
+        }
+        if tag == 4 {
+            if n < 13 || p + 13 > esds.len() { return .None }
+            p += 13
+        } else if tag == 5 {
+            if n == 0 || p + n > esds.len() { return .None }
+            return .Some(esds[p..p + n].to_vec())
+        } else {
+            if p + n > esds.len() { return .None }
+            p += n
+        }
+    }
+    .None
 }
 
 /// Keeps only the blocks that hold the time from `from` to `to`, and the frames before `to`.
@@ -616,16 +927,24 @@ pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
     for s in move m.streams {
         let stream = s
         let chunks = std.mem.take(mut stream.chunks)
+        // With B-frames a later picture is stored before the ones that need it. Only what is stored after the last
+        // picture that shows can go, in whichever chunk it is: a hole before that the decoder cannot fill.
+        let has_offsets = false
+        for c in chunks { for f in c.samples { if f.offset != 0 { has_offsets = true } } }
         // Sound from where the picture's first keyframe is, not only from where the clip starts.
         let begin = if out.streams.len() > 0 { if out.streams[0].chunks.len() > 0 { std.num.min(from, out.streams[0].chunks[0].start) } else { from } } else { from }
         let first: u64 = 0
-        for i in 1..chunks.len() { if chunks[i].start <= begin { first = i } }
-        for i in first..chunks.len() {
+        for i in 1..chunks.len() { if chunks[i].start <= begin && !chunks[i].mid { first = i } }
+        let last = chunks.len()
+        if has_offsets { while last > first && !chunks[last - 1].samples.any({ f => f.at < to }) { last -= 1 } }
+        for i in first..last {
             let c = chunks[i].clone()
+            if has_offsets && i + 1 < last { stream.chunks.push(move c); continue }
             // Later chunks and frames never show; dropping them is what frees the space.
             while c.samples.len() > 0 && c.samples[c.samples.len() - 1].at >= to {
                 c.bytes -= c.samples[c.samples.len() - 1].size.to_u64()
                 c.samples.truncate(c.samples.len() - 1)
+                if c.places.len() > 0 { c.places.truncate(c.samples.len()) }
             }
             if c.samples.len() > 0 { stream.chunks.push(move c) }
         }
@@ -695,12 +1014,13 @@ priv fn Movie.align(mut m: Movie) {
             let skip: u64 = 0
             while skip < c.samples.len() && c.samples[skip].at + 1024 * TICKS / 48_000 <= start {
                 let size = c.samples[skip].size.to_u64()
-                c.offset += size
+                if c.places.len() == 0 { c.offset += size }
                 c.bytes -= size
                 skip += 1
             }
             if skip == c.samples.len() { continue }
             c.start = c.samples[skip].at
+            if c.places.len() > 0 { c.places = c.places[skip..c.places.len()].to_vec() }
             c.samples = c.samples[skip..c.samples.len()].to_vec()
             let at = scale(c.start, rate)
             // At the start the picture must not be first; later, whatever is nearest.
@@ -759,6 +1079,96 @@ test "a header parses back to the same streams" {
     assert back.streams[0].chunks.len() == 5 && back.streams[0].chunks[0].offset == h.len()
     assert back.streams[0].chunks[0].start == 0 - TICKS / 2
     assert back.streams[0].chunks[3].samples[7].size == 1
+}
+
+test "a video's frame duration is read even when the rest is not Phial's" {
+    let m = sample_movie()
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let sec = video_frame_seconds(h[f.2 + v.1..f.2 + v.2]) ?? 0.0
+    assert std.f64.abs(sec - 1.0 / 60.0) < 0.0001
+    assert video_frame_seconds([]).is_none()
+}
+
+test "a file whose chunks do not all start at key frames is cut at those that do" {
+    // Every picture group of two seconds is in chunks of half a second, as other programs write it.
+    let v = Stream { media: .Video, width: 1920, height: 1080, config: b"\x01\x64\x00\x29conf".to_vec() }
+    for i in 0..12i64 {
+        let start = i * TICKS / 2
+        v.chunks.push(Chunk { start, bytes: 30, samples: [Sample { at: start + k * TICKS / 60, size: 1 } for k in 0..30i64], mid: i % 4 != 0 })
+    }
+    let m = Movie { streams: [move v], from: 0, to: 6 * TICKS }
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(b) = box_at(h, f.2) else { assert false; return }
+    let moov = h[f.2 + b.1..f.2 + b.2]
+    let back = parse(moov)?
+    let mids: Vec<bool> = [c.mid for c in back.streams[0].chunks]
+    assert mids == [i % 4 != 0 for i in 0..12i64]
+    let part = back.cut(33 * TICKS / 10, 5 * TICKS)
+    assert part.streams[0].chunks[0].start == 2 * TICKS && !part.streams[0].chunks[0].mid && part.streams[0].chunks.len() == 6
+    // One chunk with several picture groups in it comes apart at each of them.
+    let whole = Movie { from: 0, to: 6 * TICKS }
+    whole.streams.push(Stream { media: .Video, width: 1920, height: 1080, config: b"\x01\x64\x00\x29conf".to_vec() })
+    whole.streams[0].chunks.push(Chunk { start: 0, bytes: 360, samples: [Sample { at: k * TICKS / 60, size: 1 } for k in 0..360i64] })
+    let h2 = whole.header(whole.order())
+    let .Some(f2) = box_at(h2, 0) else { assert false; return }
+    let .Some(b2) = box_at(h2, f2.2) else { assert false; return }
+    // With the key frames of the first file in place of its single one.
+    let keyed = with_keys(h2[f2.2 + b2.1..f2.2 + b2.2], [1, 121, 241])
+    let apart = parse(keyed)?.streams[0].chunks
+    let starts: Vec<i64> = [c.start for c in apart]
+    let offsets: Vec<u64> = [c.offset - apart[0].offset for c in apart]
+    assert starts == [0, 2 * TICKS, 4 * TICKS] && offsets == [0, 120, 240] && !apart.any({ c => c.mid })
+}
+
+/// `moov` with other key frames than its one.
+priv fn with_keys(moov: [u8], keys: [u32]) -> Vec<u8> {
+    let at: u64 = 0
+    for i in 0..moov.len() - 4 { if moov[i] == 's' && moov[i + 1] == 't' && moov[i + 2] == 's' && moov[i + 3] == 's' { at = i - 4 } }
+    let grown = (keys.len().to_u32() - 1) * 4
+    let out: Vec<u8> = []
+    out.push_bytes(moov[0..at + 12])
+    out.push_u32_be(keys.len().to_u32())
+    for k in keys { out.push_u32_be(k) }
+    out.push_bytes(moov[at + 20..moov.len()])
+    out.put_u32_be(at, be32(moov, at) + grown)
+    // The boxes around it are as much longer.
+    let edge: u64 = 0
+    let last = moov.len()
+    for kind in ["trak", "mdia", "minf", "stbl"] {
+        let p = edge
+        while p + 8 <= last {
+            let .Some(b) = box_at(moov, p) else { break }
+            if b.0 == kind { out.put_u32_be(p, be32(moov, p) + grown); edge = p + 8; last = p + b.2; break }
+            p += b.2
+        }
+    }
+    out
+}
+
+test "a moov put first keeps its notes and moves its chunk offsets" {
+    let m = sample_movie()
+    m.place = "Mirage"
+    m.marks = [Mark { at: 2 * TICKS, what: .Kill }]
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let moov = h[f.2..f.2 + v.2].to_vec()
+    let moved = moov_first(moov.view_of(), m)
+    assert moved.len() > moov.len()
+    let (marks, place) = read_notes(moved[8..moved.len()])
+    assert place == "Mirage" && marks == [Mark { at: 2 * TICKS - TICKS / 2, what: .Kill }]
+    let before = parse(h[f.2 + v.1..f.2 + v.2])?
+    let after = parse(moved[8..moved.len()])?
+    assert after.streams.len() == before.streams.len()
+    for i in 0..before.streams.len() {
+        assert after.streams[i].chunks.len() == before.streams[i].chunks.len()
+        for k in 0..before.streams[i].chunks.len() {
+            assert after.streams[i].chunks[k].offset == before.streams[i].chunks[k].offset + moved.len()
+        }
+    }
 }
 
 test "a damaged header is refused or read, and nothing worse" {
@@ -837,6 +1247,14 @@ test "why a clip was saved and its moment are kept, the latter until it is trimm
     let part = back.cut(TICKS, 4 * TICKS)
     let h2 = part.header(part.order())
     assert read_auto(h2[f.2 + v.1..400]) == "Laughter" && read_focus(h2[f.2 + v.1..400]).is_none()
+}
+
+test "AAC's configuration is read from Phial's esds and Windows's longer one" {
+    let phial = b"\x00\x00\x00\x00\x03\x19\x00\x01\x00\x04\x11\x40\x15\x00\x00\x00\x00\x03\xe8\x00\x00\x02\xee\x00\x05\x02\x11\x90\x06\x01\x02".to_vec()
+    let windows = b"\x00\x00\x00\x00\x03\x80\x80\x80\x1f\x00\x00\x00\x04\x80\x80\x80\x14\x40\x15\x00\x06\x00\x00\x02\xee\x00\x00\x02\xee\x00\x05\x80\x80\x80\x02\x11\x90\x06\x01\x02".to_vec()
+    assert aac_config(phial) == .Some(b"\x11\x90".to_vec())
+    assert aac_config(windows) == .Some(b"\x11\x90".to_vec())
+    assert aac_config([]).is_none() && aac_config(b"\x00\x00\x00\x00\x03").is_none()
 }
 
 test "a clip knows the program it is of, also after a cut" {

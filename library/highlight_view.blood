@@ -1,0 +1,105 @@
+/// The panel that chooses which moments of a recording are watched or saved.
+namespace library
+
+/// The width of the panel in a window as narrow as 760 px, where it still fits with its margins.
+priv const PICK_W: f32 = 620.0
+
+pub fn highlights_choice(o: Opened, p: HighlightPanel, mut v: ui.View<Msg>) needs { Skin } {
+    let w = std.num.min(std.num.max(v.width() - EDGE * 2.0, 340.0), PICK_W)
+    question_width(mut v, w, "Choose highlights", .CloseHighlights) { mut v => pick_body(o, p, w, mut v) }
+}
+
+priv fn pick_body(o: Opened, p: HighlightPanel, w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let row_w = w - 44.0
+    let n = o.highlight_candidates.len()
+    if n == 0 {
+        v.row("empty", ui.Box { h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+            v.text("text", "No moments yet", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+        }
+    } else {
+        let tall = std.num.min(n.to_f32() * PICK_ROW_H, PICK_LIST_H)
+        let most = std.num.max(n.to_f32() * PICK_ROW_H - PICK_LIST_H, 0.0)
+        let scroll = std.num.clamp(p.scroll, 0.0, most)
+        let first = std.num.min((scroll / PICK_ROW_H).to_u64(), n)
+        let end = std.num.min(((scroll + tall) / PICK_ROW_H).to_u64() + 1, n)
+        let list_style = v.style(ui.Style { clip_children: true, radius: 8.0 })
+        v.list("list", ui.Box { h: .Fixed(tall), style: list_style }, ui.ListAt { first, end, anchor: first, top: 0.0 - (scroll - first.to_f32() * PICK_ROW_H), sticky: .None, count: n }) { mut v =>
+            for i in first..end { pick_row(o, i, row_w, mut v) }
+        }
+        v.on_input({ move e => match e.kind {
+            .Wheel { dy, .. } => .Send(.PickHighlightScroll { by: dy }),
+            _ => .Pass
+        } })
+    }
+    let chosen = clip.chosen_ranges(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
+    // Two that touch are one stretch, but two rows.
+    let count = clip.chosen_count(o.highlight_picked)
+    let total = clip.total_time(chosen).to_f64() / 10_000_000.0
+    let line = "${count} of ${n} chosen · ${clock(total)}"
+    v.text("summary", fitted(mut v, line, 12.5, ui.FACE_REGULAR, w - 44.0), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+    let any = count > 0
+    let differs = !clip.matches_phial(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
+    v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if differs { button(mut v, "choice", "Phial's choice", .Glass, .PickHighlightChoice) }
+        v.space()
+        v.stack("save_key", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: if any { 1.0 } else { 0.4 } }) }) { mut v =>
+            button(mut v, "save", "Save highlights", .Glass, .PickHighlightSave)
+        }
+        v.stack("watch_key", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: if any { 1.0 } else { 0.4 } }) }) { mut v =>
+            button(mut v, "watch", "Watch", .Blood, .PickHighlightWatch)
+        }
+    }
+}
+
+priv fn pick_row(o: Opened, i: u64, room: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = o.highlight_candidates[i]
+    let on = i < o.highlight_picked.len() && o.highlight_picked[i]
+    let gap = 10.0
+    let check_w = 20.0
+    let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let time_w = v.measure_text("1:23:45", font) + 16.0
+    let length_w = v.measure_text("1:23:45", font) + 4.0
+    let rest_w = std.num.max(room - time_w - gap, 80.0)
+    let why_w = std.num.max(rest_w - 16.0 - length_w - check_w - gap * 2.0, 30.0)
+    let time = clock(c.from.to_f64() / 10_000_000.0)
+    let length = clock((c.to - c.from).to_f64() / 10_000_000.0)
+    v.row_at("moment", c.from.to_u64(), ui.Box { h: .Fixed(PICK_ROW_H), align: .Center, gap }) { mut v =>
+        v.stack("time", ui.Box { w: .Fixed(time_w), h: .Fill, align: .Center }) { mut v =>
+            let time_hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
+            v.button_box("hit", "Go to ${time}", .Fill, .Fill, time_hit, .PickHighlightTime { from: c.from })
+            v.row("face", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.decorative()
+                v.text("text", time, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+            }
+        }
+        v.stack("pick", ui.Box { w: .Fixed(rest_w), h: .Fill }) { mut v =>
+            let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
+            v.button_box("hit", if on { "Leave ${c.why} out" } else { "Put ${c.why} in" }, .Fill, .Fill, hit, .PickHighlight { from: c.from })
+            v.row("face", ui.Box { h: .Fill, align: .Center, gap, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.row("why", ui.Box { w: .Fixed(why_w), h: .Fill, align: .Center }) { mut v =>
+                    v.decorative()
+                    v.text("text", fitted(mut v, c.why.clone(), 12.0, ui.FACE_MEDIUM, why_w), v.style(text_style(12.0, ui.FACE_MEDIUM, if on { t.text } else { t.muted })))
+                }
+                v.row("length", ui.Box { w: .Fixed(length_w), h: .Fill, align: .Center, justify: .End }) { mut v =>
+                    v.decorative()
+                    v.text("text", length, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+                }
+                v.stack("check", ui.Box { w: .Fixed(check_w), h: .Fixed(check_w), style: v.style(ui.Style {
+                    corners: .Circle, border_w: 1.5
+                    border: .Some(t.subtle.with_alpha(if on { 1.0 } else { 0.8 }))
+                    bg: .Some(if on { t.accent } else { rgb(0x000000, 0.35) })
+                }) }) { mut v =>
+                    if on {
+                        v.col("tick", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.decorative()
+                            v.system_symbol("icon", "checkmark", 14.0, 12.0, ui.FACE_REGULAR, ui.IconTint.Color { color: if Skin.theme() == 3 { rgb(0x182842, 1.0) } else { rgb(0xffffff, 1.0) } })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
