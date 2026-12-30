@@ -1,4 +1,4 @@
-/// The marks task: asks Counter-Strike to report kills and deaths, and listens. Without the game on
+/// The marks task: asks Counter-Strike and Dota 2 to report kills and deaths, and listens. Without either on
 /// this computer, or with the setting off, it only waits.
 namespace recorder
 
@@ -6,12 +6,62 @@ namespace recorder
 priv const REPORTING: [str; 2] = ["Counter-Strike Global Offensive\\game\\csgo\\cfg", "csgo legacy\\csgo\\cfg"]
 /// The game looks for files that start like this.
 priv const REQUEST: str = "gamestate_integration_phial.cfg"
+/// Dota looks for them in a folder of their own, which is not there until somebody makes it.
+priv const DOTA_CFG: str = "dota 2 beta\\game\\dota\\cfg"
+
+/// How long a game that may tell of its matches has for it from its start.
+priv const PHASE_GRACE: i64 = 90 * clip.SECOND
+
+pub fn wants_phase(c: Control) -> bool { c.settings.marks || c.game_settings.auto_record }
+
+/// Another game is played, or none: what is known of its matches starts anew.
+pub fn begin_phase(s: Shared, mut c: Control, pid: u32, path: str, now: i64) needs { win.Os, std.Unsafe } {
+    let wanted = wants_phase(c)
+    // These tell of their matches only when they were started for it.
+    let maybe = pid != 0 && (c.hearing && clip.is_dota(path) || clip.is_rocket(path))
+    c.phase_pid = pid
+    c.phase_wanted = wanted
+    c.phase_key = clip.game_key(path)
+    c.match_phase = if wanted && (maybe || clip.is_wow(path) || c.hearing && clip.is_cs(path)) { .Idle } else { .Unknown }
+    c.phase_due = if maybe && clip.wants_game_listener(c.settings) { now + PHASE_GRACE } else { 0 }
+    s.page.set(.Quiet, win.QUIET_KNOWN)
+}
+
+/// The game told something: it is followed by its matches.
+pub fn heard_game(s: Shared, mut c: Control) needs { win.Os, std.Unsafe } {
+    c.phase_due = 0
+    s.page.set(.Quiet, win.QUIET_KNOWN)
+}
+
+/// A game that said nothing for too long is recorded like any other, and the settings say what it needs.
+pub fn late_phase(s: Shared, mut c: Control, now: i64) needs { win.Os, std.Unsafe } {
+    if c.phase_due == 0 || now < c.phase_due { return }
+    c.phase_due = 0
+    if c.match_phase == .Idle { c.match_phase = .Unknown }
+    if c.settings.marks { s.page.set(.Quiet, win.QUIET_KNOWN | if c.phase_key == "rocketleague" { win.QUIET_ROCKET } else { win.QUIET_DOTA }) }
+}
+
+/// Puts what a game told on the timeline, and lets the auto clips know.
+pub fn tell_marks(s: Shared, marks: [clip.Mark], highs: [clip.Moment]) needs { win.Os } {
+    if marks.len() == 0 && highs.len() == 0 { return }
+    let auto_on = s.control.with { mut c =>
+        if c.settings.marks { for m in marks { clip.add_mark(mut c.marks, m) } }
+        c.game_settings.auto_clip && (c.settings.auto_events || c.settings.auto_voice)
+    }
+    if !auto_on { return }
+    let _ = s.auto.try_with { mut f =>
+        for m in marks { f.game_marks.push(m) }
+        for h in highs { f.moments.push(h.clone()) }
+    }
+    let _ = win.Api.set_event(s.auto_wake)
+}
 
 pub fn marks_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
     let _ = win.Api.thread_priority(win.Api.current_thread(), -1)
     while !quitting(s) {
         // Before a game is known: any game or profile may want these reports.
         let on = s.control.with { mut c => clip.wants_game_listener(c.settings) }
+        ask_rocket(on)
         if ask_games(on) && on {
             // False when another program has the port.
             if try { hear_games(s)?; true } catch { std.sys.IoError { .. } => false } { continue }
@@ -24,27 +74,37 @@ pub fn marks_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net
 /// Puts the file that asks for reports in each game's folder, or takes it away. True when there is
 /// such a game. A game reads it when it starts.
 pub fn ask_games(on: bool) -> bool needs { win.Os, std.sys.Fs } {
-    let steam = win.registry_text("Software\\Valve\\Steam", "SteamPath")
-    if steam.len() == 0 { return false }
-    let list = try { std.sys.Fs.read_text("${steam}\\steamapps\\libraryfolders.vdf")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return false }
     let found = false
-    for library in clip.steam_libraries(list) {
-        for game in REPORTING {
-            let dir = "${library}\\steamapps\\common\\${game}"
-            let path = "${dir}\\${REQUEST}"
-            let _ = try {
-                if std.sys.Fs.exists(dir)? {
-                    found = true
-                    let there = std.sys.Fs.exists(path)?
-                    let same = there && (try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }) == clip.report_config()
-                    if on && !same { let bytes: Vec<u8> = []; bytes.push_str(clip.report_config()); std.sys.Fs.write(path, bytes)? }
-                    if !on && there { std.sys.Fs.remove(path)? }
-                }
-                true
-            } catch { std.sys.IoError { .. } => false }
-        }
+    for library in steam_folders() {
+        for game in REPORTING { if ask_game("${library}\\steamapps\\common\\${game}", "", clip.report_config(), on) { found = true } }
+        if ask_game("${library}\\steamapps\\common\\${DOTA_CFG}", "\\gamestate_integration", clip.dota_config(), on) { found = true }
     }
     found
+}
+
+/// Puts the request in the game's folder, or takes it away. True when there is such a game.
+priv fn ask_game(dir: str, inside: str, request: str, on: bool) -> bool needs { std.sys.Fs } {
+    let path = "${dir}${inside}\\${REQUEST}"
+    try {
+        if !std.sys.Fs.exists(dir)? { return false }
+        let there = std.sys.Fs.exists(path)?
+        let same = there && (try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }) == request
+        if on && !same {
+            if inside.len() > 0 && !std.sys.Fs.exists("${dir}${inside}")? { std.sys.Fs.make_dir_all("${dir}${inside}")? }
+            let bytes: Vec<u8> = []
+            bytes.push_str(request)
+            std.sys.Fs.write(path, bytes)?
+        }
+        if !on && there { std.sys.Fs.remove(path)? }
+        true
+    } catch { std.sys.IoError { .. } => true }
+}
+
+/// The folders Steam keeps games in.
+pub fn steam_folders() -> Vec<str> needs { win.Os, std.sys.Fs } {
+    let steam = win.registry_text("Software\\Valve\\Steam", "SteamPath")
+    if steam.len() == 0 { return [] }
+    clip.steam_libraries(try { std.sys.Fs.read_text("${steam}\\steamapps\\libraryfolders.vdf")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return [] })
 }
 
 /// Only this computer can reach it.
@@ -57,18 +117,32 @@ priv fn hear_games(s: Shared) needs { win.Os, std.Unsafe, std.sys.Net } fails { 
     s.control.with { mut c => c.hearing = true }
     defer s.control.with { mut c => c.hearing = false }
     let game = clip.Match {}
+    let dota = clip.DotaMatch {}
     loop {
         let caller = std.sys.Net.accept_nonblocking(door)?
         let at = win.now()
         defer close(move caller)
         if s.control.with({ mut c => c.quit || !clip.wants_game_listener(c.settings) }) { return }
         let .Some(text) = report(caller) else { continue }
+        if clip.from_dota(text) {
+            s.page.set(.HeardDota, win.unix_time().to_u64())
+            let (marks, highs) = dota.hear(text, at)
+            s.control.with { mut c =>
+                // Only while it is the game that is followed: another may be played beside it.
+                if c.phase_key != "dota2" { return }
+                c.match_phase = dota.phase
+                heard_game(s, mut c)
+                if c.game != 0 { c.place = dota.place.clone(); c.heard = at }
+            }
+            tell_marks(s, marks, highs)
+            continue
+        }
         s.page.set(.HeardCs, win.unix_time().to_u64())
         let news = game.hear(text, at)
         let auto_on = s.control.with { mut c =>
             c.place = game.place.clone()
             c.heard = at
-            c.match_phase = game.phase
+            if c.phase_key == "cs2" || c.phase_pid == 0 { c.match_phase = game.phase }
             if c.settings.marks { for m in news { clip.add_mark(mut c.marks, m) } }
             c.game_settings.auto_clip && (c.settings.auto_events || c.settings.auto_voice)
         }

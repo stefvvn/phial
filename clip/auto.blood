@@ -162,7 +162,7 @@ priv fn AutoClips.can_save(a: AutoClips, score: u32) -> bool {
 
 /// Something happened in the game. By itself that makes no clip.
 pub fn AutoClips.note(mut a: AutoClips, m: Mark) {
-    if m.what != .Kill && m.what != .Headshot && m.what != .Death && m.what != .Objective { return }
+    match m.what { .Kill | .Headshot | .Death | .Objective | .Goal | .TeamGoal | .Save | .Conceded | .Roshan => {}, _ => return }
     a.recent.retain({ r => m.at - r.at <= FUSION_WINDOW })
     a.recent.push(m)
 }
@@ -202,8 +202,8 @@ priv fn AutoClips.react(mut a: AutoClips, at: i64, kind: VoiceEvent, alone: bool
     if together {
         let last = a.recent[a.recent.len() - 1]
         let (reason, fused_score) = match (last.what, kind) {
-            (.Death, .Laugh) => ("Funny fail", 74u32)
-            (.Death, .Shout) => ("Excitement", 70u32)
+            (.Death | .Conceded, .Laugh) => ("Funny fail", 74u32)
+            (.Death | .Conceded, .Shout) => ("Excitement", 70u32)
             (_, .Laugh) => ("Laughter", 76u32)
             (_, .Shout) => ("Big play", 76u32)
         }
@@ -280,6 +280,9 @@ pub fn AutoClips.on_wow_highlight(mut a: AutoClips, h: WowHighlight) {
         }
     }
 }
+
+/// Something big in a game that says itself how good it was: Dota 2 and Rocket League.
+pub fn AutoClips.on_moment(mut a: AutoClips, m: Moment) { let _ = a.trigger(m.at, m.score, m.reason.clone(), false) }
 
 /// Begins a clip, or makes the one that is not over yet longer. False when there is to be none.
 priv fn AutoClips.trigger(mut a: AutoClips, at: i64, score: u32, reason: str, voice: bool) -> bool {

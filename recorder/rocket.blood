@@ -1,0 +1,116 @@
+/// The Rocket League task: while the game runs, listens to what it tells of the match on this computer. Otherwise it
+/// sleeps. Also turns those reports on in the game's settings.
+namespace recorder
+
+/// How long to wait before the game is asked again whether it has anything to tell.
+priv const ROCKET_RETRY: u32 = 3000
+/// How long the game may say nothing in a match before that is taken to be over.
+priv const ROCKET_SILENCE: i64 = 60 * clip.SECOND
+
+pub fn rocket_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } {
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -1)
+    while !quitting(s) {
+        let (on, path, pid) = s.control.with { mut c => (clip.wants_game_listener(c.settings), c.game_path.clone(), c.game) }
+        if !on || pid == 0 || !clip.is_rocket(path) {
+            let _ = win.Api.wait(s.rocket_wake, FOREVER)
+            continue
+        }
+        let port = rocket_door(path)
+        // Also while something else is in front: the match goes on.
+        while !quitting(s) && win.runs(pid) && s.control.with({ mut c => clip.wants_game_listener(c.settings) }) {
+            let _ = try { follow_rocket(s, pid, port)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = win.Api.wait(s.rocket_wake, ROCKET_RETRY)
+        }
+    }
+}
+
+/// Listens until the game closes the line, it is gone, or it is not wanted any more.
+priv fn follow_rocket(s: Shared, pid: u32, port: u16) needs { win.Os, std.Unsafe, std.sys.Net } fails { std.sys.IoError } {
+    let line = std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port }, .None)?
+    defer close(move line)
+    std.sys.Net.set_nonblocking(line, true)?
+    let game = clip.RocketMatch {}
+    let stream = clip.RocketStream {}
+    // It answers, so its reports are on. In the menu it has nothing to say.
+    tell_rocket(s, pid, game, 0)
+    defer s.control.with { mut c => if c.phase_pid == pid { c.match_phase = .Idle } }
+    let heard: i64 = 0
+    loop {
+        if quitting(s) || !win.runs(pid) || !s.control.with({ mut c => clip.wants_game_listener(c.settings) }) { return }
+        let got = std.bytes.Bytes.new()
+        let n = try { std.sys.Net.recv_upto(line, mut got, 262_144)? } catch { std.sys.IoError { kind, .. } => if kind == .WouldBlock { 0xffff_ffff } else { return } }
+        let now = win.now()
+        if n == 0 { return }
+        if n == 0xffff_ffff {
+            if heard > 0 && now - heard > ROCKET_SILENCE { game.leave(); heard = 0; tell_rocket(s, pid, game, 0) }
+            let _ = win.Api.wait(s.rocket_wake, if heard > 0 { 100 } else { 500 })
+            continue
+        }
+        heard = now
+        stream.push(got.view_of())
+        let marks: Vec<clip.Mark> = []
+        let highs: Vec<clip.Moment> = []
+        while stream.next() is .Some(text) {
+            let (new, big) = game.hear(text, now)
+            for m in new { marks.push(m) }
+            for h in big { highs.push(h.clone()) }
+        }
+        s.page.set(.HeardRocket, win.unix_time().to_u64())
+        tell_rocket(s, pid, game, now)
+        tell_marks(s, marks, highs)
+        // It sends some ten times a second; there is no need to look more often.
+        let _ = win.Api.wait(s.rocket_wake, 100)
+    }
+}
+
+/// Says how the match stands. What another game in front reports stays.
+priv fn tell_rocket(s: Shared, pid: u32, game: clip.RocketMatch, at: i64) needs { win.Os, std.Unsafe } {
+    s.control.with { mut c =>
+        if c.phase_pid != pid { return }
+        c.match_phase = game.phase
+        heard_game(s, mut c)
+        if at > 0 && c.game == pid { c.place = game.place.clone(); c.heard = at }
+    }
+}
+
+// ---- Its settings -------------------------------------------------------------------------------
+
+/// Turns the game's reports on, or off again. The game reads its settings when it starts.
+pub fn ask_rocket(on: bool) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    // What the game wrote for this user counts. Before it has, it takes its own from its folder.
+    let own = "${rocket_config()}\\TAStatsAPI.ini"
+    if try { std.sys.Fs.exists(own)? } catch { std.sys.IoError { .. } => false } { set_rocket(own, on); return }
+    for folder in rocket_folders() { set_rocket("${folder}\\TAGame\\Config\\DefaultStatsAPI.ini", on) }
+}
+
+priv fn rocket_config() -> str needs { win.Os, std.Unsafe } { "${win.known_folder(win.FOLDER_DOCUMENTS)}\\My Games\\Rocket League\\TAGame\\Config" }
+
+/// Changes the one line, if it has to be and the file can be read.
+priv fn set_rocket(path: str, on: bool) needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return }
+    if clip.rocket_settings(text, on) is .Some(new) { let _ = win.write_whole(path, new) }
+}
+
+/// Where Steam and Epic have the game.
+priv fn rocket_folders() -> Vec<str> needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let out: Vec<str> = []
+    for library in steam_folders() { out.push("${library}\\steamapps\\common\\rocketleague") }
+    let list = "${win.known_folder(win.FOLDER_PROGRAM_DATA)}\\Epic\\EpicGamesLauncher\\Data\\Manifests"
+    let all = try { std.sys.Fs.list(list)? } catch { std.sys.IoError { .. } => return out }
+    for e in all {
+        if !e.name.ends_with(".item") { continue }
+        let item = try { std.sys.Fs.read_text("${list}\\${e.name}")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        if clip.epic_rocket(item) is .Some(folder) { out.push(folder) }
+    }
+    out
+}
+
+/// Where the game that runs from `path` listens.
+priv fn rocket_door(path: str) -> u16 needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let low = std.text.ascii_lower_str(path)
+    let root = try { path[0..low.find("\\binaries\\")?].clone() } catch { std.NotFound {} => "" }
+    for file in ["${rocket_config()}\\TAStatsAPI.ini", "${root}\\TAGame\\Config\\DefaultStatsAPI.ini"] {
+        return clip.rocket_port(try { std.sys.Fs.read_text(file)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue })
+    }
+    clip.ROCKET_PORT
+}

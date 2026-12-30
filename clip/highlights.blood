@@ -25,9 +25,12 @@ priv const VICTORY_WORTH: u32 = 580
 priv const DRAGON_WORTH: u32 = 560
 priv const INHIBITOR_WORTH: u32 = 540
 priv const OBJECTIVE_WORTH: u32 = 520
+priv const GOAL_WORTH: u32 = 500
 priv const MULTI_WORTH: u32 = 400
 priv const MULTI_STEP: u32 = 20
+priv const TEAM_GOAL_WORTH: u32 = 320
 priv const TOWER_WORTH: u32 = 300
+priv const SAVE_WORTH: u32 = 260
 priv const KILL_WORTH: u32 = 200
 priv const REACTION_BONUS: u32 = 150
 priv const REACTION_WORTH: u32 = 100
@@ -206,8 +209,12 @@ priv fn events_of(marks: [Mark], length: i64) -> Vec<Event> {
             .Objective => events.push(Event { first: m.at, last: m.at, worth: OBJECTIVE_WORTH, why: "Objective", own: false }),
             .Tower => events.push(Event { first: m.at, last: m.at, worth: TOWER_WORTH, why: "Tower", own: false }),
             .Laugh | .Shout => reactions.push((m.at, m.what)),
-            // Deaths, assists and a loss alone are not moments.
-            .Assist | .Defeat => {}
+            .Roshan => events.push(Event { first: m.at, last: m.at, worth: OBJECTIVE_WORTH, why: "Roshan", own: false }),
+            .Goal => events.push(Event { first: m.at, last: m.at, worth: GOAL_WORTH, why: "Goal", own: false }),
+            .TeamGoal => events.push(Event { first: m.at, last: m.at, worth: TEAM_GOAL_WORTH, why: "Team goal", own: false }),
+            .Save => events.push(Event { first: m.at, last: m.at, worth: SAVE_WORTH, why: "Save", own: false }),
+            // Deaths, assists, a loss and a goal against alone are not moments.
+            .Assist | .Defeat | .Demolition | .Conceded => {}
         }
     }
     if streak_n > 0 { add_streak(mut events, streak_n, streak_first, streak_last) }

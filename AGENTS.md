@@ -116,7 +116,18 @@ recorder puts `gamestate_integration_phial.cfg` in the game's `cfg` folder and l
 (`recorder/marks.blood`); to try it without the game, post reports like those in the tests of `clip/marks.blood`. League of Legends
 is asked at `https://127.0.0.1:2999/liveclientdata/allgamedata` while a match is on (`recorder/lol.blood`), and also
 tells of dragons, Baron, towers, inhibitors and the end. World of Warcraft is followed by tailing `Logs\WoWCombatLog*.txt`
-beside the running game (`recorder/wow.blood`) in Retail format, for boss kills and wipes, Mythic+, Arena, deaths and PvP kills. All of it is in the MP4 itself, in `moov/udta/vial`, with the
+beside the running game (`recorder/wow.blood`) in Retail format, for boss kills and wipes, Mythic+, Arena, deaths and PvP kills.
+
+Dota 2 (`clip/dota.blood`) reports like Counter-Strike, to the same port, from a file in `game\dota\cfg\gamestate_integration`,
+but only when it was started with `-gamestateintegration`. Rocket League (`clip/rocket.blood`, `recorder/rocket.blood`) has a
+Stats API of its own: a socket on 127.0.0.1, port 49123, that sends JSON objects one after the other with nothing between
+them, their `Data` as JSON in a string. It is off until `PacketSendRate` in the game's settings is more than 0; Phial sets 11 there, so
+that it knows its own line and takes back no other. Goals are counted from the player's and the teams' counts, never from
+`GoalScored`, which a replay sends again. Who only watches gets no marks. To try either without the game, post reports or serve
+messages like those in the tests. Both games read their files when they start: one that says nothing for 90 s (`late_phase`
+in `recorder/marks.blood`) is recorded as a whole, and its row in Settings > Games says what to do (`Quiet` on the shared page).
+
+All of this is in the MP4 itself, in `moov/udta/vial`, with the
 marks the user makes and the reactions heard, also those no clip was saved of.
 
 How a match of League of Legends went (`clip/summary.blood`: champion, kills, deaths, assists, creeps, the result, build and runes) is
@@ -139,7 +150,7 @@ older clips the name they have. A program whose name comes from its window is in
 file name, never its path. The video task looks at the list as it goes, so a change does not start the ring again.
 
 Auto clips (`clip/auto.blood`, `recorder/auto.blood`) save a moment of a game without being asked, and without a
-sound: several kills in a row, a dragon or Baron, or a reaction in the microphone or in voice chat. Why a clip was
+sound: several kills in a row, a goal, a dragon, Baron or Roshan, or a reaction in the microphone or in voice chat. Why a clip was
 saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.
 
 - Laughter is found by a small neural network, `clip/voice.blood`: EfficientAT's `mn04_as` (MIT), 750 KB. Phial
@@ -167,10 +178,10 @@ hear. The sound task reads the one key with `GetAsyncKeyState` as often as it co
 the game. A press counts from the look before it (`Talk.glance`), as the sound since then is still to come.
 
 Settings > Games has "What Phial knows of your games": one row each for League of Legends, Counter-Strike 2,
-World of Warcraft and every other game, with what is marked, what a recording follows and what it needs in the pure
+Dota 2, Rocket League, World of Warcraft and every other game, with what is marked, what a recording follows and what it needs in the pure
 table `clip/known.blood`. A row opens to short lines and the time the recorder last heard from that game in this run
 (`HeardCs`, `HeardLol`, `HeardWow`, after `Troubles` on the shared page; `HeardTimes` says the recorder keeps them, so an
-older recorder shows no line). When WoW writes no log the row says what to do. `clip/known.blood`'s
+older recorder shows no line; `HeardDota` and `HeardRocket` came later and count when `Quiet` has `QUIET_KNOWN`). When WoW writes no log the row says what to do. `clip/known.blood`'s
 test checks every kind of mark against what the parsers produce.
 
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows
@@ -200,7 +211,7 @@ and the library's performance and diagnostics use the replay length in force. On
 a group "Quality", each has a way back to Default, and the clip size estimate uses the values in force.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
-its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
+its start until it is closed (League follows the game executable, Counter-Strike, Dota 2 and Rocket League follow live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
 A game that closes within 10 s was a launcher's splash and leaves no file, but it is shown as recording from the first
 moment (`Control.soon`), and stopping it then means that this game is not recorded. Stars are in
 `stars.json` beside the settings, by folder and file name, so they survive a move of all clips. The name the user
@@ -335,7 +346,7 @@ the picture.
 
 ## Roadmap work
 
-The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is there of it so far:
+The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. Overwatch is [planned](docs/roadmap/overwatch.md) and waits for recordings. What is there of it so far:
 
 - **File formats** (`file_format` in the settings, `clip.Container`): hybrid MP4 unless another was chosen. After any change
   to one run `python tools/hybrid.py`, which needs ffmpeg and opens no window. Finishing and mending are one code for all.

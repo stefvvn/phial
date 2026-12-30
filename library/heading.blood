@@ -42,18 +42,21 @@ priv fn Item.deed(i: Item) -> str {
         "Objective steal" => return "${i.took()} steal"
         _ => return i.auto.clone()
     }
-    let most = streak(i.marks, if lol { LOL_STREAK } else { STREAK })
+    let dota = i.source == "Dota 2"
+    let most = streak(i.marks, if lol { LOL_STREAK } else if dota { clip.DOTA_STREAK } else { STREAK })
     let kills = clip.kills(i.marks)
     if kills > most && kills > 2 { return counted(kills, "kill") }
     match most {
         0 | 1 => {}
         2 => return "Double kill"
         3 => return "Triple kill"
-        4 => return if lol { "Quadra kill" } else { "Quad kill" }
-        5 => return if lol { "Pentakill" } else { "5 kills" }
+        4 => return if lol { "Quadra kill" } else if dota { "Ultra kill" } else { "Quad kill" }
+        5 => return if lol { "Pentakill" } else if dota { "Rampage" } else { "5 kills" }
         _ => return counted(most, "kill")
     }
-    for what in [clip.What.Victory, clip.What.Defeat, clip.What.Baron, clip.What.Dragon] { if i.marks.any({ m => m.what == what }) { return mark_name(what, 1) } }
+    let goals = clip.goals(i.marks)
+    if goals > 0 { return if goals == 3 { "Hat trick" } else { counted(goals, "goal") } }
+    for what in [clip.What.Victory, clip.What.Defeat, clip.What.Baron, clip.What.Roshan, clip.What.Dragon, clip.What.Save, clip.What.TeamGoal] { if i.marks.any({ m => m.what == what }) { return mark_name(what, 1) } }
     if kills > 0 { return counted(kills, "kill") }
     for what in [clip.What.Laugh, clip.What.Shout] { if i.marks.any({ m => m.what == what }) { return mark_name(what, 1) } }
     ""
@@ -94,6 +97,15 @@ test "a clip is headed with what happened and where" {
     assert saved_of(cs, "Mirage", "", [(1, .Kill), (4, .Death), (6, .Kill)]).heading() == "2 kills · Mirage"
     assert saved_of(cs, "", "", [(1, .Kill)]).heading() == "1 kill · Counter-Strike 2" && saved_of(cs, "Mirage", "", []).heading() == "Mirage · Counter-Strike 2"
     assert saved_of("DOOM", "", "", [(1, .Own)]).heading() == "DOOM" && saved_of("DOOM", "", "Laughter", []).heading() == "Laughter · DOOM"
+}
+
+test "Dota and Rocket League have words of their own" {
+    let four: Vec<(i64, clip.What)> = [(1, clip.What.Kill), (18, .Kill), (35, .Kill), (52, .Kill)]
+    assert saved_of("Dota 2", "Axe", "", four).heading() == "Ultra kill · Axe" && saved_of("Dota 2", "Axe", "Rampage", []).heading() == "Rampage · Axe"
+    assert saved_of("Dota 2", "Axe", "", [(1, .Roshan)]).heading() == "Roshan · Axe" && saved_of("Dota 2", "", "", []).heading() == "Dota 2"
+    let rl = "Rocket League"
+    assert saved_of(rl, "Mannfield", "", [(1, .Save), (5, .Goal)]).heading() == "1 goal · Mannfield" && saved_of(rl, "", "", [(1, .Goal), (50, .Goal), (99, .Goal), (120, .Victory)]).heading() == "Hat trick · Rocket League"
+    assert saved_of(rl, "Mannfield", "Epic save", [(1, .Save)]).heading() == "Epic save · Mannfield" && saved_of(rl, "Mannfield", "", [(1, .Conceded)]).heading() == "Mannfield · Rocket League"
 }
 
 test "a copy is headed like its clip, and says what it is" {

@@ -44,7 +44,7 @@ pub struct Settings {
     pub autostart: bool = true
     /// Offer builds that are not released yet.
     pub builds: bool = false
-    /// Ask games that can tell when the player kills, helps or dies (Counter-Strike and League of Legends),
+    /// Ask games that can tell when the player kills, helps or dies (Counter-Strike, League of Legends, Dota 2 and Rocket League),
     /// and mark it in clips.
     pub marks: bool = true
     /// Save clips on Phial's own when people laugh or yell (`auto_voice`), and of big plays (`auto_events`).
@@ -193,11 +193,11 @@ pub fn Settings.container(s: Settings) -> Container { match s.file_format.clone(
 pub fn Settings.shows(s: Settings, what: What) -> bool {
     match what {
         .Own => s.show_own
-        .Kill | .Headshot => s.show_kills
+        .Kill | .Headshot | .Goal => s.show_kills
         .Assist => s.show_assists
         .Death => s.show_deaths
         .Laugh | .Shout => s.show_reactions
-        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Defeat => s.show_objectives
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Defeat | .Save | .Demolition | .TeamGoal | .Conceded | .Roshan => s.show_objectives
     }
 }
 
@@ -205,11 +205,11 @@ pub fn Settings.shows(s: Settings, what: What) -> bool {
 pub fn Settings.toggle_shown(mut s: Settings, what: What) {
     match what {
         .Own => s.show_own = !s.show_own
-        .Kill | .Headshot => s.show_kills = !s.show_kills
+        .Kill | .Headshot | .Goal => s.show_kills = !s.show_kills
         .Assist => s.show_assists = !s.show_assists
         .Death => s.show_deaths = !s.show_deaths
         .Laugh | .Shout => s.show_reactions = !s.show_reactions
-        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Defeat => s.show_objectives = !s.show_objectives
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Defeat | .Save | .Demolition | .TeamGoal | .Conceded | .Roshan => s.show_objectives = !s.show_objectives
     }
 }
 

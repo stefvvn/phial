@@ -4,7 +4,7 @@ namespace clip
 
 /// One game Phial knows, or every other game.
 @derive(Eq) pub struct Known {
-    /// The key of its row: `lol`, `cs2`, `wow` or `other`.
+    /// The key of its row: `lol`, `cs2`, `dota2`, `rocket`, `wow` or `other`.
     pub key: str
     pub name: str
     /// One short phrase for the row.
@@ -28,7 +28,7 @@ priv fn kinds_of(list: [What]) -> u32 {
 }
 
 /// The games Phial understands, then all the others.
-pub fn known() -> [Known; 4] {
+pub fn known() -> [Known; 6] {
     [
         Known {
             key: "lol"
@@ -48,6 +48,26 @@ pub fn known() -> [Known; 4] {
             follows: "Automatic recording follows each live match."
             needs: "It needs a small file that Phial puts in the game's folder. The game reads it when it starts."
             kinds: kinds_of([.Kill, .Headshot, .Assist, .Death])
+            hears: true
+        }
+        Known {
+            key: "dota2"
+            name: "Dota 2"
+            brief: "Kills, deaths, Roshan, win or loss"
+            marked: "Marks your kills, assists and deaths, every Roshan, and the result."
+            follows: "Automatic recording follows each match, from the horn to the end."
+            needs: "It needs a launch option: in Steam, right-click Dota 2, Properties, and add -gamestateintegration."
+            kinds: kinds_of([.Kill, .Assist, .Death, .Roshan, .Victory, .Defeat])
+            hears: true
+        }
+        Known {
+            key: "rocket"
+            name: "Rocket League"
+            brief: "Goals, saves, assists, win or loss"
+            marked: "Marks your goals, assists, saves and demolitions, the other goals, and the result."
+            follows: "Automatic recording follows each match, from kick-off to the end."
+            needs: "It needs a line in the game's own settings that Phial adds. The game reads it when it starts."
+            kinds: kinds_of([.Goal, .Assist, .Save, .Demolition, .TeamGoal, .Conceded, .Victory, .Defeat])
             hears: true
         }
         Known {
@@ -73,20 +93,22 @@ pub fn known() -> [Known; 4] {
     ]
 }
 
-/// What the row says at the right.
-pub fn known_state(k: Known, marks_on: bool, wow_missing: bool) -> str {
+/// What the row says at the right. `quiet` is whether the game runs and says nothing.
+pub fn known_state(k: Known, marks_on: bool, quiet: bool) -> str {
     if !k.hears { return "Clips and recordings" }
     if !marks_on { return "Marks off" }
-    if silent(k, wow_missing) { return "Nothing heard" }
+    if quiet { return "Nothing heard" }
     "Marks on"
 }
 
-/// Whether World of Warcraft runs without writing its combat log: then the row says what to do.
-priv fn silent(k: Known, wow_missing: bool) -> bool { k.key == "wow" && wow_missing }
-
 /// The phrase of the row, and whether it is a warning.
-pub fn known_brief(k: Known, marks_on: bool, wow_missing: bool) -> (str, bool) {
-    if marks_on && silent(k, wow_missing) { ("It runs without a combat log. Type /combatlog in it.", true) } else { (k.brief.clone(), false) }
+pub fn known_brief(k: Known, marks_on: bool, quiet: bool) -> (str, bool) {
+    if !marks_on || !quiet || !k.hears { return (k.brief.clone(), false) }
+    (match k.key {
+        "wow" => "It runs without a combat log. Type /combatlog in it."
+        "dota2" => "It says nothing. Open this row for what it needs."
+        _ => "It says nothing yet. Start the game again."
+    }, true)
 }
 
 /// The short lines under an open row. `heard` is when something was heard last, `Some("")` when nothing was,
@@ -107,10 +129,11 @@ priv fn fixture_lol_payload(time: f64, events: str) -> str {
 
 test "the table holds every kind of mark the code can produce" {
     let table = known()
-    assert table.len() == 4
+    assert table.len() == 6
     assert table[0].name == "League of Legends" && table[1].name == "Counter-Strike 2"
-    assert table[2].name == "World of Warcraft" && table[3].name == "Every other game"
-    assert table[0].hears && table[1].hears && table[2].hears && !table[3].hears
+    assert table[2].name == "Dota 2" && table[3].name == "Rocket League"
+    assert table[4].name == "World of Warcraft" && table[5].name == "Every other game"
+    for i in 0..6 { assert table[i].hears == (i < 5) }
 
     // Every kind the file format knows is in the table.
     let all: u32 = 0
@@ -120,7 +143,7 @@ test "the table holds every kind of mark the code can produce" {
         assert (all >> n) & 1 == 1
         n += 1
     }
-    assert n == 14
+    assert n == 20
 
     // Counter-Strike really makes kills, headshots, assists and deaths.
     let cs = Match {}
@@ -145,22 +168,23 @@ test "the table holds every kind of mark the code can produce" {
     let (news, _) = wow.hear(log, 50 * SECOND)
     let wow_bits: u32 = 0
     for m in news { wow_bits |= 1u32 << m.what.number() }
-    assert wow_bits == table[2].kinds
+    assert wow_bits == table[4].kinds
 }
 
 test "what the rows say, and what to do when World of Warcraft writes no log" {
     let all = known()
     let lol = all[0].clone()
     let cs = all[1].clone()
-    let wow = all[2].clone()
-    let other = all[3].clone()
+    let wow = all[4].clone()
+    let other = all[5].clone()
     assert known_state(lol, true, false) == "Marks on" && known_state(lol, false, false) == "Marks off"
-    assert known_state(cs, true, true) == "Marks on" && known_state(cs, false, true) == "Marks off"
+    assert known_state(cs, true, false) == "Marks on" && known_state(cs, false, true) == "Marks off"
     assert known_state(wow, true, false) == "Marks on" && known_state(wow, true, true) == "Nothing heard"
     assert known_state(wow, false, true) == "Marks off" && known_state(other, true, false) == "Clips and recordings"
     let (text, warns) = known_brief(wow, true, true)
     assert warns && text.contains("/combatlog")
-    assert known_brief(wow, false, true) == (wow.brief.clone(), false) && known_brief(cs, true, true) == (cs.brief.clone(), false)
+    assert known_brief(wow, false, true) == (wow.brief.clone(), false) && known_brief(cs, true, false) == (cs.brief.clone(), false)
+    assert known_brief(all[2], true, true).1 && known_brief(all[3], true, true).0.contains("again") && !known_brief(other, true, true).1
 
     assert known_lines(lol, .None).len() == 3 && known_lines(other, .Some("Today, 8:41 PM")).len() == 3
     assert known_lines(lol, .Some(""))[3] == "Nothing was heard from it since Phial started."

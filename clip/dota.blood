@@ -1,0 +1,223 @@
+/// Dota 2, which reports a match through the same Game State Integration as Counter-Strike (`marks.blood`), to the
+/// same address. It only does that when it is started with `-gamestateintegration`.
+namespace clip
+
+/// Something big that happened in a game, for a clip of it: when, how good it was, and what it is called.
+@derive(Eq) pub struct Moment { pub at: i64, pub score: u32, pub reason: str }
+
+@derive(std.Json) priv struct DotaHeard { provider: DotaProvider = DotaProvider {}, map: DotaMap = DotaMap {}, player: DotaPlayer = DotaPlayer {}, hero: DotaHero = DotaHero {} }
+@derive(std.Json) priv struct DotaProvider { appid: i64 = 0 }
+@derive(std.Json) priv struct DotaMap { name: str = "", matchid: str = "", game_state: str = "", win_team: str = "" }
+@derive(std.Json) priv struct DotaPlayer { steamid: str = "", activity: str = "", kills: i64 = 0, deaths: i64 = 0, assists: i64 = 0, team_name: str = "" }
+@derive(std.Json) priv struct DotaHero { name: str = "" }
+
+/// Read for itself: with nothing in it, this can be of another kind.
+@derive(std.Json) priv struct DotaNews { events: Vec<DotaEvent> = [] }
+@derive(std.Json) priv struct DotaEvent { game_time: i64 = 0, event_type: str = "", killed_by_team: str = "" }
+
+/// How soon after a kill the next still belongs to the same streak, as the game counts.
+pub const DOTA_STREAK: i64 = 18 * SECOND
+
+/// Whether `path` is Dota's program.
+pub fn is_dota(path: str) -> bool { program(std.text.ascii_lower_str(path)) == "dota2" }
+
+/// Whether a report is from Dota rather than Counter-Strike.
+pub fn from_dota(text: str) -> bool {
+    try { std.json.decode<DotaHeard>(text)?.provider.appid == 570 } catch { std.json.Bad { .. } => false }
+}
+
+/// The match being played, from one report to the next.
+pub struct DotaMatch {
+    /// The hero that is played, or empty between matches.
+    pub place: str = ""
+    pub phase: MatchPhase = .Idle
+    id: str = ""
+    known: bool = false
+    kills: i64 = 0
+    deaths: i64 = 0
+    assists: i64 = 0
+    /// The kills of the streak that goes on, and when the last of them was.
+    streak: u32 = 0
+    last_kill: i64 = 0
+    /// The match's clock when Roshan last fell.
+    roshan: i64 = -1
+    ended: bool = false
+}
+
+/// Takes in a report that arrived at `now`, and says what is new in it.
+pub fn DotaMatch.hear(mut m: DotaMatch, text: str, now: i64) -> (Vec<Mark>, Vec<Moment>) {
+    let marks: Vec<Mark> = []
+    let highs: Vec<Moment> = []
+    let h = try { std.json.decode<DotaHeard>(text)? } catch { std.json.Bad { .. } => return (marks, highs) }
+    if h.map.name.len() == 0 { m = DotaMatch {}; return (marks, highs) }
+    if h.map.matchid != m.id { m = DotaMatch { id: h.map.matchid.clone(), phase: m.phase } }
+
+    let won = h.map.win_team == "radiant" || h.map.win_team == "dire"
+    let state: view str = h.map.game_state
+    // Trying out a hero is no match.
+    let playing = !h.map.name.starts_with("hero_demo") && (state == "DOTA_GAMERULES_STATE_PRE_GAME" || state == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS")
+    if won || state == "DOTA_GAMERULES_STATE_POST_GAME" {
+        if !(m.phase is .Ending { .. }) { m.phase = if m.phase is .Active { .. } { MatchPhase.Ending { at: now } } else { MatchPhase.Idle } }
+    } else if !playing { m.phase = .Idle } else if !(m.phase is .Active { .. }) { m.phase = .Active { since: now } }
+
+    // Somebody who only watches has no counts of their own here.
+    let p = h.player
+    if p.steamid.len() == 0 || p.team_name != "radiant" && p.team_name != "dire" { return (marks, highs) }
+    if h.hero.name.len() > 0 { m.place = hero_name(h.hero.name) }
+
+    if m.known && p.kills >= m.kills && p.deaths >= m.deaths {
+        for _ in 0..std.num.clamp(p.kills - m.kills, 0, 5) {
+            marks.push(Mark { at: now, what: .Kill })
+            m.streak = if m.streak > 0 && now - m.last_kill <= DOTA_STREAK { m.streak + 1 } else { 1 }
+            m.last_kill = now
+        }
+        if p.kills > m.kills && m.streak >= 3 {
+            let (score, reason) = if m.streak >= 5 { (100u32, "Rampage") } else if m.streak == 4 { (90u32, "Ultra kill") } else { (75u32, "Triple kill") }
+            highs.push(Moment { at: now, score, reason })
+        }
+        for _ in 0..std.num.clamp(p.assists - m.assists, 0, 5) { marks.push(Mark { at: now, what: .Assist }) }
+        if p.deaths > m.deaths { marks.push(Mark { at: now, what: .Death }) }
+    }
+
+    // What happened stays in the reports for a while.
+    let last = m.roshan
+    for e in dota_events(text) {
+        if e.event_type != "roshan_killed" || e.game_time <= last { continue }
+        last = std.num.max(last, e.game_time)
+        if !m.known { continue }
+        marks.push(Mark { at: now, what: .Roshan })
+        if e.killed_by_team == p.team_name { highs.push(Moment { at: now, score: 76, reason: "Roshan" }) }
+    }
+    m.roshan = last
+
+    if won && !m.ended {
+        m.ended = true
+        if m.known { marks.push(Mark { at: now, what: if h.map.win_team == p.team_name { .Victory } else { .Defeat } }) }
+    }
+    m.known = true
+    m.kills = p.kills
+    m.deaths = p.deaths
+    m.assists = p.assists
+    (marks, highs)
+}
+
+priv fn dota_events(text: str) -> Vec<DotaEvent> {
+    try { std.json.decode<DotaNews>(text)?.events } catch { std.json.Bad { .. } => [] }
+}
+
+/// Heroes the game's files call by another name than people do.
+priv const HEROES: [(str, str); 20] = [
+    ("abyssal_underlord", "Underlord"), ("antimage", "Anti-Mage"), ("centaur", "Centaur Warrunner"), ("doom_bringer", "Doom")
+    ("furion", "Nature's Prophet"), ("keeper_of_the_light", "Keeper of the Light"), ("life_stealer", "Lifestealer"), ("magnataur", "Magnus")
+    ("necrolyte", "Necrophos"), ("nevermore", "Shadow Fiend"), ("obsidian_destroyer", "Outworld Destroyer"), ("queenofpain", "Queen of Pain")
+    ("rattletrap", "Clockwerk"), ("shredder", "Timbersaw"), ("skeleton_king", "Wraith King"), ("treant", "Treant Protector")
+    ("vengefulspirit", "Vengeful Spirit"), ("windrunner", "Windranger"), ("wisp", "Io"), ("zuus", "Zeus")
+]
+
+/// `npc_dota_hero_nevermore` to `Shadow Fiend`, and one that is new by its own name.
+priv fn hero_name(name: str) -> str {
+    let key = if name.starts_with("npc_dota_hero_") { name[14..name.len()].clone() } else { name.clone() }
+    for h in HEROES { if h.0 == key { return h.1.clone() } }
+    let out: Vec<u8> = []
+    let first = true
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if b == '_' { out.push(' '); first = true; continue }
+        out.push(if first && b >= 'a' && b <= 'z' { b - 32 } else { b })
+        first = false
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The file that asks the game for reports. Twice a second is soon enough, as gold and the clock change all the time.
+pub fn dota_config() -> str {
+    "\"Phial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.1\"\n\t\"throttle\" \"0.5\"\n\t\"heartbeat\" \"30.0\"\n\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player\" \"1\"\n\t\t\"hero\" \"1\"\n\t\t\"events\" \"1\"\n\t}\n}\n"
+}
+
+priv fn dota_said(state: str, win: str, kills: i64, deaths: i64, assists: i64, more: str) -> str {
+    "{\"provider\":{\"name\":\"Dota 2\",\"appid\":570,\"version\":47,\"timestamp\":1658690112},\"map\":{\"name\":\"start\",\"matchid\":\"7000000001\",\"game_time\":900,\"clock_time\":810,\"daytime\":true,\"nightstalker_night\":false,\"game_state\":\"DOTA_GAMERULES_STATE_${state}\",\"paused\":false,\"win_team\":\"${win}\",\"customgamename\":\"\"},\"player\":{\"steamid\":\"1\",\"name\":\"me\",\"activity\":\"playing\",\"kills\":${kills},\"deaths\":${deaths},\"assists\":${assists},\"kill_streak\":0,\"kill_list\":{\"victimid_5\":1},\"team_name\":\"radiant\",\"gold\":600},\"hero\":{\"id\":11,\"name\":\"npc_dota_hero_nevermore\",\"alive\":true}${more}}"
+}
+
+test "a Dota match is followed from its horn to its end" {
+    let m = DotaMatch {}
+    // In the menu there is no map and no player.
+    let _ = m.hear("{\"provider\":{\"name\":\"Dota 2\",\"appid\":570,\"version\":47},\"player\":{},\"draft\":{},\"events\":[]}", 1 * SECOND)
+    assert m.phase == .Idle && m.place == ""
+    let _ = m.hear(dota_said("HERO_SELECTION", "none", 0, 0, 0, ""), 5 * SECOND)
+    assert m.phase == .Idle
+    let _ = m.hear(dota_said("PRE_GAME", "none", 0, 0, 0, ""), 10 * SECOND)
+    let _ = m.hear(dota_said("GAME_IN_PROGRESS", "none", 0, 0, 0, ""), 90 * SECOND)
+    assert m.phase == .Active { since: 10 * SECOND } && m.place == "Shadow Fiend"
+    let (end, _) = m.hear(dota_said("POST_GAME", "radiant", 0, 0, 0, ""), 2000 * SECOND)
+    assert end == [Mark { at: 2000 * SECOND, what: .Victory }] && m.phase == .Ending { at: 2000 * SECOND }
+    let (again, _) = m.hear(dota_said("POST_GAME", "radiant", 0, 0, 0, ""), 2030 * SECOND)
+    assert again.len() == 0 && m.phase == .Ending { at: 2000 * SECOND }
+    let _ = m.hear("{\"provider\":{\"appid\":570},\"player\":{}}", 2100 * SECOND)
+    assert m.phase == .Idle && m.place == ""
+}
+
+test "kills, streaks, assists and deaths in Dota are noticed once each" {
+    let m = DotaMatch {}
+    let s = SECOND
+    // Joined in the middle: what was before is not news.
+    let (none, _) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 4, 2, 6, ""), 1 * s)
+    assert none.len() == 0
+    let (one, _) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 5, 2, 7, ""), 10 * s)
+    assert one == [Mark { at: 10 * s, what: .Kill }, Mark { at: 10 * s, what: .Assist }]
+    // Two at once, and each within 18 s of the one before.
+    let (two, high) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 7, 2, 7, ""), 25 * s)
+    assert two.len() == 2 && high == [Moment { at: 25 * s, score: 75, reason: "Triple kill" }]
+    let (_, more) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 8, 2, 7, ""), 40 * s)
+    assert more == [Moment { at: 40 * s, score: 90, reason: "Ultra kill" }]
+    let (_, most) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 9, 2, 7, ""), 57 * s)
+    assert most == [Moment { at: 57 * s, score: 100, reason: "Rampage" }]
+    let (_, late) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 10, 2, 7, ""), 80 * s)
+    assert late.len() == 0
+    let (dead, _) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 10, 3, 7, ""), 90 * s)
+    assert dead == [Mark { at: 90 * s, what: .Death }]
+    let (same, _) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 10, 3, 7, ""), 91 * s)
+    assert same.len() == 0
+    let (lost, _) = m.hear(dota_said("POST_GAME", "dire", 10, 3, 7, ""), 99 * s)
+    assert lost == [Mark { at: 99 * s, what: .Defeat }]
+}
+
+priv fn fell(at: i64, team: str) -> str {
+    ",\"events\":[{\"game_time\":${at},\"event_type\":\"roshan_killed\",\"killed_by_team\":\"${team}\",\"killer_player_id\":3},{\"game_time\":${at},\"event_type\":\"aegis_picked_up\",\"player_id\":3,\"snatched\":false}]"
+}
+
+test "Roshan is marked once, and only the own team's makes a clip" {
+    let m = DotaMatch {}
+    // One that fell before Phial listened.
+    let (old, _) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 0, 0, 0, fell(700, "dire")), 1)
+    assert old.len() == 0
+    let (ours, high) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 0, 0, 0, fell(1400, "radiant")), 2)
+    assert ours == [Mark { at: 2, what: .Roshan }] && high.len() == 1 && high[0].reason == "Roshan"
+    let (still, _) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 0, 0, 0, fell(1400, "radiant")), 3)
+    assert still.len() == 0
+    let (theirs, none) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 0, 0, 0, fell(2100, "dire")), 4)
+    assert theirs.len() == 1 && none.len() == 0
+    // Nothing happened, written another way.
+    let (empty, _) = m.hear(dota_said("GAME_IN_PROGRESS", "none", 1, 0, 0, ",\"events\":{}"), 5)
+    assert empty == [Mark { at: 5, what: .Kill }]
+}
+
+test "watching a match and trying out a hero mark nothing and record nothing" {
+    let m = DotaMatch {}
+    let watch = "{\"provider\":{\"appid\":570},\"map\":{\"name\":\"start\",\"matchid\":\"7\",\"game_state\":\"DOTA_GAMERULES_STATE_GAME_IN_PROGRESS\",\"win_team\":\"none\"},\"player\":{\"team2\":{\"player0\":{\"steamid\":\"9\",\"kills\":3}}},\"hero\":{\"team2\":{\"player0\":{\"name\":\"npc_dota_hero_axe\"}}}}"
+    let (a, _) = m.hear(watch, 1)
+    let (b, _) = m.hear(watch, 2)
+    assert a.len() == 0 && b.len() == 0 && m.place == ""
+    let demo = dota_said("GAME_IN_PROGRESS", "none", 0, 0, 0, "").replace("\"start\"", "\"hero_demo_main\"")
+    let _ = m.hear(demo, 3)
+    assert m.phase == .Idle
+    let (bad, _) = m.hear("not json", 4)
+    assert bad.len() == 0
+}
+
+test "reports are told apart, and heroes are named as people say them" {
+    assert from_dota(dota_said("PRE_GAME", "none", 0, 0, 0, "")) && !from_dota("{\"provider\":{\"appid\":730}}") && !from_dota("x")
+    assert hero_name("npc_dota_hero_axe") == "Axe" && hero_name("npc_dota_hero_crystal_maiden") == "Crystal Maiden"
+    assert hero_name("npc_dota_hero_zuus") == "Zeus" && hero_name("") == ""
+    assert is_dota("S:\\SteamLibrary\\steamapps\\common\\dota 2 beta\\game\\bin\\win64\\dota2.exe") && !is_dota("C:\\x\\cs2.exe")
+    assert dota_config().contains("47625")
+}

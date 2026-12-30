@@ -206,6 +206,8 @@ pub fn monitor_number(gpu: Gpu, n: u32) -> u64 needs { Os, std.Unsafe } {
 
 pub const FOLDER_VIDEOS: Guid = Guid { lo: 0x455b_99b5_1898_9b1du64, hi: 0xfcdd_e474_7cab_1c84u64 }
 pub const FOLDER_LOCAL: Guid = Guid { lo: 0x4fcf_6fba_f1b3_2785u64, hi: 0x9170_157f_8e7b_559du64 }
+pub const FOLDER_DOCUMENTS: Guid = Guid { lo: 0x46af_238f_fdd3_9ad0u64, hi: 0xc769_0348_856c_b4adu64 }
+pub const FOLDER_PROGRAM_DATA: Guid = Guid { lo: 0x4dc3_fdc1_62ab_5d82u64, hi: 0x975d_491d_0d07_dda9u64 }
 pub const FOLDER_ROAMING: Guid = Guid { lo: 0x4cf6_65f9_3eb6_85dbu64, hi: 0x3d9f_7265_efe3_3aa0u64 }
 
 pub fn known_folder(id: Guid) -> str needs { Os, std.Unsafe } {

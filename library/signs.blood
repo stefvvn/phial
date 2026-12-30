@@ -16,11 +16,11 @@ priv const EDGE_PAD: f32 = 13.0
 priv fn mark_ink(what: clip.What) -> ui.Color needs { Skin } {
     let t = look()
     match what {
-        .Kill | .Headshot => t.accent
-        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory => ui.Color.from_rgb(0xe8a838, 1.0)
+        .Kill | .Headshot | .Goal => t.accent
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Save | .TeamGoal | .Roshan => ui.Color.from_rgb(0xe8a838, 1.0)
         .Laugh | .Shout => ui.Color.from_rgb(0xff7a90, 1.0)
-        .Assist | .Defeat => t.muted
-        .Death => t.text
+        .Assist | .Defeat | .Demolition => t.muted
+        .Death | .Conceded => t.text
         .Own => ui.Color.from_rgb(0xffc24d, 1.0)
     }
 }
@@ -55,22 +55,28 @@ pub fn mark_name(what: clip.What, n: u64) -> str {
         .Inhibitor => "Inhibitor"
         .Victory => "Victory"
         .Defeat => "Defeat"
+        .Goal => "Goal"
+        .Save => "Save"
+        .Demolition => "Demolition"
+        .TeamGoal => "Team goal"
+        .Conceded => "Goal against"
+        .Roshan => "Roshan"
     }
-    if n == 1 { one } else if what == .Laugh || what == .Shout { "${one} ×${n}" } else { "${n} ${std.text.ascii_lower_str(one)}s" }
+    if n == 1 { one } else if what == .Conceded { "${n} goals against" } else if what == .Laugh || what == .Shout || what == .Roshan { "${one} ×${n}" } else { "${n} ${std.text.ascii_lower_str(one)}s" }
 }
 
 /// Which of the marks in one place gives it its sign: the lowest.
 priv fn mark_rank(what: clip.What) -> u32 {
     match what {
         .Victory | .Defeat => 0
-        .Baron => 1
-        .Kill | .Headshot => 2
-        .Death => 3
-        .Dragon => 4
+        .Baron | .Roshan => 1
+        .Kill | .Headshot | .Goal => 2
+        .Death | .Conceded => 3
+        .Dragon | .TeamGoal | .Save => 4
         .Laugh | .Shout => 5
         .Inhibitor => 6
         .Objective => 7
-        .Tower => 8
+        .Tower | .Demolition => 8
         .Assist => 9
         .Own => 10
     }
@@ -79,7 +85,7 @@ priv fn mark_rank(what: clip.What) -> u32 {
 /// Classifies a mark cluster into Major (hero moment), Notable (action moment), or Minor (routine tick).
 priv fn tier_of(what: clip.What, marks: [clip.Mark], named: str) -> Tier {
     if named.len() > 0 { return .Major }
-    if what == .Victory || what == .Baron || what == .Own { return .Major }
+    if what == .Victory || what == .Baron || what == .Roshan || what == .Goal || what == .Own { return .Major }
     let kills: u64 = 0
     let reacts: u64 = 0
     let notable_any = false
@@ -87,7 +93,7 @@ priv fn tier_of(what: clip.What, marks: [clip.Mark], named: str) -> Tier {
         match m.what {
             .Kill | .Headshot => { kills += 1; notable_any = true }
             .Laugh | .Shout => { reacts += 1; notable_any = true }
-            .Dragon | .Inhibitor => notable_any = true
+            .Dragon | .Inhibitor | .TeamGoal | .Save | .Conceded => notable_any = true
             _ => {}
         }
     }
@@ -183,7 +189,7 @@ priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
 
 /// Tinted glass background for hero medallions, adapting to Astral and classic Vial themes.
 priv fn medallion_bg(what: clip.What) -> ui.Color needs { Skin } {
-    let warm = what == .Baron || what == .Victory || what == .Own || what == .Dragon || what == .Objective || what == .Tower || what == .Inhibitor
+    let warm = what == .Baron || what == .Victory || what == .Own || what == .Dragon || what == .Objective || what == .Tower || what == .Inhibitor || what == .Save || what == .TeamGoal || what == .Roshan
     if warm { return rgb(0x2d210d, 0.90) }
     if classic_skin() { rgb(0x291218, 0.92) } else { tint(0x111d3a, 0x122f20, 0x25334b, 0.92) }
 }
@@ -552,7 +558,8 @@ priv fn told_label(mut v: ui.View<Msg>, w: f32, x: f32, text: str) needs { Skin 
 
 /// A crosshair for a kill, with a dot for a headshot, a plus for an assist, sound bars for a voice
 /// reaction, and a bookmark for the user's own. A horned head is a dragon, a crown Baron, a rook a tower,
-/// a crystal an inhibitor, a diamond any other objective, and a flag the end of the match.
+/// a crystal an inhibitor, a diamond any other objective, and a flag the end of the match. Roshan has Baron's crown. A ball
+/// is a goal, with a line under it when the other team scored; a shield is a save, and a star a demolition.
 priv fn event_icon(what: clip.What, ink: ui.Color, size: f32, mut c: ui.canvas.Ctx) {
     let k = size / 18.0
     let pen = ui.canvas.StrokeStyle { ink, width: std.num.clamp(2.0 * k, 1.4, 2.1) }
@@ -560,11 +567,22 @@ priv fn event_icon(what: clip.What, ink: ui.Color, size: f32, mut c: ui.canvas.C
     let shape: Vec<ui.canvas.Pt> = match what {
         .Objective => [pt(9.0 * k, 3.0 * k), pt(15.0 * k, 9.0 * k), pt(9.0 * k, 15.0 * k), pt(3.0 * k, 9.0 * k), pt(9.0 * k, 3.0 * k)]
         .Dragon => [pt(2.5 * k, 2.5 * k), pt(6.0 * k, 7.0 * k), pt(12.0 * k, 7.0 * k), pt(15.5 * k, 2.5 * k), pt(14.0 * k, 10.5 * k), pt(9.0 * k, 16.0 * k), pt(4.0 * k, 10.5 * k), pt(2.5 * k, 2.5 * k)]
-        .Baron => [pt(3.0 * k, 14.5 * k), pt(2.5 * k, 5.0 * k), pt(6.0 * k, 9.0 * k), pt(9.0 * k, 3.5 * k), pt(12.0 * k, 9.0 * k), pt(15.5 * k, 5.0 * k), pt(15.0 * k, 14.5 * k), pt(3.0 * k, 14.5 * k)]
+        .Baron | .Roshan => [pt(3.0 * k, 14.5 * k), pt(2.5 * k, 5.0 * k), pt(6.0 * k, 9.0 * k), pt(9.0 * k, 3.5 * k), pt(12.0 * k, 9.0 * k), pt(15.5 * k, 5.0 * k), pt(15.0 * k, 14.5 * k), pt(3.0 * k, 14.5 * k)]
         .Tower => [pt(3.5 * k, 15.5 * k), pt(5.5 * k, 8.0 * k), pt(3.5 * k, 6.0 * k), pt(3.5 * k, 2.5 * k), pt(7.0 * k, 4.5 * k), pt(9.0 * k, 2.5 * k), pt(11.0 * k, 4.5 * k), pt(14.5 * k, 2.5 * k), pt(14.5 * k, 6.0 * k), pt(12.5 * k, 8.0 * k), pt(14.5 * k, 15.5 * k), pt(3.5 * k, 15.5 * k)]
         .Inhibitor => [pt(9.0 * k, 2.0 * k), pt(13.5 * k, 7.0 * k), pt(9.0 * k, 16.0 * k), pt(4.5 * k, 7.0 * k), pt(9.0 * k, 2.0 * k)]
         .Victory | .Defeat => [pt(4.5 * k, 16.0 * k), pt(4.5 * k, 2.5 * k), pt(14.5 * k, 6.0 * k), pt(4.5 * k, 9.5 * k)]
+        .Save => [pt(9.0 * k, 2.0 * k), pt(15.0 * k, 4.5 * k), pt(14.0 * k, 10.5 * k), pt(9.0 * k, 16.0 * k), pt(4.0 * k, 10.5 * k), pt(3.0 * k, 4.5 * k), pt(9.0 * k, 2.0 * k)]
+        .Demolition => [pt(9.0 * k, 1.5 * k), pt(11.0 * k, 7.0 * k), pt(16.5 * k, 9.0 * k), pt(11.0 * k, 11.0 * k), pt(9.0 * k, 16.5 * k), pt(7.0 * k, 11.0 * k), pt(1.5 * k, 9.0 * k), pt(7.0 * k, 7.0 * k), pt(9.0 * k, 1.5 * k)]
         _ => []
+    }
+    if what == .Goal || what == .TeamGoal || what == .Conceded {
+        let under = what == .Conceded
+        let y: f32 = if under { 7.0 } else { 9.0 }
+        let r: f32 = if under { 5.0 } else { 6.5 }
+        c.arc(pt(9.0 * k, y * k), r * k, 0.0, 6.2832, pen)
+        if under { c.line(pt(3.5 * k, 16.0 * k), pt(14.5 * k, 16.0 * k), pen) }
+        else if what == .Goal { c.arc(pt(9.0 * k, y * k), 1.6 * k, 0.0, 6.2832, pen) }
+        return
     }
     if shape.len() > 0 {
         for i in 1..shape.len() { c.line(shape[i - 1], shape[i], pen) }

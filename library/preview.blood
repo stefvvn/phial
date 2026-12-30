@@ -130,7 +130,7 @@ priv fn sample_card(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
             }
             v.rect("slide", ui.Box { h: .Fill, style: v.style(slide(CARD_R, false, under)) })
             v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
-                cs_verdict(mut v, o.item.place, clip.kills(o.item.marks), clip.headshots(o.item.marks))
+                cs_verdict(mut v, o.item.place, counted(clip.kills(o.item.marks), "kill"), clip.headshots(o.item.marks))
                 v.space()
                 tag(mut v, "length", clock(o.item.seconds))
             }
