@@ -257,6 +257,11 @@ it never promises a date. `Show them` goes to the list narrowed to `Narrow.going
 it. The window works from its list and tidy from the disk. Both count the recording that is growing (`growing`), the
 window as large as it was when it last worked this out.
 
+The right-click menu of one video has its ways to save a copy (upright, covered, slow, sound levels, smaller, highlights,
+picture) behind "Save a copy", which opens them beside the menu (`copies` in `Menu`, `aside` in `menu`). A new way to
+save a copy goes there. The menu does not move for it, and `rows`, `above` and `copies` count what is drawn. What is
+said below to be in the menu of one video is there.
+
 "Cover parts" in the right-click menu of a video, and on its page where "Save upright" is, opens cover mode. Dragging
 on the picture places up to four solid black rectangles (`Cover` in `clip/cover.blood`), kept as fractions of the
 picture, at least 2 % on either side; they can be moved, resized at the lower right corner and removed with their x.

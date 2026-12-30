@@ -1481,10 +1481,11 @@ test "the menu offers Save upright only for videos" {
     let d = on_page(i.clone(), [i], false)
     d.s.page = .Clips
     d.s.open = .None
-    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
     let w = drawn_at(d, [1280.0, 800.0])
     let panel = ui.key("window").child("menu").child("place").child("panel")
-    let .Some(row) = w.rect_of(panel.child("upright")) else { assert false; return }
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    let .Some(row) = w.rect_of(aside.child("upright")) else { assert false; return }
     press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .StartUpright
     // A screenshot has nothing to turn upright.
@@ -1492,9 +1493,9 @@ test "the menu offers Save upright only for videos" {
     let d2 = on_page(picture.clone(), [picture], false)
     d2.s.page = .Clips
     d2.s.open = .None
-    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
     let w2 = drawn_at(d2, [1280.0, 800.0])
-    assert w2.rect_of(panel.child("upright")).is_none()
+    assert w2.rect_of(aside.child("upright")).is_none()
 }
 
 test "the menu offers Join into one video for two or more videos and leaves screenshots out" {
@@ -2044,15 +2045,16 @@ test "the header of the welcome page can still be dragged, and About opens it ag
 test "Save highlights is offered for a recording with highlights, fits at every width, and sends its message" {
     // In the clip's menu it is there only for a recording that has highlights.
     let plain = some_clip("a.mp4", true)
-    let d0 = Drawn { s: State { host: 0, settings: clip.Settings {}, items: [plain.clone()], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0 }) } }
+    let d0 = Drawn { s: State { host: 0, settings: clip.Settings {}, items: [plain.clone()], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true }) } }
     let w0 = drawn_at(d0, [760.0f32, 540.0])
     let panel = ui.key("window").child("menu").child("place").child("panel")
-    assert w0.rect_of(panel.child("save_highlights")).is_none()
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    assert w0.rect_of(aside.child("save_highlights")).is_none()
     let recorded = some_clip("b.mp4", true)
     recorded.taped = true
-    let d = Drawn { s: State { host: 0, settings: clip.Settings {}, items: [recorded.clone()], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0 }) } }
+    let d = Drawn { s: State { host: 0, settings: clip.Settings {}, items: [recorded.clone()], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true }) } }
     let w = drawn_at(d, [760.0f32, 540.0])
-    let .Some(row) = w.rect_of(panel.child("save_highlights")) else { assert false; return }
+    let .Some(row) = w.rect_of(aside.child("save_highlights")) else { assert false; return }
     let .Some(all) = w.rect_of(panel) else { assert false; return }
     assert all.y >= 0.0 && all.y + all.h <= 540.0
     press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
@@ -2105,10 +2107,11 @@ test "the menu offers Cover parts only for videos and fits at 760" {
     let d = on_page(i.clone(), [i], false)
     d.s.page = .Clips
     d.s.open = .None
-    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
     let w = drawn_at(d, [760.0f32, 540.0])
     let panel = ui.key("window").child("menu").child("place").child("panel")
-    let .Some(row) = w.rect_of(panel.child("cover")) else { assert false; return }
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    let .Some(row) = w.rect_of(aside.child("cover")) else { assert false; return }
     let .Some(all) = w.rect_of(panel) else { assert false; return }
     assert all.y >= 0.0 && all.y + all.h <= 540.0
     press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
@@ -2118,9 +2121,9 @@ test "the menu offers Cover parts only for videos and fits at 760" {
     let d2 = on_page(picture.clone(), [picture], false)
     d2.s.page = .Clips
     d2.s.open = .None
-    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
     let w2 = drawn_at(d2, [760.0f32, 540.0])
-    assert w2.rect_of(panel.child("cover")).is_none()
+    assert w2.rect_of(aside.child("cover")).is_none()
 }
 
 test "cover mode draws, moves, resizes and removes parts inside the picture at 760 and 1120" {
@@ -2323,14 +2326,15 @@ test "the menu offers Make smaller for one and several videos and fits at 760 an
     let b = listed("b.mkv", "DOOM", 2_000, true, false)
     let shot = listed("c.png", "DOOM", 3_000, false, false)
     let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
     for wide in [760.0f32, 1120.0] {
         // One video.
         let d = Drawn { s: State {
             host: 0, settings: clip.Settings {}, all_items: [a.clone()], items: [a.clone()],
-            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
         } }
         let w = drawn_at(d, [wide, 540.0])
-        let .Some(row) = w.rect_of(panel.child("smaller")) else { assert false; return }
+        let .Some(row) = w.rect_of(aside.child("smaller")) else { assert false; return }
         let .Some(all) = w.rect_of(panel) else { assert false; return }
         assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= 540.0
         press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
@@ -2338,7 +2342,7 @@ test "the menu offers Make smaller for one and several videos and fits at 760 an
         // Several, with a screenshot left out of the work.
         let d2 = Drawn { s: State {
             host: 0, settings: clip.Settings {}, all_items: [a.clone(), b.clone(), shot.clone()], items: [a.clone(), b.clone(), shot.clone()],
-            selected: ["a.mp4", "b.mkv", "c.png"], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+            selected: ["a.mp4", "b.mkv", "c.png"], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
         } }
         let w2 = drawn_at(d2, [wide, 540.0])
         let .Some(row2) = w2.rect_of(panel.child("smaller")) else { assert false; return }
@@ -2349,10 +2353,10 @@ test "the menu offers Make smaller for one and several videos and fits at 760 an
         // A screenshot has no picture to make smaller.
         let d3 = Drawn { s: State {
             host: 0, settings: clip.Settings {}, all_items: [shot.clone()], items: [shot.clone()],
-            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
         } }
         let w3 = drawn_at(d3, [wide, 540.0])
-        assert w3.rect_of(panel.child("smaller")).is_none()
+        assert w3.rect_of(aside.child("smaller")).is_none()
     }
 }
 
@@ -2409,29 +2413,30 @@ test "the question for making smaller shows its sizes and picks at 760 and 1120"
 
 test "the open clip's menu offers Slow motion, fits at 760 and 1120, and the list's does not" {
     let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
     for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
         for maxed in [false, true] {
             let i = some_clip("a.mp4", true)
             if maxed { i.taped = true; i.auto = "Laughter" }
             let d = on_page(i.clone(), [i.clone()], false)
-            d.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0 })
+            d.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0, copies: true })
             let w = drawn_at(d, [wide, high])
-            let .Some(row) = w.rect_of(panel.child("slow")) else { assert false; return }
+            let .Some(row) = w.rect_of(aside.child("slow")) else { assert false; return }
             let .Some(all) = w.rect_of(panel) else { assert false; return }
             let .Some(last) = w.rect_of(panel.child("delete")) else { assert false; return }
             assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= high + 0.5
             assert last.y + last.h <= high + 0.5 && last.h >= 26.0
-            let .Some(lbl) = w.rect_of(panel.child("slow").child("face").child("label")) else { assert false; return }
+            let .Some(lbl) = w.rect_of(aside.child("slow").child("face").child("label")) else { assert false; return }
             assert lbl.x >= row.x - 0.5 && lbl.x + lbl.w <= row.x + row.w + 0.5 && row.h >= 26.0
             press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
             assert d.said.len() == 1 && d.said[0] is .SlowMotion
             // From the list the clip is not open, so its menu has no Slow motion.
             let d2 = Drawn { s: State {
                 host: 0, settings: clip.Settings {}, all_items: [i.clone()], items: [i.clone()],
-                page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 300.0 })
+                page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 300.0, copies: true })
             } }
             let w2 = drawn_at(d2, [wide, high])
-            assert w2.rect_of(panel.child("slow")).is_none()
+            assert w2.rect_of(aside.child("slow")).is_none()
         }
     }
 }
@@ -2478,35 +2483,36 @@ test "the slow motion panel shows length, pictures and no sound, and its keys pr
 
 test "the open clip's menu offers Sound levels only with both tracks, fits at 760 and 1120, and presses" {
     let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
     for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
         for maxed in [false, true] {
             let i = some_clip("a.mp4", true)
             if maxed { i.taped = true; i.auto = "Laughter" }
             let d = on_page(i.clone(), [i.clone()], false)
             d.s.with_open({ mut o => o.multi_audio = true })
-            d.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0 })
+            d.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0, copies: true })
             let w = drawn_at(d, [wide, high])
-            let .Some(row) = w.rect_of(panel.child("levels")) else { assert false; return }
+            let .Some(row) = w.rect_of(aside.child("levels")) else { assert false; return }
             let .Some(all) = w.rect_of(panel) else { assert false; return }
             let .Some(last) = w.rect_of(panel.child("delete")) else { assert false; return }
             assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= high + 0.5
             assert last.y + last.h <= high + 0.5 && last.h >= 26.0
-            let .Some(lbl) = w.rect_of(panel.child("levels").child("face").child("label")) else { assert false; return }
+            let .Some(lbl) = w.rect_of(aside.child("levels").child("face").child("label")) else { assert false; return }
             assert lbl.x >= row.x - 0.5 && lbl.x + lbl.w <= row.x + row.w + 0.5 && row.h >= 26.0
             press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
             assert d.said.len() == 1 && d.said[0] is .SoundLevels
             // Without separate game and microphone tracks there is no row.
             let d0 = on_page(i.clone(), [i.clone()], false)
-            d0.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0 })
+            d0.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0, copies: true })
             let w0 = drawn_at(d0, [wide, high])
-            assert w0.rect_of(panel.child("levels")).is_none()
+            assert w0.rect_of(aside.child("levels")).is_none()
             // And the list's menu does not offer it either.
             let d2 = Drawn { s: State {
                 host: 0, settings: clip.Settings {}, all_items: [i.clone()], items: [i.clone()],
-                page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 300.0 })
+                page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 300.0, copies: true })
             } }
             let w2 = drawn_at(d2, [wide, high])
-            assert w2.rect_of(panel.child("levels")).is_none()
+            assert w2.rect_of(aside.child("levels")).is_none()
         }
     }
 }
@@ -2951,33 +2957,32 @@ test "the open clip's menu offers Save picture and fits 760 by 560 with every ro
     i.seconds = 20.0
     i.auto = "Laughter"
     let d = on_page(i.clone(), [i.clone()], false)
-    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0, copies: true })
     let w = drawn_at(d, [760.0, 560.0])
     let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
     let .Some(all) = w.rect_of(panel) else { assert false; return }
     assert all.x >= -0.5 && all.x + all.w <= 760.5 && all.y >= -0.5 && all.y + all.h <= 560.5
-    for key in ["star", "tags", "good_pick", "false_alarm", "rename", "copy", "discord", "upright", "cover", "picture", "slow", "smaller", "show", "save_highlights", "upload", "game", "profile", "delete"] {
+    for key in ["star", "tags", "good_pick", "false_alarm", "rename", "copy", "discord", "copies", "show", "upload", "game", "profile", "delete"] {
         let .Some(row) = w.rect_of(panel.child(key)) else { assert false; return }
-        assert row.y >= all.y - 0.5 && row.y + row.h <= all.y + all.h + 0.5
+        assert row.y >= all.y - 0.5 && row.y + row.h <= all.y + all.h + 0.5 && row.h == MENU_ROW
     }
-    let .Some(row) = w.rect_of(panel.child("picture")) else { assert false; return }
-    // Its place is counted among all 18 rows, so at 560 high each is at most (560 - 20) / 18.
-    assert row.h * 18.0 <= 560.0 - 20.0 + 0.1
+    let .Some(row) = w.rect_of(aside.child("picture")) else { assert false; return }
     press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .SavePicture
     // In the list it is not offered.
     let d2 = on_page(i.clone(), [i.clone()], false)
     d2.s.page = .Clips
     d2.s.open = .None
-    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 500.0, copies: true })
     let w2 = drawn_at(d2, [760.0, 560.0])
-    assert w2.rect_of(panel.child("picture")).is_none()
+    assert w2.rect_of(aside.child("picture")).is_none()
     // A screenshot has no picture of its own to save.
     let shot = Item { path: "a.png", source: "DOOM", video: false, bytes: 1, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
     let d3 = on_page(shot.clone(), [shot], false)
-    d3.s.menu = .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    d3.s.menu = .Some(Menu { index: 0, x: 300.0, y: 500.0, copies: true })
     let w3 = drawn_at(d3, [1280.0, 800.0])
-    assert w3.rect_of(panel.child("picture")).is_none()
+    assert w3.rect_of(aside.child("picture")).is_none()
 }
 
 test "Save picture is on the S key on a clip's page and in full screen" {
@@ -2993,4 +2998,43 @@ test "Save picture is on the S key on a clip's page and in full screen" {
     let w = drawn_at(d, [1280.0, 800.0])
     w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 's' } }, show_drawn, hear_drawn)
     assert d.said.len() == 0
+}
+
+test "Save a copy opens its rows beside the menu, in the window wherever the menu is" {
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let aside = ui.key("window").child("menu").child("aside").child("panel")
+    for full_rows in [false, true] { for size in [[760.0f32, 560.0f32], [1120.0, 760.0]] { for at in [[4.0f32, 4.0f32], [size[0] / 2.0, size[1] / 2.0], [size[0] - 4.0, size[1] - 4.0]] {
+        let i = some_clip("a.mp4", true)
+        i.taped = full_rows
+        let d = on_page(i.clone(), [i.clone()], false)
+        d.s.with_open({ mut o => o.multi_audio = full_rows })
+        d.s.menu = .Some(Menu { index: 0, x: at[0], y: at[1] })
+        let w = drawn_at(d, size)
+        let .Some(before) = w.rect_of(panel) else { assert false; return }
+        assert w.rect_of(aside).is_none()
+        let .Some(row) = w.rect_of(panel.child("copies")) else { assert false; return }
+        press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .MenuCopies
+        d.s.turn_copies()
+        redraw(d, mut w)
+        let .Some(after) = w.rect_of(panel) else { assert false; return }
+        assert after.x == before.x && after.y == before.y && after.h == before.h
+        let .Some(side) = w.rect_of(aside) else { assert false; return }
+        assert side.x >= 0.0 && side.x + side.w <= size[0] && side.y >= 0.0 && side.y + side.h <= size[1]
+        // Beside it, never over it.
+        assert side.x >= after.x + after.w || side.x + side.w <= after.x
+        let count: u64 = 0
+        for key in ["upright", "cover", "slow", "levels", "smaller", "save_highlights", "picture"] {
+            if w.rect_of(aside.child(key)) is .Some(r) { count += 1; assert r.y >= side.y && r.y + r.h <= side.y + side.h }
+        }
+        assert count == if full_rows { 7 } else { 5 }
+        // The first is where the pointer is, unless there is no room for all below it.
+        let .Some(first) = w.rect_of(aside.child("upright")) else { assert false; return }
+        assert std.f32.abs(first.y - row.y) < 1.0 || side.y + side.h > size[1] - 12.0
+        // Pressing it again closes them, and one of them is said as it is.
+        press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+        assert d.said.len() == 2 && d.said[1] is .MenuCopies
+        press_at(mut d, mut w, [first.x + 40.0, first.y + first.h / 2.0])
+        assert d.said.len() == 3 && d.said[2] is .StartUpright
+    } } }
 }

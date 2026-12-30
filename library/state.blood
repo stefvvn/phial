@@ -128,6 +128,8 @@ pub enum Msg {
     /// Ends a drag without its change, taking away a part just begun.
     CoverAbort
     CoverRemove { index: u64 }
+    /// Opens the ways to save a copy beside the menu, or closes them.
+    MenuCopies
     /// Saves the picture the open clip's player is showing as a PNG.
     SavePicture
     /// Saves a recording's highlights, or the open clip's, as one new clip beside it.
@@ -422,8 +424,8 @@ pub struct HighlightPanel { pub scroll: f32 = 0.0 }
 pub const PICK_ROW_H: f32 = 38.0
 pub const PICK_LIST_H: f32 = 240.0
 
-/// The menu of a clip that was right-clicked.
-pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
+/// The menu of a clip that was right-clicked, and whether the ways to save a copy are open beside it.
+pub struct Menu { pub index: u64, pub x: f32, pub y: f32, pub copies: bool = false }
 
 pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
 
@@ -1211,6 +1213,23 @@ priv fn State.select_to(mut s: State, index: u64) {
     }
 }
 
+/// Opens the ways to save a copy beside the menu, or closes them. The menu stays.
+fn State.turn_copies(mut s: State) {
+    if std.mem.take(mut s.menu) is .Some(m) { s.menu = .Some(Menu { index: m.index, x: m.x, y: m.y, copies: !m.copies }) }
+}
+
+test "the ways to save a copy open and close beside a menu that stays where it is" {
+    let s = State { host: 0, settings: clip.Settings {}, menu: .Some(Menu { index: 3, x: 40.0, y: 50.0 }) }
+    for open in [true, false] {
+        s.turn_copies()
+        let .Some(m) = s.menu else { assert false; return }
+        assert m.index == 3 && m.x == 40.0 && m.y == 50.0 && m.copies == open
+    }
+    s.menu = .None
+    s.turn_copies()
+    assert s.menu.is_none()
+}
+
 /// Handles one message.
 pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let targets = s.targets()
@@ -1218,12 +1237,13 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
     if msg is .Tell { tip } { s.tell(tip); return }
     // Whoever presses something knows what it is.
     if !(msg is .HoverTimeline { .. }) { s.told.hushed = true }
+    if msg is .MenuCopies { s.turn_copies(); return }
     s.menu = .None
     // What is done with keys shows the controls too.
     if s.full.on && !(msg is .HoverTimeline { .. }) { s.full.stirred = win.now() }
     if s.choosing.is_some() && !(msg is .ChooseKey { .. } || msg is .ChooseTalkKey) { s.stop_choosing() }
     match msg {
-        .Skim { .. } | .Tell { .. } => {}
+        .Skim { .. } | .Tell { .. } | .MenuCopies => {}
         .Top(key) => if key == .Maximize && is_bare(s.window) { let _ = ui.WindowHost.toggle_fullscreen(s.host) } else { press_top(s.window, key) }
         .Press => s.press_picture()
         .Full => s.set_full(!s.full.on)

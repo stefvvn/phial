@@ -273,7 +273,10 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let session_rows: f32 = (if sessions.split { 1.0 } else { 0.0 }) + (if sessions.join { 1.0 } else { 0.0 }) + (if sessions.undo { 1.0 } else { 0.0 })
     let slow = !listed && n == 1 && video
     let levels = slow && if s.open is .Some(o) { o.item.path == path && o.multi_audio } else { false }
-    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 13.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } + session_rows + if reaction.is_some() { 2.0 } else { 0.0 } + if slow { 1.0 } else { 0.0 } + if levels { 1.0 } else { 0.0 } + if picture { 1.0 } else { 0.0 } }
+    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 11.0 } else { 8.0 }) + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } + session_rows + if reaction.is_some() { 2.0 } else { 0.0 } }
+    // The ways to save a copy of one video open beside the row for them, which is after these.
+    let above: f32 = (if listed { 7.0 } else { 5.0 }) + (if reaction.is_some() { 2.0 } else { 0.0 }) + session_rows
+    let copies: f32 = 3.0 + (if picture { 1.0 } else { 0.0 }) + (if slow { 1.0 } else { 0.0 }) + (if levels { 1.0 } else { 0.0 }) + if saves { 1.0 } else { 0.0 }
     let starred = !s.targets().any({ p => !s.starred(p) })
     // All of it fits in the smallest window too.
     let tall = std.num.min(MENU_ROW, (v.height() - 20.0) / rows)
@@ -303,14 +306,9 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 menu_row(mut v, tall, "copy", if n > 1 { "Copy ${n} files" } else { "Copy" }, "doc.on.doc", false, .Copy)
                 if joinable { menu_row(mut v, tall, "join", "Join into one video", "\u{e786}", false, .Join) }
                 if n == 1 && video { menu_row(mut v, tall, "discord", "Copy for Discord", "\u{e72d}", false, .CopyDiscord) }
-                if n == 1 && video { menu_row(mut v, tall, "upright", "Save upright", "\u{e123}", false, .StartUpright) }
-                if n == 1 && video { menu_row(mut v, tall, "cover", "Cover parts", "\u{ed1a}", false, .StartCover) }
-                if picture { menu_row(mut v, tall, "picture", "Save picture", "\u{e91b}", false, .SavePicture) }
-                if slow { menu_row(mut v, tall, "slow", "Slow motion…", "\u{e916}", false, .SlowMotion) }
-                if levels { menu_row(mut v, tall, "levels", "Sound levels…", "\u{e767}", false, .SoundLevels) }
-                if smaller { menu_row(mut v, tall, "smaller", "Make smaller", "\u{e73f}", false, .MakeSmaller) }
+                if n == 1 && video { menu_more(mut v, tall, "copies", "Save a copy", SAVE_AS, m.copies, .MenuCopies) }
+                if n > 1 && smaller { menu_row(mut v, tall, "smaller", "Make smaller", "\u{e73f}", false, .MakeSmaller) }
                 if n == 1 { menu_row(mut v, tall, "show", "Show in folder", "folder", false, .Reveal) }
-                if saves { menu_row(mut v, tall, "save_highlights", "Save highlights", "\u{e786}", false, .SaveHighlights) }
                 if n == 1 && video { menu_row(mut v, tall, "upload", "Upload to YouTube", UPLOAD, false, .Upload) }
                 if refusal is .Some(what) {
                     let on = !s.settings.not_games.any({ w => w == what })
@@ -320,12 +318,31 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 menu_row(mut v, tall, "delete", if n > 1 { "Delete ${n} files" } else { "Delete" }, "trash", true, .Delete)
             }
         }
+        if m.copies && n == 1 && video {
+            let aside = if left + MENU_W * 2.0 + 12.0 <= v.width() { left + MENU_W + 4.0 } else { std.num.max(left - MENU_W - 4.0, 0.0) }
+            let from = std.num.clamp(top + above * tall, 0.0, std.num.max(v.height() - copies * tall - 20.0, 0.0))
+            v.col("aside", ui.Box { pad: ui.Insets { left: aside, top: from, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let panel = v.style(ui.Style { pad: ui.Insets.all(5.0), ..sheet(10.0) })
+                v.col("panel", ui.Box { w: .Fixed(MENU_W), h: .Hug, style: panel }) { mut v =>
+                    edge(mut v, MENU_W)
+                    menu_row(mut v, tall, "upright", "Save upright", "\u{e123}", false, .StartUpright)
+                    menu_row(mut v, tall, "cover", "Cover parts", "\u{ed1a}", false, .StartCover)
+                    if slow { menu_row(mut v, tall, "slow", "Slow motion…", "\u{e916}", false, .SlowMotion) }
+                    if levels { menu_row(mut v, tall, "levels", "Sound levels…", "\u{e767}", false, .SoundLevels) }
+                    menu_row(mut v, tall, "smaller", "Make smaller", "\u{e73f}", false, .MakeSmaller)
+                    if saves { menu_row(mut v, tall, "save_highlights", "Save highlights", "\u{e786}", false, .SaveHighlights) }
+                    if picture { menu_row(mut v, tall, "picture", "Save picture", "\u{e91b}", false, .SavePicture) }
+                }
+            }
+        }
     }
 }
 
 /// From Windows' icons.
 pub const STARRED: str = "\u{e735}"
 pub const UNSTARRED: str = "\u{e734}"
+priv const SAVE_AS: str = "\u{e792}"
+priv const MORE: str = "\u{e76c}"
 priv const RENAME: str = "\u{e8ac}"
 priv const TAG: str = "\u{e8ec}"
 priv const SESSION_SPLIT: str = "\u{e8c6}"
@@ -348,6 +365,22 @@ priv fn menu_row(mut v: ui.View<Msg>, tall: f32, key: str, label: str, symbol: s
             if symbol.len() == 3 { v.row("icon", ui.Box { w: .Fixed(16.0) }) { mut v => v.text("glyph", symbol, v.style(text_style(14.0, ICONS, ink))) } }
             else { v.system_symbol("icon", symbol, 16.0, 14.0, ui.FACE_REGULAR, ui.IconTint.Color { color: ink }) }
             v.text("label", label, v.style(text_style(13.0, ui.FACE_REGULAR, ink)))
+        }
+    }
+}
+
+/// A row of the menu that opens more beside it. It stays lit while that is open.
+priv fn menu_more(mut v: ui.View<Msg>, tall: f32, key: str, label: str, symbol: str, on: bool, msg: Msg) needs { Skin } {
+    let t = look()
+    v.stack(key, ui.Box { h: .Fixed(tall) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(if on { row_hover() } else { ui.Color.clear() }), hover_bg: .Some(row_hover()) })
+        v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.row("icon", ui.Box { w: .Fixed(16.0) }) { mut v => v.text("glyph", symbol, v.style(text_style(14.0, ICONS, t.text))) }
+            v.text("label", label, v.style(text_style(13.0, ui.FACE_REGULAR, t.text)))
+            v.space()
+            v.text("more", MORE, v.style(text_style(10.0, ICONS, t.muted)))
         }
     }
 }
