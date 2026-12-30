@@ -30,8 +30,14 @@ priv const KEYS_APART: f32 = KEY_GAP * 2.0
 pub fn is_cut(o: Opened) -> bool { o.from > 0.0 || o.to < o.item.seconds || is_remixed(o) }
 priv fn is_remixed(o: Opened) -> bool { o.multi_audio && (!o.keep_game || !o.keep_voice) }
 
+/// How long the highlights of a recording are in all, in seconds.
+pub fn highlights_time(o: Opened) -> f64 { clip.total_time(o.highlights).to_f64() / 10_000_000.0 }
+
 priv fn tracks(o: Opened) -> Vec<Switch> {
     let out: Vec<Switch> = [Switch { key: "loop", label: "Loop", said: "Repeat what is between the grips", glyph: "\u{e8ee}", on: o.loop_trim, msg: .ToggleLoop }]
+    if o.item.taped && o.highlights.len() > 0 {
+        out.push(Switch { key: "highlights", label: "Highlights", said: "Play the highlights, ${clock(highlights_time(o))}", glyph: "\u{e786}", on: o.highlighting, msg: .Highlights })
+    }
     if o.multi_audio {
         out.push(Switch { key: "game_audio", label: "Game", said: "Game sound, here and when you save", glyph: "\u{e7fc}", on: o.keep_game, msg: .ToggleGame })
         out.push(Switch { key: "voice_audio", label: "Voice", said: "Your voice, here and when you save", glyph: "\u{e720}", on: o.keep_voice, msg: .ToggleVoice })
