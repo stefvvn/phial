@@ -242,6 +242,15 @@ sounds kept. `win/transcode.blood` paints the rectangles after scaling and befor
 an uncovered frame (so it asks for a `shape`, which makes each picture one of our own), and the file shares `upright_layout` and `upright_movie` so it is listed and keeps what is known
 like an upright clip. The original is never changed and rectangles are not kept when the mode is left.
 
+"Save upright" has two ways: "Fill" cuts a 1080 × 1920 frame from the width, with its focus dragged as before, and
+"Whole picture" keeps the full width in the middle of the 1080 × 1920 frame and puts the same picture above and below
+it, enlarged to fill, blurred by scaling it down to 64 pixels high and up again, and darkened (`whole_frame` and
+`whole_nv12` in `clip/upright.blood`). The choice is shown only when the picture is wider than 9:16 and has sides to
+cut; upright or taller pictures have no choice. The window opens on Fill, the preview of Whole picture shows the 9:16
+canvas with the picture in its place and dark bands around it (not the soft blur), and only Fill drags its frame.
+Fill keeps the sizes, cut and bitrate it had, and the middle of Whole picture is copied as the source has it, so its
+colours do not change (`Shape.Whole` in `win/transcode.blood`, `export_upright` in `library/files.blood`).
+
 "Make smaller" in the right-click menu of one or several videos asks "Half the size", "A quarter", or "1080p" when
 one is over 1080p, with what all the copies will take together from the bytes the list knows. `clip/smaller.blood`
 sets the rate from the bytes, length and sound's share, never above the original, and steps the picture down through
