@@ -74,6 +74,7 @@ pub fn transcode_discord(
         if maj == MFMediaType_Video && v_stream.is_none() { v_stream = .Some(idx) }
         else if maj == MFMediaType_Audio { a_streams.push(idx) }
     }
+    if v_stream is .Some(v) { a_streams = as_in_file(v, a_streams) }
     let .Some(v_idx) = v_stream else { fail Error { what: "find a video stream in this clip", hr: 0xc00d_36b3u32 } }
 
     let _ = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, SR_ALL_STREAMS_DC, 0)
@@ -294,4 +295,16 @@ priv fn open_sink_writer(create_writer: u64, dst_path: str, hardware: bool, scra
     Api.text_free(bstr)
     release(attrs)
     if hr < 0 { 0 } else { rd64(scratch, 0) }
+}
+
+/// The sounds in the order they have in the file, where the picture is first. Windows lists the streams of an MP4 from
+/// the last to the first, and those of an MKV as they are.
+priv fn as_in_file(video: u64, sounds: Vec<u64>) -> Vec<u64> {
+    if sounds.len() < 2 || sounds[0] > video { return sounds.clone() }
+    [sounds[sounds.len() - 1 - i] for i in 0..sounds.len()]
+}
+
+test "the mixed sound is the first one, whichever way Windows lists the streams" {
+    assert as_in_file(3, [0, 1, 2]) == [2, 1, 0] && as_in_file(0, [1, 2, 3]) == [1, 2, 3]
+    assert as_in_file(1, [0]) == [0] && as_in_file(0, []) == []
 }
