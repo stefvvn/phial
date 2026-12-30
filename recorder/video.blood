@@ -37,18 +37,9 @@ priv fn Input.close(mut i: Input) needs { win.Os, std.Unsafe } {
     i.source.close()
 }
 
-/// Whether both settings describe the same capture: every encoder and ring choice except the GPU.
-priv fn same_capture(a: clip.Settings, b: clip.Settings) -> bool {
-    a.height == b.height && a.fps == b.fps && a.mbps == b.mbps && a.hevc == b.hevc
-        && a.seconds == b.seconds && a.display == b.display
-}
-
-/// Whether a recording is open or still finishing, so a pending GPU change must wait for its file.
-priv fn taping(s: Shared) -> bool { s.control.with { mut c => c.reels.len() > 0 } }
-
-/// Records with the current settings until they change, it is time to quit, or something fails.
+/// Records with the settings in force until they change, it is time to quit, or something fails.
 priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
-    let (settings, version) = s.control.with { mut c => (c.settings.clone(), c.version) }
+    let (settings, version) = s.control.with { mut c => (c.video.clone(), c.version) }
     let adapters = win.adapters()
     let chosen: Option<win.Adapter> = if settings.gpu_adapter.len() == 0 { .None } else {
         match win.choose(adapters, settings.gpu_adapter) {
@@ -69,6 +60,7 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     s.ring.with { mut r => r.reset(clip.Format { width: w, height: h, hevc: settings.hevc }, settings.seconds.to_i64() * clip.SECOND) }
     s.page.set(.Width, w.to_u64())
     s.page.set(.Height, h.to_u64())
+    s.page.set(.ReplaySeconds, settings.seconds.to_u64())
 
     let timer = win.Api.create_timer(0, 0, 2, 0x1f_0003)
     defer { let _ = win.Api.close(timer) }
@@ -93,7 +85,6 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     let payload: u64 = 0
     let done: Vec<win.Packet> = []
     let scratch: Vec<u8> = []
-    let pending_gpu = false
 
     let result = try {
         loop {
@@ -108,108 +99,112 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
             tick += 1
 
             if at - looked >= LOOK {
-                looked = at
-                let (again, stop, refused) = s.control.with { mut c =>
+                // A change of game or settings is looked at once here, not for each frame. When someone holds the
+                // lock, all of it waits for the next frame.
+                let seen_control = s.control.try_with { mut c =>
                     // A minimized game that closed leaves the desktop with the global settings.
                     if c.profile_pid != 0 && c.game != c.profile_pid && !win.runs(c.profile_pid) { drop_profile(mut c) }
-                    (c.version != version, c.quit, c.settings.not_games.clone())
+                    (c.version != version, c.quit, c.settings.not_games.clone(), c.reels.len() > 0, c.saving > 0)
                 }
-                if stop { break }
-                if again {
-                    let (latest, latest_version) = s.control.with { mut c => (c.settings.clone(), c.version) }
-                    if same_capture(latest, settings) {
-                        version = latest_version
-                        pending_gpu = latest.gpu_adapter != settings.gpu_adapter
-                    } else { break }
-                }
-                // A GPU change waits until every recording file is finished; the old device keeps
-                // working for the recordings already open.
-                if pending_gpu && !taping(s) { break }
-                if refused != games.refused {
-                    games.refused = refused
-                    // Looked at again, as what is in front may be a game now, or none.
-                    seen = win.Seen { hwnd: 0, monitor: 0 }
-                    let gone = if chooser.game is .Some(g) { if clip.is_refused(games.refused, g.path, g.name) { Option<u32>.Some(g.pid) } else { Option<u32>.None } } else { Option<u32>.None }
-                    if gone is .Some(pid) { chooser.game = .None; s.control.with { mut c => c.refused = pid } }
-                }
-                let front = win.Api.foreground_window()
-                // Windows change size and title, so look again now and then even at the same one.
-                if front != 0 && (front != seen.hwnd || at - examined > 2 * clip.SECOND) { seen = win.look_at_cached(front, mut games, at); examined = at }
-                let there = if chooser.game is .Some(g) { win.Api.is_window(g.hwnd) != 0 && win.Api.is_visible(g.hwnd) != 0 && win.Api.is_iconic(g.hwnd) == 0 } else { false }
-                let fixed = if settings.display == 0 { 0 } else { win.monitor_number(gpu, settings.display) }
-                // If the game recreated its window (splash -> main or mode switch), re-attach before dropping to Desktop.
-                if !there {
-                    let lost_pid: u32 = if chooser.game is .Some(g) { g.pid } else { 0 }
-                    if lost_pid != 0 && win.runs(lost_pid) {
-                        if win.find_game_window(mut games, at, lost_pid) is .Some(re) {
-                            chooser.update(at, re, true, fixed)
-                            there = true
+                if seen_control is .Some(state) {
+                    looked = at
+                    let (again, stop, refused, recording, saving) = state
+                    if stop { break }
+                    if again {
+                        let latest = s.control.try_with { mut c => (c.video.clone(), c.version) }
+                        if latest is .Some(next) {
+                            let (resolved, latest_version) = next
+                            let change = ring_change(settings, resolved, recording, saving)
+                            if change == .Restart { break }
+                            if change == .Nothing { version = latest_version }
                         }
                     }
-                }
-                if front != 0 { chooser.update(at, seen, there, fixed) }
-                // Catch a game that launched or sits visible while another window has focus.
-                if chooser.game.is_none() && at - bg_scan >= 2 * clip.SECOND {
-                    bg_scan = at
-                    if win.find_game_window(mut games, at, 0) is .Some(bg) {
-                        chooser.update(at, bg, true, fixed)
+                    if refused != games.refused {
+                        games.refused = refused
+                        // Looked at again, as what is in front may be a game now, or none.
+                        seen = win.Seen { hwnd: 0, monitor: 0 }
+                        let gone = if chooser.game is .Some(g) { if clip.is_refused(games.refused, g.path, g.name) { Option<u32>.Some(g.pid) } else { Option<u32>.None } } else { Option<u32>.None }
+                        if gone is .Some(pid) { chooser.game = .None; s.control.with { mut c => c.refused = pid } }
                     }
-                }
-                if chooser.game is .Some(g) {
-                    if g.pid == 0 {
-                        let pid: u32 = 0
-                        let _ = win.Api.window_process(g.hwnd, mut pid)
-                        chooser.game = .Some(Game { hwnd: g.hwnd, monitor: g.monitor, name: g.name.clone(), path: g.path.clone(), pid })
-                    }
-                }
-                let want = chooser.target()
-                if chooser.game is .Some(g) { if g.hwnd == blank { want = .Display(g.monitor) } }
-                if current != .Some(want) || input.is_none() {
-                    if std.mem.take(mut input) is .Some(old) { old.close() }
-                    current = .Some(want)
-                    let name = if chooser.game is .Some(g) { g.name.clone() } else { "Desktop" }
-                    let path = if chooser.game is .Some(g) { g.path.clone() } else { "" }
-                    let pid: u32 = if chooser.game is .Some(g) { g.pid } else { 0 }
-                    s.page.set_text(.Source, name)
-                    s.page.set(.Game, if chooser.game.is_some() { 1 } else { 0 })
-                    s.control.with { mut c =>
-                        if c.source != name { c.place = "" }
-                        if c.game != pid {
-                            if pid != 0 {
-                                c.profile_pid = pid
-                                c.profile_key = clip.game_key(path.clone())
-                                c.profile_name = name.clone()
-                                resolve_game(mut c)
-                            } else if c.game != 0 && c.profile_pid == c.game && !win.runs(c.game) {
-                                drop_profile(mut c)
+                    let front = win.Api.foreground_window()
+                    // Windows change size and title, so look again now and then even at the same one.
+                    if front != 0 && (front != seen.hwnd || at - examined > 2 * clip.SECOND) { seen = win.look_at_cached(front, mut games, at); examined = at }
+                    let there = if chooser.game is .Some(g) { win.Api.is_window(g.hwnd) != 0 && win.Api.is_visible(g.hwnd) != 0 && win.Api.is_iconic(g.hwnd) == 0 } else { false }
+                    let fixed = if settings.display == 0 { 0 } else { win.monitor_number(gpu, settings.display) }
+                    // If the game recreated its window (splash -> main or mode switch), re-attach before dropping to Desktop.
+                    if !there {
+                        let lost_pid: u32 = if chooser.game is .Some(g) { g.pid } else { 0 }
+                        if lost_pid != 0 && win.runs(lost_pid) {
+                            if win.find_game_window(mut games, at, lost_pid) is .Some(re) {
+                                chooser.update(at, re, true, fixed)
+                                there = true
                             }
-                            let match_aware = (c.settings.marks || c.game_settings.auto_record) && (clip.is_wow(path) || (c.hearing && clip.is_cs(path)))
-                            c.match_phase = if match_aware { .Idle } else { .Unknown }
                         }
-                        c.target = want
-                        c.source = name.clone()
-                        c.game = pid
-                        if pid != 0 { c.refused = 0 }
-                        c.game_path = path.clone()
-                        clip.add_turn(mut c.turns, at, chooser.game.is_some())
                     }
-                    let _ = win.Api.set_event(s.lol_wake)
-                    let _ = win.Api.set_event(s.wow_wake)
-                    let _ = win.Api.set_event(s.auto_wake)
-                    // The timer that looks after recordings, now rather than when it is due.
-                    let _ = win.Api.post_message(win.recorder_window(), 0x113, 1, 0)
-                    // A window can vanish between being seen and being captured: try again soon.
-                    input = try { .Some(Input { source: win.Source.open(gpu, want, settings.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
+                    if front != 0 { chooser.update(at, seen, there, fixed) }
+                    // Catch a game that launched or sits visible while another window has focus.
+                    if chooser.game.is_none() && at - bg_scan >= 2 * clip.SECOND {
+                        bg_scan = at
+                        if win.find_game_window(mut games, at, 0) is .Some(bg) {
+                            chooser.update(at, bg, true, fixed)
+                        }
+                    }
+                    if chooser.game is .Some(g) {
+                        if g.pid == 0 {
+                            let pid: u32 = 0
+                            let _ = win.Api.window_process(g.hwnd, mut pid)
+                            chooser.game = .Some(Game { hwnd: g.hwnd, monitor: g.monitor, name: g.name.clone(), path: g.path.clone(), pid })
+                        }
+                    }
+                    let want = chooser.target()
+                    if chooser.game is .Some(g) { if g.hwnd == blank { want = .Display(g.monitor) } }
+                    if current != .Some(want) || input.is_none() {
+                        if std.mem.take(mut input) is .Some(old) { old.close() }
+                        current = .Some(want)
+                        let name = if chooser.game is .Some(g) { g.name.clone() } else { "Desktop" }
+                        let path = if chooser.game is .Some(g) { g.path.clone() } else { "" }
+                        let pid: u32 = if chooser.game is .Some(g) { g.pid } else { 0 }
+                        s.page.set_text(.Source, name)
+                        s.page.set(.Game, if chooser.game.is_some() { 1 } else { 0 })
+                        s.control.with { mut c =>
+                            if c.source != name { c.place = "" }
+                            if c.game != pid {
+                                if pid != 0 {
+                                    c.profile_pid = pid
+                                    c.profile_key = clip.game_key(path.clone())
+                                    c.profile_name = name.clone()
+                                    resolve_game(mut c)
+                                } else if c.game != 0 && c.profile_pid == c.game && !win.runs(c.game) {
+                                    drop_profile(mut c)
+                                }
+                                let match_aware = (c.settings.marks || c.game_settings.auto_record) && (clip.is_wow(path) || (c.hearing && clip.is_cs(path)))
+                                c.match_phase = if match_aware { .Idle } else { .Unknown }
+                            }
+                            c.target = want
+                            c.source = name.clone()
+                            c.game = pid
+                            if pid != 0 { c.refused = 0 }
+                            c.game_path = path.clone()
+                            clip.add_turn(mut c.turns, at, chooser.game.is_some())
+                        }
+                        let _ = win.Api.set_event(s.lol_wake)
+                        let _ = win.Api.set_event(s.wow_wake)
+                        let _ = win.Api.set_event(s.auto_wake)
+                        // The timer that looks after recordings, now rather than when it is due.
+                        let _ = win.Api.post_message(win.recorder_window(), 0x113, 1, 0)
+                        // A window can vanish between being seen and being captured: try again soon.
+                        input = try { .Some(Input { source: win.Source.open(gpu, want, settings.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
+                    }
+                    let _ = s.ring.try_with { mut r => s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes() + r.game_audio.bytes() + r.mic_audio.bytes()) }
+                    // Mark the snapshot in progress. Readers skip an incomplete update.
+                    s.page.set(.VideoAt, 0)
+                    s.page.set(.VideoEpoch, start.to_u64())
+                    s.page.set(.Frames, frames)
+                    s.page.set(.Repeats, repeats)
+                    s.page.set(.Pictures, pictures)
+                    s.page.set(.Payload, payload)
+                    s.page.set(.VideoAt, now.to_u64())
                 }
-                let _ = s.ring.try_with { mut r => s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes() + r.game_audio.bytes() + r.mic_audio.bytes()) }
-                // Mark the snapshot in progress. Readers skip an incomplete update.
-                s.page.set(.VideoAt, 0)
-                s.page.set(.VideoEpoch, start.to_u64())
-                s.page.set(.Frames, frames)
-                s.page.set(.Repeats, repeats)
-                s.page.set(.Pictures, pictures)
-                s.page.set(.Payload, payload)
-                s.page.set(.VideoAt, now.to_u64())
             }
 
             if std.mem.take(mut input) is .Some(open) {

@@ -142,15 +142,22 @@ Silence that is filled in is beside the pictures of its time (`places` in `clip/
 file: Windows' player takes the film to be over when it goes there. Older recordings have it there, so the window goes
 on when the player says so too soon (`resume_at` in `library/state.blood`).
 
-One game can differ from the rest in `auto_record`, `auto_clip`, `microphone` and `auto_limit`: a sparse profile in
-`profiles` of the settings (`clip/profiles.blood`, `GameSettings`/`effective`/`effective_named`). A game is keyed by
-its program's file name in small letters without `.exe` (`game_key`, `clip_game` in `clip/profiles.blood`), with WoW
-clients, League of Legends and Counter-Strike recognised by their own rules, and `not_games` winning over any profile.
-The recorder resolves the four values once when the game or the settings change into `Control.game_settings`
-(`recorder/shared.blood`), never per frame; before a game is known, listeners such as Counter-Strike's run when
-`clip.wants_game_listener` is true for any profile. The video task keeps the resolved game while its process runs even
-on the desktop, so alt-tabbing does not start a replay or recording again, and `records_followed` goes by the settings
-of the game being recorded when the user looks at another one.
+One game can differ from the rest in `auto_record`, `auto_clip`, `microphone`, `auto_limit`, the replay length
+`seconds`, resolution `height`, `fps`, bit rate `mbps` and codec `hevc`: a sparse profile in `profiles` of the
+settings (`clip/profiles.blood`, `GameSettings`/`effective`/`effective_named`/`video_settings`). Missing is as
+everywhere, and damaged values are clamped or dropped (`clean_profile`). A game is keyed by its program's file name in
+small letters without `.exe` (`game_key`, `clip_game` in `clip/profiles.blood`), with WoW clients, League of Legends
+and Counter-Strike recognised by their own rules, and `not_games` winning over any profile. The recorder resolves the
+values once when the game or the settings change into `Control.game_settings` and lays them over the settings in
+`Control.video` (`recorder/shared.blood`), never per frame and with `try_with`; before a game is known, listeners such
+as Counter-Strike's run when `clip.wants_game_listener` is true for any profile. The video task keeps the resolved game
+while its process runs even on the desktop, so alt-tabbing does not start a replay or recording again, and
+`records_followed` goes by the settings of the game being recorded when the user looks at another one. The ring starts
+again only when the resolved values really differ from those in use (`same_capture`/`ring_change`), and never while a
+recording is open or a clip is being saved (`Control.saving`): the change waits for its turn, and a clip afterwards
+holds only what the ring holds since then. The tray menu, `longest` for auto clips, the shared page's `ReplaySeconds`
+and the library's performance and diagnostics use the replay length in force. On the game's page the new rows sit in
+a group "Quality", each has a way back to Default, and the clip size estimate uses the values in force.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
@@ -188,7 +195,7 @@ on the picture places up to four solid black rectangles (`Cover` in `clip/cover.
 picture, at least 2 % on either side; they can be moved, resized at the lower right corner and removed with their x.
 Saving writes `<name> (covered).mp4` beside it (or in `save_folder` for another folder), keeping the trim and the
 sounds kept. `win/transcode.blood` paints the rectangles after scaling and before the encoder, fails rather than write
-an uncovered frame, and the file shares `upright_layout` and `upright_movie` so it is listed and keeps what is known
+an uncovered frame (so it asks for a `shape`, which makes each picture one of our own), and the file shares `upright_layout` and `upright_movie` so it is listed and keeps what is known
 like an upright clip. The original is never changed and rectangles are not kept when the mode is left.
 
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
@@ -208,6 +215,20 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   to one run `python tools/hybrid.py`, which needs ffmpeg and opens no window. Finishing and mending are one code for all.
 - **Hybrid MP4**: the same pieces as a classic recording, but each is a fragment that others can play, and what only Phial
   reads is in `free` boxes. At the end 16 bytes become an `mdat` around all of it, in front of an ordinary index.
+- **Join clips** (`clip/join.blood`, `clip/fit.blood`, `export_join` in `library/files.blood`): selected videos join in the
+  order they were saved, with their unsaved trims from `cuts.json`, at most 50 at a time and with screenshots left out.
+  With the same picture (codec, size and `config`) and sound layout (tracks, names, rate, channels and `config`), chunks
+  are copied from their own files without encoding; if only the number of sound tracks differs, the mixed track alone is
+  kept. Otherwise each part is encoded through `win/transcode.blood` to one H.264 size (the largest, in its own shape at
+  most 2560 × 1440 or 1440 × 2560, even) and frame rate (the highest, at most 60), other shapes fitted inside with black bars (`clip/fit.blood`) and AAC
+  mixed sound, then joined the same way. Marks, notes and the waveform move with their parts; place, match summary and
+  program stay only when every clip agrees, and the result is never an automatic recording. It is saved as
+  `<first> joined.mp4` (or `.mkv` when every input is MKV and nothing was encoded), under a temporary name and renamed
+  when whole, with the shared export strip and Cancel, a disk room check, and no source ever changed. A join whose first
+  clip is from another folder is saved in Phial's own (`save_folder`).
+- **MP4s of other programs** (`clip.parse`): their chunks need not start at key frames. `parse` takes them apart at every
+  key frame and marks those that start without one (`Chunk.mid`); only the others are cut at or listed as key frames.
+  What Phial cannot cut right (pictures in another order than shown, other sound than AAC of 1024) is refused.
 - **Graphics card** (`gpu_adapter`, `win/adapters.blood`): remembered by name and hardware numbers, never by its place in
   the list. A missing one never stops the recorder: it takes the automatic one, and the settings say so. A change waits
   until the recordings that are open are finished.

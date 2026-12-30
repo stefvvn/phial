@@ -24,6 +24,7 @@
 - **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, faceted crystal app & Stream Deck icons, and Astral Starlight Chime sounds, with live theme switching under Settings > Appearance
 - **Copy for Discord**: one-click size-targeted GPU H.264/AAC export (`10 MB` / `50 MB` / `100 MB` limit, lossless fast-path when small enough) straight to the clipboard for `Ctrl+V`. For long recordings, **Frame 30 s** selects a range around the playhead first.
 - **Upright clips**: save the trimmed part of a clip as a 1080 × 1920 MP4 for YouTube Shorts and TikTok, dragging the frame to choose which part of the width is kept and keeping only the sounds that are on.
+- **Join clips**: select two or more videos in the list, right-click and choose **Join into one video** to save them, oldest saved first and with their trims, as one new clip beside the first. It copies without encoding when they match, and otherwise fits each to the same size with black bars instead of stretching.
 - **Player review controls**: playback speed (`0.25×` / `0.5×` / `1×` / `2×`), frame-stepping (`,` / `.`), trim-range loop (`l`), four marker styles and major moment navigation (`P` / `N`), which names the moment you land on. Rest the pointer on a key to see what it does and its shortcut
 - **Cover parts**: draw up to four solid black rectangles over a clip (move, resize or remove them) and save a covered copy beside it, leaving the original and unkept sounds untouched.
 - **Highlights**: on a long recording, one key (`H`) plays only its best moments back to back in the existing player, and its tip says how long they are. **Save highlights** writes them as one new clip beside it, without encoding again
@@ -38,7 +39,7 @@
 - **Audio waveform on the timeline**: dual-channel Game + Voice/Mic peak waveform inside the trim bar (stored in `moov/udta/wave`, with background decoding for older clips)
 - **Automatic game recording**: follow the League game window, live Counter-Strike matches, WoW encounters, Mythic+ and Arena, or other games from launch to close with a disk-aware space cap (`Auto` mode, protected free-space floor, and Settings headroom meter)
 - **On the disk**: a view in Settings > Recording of what Phial's files take by game, how much is safe, and what the automatic clean-up would remove next
-- **Settings for each game**: one game can differ from the rest in automatic recording, auto clips, the microphone and how many auto clips it keeps, under Settings > Auto & Games
+- **Settings for each game**: one game can differ from the rest in automatic recording, auto clips, the microphone, how many auto clips it keeps, how far back the replay goes, resolution, FPS, bitrate and video codec, under Settings > Auto & Games
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume
 - **Push to talk**: under Settings > Audio, the microphone is recorded only while a held key is down and for a moment after, and the key still reaches the game
 - **Not a game**: right-click a clip of a player or another program that Phial took for a game, and it is recorded as the desktop from then on. Settings lists what you picked.

@@ -54,6 +54,8 @@ pub fn State.can_fill(s: State) -> bool { if s.open is .Some(o) { s.page == .Cli
 /// Fills the screen with the open clip, or goes back to its page.
 pub fn State.set_full(mut s: State, on: bool) needs { win.Os, std.Unsafe, ui.WindowHost } {
     if on == s.full.on || on && !s.can_fill() { return }
+    // What is drawn to cover parts of the picture is on the page only.
+    if on && s.open is .Some(o) { if o.cover.is_some() { return } }
     s.dirty = true
     s.filtering = false
     s.full.on = on

@@ -1,4 +1,5 @@
-/// Joins several ranges cut out of the same recording into one film, without encoding again.
+/// Joins several ranges cut out of the same recording, or whole parts of different clips,
+/// into one film, without encoding again.
 /// The first range keeps its key frame hidden behind its edit list as a trim does. A range
 /// after the first has to begin at its own key frame, up to two seconds early: between ranges
 /// nothing can be hidden, or there would be a hole. Sound is placed on one continuous grid and
@@ -55,16 +56,36 @@ priv fn add_silence(mut chunks: Vec<Chunk>, anchor: i64, rate: i64, from: i64, n
     }
 }
 
-/// Copies the first `need` frames of a part's sound onto the output grid, starting at frame
-/// `start`. Frames beyond what the part has are filled with silence.
-priv fn take_audio(mut out: Vec<Chunk>, from: [Chunk], anchor: i64, rate: i64, start: i64, need: i64) {
+/// When the sound of track `si` begins in a part, in its own time.
+priv fn first_sound(p: Movie, si: u64) -> Option<i64> {
+    if si >= p.streams.len() { return .None }
+    for c in p.streams[si].chunks { if c.samples.len() > 0 { return .Some(c.samples[0].at) } }
+    .None
+}
+
+/// Copies `need` frames of a part's sound, after its first `skip`, onto the output grid, starting at
+/// frame `start`. Frames beyond what the part has are filled with silence.
+priv fn take_audio(mut out: Vec<Chunk>, from: [Chunk], skip: i64, anchor: i64, rate: i64, start: i64, need: i64) {
     let left = need
+    let over = skip
     let placed: i64 = 0
     for c in from {
         if left <= 0 { break }
         if c.samples.len() == 0 { continue }
-        let take = std.num.min(left, c.samples.len().to_i64())
         let c = c.clone()
+        if over > 0 {
+            let n = std.num.min(over.to_u64(), c.samples.len())
+            over -= n.to_i64()
+            for i in 0..n {
+                let size = c.samples[i].size.to_u64()
+                c.bytes -= size
+                if c.places.len() == 0 { c.offset += size }
+            }
+            c.samples = c.samples[n..c.samples.len()].to_vec()
+            if c.places.len() > 0 { c.places = c.places[n..c.places.len()].to_vec() }
+            if c.samples.len() == 0 { continue }
+        }
+        let take = std.num.min(left, c.samples.len().to_i64())
         if take.to_u64() < c.samples.len() {
             while c.samples.len() > take.to_u64() {
                 let last = c.samples.len() - 1
@@ -88,16 +109,164 @@ priv fn take_audio(mut out: Vec<Chunk>, from: [Chunk], anchor: i64, rate: i64, s
 pub fn join_ranges(whole: Movie, ranges: [(i64, i64)]) -> Movie {
     let parts: Vec<Movie> = []
     for r in ranges {
-        let from = r.0
-        // What is shown from its key frame on counts from there, so its marks and its waveform are of what is shown.
-        if parts.len() > 0 && whole.streams.len() > 0 {
-            let key = Option<i64>.None
-            for c in whole.streams[0].chunks { if c.start <= from { key = .Some(c.start) } else { break } }
-            if key is .Some(k) { from = std.num.max(k, whole.from) }
-        }
-        parts.push(whole.clone().cut(from, r.1))
+        parts.push(part_for_join(whole, r.0, r.1, parts.len() > 0))
     }
     join_movies(parts)
+}
+
+/// Cuts the part of a clip from `from` to `to` for joining. After the first part it starts at
+/// its key frame, so that no hole opens between parts. Marks and the waveform are then of what is
+/// shown, also when that key frame is before the clip's own start, where it is hidden otherwise.
+pub fn part_for_join(whole: Movie, from: i64, to: i64, after_first: bool) -> Movie {
+    let start = from
+    if after_first && whole.streams.len() > 0 {
+        let key = Option<i64>.None
+        for c in whole.streams[0].chunks { if c.start > start { break }; if !c.mid { key = .Some(c.start) } }
+        if key is .Some(k) { start = k }
+    }
+    let part = whole.clone().cut(start, to)
+    if start < whole.from {
+        if part.wave is .Some(w) {
+            // The waveform begins where the clip does.
+            let n = (((whole.from - start) * w.hz.to_i64() + SECOND / 2) / SECOND).to_u64()
+            let lead: Vec<u8> = [0u8 for _ in 0..n]
+            let game = lead.clone()
+            for b in w.game { game.push(b) }
+            let voice = lead
+            for b in w.voice { voice.push(b) }
+            part.wave = .Some(Wave { hz: w.hz, has_voice: w.has_voice, game, voice })
+        }
+    }
+    part
+}
+
+/// Whether two clips have the same picture: codec, size and configuration bytes.
+pub fn same_picture(a: Movie, b: Movie) -> bool {
+    if a.streams.len() == 0 || b.streams.len() == 0 { return false }
+    let x = a.streams[0]
+    let y = b.streams[0]
+    x.media == .Video && y.media == .Video && x.hevc == y.hevc && x.width == y.width && x.height == y.height && x.config == y.config
+}
+
+priv fn same_audio(a: Stream, b: Stream) -> bool {
+    a.media == .Audio && b.media == .Audio && a.name == b.name && a.rate == b.rate && a.channels == b.channels && a.config == b.config
+}
+
+/// Whether two clips have the same sound layout: number of tracks, their names, rate, channels and configuration.
+pub fn same_sound(a: Movie, b: Movie) -> bool {
+    if a.streams.len() != b.streams.len() { return false }
+    for i in 1..a.streams.len() { if !same_audio(a.streams[i], b.streams[i]) { return false } }
+    true
+}
+
+/// How the sounds of parts join.
+@derive(Copy, Eq) pub enum JoinSound { Same, MixedOnly }
+
+/// How parts fit together without encoding again. None when their picture differs, or their
+/// sounds differ in more than the number of tracks. When only the number of sound tracks
+/// differs, so that some have Game and Voice apart and some do not, the mixed track alone is kept.
+pub fn join_sound(parts: [Movie]) -> Option<JoinSound> {
+    if parts.len() == 0 { return .None }
+    if parts[0].streams.len() == 0 || parts[0].streams[0].media != .Video { return .None }
+    for i in 1..parts.len() {
+        if !same_picture(parts[0], parts[i]) { return .None }
+        if parts[i].streams.len() == 0 || parts[i].streams[0].media != .Video { return .None }
+    }
+    let same = true
+    let count = true
+    for i in 1..parts.len() {
+        if parts[i].streams.len() != parts[0].streams.len() { count = false }
+        if !same_sound(parts[0], parts[i]) { same = false }
+    }
+    if same { return .Some(.Same) }
+    if count { return .None }
+    let mixed: Option<Stream> = .None
+    for p in parts {
+        if p.streams.len() <= 1 { continue }
+        let s = p.streams[1].clone()
+        if s.media != .Audio { return .None }
+        if mixed is .Some(m) { if !same_audio(m, s) { return .None } } else { mixed = .Some(s) }
+    }
+    .Some(.MixedOnly)
+}
+
+/// Joins whole parts of different clips, in the order they are given, each part's chunks reading
+/// from the file of its index. Returns None when the picture or sound layout does not match.
+/// Place, summaries and program stay only when every part agrees, and the result is never an
+/// automatic recording.
+pub fn join_clips(parts: [Movie]) -> Option<Movie> {
+    let layout = join_sound(parts)?
+    let n = parts.len()
+    let norm: Vec<Movie> = Vec.with_capacity(n)
+    for i in 0..n {
+        let p = parts[i]
+        let kept = if layout == .MixedOnly { std.num.min(p.streams.len(), 2) } else { p.streams.len() }
+        let streams: Vec<Stream> = Vec.with_capacity(kept)
+        for si in 0..kept {
+            let s = p.streams[si].clone()
+            for c in mut s.chunks { c.source = i.to_u32() }
+            streams.push(move s)
+        }
+        norm.push(Movie {
+            streams, from: p.from, to: p.to, marks: p.marks.clone(), place: p.place.clone(),
+            auto: p.auto.clone(), focus_from: p.focus_from, focus_to: p.focus_to, session: p.session,
+            summary: p.summary.clone(), wave: p.wave.clone(), wow_summary: p.wow_summary.clone(),
+            notes: p.notes.clone(), program: p.program.clone()
+        })
+    }
+    let j = join_movies(norm)
+    .Some(join_notes(parts, j))
+}
+
+/// Puts the marks, notes, waveform and shared facts of trimmed parts onto a film made from them,
+/// each part following the one before directly. Place, match summaries and program stay only
+/// when every part agrees, and the film is never an automatic recording.
+pub fn join_notes(parts: [Movie], move joined: Movie) -> Movie {
+    let n = parts.len()
+    if n == 0 { return joined }
+    let marks: Vec<Mark> = []
+    let notes: Vec<MarkNote> = []
+    let cursor: i64 = 0
+    for p in parts {
+        let d = joined.from + cursor - p.from
+        for m in p.marks {
+            if m.at >= p.from && m.at < p.to { marks.push(Mark { at: m.at + d, what: m.what }) }
+        }
+        let from_ms = p.from / MS
+        let to_ms = p.to / MS
+        for note in p.notes {
+            if note.at_ms >= from_ms && note.at_ms < to_ms && note.text.len() > 0 {
+                let at = (note.at_ms * MS + d) / MS
+                notes.push(MarkNote { at_ms: at, text: note.text.clone() })
+            }
+        }
+        cursor += std.num.max(p.to - p.from, 0)
+    }
+    marks.sort_by_key({ m => m.at })
+    notes.sort_by_key({ m => m.at_ms })
+    let first = parts[0]
+    let place = true
+    let summary = true
+    let wow = true
+    let program = true
+    for i in 1..n {
+        if first.place != parts[i].place { place = false }
+        if first.summary != parts[i].summary { summary = false }
+        if first.wow_summary != parts[i].wow_summary { wow = false }
+        if first.program != parts[i].program { program = false }
+    }
+    joined.marks = marks
+    joined.notes = notes
+    joined.wave = join_movies_wave(parts)
+    joined.place = if place { first.place.clone() } else { "" }
+    joined.summary = if summary { first.summary.clone() } else { .None }
+    joined.wow_summary = if wow { first.wow_summary.clone() } else { .None }
+    joined.program = if program { first.program.clone() } else { "" }
+    joined.auto = ""
+    joined.session = false
+    joined.focus_from = 0
+    joined.focus_to = 0
+    joined
 }
 
 /// Joins parts cut out of one recording, in the order they are given. Their picture and sound
@@ -128,9 +297,13 @@ pub fn join_movies(parts: [Movie]) -> Movie {
     }
     let out_to = cursor
 
+    let count: u64 = 0
+    for p in parts { if p.streams.len() > count { count = p.streams.len() } }
     let streams: Vec<Stream> = []
-    for si in 0..first.streams.len() {
-        let base = first.streams[si]
+    for si in 0..count {
+        let bi: u64 = 0
+        for i in 0..n { if si < parts[i].streams.len() { bi = i; break } }
+        let base = parts[bi].streams[si]
         // A video track has no name: a parsed clip says "Phial", which an MKV head written at the start
         // says in Tracks but has no room for when finished from what the head tells.
         let s = Stream {
@@ -156,9 +329,8 @@ pub fn join_movies(parts: [Movie]) -> Movie {
         } else {
             // One grid for this track, anchored at its first frame, with a boundary at every join.
             let rate = base.rate.to_i64()
-            let anchor: i64 = if si < first.streams.len() && first.streams[si].chunks.len() > 0 && first.streams[si].chunks[0].samples.len() > 0 {
-                first.streams[si].chunks[0].samples[0].at
-            } else { starts[0] }
+            // The times of a later part are of its own file, so they say nothing about a first one without sound.
+            let anchor: i64 = if first_sound(parts[0], si) is .Some(at) { at } else { starts[0] }
             let bounds: Vec<i64> = Vec.with_capacity(n + 1)
             bounds.push(0)
             for i in 1..n { bounds.push(frame_near(anchor, starts[i], rate)) }
@@ -173,7 +345,11 @@ pub fn join_movies(parts: [Movie]) -> Movie {
                 let need = std.num.max(hi - lo, 0)
                 if need <= 0 { continue }
                 let pieces: [Chunk] = if si < parts[i].streams.len() { parts[i].streams[si].chunks } else { [] }
-                take_audio(mut s.chunks, pieces, anchor, rate, lo, need)
+                // Where its first frame is beside its picture: before it, or later when its sound began later.
+                let late = if i == 0 { 0 } else if first_sound(parts[i], si) is .Some(at) { frame_near(starts[i] - shifts[i], at, rate) } else { 0 }
+                let wait = std.num.clamp(late, 0, need)
+                if wait > 0 { add_silence(mut s.chunks, anchor, rate, lo, wait) }
+                take_audio(mut s.chunks, pieces, std.num.max(0 - late, 0), anchor, rate, lo + wait, need - wait)
             }
         }
         streams.push(move s)
@@ -232,7 +408,14 @@ priv fn join_movies_wave(parts: [Movie]) -> Option<Wave> {
     let length: i64 = 0
     for p in parts {
         if p.wave is .Some(w) {
-            if !any { hz = w.hz; has_voice = w.has_voice; any = true }
+            if !any {
+                hz = w.hz
+                has_voice = w.has_voice
+                any = true
+                let before = ((length * hz.to_i64() + SECOND / 2) / SECOND).to_u64()
+                while game.len() < before { game.push(0) }
+                while voice.len() < before { voice.push(0) }
+            }
             if w.has_voice { has_voice = true }
             for b in w.game { game.push(b) }
             for b in w.voice { voice.push(b) }
@@ -426,6 +609,143 @@ test "sound stays with the picture through fifty joins without drift" {
     let end_idx = all.len()
     let end_time = anchor + (end_idx.to_i64() * 1024 / rate) * SECOND + ((end_idx.to_i64() * 1024 % rate) * SECOND) / rate
     assert away(end_time, j.to) <= frame + 2
+}
+
+test "parts of different files keep their own source and their marks and sound" {
+    let a = made_movie(6, 2, 2)
+    a.marks = [Mark { at: 1 * SECOND, what: .Kill }]
+    a.notes = [MarkNote { at_ms: 500, text: "one" }]
+    a.wave = .Some(Wave { hz: 4, has_voice: true, game: [1u8 for _ in 0..24], voice: [2u8 for _ in 0..24] })
+    let b = made_movie(4, 2, 2)
+    b.marks = [Mark { at: 2 * SECOND, what: .Death }]
+    b.notes = [MarkNote { at_ms: 1500, text: "two" }]
+    b.wave = .Some(Wave { hz: 4, has_voice: true, game: [3u8 for _ in 0..16], voice: [4u8 for _ in 0..16] })
+    let .Some(j) = join_clips([a, b]) else { assert false; return }
+    assert j.from == 0 && j.to == 10 * SECOND && rises(j) && !j.session && j.auto.len() == 0
+    assert j.streams.len() == 2 && j.streams[0].chunks.any({ c => c.source == 0 }) && j.streams[0].chunks.any({ c => c.source == 1 })
+    assert j.streams[1].chunks.any({ c => c.source == 0 }) && j.streams[1].chunks.any({ c => c.source == 1 })
+    assert j.marks == [Mark { at: 1 * SECOND, what: .Kill }, Mark { at: 8 * SECOND, what: .Death }]
+    assert j.notes == [MarkNote { at_ms: 500, text: "one" }, MarkNote { at_ms: 7500, text: "two" }]
+    let .Some(w) = j.wave else { assert false; return }
+    assert w.game.len() == 40 && w.game[0] == 1 && w.game[24] == 3 && w.voice[24] == 4
+}
+
+test "marks, notes and waveform of trimmed parts move onto an encoded film" {
+    let a = made_movie(6, 2, 2)
+    a.marks = [Mark { at: SECOND / 2, what: .Death }, Mark { at: 2 * SECOND, what: .Kill }, Mark { at: 5 * SECOND, what: .Assist }]
+    a.notes = [MarkNote { at_ms: 500, text: "x" }, MarkNote { at_ms: 1500, text: "A" }, MarkNote { at_ms: 4000, text: "y" }]
+    a.wave = .Some(Wave { hz: 4, has_voice: false, game: [7u8 for _ in 0..24], voice: [0u8 for _ in 0..24] })
+    a.place = "Mirage"
+    a.program = "game.exe"
+    let b = made_movie(6, 2, 2)
+    b.marks = [Mark { at: 1 * SECOND, what: .Laugh }, Mark { at: 3 * SECOND, what: .Headshot }]
+    b.notes = [MarkNote { at_ms: 3500, text: "B" }]
+    b.wave = .Some(Wave { hz: 4, has_voice: false, game: [9u8 for _ in 0..24], voice: [0u8 for _ in 0..24] })
+    b.place = "Mirage"
+    b.program = "game.exe"
+    let parts = [a.clone().cut(1 * SECOND, 4 * SECOND), b.clone().cut(2 * SECOND, 5 * SECOND)]
+    let film = Movie { from: 0, to: 6 * SECOND }
+    let j = join_notes(parts, film)
+    assert j.marks == [Mark { at: 1 * SECOND, what: .Kill }, Mark { at: 4 * SECOND, what: .Headshot }]
+    assert j.notes == [MarkNote { at_ms: 500, text: "A" }, MarkNote { at_ms: 4500, text: "B" }]
+    assert j.place == "Mirage" && j.program == "game.exe" && j.auto.len() == 0 && !j.session
+    let .Some(w) = j.wave else { assert false; return }
+    assert w.game.len() == 24 && w.game[0] == 7 && w.game[23] == 9
+}
+
+test "place, match summary and program stay only when every clip agrees" {
+    let a = made_movie(4, 2, 2)
+    let b = made_movie(4, 2, 2)
+    a.place = "Mirage"
+    b.place = "Mirage"
+    a.program = "game.exe"
+    b.program = "game.exe"
+    a.session = true
+    b.session = true
+    let .Some(same) = join_clips([a.clone(), b.clone()]) else { assert false; return }
+    assert same.place == "Mirage" && same.program == "game.exe" && !same.session
+    b.place = "Nuke"
+    b.program = "other.exe"
+    let .Some(diff) = join_clips([a, b]) else { assert false; return }
+    assert diff.place.len() == 0 && diff.program.len() == 0 && diff.summary.is_none() && diff.wow_summary.is_none()
+}
+
+test "only the number of sound tracks may differ, and then the mixed track alone is kept" {
+    let four = made_movie(4, 2, 4)
+    let two = made_movie(4, 2, 2)
+    assert join_sound([four.clone(), two.clone()]) == .Some(.MixedOnly)
+    let .Some(mixed) = join_clips([four.clone(), two.clone()]) else { assert false; return }
+    assert mixed.streams.len() == 2 && rises(mixed) && mixed.to == 8 * SECOND
+    // Different picture, different sound settings, or extra tracks that differ are not compatible.
+    let other = made_movie(4, 2, 2, true)
+    assert join_sound([two.clone(), other]).is_none()
+    let changed = made_movie(4, 2, 2)
+    changed.streams[1].config = b"\x12\x10".to_vec()
+    assert join_sound([two.clone(), changed]).is_none()
+    let game_a = made_movie(4, 2, 4)
+    let game_b = made_movie(4, 2, 4)
+    game_b.streams[2].rate = 44_100
+    assert join_sound([game_a, game_b]).is_none()
+    // A silent clip joins with sound by filling its time with silence.
+    let quiet = made_movie(4, 2, 1)
+    let loud = made_movie(4, 2, 2)
+    assert join_sound([quiet.clone(), loud.clone()]) == .Some(.MixedOnly)
+    let .Some(silent_first) = join_clips([quiet.clone(), loud.clone()]) else { assert false; return }
+    assert silent_first.streams.len() == 2 && rises(silent_first) && silent_first.to == 8 * SECOND
+    assert silent_first.streams[1].chunks.any({ c => c.silent && c.samples.len() > 0 })
+    assert silent_first.streams[1].chunks.any({ c => !c.silent && c.source == 1 })
+    let .Some(silent_last) = join_clips([loud, quiet.clone()]) else { assert false; return }
+    assert silent_last.streams.len() == 2 && rises(silent_last) && silent_last.to == 8 * SECOND
+    assert silent_last.streams[1].chunks.any({ c => c.silent }) && silent_last.streams[1].chunks.any({ c => !c.silent })
+    // Two silent clips join as they are.
+    let very_quiet = made_movie(4, 2, 1)
+    let .Some(no_sound) = join_clips([quiet, very_quiet]) else { assert false; return }
+    assert no_sound.streams.len() == 1 && rises(no_sound)
+}
+
+test "sound stays beside its picture when it begins later, or when the first clip has none" {
+    // The sound of the second clip begins a second after its picture.
+    let late = made_movie(6, 2, 2)
+    let _ = late.streams[1].chunks.remove(0)?
+    let begins = late.streams[1].chunks[0].samples[0].at
+    let .Some(j) = join_clips([made_movie(4, 2, 2), late.clone()]) else { assert false; return }
+    let heard = Option<i64>.None
+    for c in j.streams[1].chunks { if c.source == 1 && !c.silent && heard.is_none() { heard = .Some(c.start) } }
+    let .Some(at) = heard else { assert false; return }
+    assert rises(j) && away(at, 4 * SECOND + begins) <= 110_000
+    // A first clip without sound, and a second that is cut out far into its own file.
+    let far = part_for_join(made_movie(40, 2, 2), 30 * SECOND, 34 * SECOND, true)
+    let .Some(k) = join_clips([made_movie(4, 2, 1), far]) else { assert false; return }
+    assert rises(k) && k.streams[1].chunks[0].silent && away(k.streams[1].chunks[0].start, 0) <= 110_000
+    let first = Option<i64>.None
+    for c in k.streams[1].chunks { if !c.silent && first.is_none() { first = .Some(c.start) } }
+    assert first is .Some(f) && away(f, 4 * SECOND) <= 110_000
+}
+
+test "the first part starts hidden behind its key frame, later parts at their key frame" {
+    let whole = made_movie(10, 2, 2)
+    let first = part_for_join(whole.clone(), 25 * SECOND / 10, 42 * SECOND / 10, false)
+    assert first.from == 25 * SECOND / 10 && first.streams[0].chunks[0].start == 2 * SECOND
+    let later = part_for_join(whole, 25 * SECOND / 10, 42 * SECOND / 10, true)
+    assert later.from == 2 * SECOND && later.streams[0].chunks[0].start == 2 * SECOND
+}
+
+test "a later clip that begins hidden behind its key frame keeps its marks and waveform beside the picture" {
+    // As Phial saves one: it is asked for from a moment between two key frames.
+    let whole = made_movie(10, 2, 2)
+    whole.marks = [Mark { at: 5 * SECOND, what: .Kill }]
+    whole.wave = .Some(Wave { hz: 4, has_voice: false, game: [if i == 20 { 9u8 } else { 1u8 } for i in 0..40u64], voice: [0u8 for _ in 0..40] })
+    let c = whole.cut(3 * SECOND, 8 * SECOND)
+    assert c.from == 3 * SECOND && c.streams[0].chunks[0].start == 2 * SECOND
+    let parts: Vec<Movie> = []
+    for i in 0..3u64 { parts.push(part_for_join(c, c.from, c.to, i > 0)) }
+    let .Some(j) = join_clips(parts) else { assert false; return }
+    // 5 s of the first, then twice 6 s, from the key frame a second before.
+    assert j.to - j.from == 17 * SECOND && rises(j)
+    let at: Vec<i64> = [m.at - j.from for m in j.marks]
+    assert at == [2 * SECOND, 8 * SECOND, 14 * SECOND]
+    let .Some(w) = j.wave else { assert false; return }
+    assert w.game.len() == 68 && w.game[8] == 9 && w.game[32] == 9 && w.game[56] == 9
 }
 
 test "the waveform and the marks stay beside the picture after many joins" {

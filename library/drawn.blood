@@ -130,7 +130,7 @@ test "a game's settings fit the narrowest window, and each press says what it ch
     let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("profiles").child("box")
     let .Some(all) = w.rect_of(box) else { assert false; return }
     assert all.x >= 0.0 && all.x + all.w <= 760.0 && all.y >= 0.0 && all.y + all.h <= 1600.0
-    let rows = [box.child("profile_0").child("head"), box.child("profile_0").child("auto_record"), box.child("profile_0").child("auto_clip"), box.child("profile_0").child("microphone"), box.child("profile_0").child("auto_limit"), box.child("add")]
+    let rows = [box.child("profile_0").child("head"), box.child("profile_0").child("auto_record"), box.child("profile_0").child("auto_clip"), box.child("profile_0").child("microphone"), box.child("profile_0").child("auto_limit"), box.child("profile_0").child("quality").child("head"), box.child("profile_0").child("quality").child("seconds"), box.child("profile_0").child("quality").child("height"), box.child("profile_0").child("quality").child("fps"), box.child("profile_0").child("quality").child("mbps"), box.child("profile_0").child("quality").child("codec"), box.child("profile_0").child("quality").child("size"), box.child("add")]
     for row in rows {
         let .Some(r) = w.rect_of(row) else { assert false; return }
         assert r.x >= 0.0 && r.x + r.w <= 760.0 && r.y >= 0.0 && r.y + r.h <= 1600.0
@@ -138,6 +138,10 @@ test "a game's settings fit the narrowest window, and each press says what it ch
     let one = box.child("profile_0")
     for key in ["auto_record", "auto_clip", "microphone", "auto_limit"] {
         let .Some(track) = w.rect_of(one.child(key).child("track")) else { assert false; return }
+        assert track.x >= 0.0 && track.x + track.w <= 760.0 && track.y >= 0.0 && track.y + track.h <= 1600.0
+    }
+    for key in ["seconds", "height", "fps", "mbps", "codec"] {
+        let .Some(track) = w.rect_of(one.child("quality").child(key).child("track")) else { assert false; return }
         assert track.x >= 0.0 && track.x + track.w <= 760.0 && track.y >= 0.0 && track.y + track.h <= 1600.0
     }
     for (path, wait) in [
@@ -170,6 +174,65 @@ test "a game's settings fit the narrowest window, and each press says what it ch
     let .Some(add) = w.rect_of(box.child("choose").child("game_0").child("add")) else { assert false; return }
     press_at(mut d, mut w, [add.x + add.w / 2.0, add.y + add.h / 2.0])
     assert d.said.len() == 6 && d.said[5] is .ProfileAdd { program: "hades", name: "Hades" }
+}
+
+test "a game's quality rows fit at 760 and 1120, send their own or inherited, and do not move" {
+    for wide in [760.0f32, 1120.0] {
+        let s = clip.Settings { hotkeys: [] }
+        s.profiles = [clip.Profile { program: "doom", name: "DOOM", seconds: .Some(60), height: .Some(720), fps: .Some(30), mbps: .Some(8), hevc: .Some(true) }]
+        let d = Drawn { s: State { host: 0, settings: s, page: .Settings, settings_tab: 1 } }
+        let h: f32 = 1400.0
+        let w = drawn_at(d, [wide, h])
+        let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("profiles").child("box")
+        let one = box.child("profile_0")
+        let q = one.child("quality")
+        for row in [one.child("head"), q.child("head"), q.child("seconds"), q.child("height"), q.child("fps"), q.child("mbps"), q.child("codec"), q.child("size"), box.child("add")] {
+            let .Some(r) = w.rect_of(row) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= wide && r.y >= 0.0 && r.y + r.h <= h
+        }
+        for key in ["seconds", "height", "fps", "mbps", "codec"] {
+            let .Some(track) = w.rect_of(q.child(key).child("track")) else { assert false; return }
+            assert track.x >= 0.0 && track.x + track.w <= wide
+        }
+        for (key, label, expected) in [
+            ("seconds", "2 min", Change.ProfileSeconds { index: 0, value: 120 }),
+            ("height", "1080p", Change.ProfileHeight { index: 0, value: 1080 }),
+            ("fps", "120", Change.ProfileFps { index: 0, value: 120 }),
+            ("mbps", "50", Change.ProfileMbps { index: 0, value: 50 }),
+            ("codec", "H.264", Change.ProfileCodec { index: 0, value: 0 }),
+        ] {
+            let .Some(hit) = w.rect_of(q.child(key).child("track").child(label).child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+            let .Set(got) = d.said[d.said.len() - 1] else { assert false; return }
+            assert got == expected
+        }
+        for (key, expected) in [
+            ("seconds", Change.ProfileSeconds { index: 0, value: clip.PROFILE_INHERIT }),
+            ("height", Change.ProfileHeight { index: 0, value: clip.PROFILE_INHERIT }),
+            ("fps", Change.ProfileFps { index: 0, value: clip.PROFILE_INHERIT }),
+            ("mbps", Change.ProfileMbps { index: 0, value: clip.PROFILE_INHERIT }),
+            ("codec", Change.ProfileCodec { index: 0, value: clip.PROFILE_INHERIT }),
+        ] {
+            let .Some(hit) = w.rect_of(q.child(key).child("track").child("Default").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+            let .Set(got) = d.said[d.said.len() - 1] else { assert false; return }
+            assert got == expected
+        }
+        // Changing a value moves nothing on the page.
+        let before_seconds = w.rect_of(q.child("seconds"))
+        let before_size = w.rect_of(q.child("size"))
+        let before_add = w.rect_of(box.child("add"))
+        d.s.settings.profiles[0].seconds = .Some(600)
+        d.s.settings.profiles[0].height = .Some(2160)
+        d.s.settings.profiles[0].fps = .Some(120)
+        d.s.settings.profiles[0].mbps = .Some(80)
+        d.s.settings.profiles[0].hevc = .Some(false)
+        let w2 = drawn_at(d, [wide, h])
+        assert w2.rect_of(q.child("seconds")) == before_seconds && w2.rect_of(q.child("size")) == before_size
+        assert w2.rect_of(box.child("add")) == before_add
+        assert w2.rect_of(q.child("seconds").child("track").child("10 min").child("hit")).is_some()
+        assert w2.rect_of(q.child("size").child("at_600").child("size")).is_some()
+    }
 }
 
 /// How the icons of a match's augments are: there, not there yet, not to be had, or only the first is missing.
@@ -1290,6 +1353,43 @@ test "the menu offers Save upright only for videos" {
     assert w2.rect_of(panel.child("upright")).is_none()
 }
 
+test "the menu offers Join into one video for two or more videos and leaves screenshots out" {
+    let a = listed("a.mp4", "DOOM", 1_000, true, false)
+    let b = listed("b.mkv", "DOOM", 2_000, true, false)
+    let shot = listed("c.png", "DOOM", 3_000, false, false)
+    let d = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, all_items: [a.clone(), b.clone(), shot.clone()], items: [a.clone(), b.clone(), shot.clone()],
+        selected: ["a.mp4", "b.mkv", "c.png"], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    } }
+    let w = drawn_at(d, [760.0, 540.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let .Some(row) = w.rect_of(panel.child("join")) else { assert false; return }
+    let .Some(all) = w.rect_of(panel) else { assert false; return }
+    assert all.y >= 0.0 && all.y + all.h <= 540.0
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Join
+    // One video and one screenshot is not two videos.
+    let d2 = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, all_items: [a.clone(), shot.clone()], items: [a, shot.clone()],
+        selected: ["a.mp4", "c.png"], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    } }
+    let w2 = drawn_at(d2, [760.0, 540.0])
+    assert w2.rect_of(panel.child("join")).is_none()
+}
+
+test "the export strip shows a join and its Cancel sends CancelExport" {
+    let d = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, page: .Clips,
+        exporting: .Some(ExportWork { title: "Join 3 clips", kind: .Join, percent: 42 })
+    } }
+    let w = drawn_at(d, [900.0, 700.0])
+    let card = ui.key("window").child("export_strip").child("card")
+    assert w.rect_of(card.child("top").child("words").child("status")).is_some()
+    let .Some(cancel) = w.rect_of(card.child("top").child("cancel").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .CancelExport
+}
+
 test "Save highlights is offered for a recording with highlights, fits at every width, and sends its message" {
     // In the clip's menu it is there only for a recording that has highlights.
     let plain = some_clip("a.mp4", true)
@@ -1446,7 +1546,7 @@ test "cover mode draws, moves, resizes and removes parts inside the picture at 7
         }
         assert grabbed && moved
         // Its small x removes it.
-        let .Some(close) = w2.rect_of(pic_id.child("box_0").child("close_at").child("close").child("hit")) else { assert false; return }
+        let .Some(close) = w2.rect_of(pic_id.child("close_0").child("hit")) else { assert false; return }
         d2.said.clear()
         press_at(mut d2, mut w2, [close.x + close.w / 2.0, close.y + close.h / 2.0])
         assert d2.said.any({ m => m is .CoverRemove { index: 0 } })
@@ -1497,6 +1597,45 @@ test "the Save covered copy button is off until a part is covered, and Cancel an
     d.said.clear()
     press_at(mut d, mut w2, [save.x + save.w / 2.0, save.y + save.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .SaveCover
+}
+
+test "the fourth part grows with the pointer like the others, and nothing copies the clip uncovered meanwhile" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    let boxes: Vec<clip.Cover> = [clip.Cover { x: 0.05 + k.to_f32() * 0.2, y: 0.05, w: 0.1, h: 0.1 } for k in 0..3u64]
+    change(mut d, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers { boxes: boxes.clone() }) })
+    let w = drawn_at(d, [1120.0, 790.0])
+    let pic_id = ui.key("window").child("root").child("clip").child("stage").child("cover_layer").child("cover_pic")
+    let .Some(pic) = w.rect_of(pic_id) else { assert false; return }
+    let (x, y) = (pic.x + 0.5 * pic.w, pic.y + 0.5 * pic.h)
+    w.input_with(mut d, .Move { x, y }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Down { x, y }, show_drawn, hear_drawn)
+    assert d.said.any({ m => m is .CoverBegin { .. } })
+    // The window has taken it in by the next move: there are four now.
+    boxes.push(clip.Cover.at(0.5, 0.5))
+    change(mut d, { mut o => o.cover = .Some(Covers { boxes: boxes.clone() }) })
+    d.said.clear()
+    w.input_with(mut d, .Move { x: x + 0.2 * pic.w, y: y + 0.2 * pic.h }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Move { x: x + 0.3 * pic.w, y: y + 0.3 * pic.h }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Up { x: x + 0.3 * pic.w, y: y + 0.3 * pic.h }, show_drawn, hear_drawn)
+    let far: f32 = 0.0
+    for m in d.said { if m is .CoverDrag { dx, .. } { far = dx } }
+    assert std.f32.abs(far - 0.3) < 0.01 && d.said.any({ m => m is .CoverDone })
+    d.said.clear()
+    w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Key { key: .PageDown }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Key { key: .Delete }, show_drawn, hear_drawn)
+    assert d.said.is_empty()
+}
+
+test "the key that removes a covered part is in the picture, and beside a part that is small" {
+    assert cover_close(clip.Cover { x: 0.2, y: 0.2, w: 0.3, h: 0.3 }, 1000.0, 500.0) == (480.0, 100.0)
+    for (x, y) in [(0.0f32, 0.0f32), (0.5, 0.5), (0.98, 0.98), (0.98, 0.0), (0.0, 0.98)] {
+        let b = clip.Cover { x, y, w: 0.02, h: 0.02 }
+        let (cx, cy) = cover_close(b, 550.0, 310.0)
+        assert cx >= 0.0 && cy >= 0.0 && cx + 20.0 <= 550.0 && cy + 20.0 <= 310.0
+        assert cx >= (b.x + b.w) * 550.0 || cx + 20.0 <= b.x * 550.0
+    }
 }
 
 test "four covered parts fill the set and say so, with no fifth drawn" {

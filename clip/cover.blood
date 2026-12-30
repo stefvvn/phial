@@ -161,7 +161,7 @@ pub fn paint_covers(mut picture: [u8], width: u64, height: u64, stride: u64, row
         if x0 >= x1 || y0 >= y1 { return false }
         for y in y0..y1 {
             let row = y * stride
-            for x in x0..x1 { picture[row + x] = 16 }
+            std.slice.fill(mut picture[row + x0..row + x1], 16u8)
         }
         let cx0 = x0 / 2
         let cx1 = x1 / 2
@@ -169,10 +169,7 @@ pub fn paint_covers(mut picture: [u8], width: u64, height: u64, stride: u64, row
         let cy1 = y1 / 2
         for y in cy0..cy1 {
             let row = luma + y * stride
-            for x in cx0..cx1 {
-                picture[row + x * 2] = 128
-                picture[row + x * 2 + 1] = 128
-            }
+            std.slice.fill(mut picture[row + cx0 * 2..row + cx1 * 2], 128u8)
         }
     }
     true
