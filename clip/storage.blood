@@ -137,6 +137,11 @@ pub fn can_clean(f: DiskFile, stars_ok: bool, tags_ok: bool) -> bool {
 /// `drive` is free and total bytes, or None when the drive could not be asked. `now` is when the
 /// growth is measured from, in nanoseconds since 1970.
 pub fn storage(files: [DiskFile], stars_ok: bool, tags_ok: bool, user_gb: u32, drive: Option<(u64, u64)>, now: i64) -> Storage {
+    storage_while(files, stars_ok, tags_ok, user_gb, drive, now, 0)
+}
+
+/// The same while a game is recorded, which has taken `growing` bytes so far. They need room as well, so more goes.
+pub fn storage_while(files: [DiskFile], stars_ok: bool, tags_ok: bool, user_gb: u32, drive: Option<(u64, u64)>, now: i64, growing: u64) -> Storage {
     let out = Storage { stars_ok, tags_ok }
     let at = Map.new<str, u64>()
     for f in files {
@@ -182,11 +187,11 @@ pub fn storage(files: [DiskFile], stars_ok: bool, tags_ok: bool, user_gb: u32, d
         return out
     }
     let most = if drive is .Some((free, total)) {
-        effective_record_cap(user_gb, free, total, out.reclaimable)
+        effective_record_cap(user_gb, free, total, out.reclaimable + growing)
     } else {
         user_record_cap(user_gb, 0)
     }
-    for i in too_much(eligible, 0, most) {
+    for i in too_much(eligible, growing, most) {
         out.going.push(place[i])
         out.going_bytes += eligible[i].bytes
     }
@@ -457,6 +462,11 @@ test "the window and tidy choose the same files from the same made-up files" {
     for i in too_much(tidy_stored, 0, most) { expected.push(tidy_place[i]) }
     assert expected.len() == 4 && expected == [0u64, 8, 9, 10]
     assert window.going == expected && window.going_bytes == 1_600_000_000
+    // While a game is recorded both count what it takes so far.
+    let busy = storage_while(all, true, true, user_gb, drive, now, 300_000_000)
+    let also: Vec<u64> = []
+    for i in too_much(tidy_stored, 300_000_000, effective_record_cap(user_gb, free, total, auto_bytes + 300_000_000)) { also.push(tidy_place[i]) }
+    assert busy.going == also && busy.going.len() == 5 && window.going.len() == 4
     // When the stars cannot be read neither deletes or shows anything going.
     let blind = storage(all, false, true, user_gb, drive, now)
     assert blind.going.len() == 0 && blind.reclaimable == 0 && !blind.stars_ok

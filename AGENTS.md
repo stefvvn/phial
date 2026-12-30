@@ -222,8 +222,8 @@ the warning colour. The line says "you keep about", never "you record", because 
 it never promises a date. `Show them` goes to the list narrowed to `Narrow.going`, worked out again from
 `clip.storage` on every change and never from an old copy: starring, tagging or renaming one leaves the list. Escape,
 `Show all` and Show everything clear it; searching, game, tag, kinds, Settings and back, rescanning and deleting keep
-it. The window works from its list and tidy from the disk and the recording still growing, so tidy may delete more
-while one is being made.
+it. The window works from its list and tidy from the disk. Both count the recording that is growing (`growing`), the
+window as large as it was when it last worked this out.
 
 "Cover parts" in the right-click menu of a video, and on its page where "Save upright" is, opens cover mode. Dragging
 on the picture places up to four solid black rectangles (`Cover` in `clip/cover.blood`), kept as fractions of the

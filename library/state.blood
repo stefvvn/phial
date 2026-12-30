@@ -604,6 +604,8 @@ pub struct State {
     /// The sound to play then: 0 for a clip's, 1 for a screenshot's.
     pub settle_sound: Option<u64> = .None
     pub recorder: Recorder = Recorder {}
+    /// What the recording that is being made has taken so far. Not in `recorder`, which draws the window when it changes.
+    pub growing: u64 = 0
     pub saved: u64 = 0
     /// How many recordings went wrong, once that is known.
     pub trouble: Option<u64> = .None
@@ -1886,7 +1888,7 @@ pub fn State.refresh_storage(mut s: State) {
     } else { .None }
     // Tidy does nothing while automatic recording is off, so nothing would go next either.
     let space = if clip.any_auto_record(s.settings) { s.settings.record_space } else { 0 }
-    s.storage = .Some(clip.storage(files, s.stars_ok, s.tags_ok, space, drive, s.today))
+    s.storage = .Some(clip.storage_while(files, s.stars_ok, s.tags_ok, space, drive, s.today, s.growing))
 }
 
 pub fn State.apply_filter(mut s: State) {
@@ -2314,6 +2316,7 @@ priv fn State.listen(mut s: State) needs { win.Os, std.Unsafe } {
 
 priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let r = Recorder {}
+    let growing: u64 = 0
     if win.Page.open() is .Some(p) {
         r.running = win.recorder_window() != 0
         r.failed = p.get(.State) == win.STATE_FAILED
@@ -2325,6 +2328,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         r.text = if r.failed { p.text(.Error) } else { p.text(.Source) }
         let since = p.get(.Recording).to_i64()
         if r.running && since > 0 { r.taping = .Some((std.num.max(s.now - since, 0) / clip.SECOND).to_u64()) }
+        if r.taping.is_some() { growing = p.get(.WriterBytes) }
         let trouble = p.get(.Trouble)
         let failures = p.get(.Troubles)
         let trouble_moved = s.trouble.is_some() && s.trouble != .Some(trouble)
@@ -2355,6 +2359,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
     }
     if s.recorder != r { s.dirty = true }
     s.recorder = r
+    s.growing = growing
 }
 
 /// Puts Phial's own clips and those of the other folders together, newest first, and shows them.
