@@ -82,6 +82,12 @@ pub fn is_refused(refused: [str], path: str, name: str) -> bool {
     refused.any({ r => { let one = std.text.ascii_lower_str(r); one == called || exe.len() > 0 && one == exe } })
 }
 
+/// Whether `path` is either of Counter-Strike's game programs.
+pub fn is_cs(path: str) -> bool {
+    let exe = program(std.text.ascii_lower_str(path))
+    exe == "cs2" || exe == "csgo"
+}
+
 /// Whether `low` (a lowercased full path) and its executable name `exe` are a World of Warcraft client.
 priv fn is_wow_install(low: str, exe: str) -> bool {
     if !(exe == "wow" || exe == "wowclassic" || exe == "wowt" || exe == "wowb") { return false }

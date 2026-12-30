@@ -45,6 +45,12 @@ pub struct Control {
     pub game: u32 = 0
     /// Full path to the game's executable, or empty.
     pub game_path: str = ""
+    /// The game a profile is resolved for, kept while its process runs even when the desktop is shown.
+    pub profile_pid: u32 = 0
+    pub profile_key: str = ""
+    pub profile_name: str = ""
+    /// The four values that can differ for that game, or the global ones.
+    pub game_settings: clip.GameSettings = clip.GameSettings {}
     /// The process the user said is no game while it was recorded, or 0.
     pub refused: u32 = 0
     /// Since when a game runs that is recorded once it is no splash, or 0, and whether the user stopped that.
@@ -97,6 +103,19 @@ pub struct Shared {
     pub sound_wake: u64
     /// Set when something happened in the game, or the auto-clip task has to look at the settings again.
     pub auto_wake: u64
+}
+
+/// Resolves the four game settings from the settings now, for the game the recorder knows.
+pub fn resolve_game(mut c: Control) {
+    c.game_settings = clip.effective_named(c.settings, c.profile_key, c.profile_name)
+}
+
+/// The game closed: what is recorded now is the desktop, which goes by the global settings.
+pub fn drop_profile(mut c: Control) {
+    c.profile_pid = 0
+    c.profile_key = ""
+    c.profile_name = ""
+    resolve_game(mut c)
 }
 
 /// Tells everyone who looks that a new file is there.

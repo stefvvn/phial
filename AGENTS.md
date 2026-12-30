@@ -30,8 +30,9 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
 - Deleting asks first and goes to the recycle bin. The one exception is `recorder/tidy.blood`, which keeps the
-  recordings Phial makes on its own within the room the user set. It may only delete those (`sess` in the file), with
-  the name they were saved under and no star, and nothing when the stars cannot be read.
+  recordings Phial makes on its own within the room the user set. It runs when `auto_record` or any game's profile
+  wants automatic recording, and it may only delete those automatic ones (`sess` in the file), with the name they were
+  saved under and no star, and nothing when the stars cannot be read. A profile never makes anything else deletable.
 - A recording the user did not start shows the game only: what is on the desktop meanwhile stays out of the file.
 - The window has no title bar of Windows: `library/top.blood` tells Windows where the header can be dragged and where
   the keys are. A new button in the header must be in that sum (`headline`, `selection`), or a press on it drags.
@@ -131,6 +132,15 @@ that is turned on later is only in the mixed track, and one that is turned off l
 Silence that is filled in is beside the pictures of its time (`places` in `clip/tape.blood`), never at the end of the
 file: Windows' player takes the film to be over when it goes there. Older recordings have it there, so the window goes
 on when the player says so too soon (`resume_at` in `library/state.blood`).
+
+One game can differ from the rest in `auto_record`, `auto_clip`, `microphone` and `auto_limit`: a sparse profile in
+`profiles` of the settings (`clip/profiles.blood`, `GameSettings`/`effective`/`effective_named`). A game is keyed by
+its program's file name in small letters without `.exe` (`game_key`, `clip_game` in `clip/profiles.blood`), with WoW
+clients, League of Legends and Counter-Strike recognised by their own rules, and `not_games` winning over any profile.
+The recorder resolves the four values once when the game or the settings change into `Control.game_settings`
+(`recorder/shared.blood`), never per frame; before a game is known, listeners such as Counter-Strike's run when
+`clip.wants_game_listener` is true for any profile. The video task keeps the resolved game while its process runs even
+on the desktop, so alt-tabbing does not start a replay or recording again.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).

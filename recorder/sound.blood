@@ -101,7 +101,7 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
             if now - checked >= 2 * clip.SECOND {
                 checked = now
                 let (sound, mic, sep, split, device, percent, hearing, stop) = s.control.with { mut c =>
-                    (c.settings.sound, c.settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit)
+                    (c.settings.sound, c.game_settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit)
                 }
                 if stop { break }
                 voices = hearing
