@@ -2211,3 +2211,164 @@ test "the strip says making smaller with its place and percent and fits at 760 a
         }
     }
 }
+
+priv fn pick_answers(laugh_good: u64, laugh_bad: u64, yell_good: u64, yell_bad: u64) -> Vec<clip.Pick> {
+    let out: Vec<clip.Pick> = []
+    for i in 0..laugh_good { out.push(clip.Pick { key: "lg${i}.mp4", kind: "laughter", good: true, at: i.to_i64() }) }
+    for i in 0..laugh_bad { out.push(clip.Pick { key: "lb${i}.mp4", kind: "laughter", good: false, at: i.to_i64() }) }
+    for i in 0..yell_good { out.push(clip.Pick { key: "yg${i}.mp4", kind: "yelling", good: true, at: i.to_i64() }) }
+    for i in 0..yell_bad { out.push(clip.Pick { key: "yb${i}.mp4", kind: "yelling", good: false, at: i.to_i64() }) }
+    out
+}
+
+test "the menu offers Good pick and False alarm for reaction auto clips at 760 and 1120" {
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        let item = listed("DOOM\\a.mp4", "DOOM", 1_000, true, false)
+        item.auto = "Laughter"
+        let key = clip.star_key(item.path)
+        let panel = ui.key("window").child("menu").child("place").child("panel")
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [item.clone()], items: [item.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: high - 40.0 })
+        } }
+        let w = drawn_at(d, [wide, high])
+        let .Some(all) = w.rect_of(panel) else { assert false; return }
+        assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= high + 0.6
+        let .Some(good) = w.rect_of(panel.child("good_pick")) else { assert false; return }
+        let .Some(bad) = w.rect_of(panel.child("false_alarm")) else { assert false; return }
+        assert w.rect_of(panel.child("good_pick").child("face").child("tick").child("check")).is_none()
+        assert w.rect_of(panel.child("false_alarm").child("face").child("tick").child("check")).is_none()
+        press_at(mut d, mut w, [good.x + 40.0, good.y + good.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Pick { good: true }
+        let d2 = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [item.clone()], items: [item.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: high - 40.0 })
+        } }
+        let w2 = drawn_at(d2, [wide, high])
+        let .Some(row2) = w2.rect_of(panel.child("false_alarm")) else { assert false; return }
+        press_at(mut d2, mut w2, [row2.x + 40.0, row2.y + row2.h / 2.0])
+        assert d2.said.len() == 1 && d2.said[0] is .Pick { good: false }
+        // The chosen one has a check mark.
+        let d3 = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [item.clone()], items: [item.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: high - 40.0 }),
+            picks: [clip.Pick { key: key.clone(), kind: "laughter", good: true, at: 10 }], picks_ok: true
+        } }
+        let w3 = drawn_at(d3, [wide, high])
+        assert w3.rect_of(panel.child("good_pick").child("face").child("tick").child("check")).is_some()
+        assert w3.rect_of(panel.child("false_alarm").child("face").child("tick").child("check")).is_none()
+        let d4 = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [item.clone()], items: [item.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: high - 40.0 }),
+            picks: [clip.Pick { key, kind: "laughter", good: false, at: 10 }], picks_ok: true
+        } }
+        let w4 = drawn_at(d4, [wide, high])
+        assert w4.rect_of(panel.child("good_pick").child("face").child("tick").child("check")).is_none()
+        assert w4.rect_of(panel.child("false_alarm").child("face").child("tick").child("check")).is_some()
+    }
+}
+
+test "the menu does not offer reaction answers for other clips" {
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    for auto in ["", "Ace", "3K", "Objective", "Pentakill"] {
+        let item = listed("DOOM\\a.mp4", "DOOM", 1_000, true, false)
+        item.auto = auto.clone()
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [item.clone()], items: [item.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+        } }
+        let w = drawn_at(d, [760.0, 560.0])
+        assert w.rect_of(panel.child("good_pick")).is_none() && w.rect_of(panel.child("false_alarm")).is_none()
+    }
+    // A selection of two is not one clip to judge.
+    let a = listed("DOOM\\a.mp4", "DOOM", 1_000, true, false)
+    a.auto = "Excitement"
+    let b = listed("DOOM\\b.mp4", "DOOM", 2_000, true, false)
+    b.auto = "Big play"
+    let d = Drawn { s: State {
+        host: 0, settings: clip.Settings {}, all_items: [a.clone(), b.clone()], items: [a.clone(), b.clone()],
+        selected: [a.path.clone(), b.path.clone()], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 500.0 })
+    } }
+    let w = drawn_at(d, [760.0, 560.0])
+    assert w.rect_of(panel.child("good_pick")).is_none() && w.rect_of(panel.child("false_alarm")).is_none()
+}
+
+test "Settings shows the reaction tally and a lower sensitivity key at 760 and 1120" {
+    let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("auto").child("box")
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        // The example: 9 of 10 laughter, 8 of 13 yelling. No line under it.
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] },
+            page: .Settings, settings_tab: 1, picks: pick_answers(9, 1, 8, 5), picks_ok: true
+        } }
+        let w = drawn_at(d, [wide, high])
+        let .Some(b) = w.rect_of(box) else { assert false; return }
+        let summary = box.child("picks").child("picks_summary")
+        let .Some(line) = w.rect_of(summary.child("line_0").child("text")) else { assert false; return }
+        assert line.x >= b.x - 0.6 && line.x + line.w <= b.x + b.w + 0.6
+        assert line.y >= b.y - 0.6 && line.y + line.h <= b.y + b.h + 0.6
+        assert w.rect_of(summary.child("line_1")).is_none()
+        assert w.rect_of(box.child("picks").child("picks_alarm")).is_none()
+        // Most yelling were false alarms: a second line and a key one step lower.
+        let d2 = Drawn { s: State {
+            host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] },
+            page: .Settings, settings_tab: 1, picks: pick_answers(4, 0, 1, 5), picks_ok: true
+        } }
+        let w2 = drawn_at(d2, [wide, high])
+        let .Some(b2) = w2.rect_of(box) else { assert false; return }
+        let alarm = box.child("picks").child("picks_alarm")
+        let .Some(a) = w2.rect_of(alarm) else { assert false; return }
+        assert a.x >= b2.x - 0.6 && a.x + a.w <= b2.x + b2.w + 0.6 && a.y + a.h <= b2.y + b2.h + 0.6
+        let .Some(say) = w2.rect_of(alarm.child("words").child("line_0").child("text")) else { assert false; return }
+        assert say.x >= a.x - 0.6 && say.x + say.w <= a.x + a.w + 0.6
+        let .Some(key) = w2.rect_of(alarm.child("sensitivity").child("hit")) else { assert false; return }
+        assert key.x + key.w <= a.x + a.w + 0.6
+        // Pressed where the whole page is in view.
+        let w2t = drawn_at(d2, [wide, 1400.0])
+        let .Some(key2) = w2t.rect_of(alarm.child("sensitivity").child("hit")) else { assert false; return }
+        press_at(mut d2, mut w2t, [key2.x + key2.w / 2.0, key2.y + key2.h / 2.0])
+        assert d2.said.len() == 1 && d2.said[0] is .Set(.AutoSensitivity(0))
+    }
+}
+
+test "reaction tally limits: five to show, ten and over half for the key, none at the lowest step" {
+    let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("auto").child("box")
+    // Fewer than five answers: nothing.
+    let four = Drawn { s: State {
+        host: 0, settings: clip.Settings { auto_clip: true, hotkeys: [] }, page: .Settings, settings_tab: 1,
+        picks: pick_answers(4, 0, 0, 0), picks_ok: true
+    } }
+    let w4 = drawn_at(four, [760.0, 560.0])
+    assert w4.rect_of(box.child("picks")).is_none()
+    // Nine answers all wrong: still no second line.
+    let nine = Drawn { s: State {
+        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] }, page: .Settings, settings_tab: 1,
+        picks: pick_answers(0, 9, 0, 0), picks_ok: true
+    } }
+    let w9 = drawn_at(nine, [760.0, 560.0])
+    assert w9.rect_of(box.child("picks").child("picks_summary").child("line_0").child("text")).is_some()
+    assert w9.rect_of(box.child("picks").child("picks_alarm")).is_none()
+    // Ten answers, exactly half of one kind wrong: not more than half.
+    let half = Drawn { s: State {
+        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] }, page: .Settings, settings_tab: 1,
+        picks: pick_answers(2, 2, 6, 0), picks_ok: true
+    } }
+    let wh = drawn_at(half, [760.0, 560.0])
+    assert wh.rect_of(box.child("picks").child("picks_summary").child("line_0").child("text")).is_some()
+    assert wh.rect_of(box.child("picks").child("picks_alarm")).is_none()
+    // At the lowest step the line stays, with no key.
+    let low = Drawn { s: State {
+        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 0, hotkeys: [] }, page: .Settings, settings_tab: 1,
+        picks: pick_answers(0, 10, 0, 0), picks_ok: true
+    } }
+    let wl = drawn_at(low, [760.0, 560.0])
+    assert wl.rect_of(box.child("picks").child("picks_alarm")).is_some()
+    assert wl.rect_of(box.child("picks").child("picks_alarm").child("sensitivity")).is_none()
+    // An unreadable file shows no tally.
+    let broken = Drawn { s: State {
+        host: 0, settings: clip.Settings { auto_clip: true, hotkeys: [] }, page: .Settings, settings_tab: 1,
+        picks: pick_answers(9, 1, 8, 5), picks_ok: false
+    } }
+    let wb = drawn_at(broken, [760.0, 560.0])
+    assert wb.rect_of(box.child("picks")).is_none()
+}

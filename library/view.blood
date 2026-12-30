@@ -172,9 +172,19 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let saves = if n == 1 && video && s.items[m.index].taped { clip.highlights(s.items[m.index].marks, (s.items[m.index].seconds * 10_000_000.0).to_i64()).len() > 0 } else { false }
     let joinable = n > 1 && s.join_count() >= 2
     let smaller = if n == 1 { video } else { s.smaller_count() > 0 }
+    let reaction = if n == 1 { clip.reaction_of(s.items[m.index].auto) } else { Option<clip.Reaction>.None }
+    let key = s.star_key_of(path)
+    let answer = if s.picks_ok { clip.pick_for_key(s.picks, key) } else { Option<clip.Pick>.None }
+    let good_on = false
+    let false_on = false
+    if reaction is .Some(r) {
+        if answer is .Some(p) && p.kind == r.name() {
+            if p.good { good_on = true } else { false_on = true }
+        }
+    }
     // The open clip is not opened or selected.
     let listed = s.page == .Clips
-    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 13.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } }
+    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 13.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } + if reaction.is_some() { 2.0 } else { 0.0 } }
     let starred = !s.targets().any({ p => !s.starred(p) })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
@@ -191,6 +201,10 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 if listed { menu_row(mut v, "select", if chosen { "Deselect" } else { "Select" }, "checkmark", false, .Toggle(m.index)) }
                 menu_row(mut v, "star", if starred { "Remove star" } else if n > 1 { "Star ${n} files" } else { "Star" }, if starred { STARRED } else { UNSTARRED }, false, .Star)
                 menu_row(mut v, "tags", "Tags…", TAG, false, .Tags)
+                if reaction is .Some(_) {
+                    menu_pick_row(mut v, "good_pick", "Good pick", good_on, .Pick { good: true })
+                    menu_pick_row(mut v, "false_alarm", "False alarm", false_on, .Pick { good: false })
+                }
                 if n == 1 { menu_row(mut v, "rename", "Rename", RENAME, false, .Rename) }
                 menu_row(mut v, "copy", if n > 1 { "Copy ${n} files" } else { "Copy" }, "doc.on.doc", false, .Copy)
                 if joinable { menu_row(mut v, "join", "Join into one video", "\u{e786}", false, .Join) }
@@ -234,6 +248,22 @@ priv fn menu_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, danger:
             if symbol.len() == 3 { v.row("icon", ui.Box { w: .Fixed(16.0) }) { mut v => v.text("glyph", symbol, v.style(text_style(14.0, ICONS, ink))) } }
             else { v.system_symbol("icon", symbol, 16.0, 14.0, ui.FACE_REGULAR, ui.IconTint.Color { color: ink }) }
             v.text("label", label, v.style(text_style(13.0, ui.FACE_REGULAR, ink)))
+        }
+    }
+}
+
+/// One of the two answers about a reaction clip. The chosen one has a check mark.
+priv fn menu_pick_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, msg: Msg) needs { Skin } {
+    let t = look()
+    v.stack(key, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
+        v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.stack("tick", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                if on { v.text("check", "\u{e73e}", v.style(text_style(14.0, ICONS, t.accent))) }
+            }
+            v.text("label", label, v.style(text_style(13.0, ui.FACE_REGULAR, t.text)))
         }
     }
 }
@@ -887,6 +917,53 @@ pub fn timeline(o: Opened, w: f32, left_edge: f32, mist: [ui.ImageId], mut v: ui
 
 /// Lines rows up with the switches, which bring their own margin.
 pub const ROW: ui.Insets = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }
+
+/// What the user said of reaction auto clips: how often each kind was right, and a key that
+/// lowers the sensitivity when most were wrong. Nothing changes until that key is pressed.
+priv fn picks_stats(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let tally = clip.pick_tally(s.picks)
+    let said = clip.picks_summary(tally)
+    if said.len() == 0 { return }
+    let inner = std.num.max(std.num.min(v.width() - EDGE * 2.0, 720.0) - ROW.left - ROW.right - 4.0, 200.0)
+    v.col("picks", ui.Box { gap: 2.0 }) { mut v =>
+        v.col("picks_summary", ui.Box { gap: 2.0, pad: ROW }) { mut v =>
+            let lines = wrapped(mut v, said, 12.5, inner)
+            for i in 0..lines.len() {
+                v.row("line_${i}", ui.Box { align: .Center, h: .Fixed(22.0) }) { mut v =>
+                    v.text("text", lines[i].clone(), v.style(text_style(12.5, ui.FACE_REGULAR, t.text)))
+                }
+            }
+        }
+        let alarm = clip.picks_alarm(tally)
+        if alarm.len() > 0 {
+            let next = clip.lower_sensitivity(s.settings.auto_sensitivity)
+            let next_name = if next is .Some(n) { "Set to ${clip.sensitivity_name(n)}" } else { "" }
+            let btn_w = if next.is_some() { button_width(mut v, next_name.clone()) } else { 0.0 }
+            let say = if next.is_some() {
+                "${alarm} Lower sensitivity saves fewer laughter and yelling clips."
+            } else {
+                "${alarm} Sensitivity is already at its lowest."
+            }
+            let words_w = std.num.max(inner - if next.is_some() { btn_w + 12.0 } else { 0.0 }, 120.0)
+            v.row("picks_alarm", ui.Box { align: .Center, gap: 12.0, pad: ROW }) { mut v =>
+                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                    let lines = wrapped(mut v, say, 12.5, words_w)
+                    for i in 0..lines.len() {
+                        v.row("line_${i}", ui.Box { align: .Center, h: .Fixed(22.0) }) { mut v =>
+                            v.text("text", lines[i].clone(), v.style(text_style(12.5, ui.FACE_REGULAR, warn_gold())))
+                        }
+                    }
+                }
+                v.space()
+                if next is .Some(n) {
+                    button(mut v, "sensitivity", next_name, .Glass, .Set(.AutoSensitivity(n)))
+                    tell(mut v, "Saves fewer laughter and yelling clips", .Set(.AutoSensitivity(n)))
+                }
+            }
+        }
+    }
+}
 
 /// A labelled row of choices. `values` are what each label stands for.
 priv fn choices(mut v: ui.View<Msg>, key: str, title: str, labels: [str], values: [u32], now: u32, change: |u32| -> Change) needs { Skin } {
@@ -1767,6 +1844,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                         switch(mut v, "auto_events", "Big plays", c.auto_events, .Set(.AutoEvents))
                         choices(mut v, "auto_limit", "Most clips of one game", ["3", "5", "10", "No limit"], [3, 5, 10, 0], c.auto_limit, { n => .AutoLimit(n) })
                     }
+                    if s.picks_ok { picks_stats(s, mut v) }
                 }
                 section(mut v, "games", "Games", "") { mut v =>
                     switch(mut v, "marks", "Mark kills, deaths and objectives", c.marks, .Set(.Marks))

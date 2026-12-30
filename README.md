@@ -36,6 +36,7 @@
 - **Next and previous clip**: arrows at the sides of the picture, `Page Down` and `Page Up`, or `Ctrl` with the arrow keys, also in full screen. They stay within what you searched for, and after deleting a clip the next one opens.
 - **Skim through a clip in the list**: move the pointer across its picture. Only the clip you point at is opened for it. Pointing at the timeline of an open clip shows that place in a small picture above it.
 - **Auto clips**: automatic clips for kills, objectives, laughter, and excitement, detected locally
+- **Reaction feedback**: right-click an auto clip saved for laughter or yelling to mark it **Good pick** or **False alarm**, see how often each kind was right under Settings > Auto & Games, and lower the sensitivity one step when most were false alarms; kept locally in `picks.json` beside the settings
 - **League of Legends**: timeline marks for kills and objectives, plus a compact match summary with a clickable item build, runes and post-game stats when available
 - **World of Warcraft**: timeline marks, named boss/event signs, encounter & Mythic+ summary cards, auto clips from `/combatlog` (all WoW flavors), and a quiet `/combatlog` reminder in Settings
 - **What Phial knows of your games** (Settings > Auto & Games): one row each for League of Legends, Counter-Strike 2, World of Warcraft and every other game, showing what is marked, what a recording follows, what it needs and when the recorder last heard from it
