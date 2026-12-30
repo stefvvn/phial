@@ -517,6 +517,91 @@ test "the preview of a theme fits, and what is pressed on it is said of the samp
     } }
 }
 
+priv fn listed(path: str, game: str, saved: i64, video: bool, taped: bool) -> Item {
+    Item { path: path.clone(), source: game.clone(), video, taped, bytes: 1, saved, seconds: 20.0, marks: [], place: "", auto: "", focus: .None }
+}
+
+test "the list groups by day or by session, and its name lines fit at 760 and 1280" {
+    let day: i64 = 20_000
+    let base = day * 86_400_000_000_000
+    let long_game = "A very long game title that must be cut at the narrowest window"
+    let items: Vec<Item> = [
+        listed("a.mp4", "League of Legends", base + 23 * 3_600_000_000_000 + 30 * 60_000_000_000, true, true),
+        listed("b.mp4", "League of Legends", base + 23 * 3_600_000_000_000 + 20 * 60_000_000_000, true, false),
+        listed("c.mp4", long_game, base - 12 * 3_600_000_000_000, true, false),
+        listed("d.png", long_game, base - 12 * 3_600_000_000_000 - 10 * 60_000_000_000, false, false)
+    ]
+    for session in [false, true] { for size in [[760.0f32, 760.0], [1280.0, 800.0]] {
+        let d = Drawn { s: State { host: 0, scanned: true, today: base, all_items: items.clone(), items: items.clone(), settings: clip.Settings { by_session: session } } }
+        d.s.evenings = clip.evenings(plays_of(d.s.items))
+        d.s.evening_of = session_keys(d.s.evenings)
+        let w = drawn_at(d, size)
+        let rows = ui.key("window").child("root").child("clips").child("rows")
+        let keys: Vec<i64> = if session { d.s.evening_of.clone() } else { [day_of(i.saved, d.s.zone) for i in d.s.items] }
+        let (across, card) = columns(size[0])
+        let all = lines(keys, across, card * 9.0 / 16.0 + WORDS_H)
+        let names: u64 = 0
+        let bottom: f32 = 0.0
+        for line in all {
+            if !line.names { continue }
+            let row = rows.child("day").index(line.first)
+            let .Some(r) = w.rect_of(row) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= size[0] + 0.5 && r.y >= 0.0 && r.y + r.h <= size[1] + 0.5
+            if names > 0 { assert r.y >= bottom - 0.5 }
+            bottom = r.y + r.h
+            names += 1
+            let .Some(name) = w.rect_of(row.child("name")) else { assert false; return }
+            assert name.x >= r.x - 0.5 && name.x + name.w <= r.x + r.w + 0.5 && name.y >= r.y - 0.5 && name.y + name.h <= r.y + r.h + 0.5
+            if session {
+                let .Some(detail) = w.rect_of(row.child("detail")) else { assert false; return }
+                assert detail.x >= name.x + name.w - 0.5
+                assert detail.x + detail.w <= r.x + r.w + 0.5 && detail.y >= r.y - 0.5 && detail.y + detail.h <= r.y + r.h + 0.5
+            } else { assert w.rect_of(row.child("detail")).is_none() }
+        }
+        assert names == 2
+    } }
+}
+
+test "the list's switch sends whether it is by session" {
+    let i = some_clip("a.mp4", false)
+    for (on, name, expected) in [(false, "By session", true), (true, "By day", false)] {
+        let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings { by_session: on } } }
+        let w = drawn_at(d, [760.0, 600.0])
+        let key = ui.key("window").child("root").child("header").child("grouping").child("track").child(name).child("hit")
+        let .Some(r) = w.rect_of(key) else { assert false; return }
+        assert r.x >= 0.0 && r.x + r.w <= 760.0 - EDGE + 0.5 && r.y >= 0.0 && r.y + r.h <= 600.0
+        let .Some(settings) = w.rect_of(ui.key("window").child("root").child("header").child("settings")) else { assert false; return }
+        assert r.x + r.w <= settings.x + 0.5
+        if w.rect_of(ui.key("window").child("root").child("header").child("status")) is .Some(status) { assert status.x + status.w <= r.x + 0.5 }
+        press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+        assert d.said.len() == 1
+        let .Grouping { by_session } = d.said[0] else { assert false; return }
+        assert by_session == expected
+    }
+    // While the recorder runs and offers Record too, the switch still fits beside the window's keys.
+    let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings {}, recorder: Recorder { running: true, text: "2:00" } } }
+    let w = drawn_at(d, [760.0, 600.0])
+    let grouping = ui.key("window").child("root").child("header").child("grouping")
+    let .Some(g) = w.rect_of(grouping) else { assert false; return }
+    let .Some(record) = w.rect_of(ui.key("window").child("root").child("header").child("record")) else { assert false; return }
+    let .Some(settings) = w.rect_of(ui.key("window").child("root").child("header").child("settings")) else { assert false; return }
+    assert g.x + g.w <= record.x + 0.5 && record.x + record.w <= settings.x + 0.5 && settings.x + settings.w <= 760.0 - EDGE + 0.5
+}
+
+test "the find bar keeps room for the search at 760" {
+    let i = some_clip("a.mp4", false)
+    let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings {} } }
+    let w = drawn_at(d, [760.0, 600.0])
+    let find = ui.key("window").child("root").child("find")
+    let .Some(search) = w.rect_of(find.child("search")) else { assert false; return }
+    let .Some(game) = w.rect_of(find.child("game")) else { assert false; return }
+    let .Some(kinds) = w.rect_of(find.child("track")) else { assert false; return }
+    assert search.w > 100.0
+    assert search.x + search.w <= game.x + 0.5
+    assert game.x + game.w <= kinds.x + 0.5
+    assert kinds.x + kinds.w <= 760.0 - EDGE + 0.5
+}
+
 test "updates are on a page of their own, which can be picked in the narrowest window" {
     let page = ui.key("window").child("root").child("settings_page")
     for size in [[760.0f32, 600.0], [1280.0, 800.0]] {

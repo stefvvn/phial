@@ -128,6 +128,8 @@ pub enum Msg {
     /// Looks for words, for a kind of clip, for a game, or for everything again.
     Search { change: ui.FieldChange }
     Kind { sort: Sort }
+    /// Groups the list by day or by session.
+    Grouping { by_session: bool }
     /// Opens the list of games, or closes it.
     Games
     PickGame { index: Option<u64> }
@@ -280,6 +282,9 @@ pub struct State {
     pub all_items: Vec<Item> = []
     /// Those that are shown.
     pub items: Vec<Item> = []
+    /// The sessions the shown clips make, and which one each belongs to, worked out when the list changes.
+    pub evenings: Vec<clip.Evening> = []
+    pub evening_of: Vec<i64> = []
     pub narrow: Narrow = Narrow {}
     /// Whether the list of games is open.
     pub choosing_game: bool = false
@@ -639,6 +644,12 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             if s.narrow.words.value != before { s.look_again() }
         }
         .Kind(sort) => { s.narrow.sort = sort; s.look_again() }
+        .Grouping { by_session } => {
+            if s.settings.by_session != by_session {
+                s.settings.by_session = by_session
+                s.save_settings()
+            }
+        }
         .Games => s.choosing_game = !s.choosing_game
         .PickGame(index) => {
             let games = games_of(s.all_items)
@@ -911,6 +922,13 @@ priv fn State.apply_filter(mut s: State) {
     let look = Look.new(s.narrow.words.value, s.zone, day_of(s.today, s.zone))
     for i in s.all_items { if s.narrow.keeps(i, s.starred(i.path), look) { kept.push(i.clone()) } }
     s.items = kept
+    s.group_list()
+}
+
+/// Works out the sessions of the clips that are shown.
+priv fn State.group_list(mut s: State) {
+    s.evenings = clip.evenings(plays_of(s.items))
+    s.evening_of = session_keys(s.evenings)
 }
 
 /// Shows what the list is narrowed down to now, from the top.
@@ -1333,12 +1351,14 @@ priv fn State.look_for_results(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         s.dirty = true
         if !late.any({ l => l.path == item.path }) { late.push(item) }
     }
+    let had = late.len() > 0
     for l in late {
         for k in 0..s.all_items.len() { if s.all_items[k].path == l.path { s.all_items[k].summary = l.summary.clone() } }
         for k in 0..s.items.len() { if s.items[k].path == l.path { s.items[k].summary = l.summary.clone() } }
         s.asked = .None
         s.dirty = true
     }
+    if had { s.group_list() }
 }
 
 /// The same with the results of its match, if they have come.
@@ -1355,10 +1375,15 @@ priv fn later(i: Item) -> Option<Item> needs { win.Os, std.Unsafe } {
 /// Scrolls the list to where this clip is on show.
 priv fn State.bring(mut s: State, path: str) needs { win.Os } {
     let (w, h) = points(s.window)
-    let days: Vec<i64> = [day_of(i.saved, s.zone) for i in s.items]
+    let keys: Vec<i64> = if s.settings.by_session {
+        if s.evening_of.len() == s.items.len() { s.evening_of.clone() } else { session_keys(clip.evenings(plays_of(s.items))) }
+    } else {
+        let days: Vec<i64> = [day_of(i.saved, s.zone) for i in s.items]
+        days
+    }
     for i in 0..s.items.len() { if s.items[i].path == path {
         let (across, card) = columns(w)
-        s.scroll = scroll_to(lines(days, across, card * 9.0 / 16.0 + WORDS_H), i, s.scroll, std.num.max(h - TOP - FIND_H, 1.0))
+        s.scroll = scroll_to(lines(keys, across, card * 9.0 / 16.0 + WORDS_H), i, s.scroll, std.num.max(h - TOP - FIND_H, 1.0))
         return
     } }
 }

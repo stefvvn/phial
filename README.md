@@ -33,6 +33,7 @@
 - **Not a game**: right-click a clip of a player or another program that Phial took for a game, and it is recorded as the desktop from then on. Settings lists what you picked.
 - **Clips that say what they are**: until you name one, it is headed with what happened and where, such as *Triple kill · Mirage* or *Dragon steal · Ahri*. The files keep their names.
 - **Search, stars, and renaming** in the clip library: find clips by name, game (`cs2`, `lol`), day (`dec 24`, `yesterday`), or what happened
+- **Group clips by session**: switch between by day and by session in the header to group one stretch of playing a game, with its clips, recordings, screenshots and match results
 - **YouTube uploads**: direct uploads using your own Google OAuth Desktop key
 - **Fork builds & updates**: standalone installer (`Phial-Setup.exe`, unsigned) and updates from this repository
 
