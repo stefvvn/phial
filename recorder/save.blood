@@ -94,10 +94,9 @@ pub fn path_for(root: str, source: str, stamp: str, ending: str) -> str needs { 
     let name = clip.file_name(source)
     let dir = "${root}\\${name}"
     std.sys.Fs.make_dir_all(dir)?
-    let base = "${dir}\\${name} ${stamp}"
-    let path = "${base}${ending}"
+    let path = "${dir}\\${clip.stamped_name(source, stamp, ending, 1)}"
     let n: u64 = 2
-    while std.sys.Fs.exists(path)? { path = "${base} (${n})${ending}"; n += 1 }
+    while std.sys.Fs.exists(path)? { path = "${dir}\\${clip.stamped_name(source, stamp, ending, n)}"; n += 1 }
     path
 }
 

@@ -110,6 +110,12 @@ pub fn file_name(name: str) -> str {
     if end == 0 { "Clip" } else { t[0..end].clone() }
 }
 
+/// The file Phial names for a clip or screenshot of `source` at `stamp`, with `ending` and, from 2, a number.
+pub fn stamped_name(source: str, stamp: str, ending: str, n: u64) -> str {
+    let name = file_name(source)
+    if n <= 1 { "${name} ${stamp}${ending}" } else { "${name} ${stamp} (${n})${ending}" }
+}
+
 test "games are recognised by where they live" {
     assert game_name("S:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\bin\\win64\\cs2.exe", "Counter-Strike 2", false, false) == .Some("Counter-Strike Global Offensive")
     assert game_name("C:\\Program Files\\Epic Games\\Fortnite\\FortniteGame\\x.exe", "", false, false) == .Some("Fortnite")
