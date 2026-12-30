@@ -161,6 +161,8 @@ pub enum Msg {
     Star
     /// The same for one clip in the list.
     StarOne { index: u64 }
+    /// Says an auto clip saved for a reaction was a good pick or a false alarm.
+    Pick { good: bool }
     /// Asks for a new name, takes what is typed, and then uses it or not.
     Rename
     TypeName { change: ui.FieldChange }
@@ -525,6 +527,10 @@ pub struct State {
     pub tags: Vec<clip.TagClip> = []
     /// Whether `tags` could be read. When not, they are left alone and nothing is reclaimable.
     pub tags_ok: bool = true
+    /// What the user said of reaction auto clips, by `clip.star_key`.
+    pub picks: Vec<clip.Pick> = []
+    /// Whether `picks` could be read. When not, they are left alone.
+    pub picks_ok: bool = true
     /// The clip that is getting a name, and the name so far.
     pub naming: Option<Naming> = .None
     /// The tags panel that is open, if any.
@@ -1271,6 +1277,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Reveal => if targets.len() > 0 { win.reveal(targets[0]) }
         .Star => s.star(targets)
         .StarOne(index) => if index < s.items.len() { let path = s.items[index].path.clone(); s.star([path]) }
+        .Pick { good } => if targets.len() == 1 { s.pick(targets[0].clone(), good) }
         .Rename => if targets.len() == 1 {
             let n = Naming { path: targets[0].clone() }
             for i in s.all_items { if i.path == n.path { n.name.set(i.name) } }
@@ -1692,6 +1699,10 @@ priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsa
         s.own_items = [i.clone() for i in s.own_items if !doomed.any({ p => p == i.path })]
         s.other_items = [i.clone() for i in s.other_items if !doomed.any({ p => p == i.path })]
         s.join_drop(doomed.view_of())
+        if s.picks_ok && s.picks.any({ p => keys.any({ k => k == p.key }) }) {
+            s.picks = clip.forget_pick_keys(s.picks, keys)
+            let _ = win.save_picks(s.picks)
+        }
     }
     s.say(if went { gone } else if doomed.len() == 1 { "Could not delete it" } else { "Could not delete all of them" })
     if (if went { next } else if next.is_some() { here } else { Option<Item>.None }) is .Some(i) { s.open_item(d, i, true) }
@@ -1922,6 +1933,24 @@ priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, st
 /// What is said when the tags file could not be read.
 pub const TAGS_UNREAD: str = "Your tags could not be read, so Phial will not change them."
 
+/// What is said when the reaction picks file could not be read.
+pub const PICKS_UNREAD: str = "Your reaction picks could not be read, so Phial will not change them."
+
+/// Records what the user said of an auto clip saved for a reaction. Nothing about the clip changes.
+priv fn State.pick(mut s: State, path: str, good: bool) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if !s.picks_ok { s.say(PICKS_UNREAD); return }
+    let kind = Option<clip.Reaction>.None
+    for i in s.all_items { if i.path == path { kind = clip.reaction_of(i.auto) } }
+    if kind.is_none() { for i in s.items { if i.path == path { kind = clip.reaction_of(i.auto) } } }
+    let .Some(k) = kind else { return }
+    let before = s.picks.clone()
+    s.picks = clip.choose_pick(s.picks, s.star_key_of(path), k, good, win.unix_time())
+    if !win.save_picks(s.picks) {
+        s.picks = before
+        s.say("Could not save your pick")
+    }
+}
+
 /// Opens the tags panel for these clips, unless the tags file could not be read.
 pub fn State.open_tags(mut s: State, paths: Vec<str>) {
     if paths.len() == 0 { return }
@@ -2106,6 +2135,17 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
         if !win.save_tags(copied) { s.say("Could not save the tags"); return }
         s.tags = copied
     }
+    let before_picks = s.picks.clone()
+    let moved_picks = s.picks_ok && old_key != new_key && clip.pick_for_key(s.picks, old_key).is_some()
+    if moved_picks {
+        let copied = clip.copy_pick_key(s.picks, old_key, new_key)
+        if !win.save_picks(copied) {
+            if moved_tags { s.tags = before_tags; let _ = win.save_tags(s.tags) }
+            s.say("Could not save your pick")
+            return
+        }
+        s.picks = copied
+    }
     let starred = s.starred(path)
     // The star is there before the file is, so the recorder never finds one without the other.
     if starred { s.stars.push(new_key.clone()); let _ = win.save_stars(s.stars) }
@@ -2118,6 +2158,15 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
         } else {
             s.tags = before_tags
             let _ = win.save_tags(s.tags)
+        }
+    }
+    if moved_picks {
+        if done {
+            s.picks = clip.drop_pick_key(s.picks, old_key)
+            let _ = win.save_picks(s.picks)
+        } else {
+            s.picks = before_picks
+            let _ = win.save_picks(s.picks)
         }
     }
     if starred {

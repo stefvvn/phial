@@ -38,7 +38,7 @@ priv fn settings_text(path: str) -> (bool, Option<str>) needs { std.sys.Fs } {
 priv fn used_before(dev: bool) -> bool needs { Os, std.Unsafe, std.sys.Fs } { left_behind(folder_of(settings_of(dev)), clips_of(dev)) }
 
 priv fn left_behind(kept: str, clips: str) -> bool needs { std.sys.Fs } {
-    for name in ["stars.json", "tags.json", "cuts.json"] {
+    for name in ["stars.json", "tags.json", "cuts.json", "picks.json"] {
         if try { std.sys.Fs.exists("${kept}\\${name}")? } catch { std.sys.IoError { .. } => true } { return true }
     }
     try { std.sys.Fs.list(clips)?.len() > 0 } catch { std.sys.IoError { .. } => false }
@@ -133,6 +133,33 @@ priv fn save_tags_at(path: str, all: [clip.TagClip]) -> bool needs { std.sys.Fs 
     } catch { std.sys.IoError { .. } => false }
 }
 
+priv fn picks_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\picks.json" }
+
+/// The user's answers about reaction auto clips (`clip.Pick`). Nothing when the file is there
+/// but cannot be read.
+pub fn load_picks() -> Option<Vec<clip.Pick>> needs { Os, std.Unsafe, std.sys.Fs } { load_picks_at(picks_path()) }
+
+priv fn load_picks_at(path: str) -> Option<Vec<clip.Pick>> needs { std.sys.Fs } {
+    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => return .None }
+    if !there { return .Some([]) }
+    let .Some(text) = text_of(path) else { return .None }
+    clip.read_picks(text)
+}
+
+/// Whole or not at all, so a crash cannot lose them. False when it did not work.
+pub fn save_picks(all: [clip.Pick]) -> bool needs { Os, std.Unsafe, std.sys.Fs } { save_picks_at(picks_path(), all) }
+
+priv fn save_picks_at(path: str, all: [clip.Pick]) -> bool needs { std.sys.Fs } {
+    let bytes: Vec<u8> = []
+    bytes.push_str(clip.picks_text(all))
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.write("${path}.part", bytes)?
+        std.sys.Fs.rename("${path}.part", path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
 priv fn troubles_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\troubles.json" }
 
 /// The remembered failures (`clip.Trouble`). Nothing when the file is there but cannot be read:
@@ -211,6 +238,9 @@ test "who used Phial before is known without a settings file, and a file that ca
         let (there, text) = settings_text(path)
         assert there && clip.welcome_shown(true, text, true)
         assert write_settings_at("${kept}\\cuts.json", clip.Settings {}) && left_behind(kept, "${clips}\\none")
+        let (fresh, none) = ("${td.path()}\\Fresh", "${td.path()}\\NoClips")
+        assert !left_behind(fresh, none)
+        assert write_settings_at("${fresh}\\picks.json", clip.Settings {}) && left_behind(fresh, none)
         std.sys.Fs.write(path, [0xffu8, 0xfe])?
         let (there, unread) = settings_text(path)
         assert there && unread.is_none() && !clip.welcome_shown(true, unread, false)
@@ -238,6 +268,35 @@ test "tags are kept whole in a file, and one that cannot be read is left alone" 
         assert load_tags_at(path).is_none()
         let kept = std.sys.Fs.read_text(path)?
         assert kept == "{\"clips\":["
+    }
+}
+
+test "reaction picks are kept whole in a file, and one that cannot be read is left alone" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_picks")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\Phial\\picks.json"
+        // A file that is not there yet reads as no answers.
+        let .Some(empty) = load_picks_at(path) else { assert false; return }
+        assert empty.len() == 0
+        let all = [clip.Pick { key: "doom\\one.mp4", kind: "laughter", good: true, at: 1_800_000_000_000_000_000 }, clip.Pick { key: "", kind: "yelling", good: false, at: 1_800_000_000_000_000_000 }]
+        assert save_picks_at(path, all)
+        let .Some(back) = load_picks_at(path) else { assert false; return }
+        assert back == all
+        let parts = try { std.sys.Fs.list(folder_of(path))? } catch { std.sys.IoError { .. } => [] }
+        assert parts.len() == 1 && parts[0].name == "picks.json"
+        // A damaged file is not replaced by an empty one.
+        let broken: Vec<u8> = []
+        broken.push_str("{\"picks\":[")
+        std.sys.Fs.write(path, broken)?
+        assert load_picks_at(path).is_none()
+        let kept = std.sys.Fs.read_text(path)?
+        assert kept == "{\"picks\":["
+        // Neither is one that says no kind of reaction or a time before it could be.
+        let bytes: Vec<u8> = []
+        bytes.push_str("{\"picks\":[{\"key\":\"a\",\"kind\":\"music\",\"good\":true,\"at\":1}]}")
+        std.sys.Fs.write(path, bytes)?
+        assert load_picks_at(path).is_none()
     }
 }
 

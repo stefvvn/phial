@@ -76,12 +76,15 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
     let stars_ok = stars.is_some()
     let tags = win.load_tags()
     let tags_ok = tags.is_some()
+    let picks = win.load_picks()
+    let picks_ok = picks.is_some()
     let settings = win.load_settings()
     let welcome = !settings.welcomed
     let s = State {
-        host: 0, pulse, settings, cuts: load_cuts(), stars: stars ?? [], stars_ok, tags: tags ?? [], tags_ok
+        host: 0, pulse, settings, cuts: load_cuts(), stars: stars ?? [], stars_ok, tags: tags ?? [], tags_ok, picks: picks ?? [], picks_ok
         page: if welcome { .Welcome } else { .Clips }
-        notice: if tags_ok { "" } else { TAGS_UNREAD.clone() }, notice_until: if tags_ok { 0 } else { win.now() + 5 * clip.SECOND }
+        notice: if !tags_ok { TAGS_UNREAD.clone() } else if !picks_ok { PICKS_UNREAD.clone() } else { "" }
+        notice_until: if tags_ok && picks_ok { 0 } else { win.now() + 5 * clip.SECOND }
         version: installed(), mine: my_build(), today: now.ns
         displays: win.Api.system_metric(80).to_u32()
         screen_w: win.Api.system_metric(0).to_u32(), screen_h: win.Api.system_metric(1).to_u32()

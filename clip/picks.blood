@@ -1,0 +1,298 @@
+/// What the user said of an auto clip saved for a reaction: a good pick or a false alarm.
+/// Kept beside the settings, by the clip's star key until the clip is gone, and counted.
+namespace clip
+
+/// Which kind of reaction an auto clip was saved for.
+@derive(Copy, Eq)
+pub enum Reaction { Laughter, Yelling }
+
+/// The kind of reaction an auto clip was saved for, from the note in its file. Kills and objectives
+/// are not reactions, so they have none.
+pub fn reaction_of(auto: str) -> Option<Reaction> {
+    match auto {
+        "Laughter" => .Some(.Laughter)
+        "Funny fail" => .Some(.Laughter)
+        "Excitement" => .Some(.Yelling)
+        "Big play" => .Some(.Yelling)
+        _ => .None
+    }
+}
+
+pub fn Reaction.name(r: Reaction) -> str {
+    match r {
+        .Laughter => "laughter"
+        .Yelling => "yelling"
+    }
+}
+
+pub fn Reaction.title(r: Reaction) -> str {
+    match r {
+        .Laughter => "Laughter"
+        .Yelling => "Yelling"
+    }
+}
+
+pub fn reaction_named(name: str) -> Option<Reaction> {
+    match name {
+        "laughter" => .Some(.Laughter)
+        "yelling" => .Some(.Yelling)
+        _ => .None
+    }
+}
+
+/// How many answers are shown as a line, and how many before Phial offers a lower sensitivity.
+pub const PICKS_SHOWN: u64 = 5
+pub const PICKS_TUNING: u64 = 10
+
+/// One answer. `kind` is the reaction's name; `key` is the clip's star key, empty once it is deleted.
+@derive(std.Json, Eq)
+pub struct Pick {
+    pub key: str = ""
+    pub kind: str = ""
+    pub good: bool = false
+    pub at: i64 = 0
+}
+
+@derive(std.Json)
+priv struct PickBook { picks: Vec<Pick> = [] }
+
+pub fn picks_text(all: [Pick]) -> str {
+    std.json.encode(PickBook { picks: [copy_pick(p) for p in all] })
+}
+
+/// Nothing when it cannot be read: then it is left alone.
+pub fn read_picks(text: str) -> Option<Vec<Pick>> {
+    let book = try { std.json.decode<PickBook>(text)? } catch { std.json.Bad { .. } => return .None }
+    for p in book.picks {
+        if reaction_named(p.kind) is .None || p.at < 0 { return .None }
+    }
+    .Some(book.picks)
+}
+
+priv fn copy_pick(p: Pick) -> Pick { Pick { key: p.key.clone(), kind: p.kind.clone(), good: p.good, at: p.at } }
+
+/// This clip's answer, if it has one.
+pub fn pick_for_key(all: [Pick], key: str) -> Option<Pick> {
+    if key.len() == 0 { return .None }
+    for p in all { if p.key == key { return .Some(copy_pick(p)) } }
+    .None
+}
+
+/// Chooses an answer, or takes it back when it is already the same one. Any other answer for this
+/// clip is replaced.
+pub fn choose_pick(all: [Pick], key: str, kind: Reaction, good: bool, at: i64) -> Vec<Pick> {
+    let name = kind.name()
+    let next: Vec<Pick> = []
+    let taken = false
+    for p in all {
+        if key.len() > 0 && p.key == key {
+            if p.kind == name && p.good == good { taken = true }
+            continue
+        }
+        next.push(copy_pick(p))
+    }
+    if !taken { next.push(Pick { key: key.clone(), kind: name, good, at }) }
+    next
+}
+
+/// Puts the answer of `from` under `to` as well, leaving the old one there for a moment.
+pub fn copy_pick_key(all: [Pick], from: str, to: str) -> Vec<Pick> {
+    let next: Vec<Pick> = []
+    let found = pick_for_key(all, from)
+    if found is .None || from == to || to.len() == 0 { return [copy_pick(p) for p in all] }
+    let .Some(old) = found else { return next }
+    for p in all {
+        if p.key == to && to.len() > 0 { continue }
+        next.push(copy_pick(p))
+    }
+    next.push(Pick { key: to.clone(), kind: old.kind, good: old.good, at: old.at })
+    next
+}
+
+/// Without the answer under this key. A clip renamed has its answer under the new key already.
+pub fn drop_pick_key(all: [Pick], key: str) -> Vec<Pick> {
+    let next: Vec<Pick> = []
+    for p in all { if p.key != key { next.push(copy_pick(p)) } }
+    next
+}
+
+/// The answers of deleted clips stay in the count, but without their clip's key.
+pub fn forget_pick_keys(all: [Pick], keys: [str]) -> Vec<Pick> {
+    let next: Vec<Pick> = []
+    for p in all {
+        if p.key.len() > 0 && keys.any({ k => k == p.key }) {
+            next.push(Pick { key: "", kind: p.kind.clone(), good: p.good, at: p.at })
+        } else {
+            next.push(copy_pick(p))
+        }
+    }
+    next
+}
+
+/// How many answers there are, good and false, for both kinds together and each on its own.
+pub struct PickTally {
+    pub total: u64 = 0
+    pub good: u64 = 0
+    pub laugh_total: u64 = 0
+    pub laugh_good: u64 = 0
+    pub yell_total: u64 = 0
+    pub yell_good: u64 = 0
+}
+
+pub fn pick_tally(all: [Pick]) -> PickTally {
+    let t = PickTally {}
+    for p in all {
+        match reaction_named(p.kind) {
+            .Some(.Laughter) => {
+                t.total += 1
+                t.laugh_total += 1
+                if p.good { t.good += 1; t.laugh_good += 1 }
+            }
+            .Some(.Yelling) => {
+                t.total += 1
+                t.yell_total += 1
+                if p.good { t.good += 1; t.yell_good += 1 }
+            }
+            .None => {}
+        }
+    }
+    t
+}
+
+/// The line Settings shows once enough clips were judged, or empty. Deleted clips still count.
+pub fn picks_summary(t: PickTally) -> str {
+    if t.total < PICKS_SHOWN { return "" }
+    let parts: Vec<str> = []
+    if t.laugh_total > 0 { parts.push("${t.laugh_good} of ${t.laugh_total} laughter") }
+    if t.yell_total > 0 { parts.push("${t.yell_good} of ${t.yell_total} yelling") }
+    let which = ""
+    for i in 0..parts.len() {
+        if i > 0 { which = "${which}, " }
+        which = "${which}${parts[i]}"
+    }
+    "Of ${t.total} reaction clips you judged, ${t.good} were good: ${which}."
+}
+
+/// The kinds whose false alarms are more than half, once enough clips were judged.
+pub fn false_alarm_kinds(t: PickTally) -> Vec<Reaction> {
+    let out: Vec<Reaction> = []
+    if t.total < PICKS_TUNING { return out }
+    if t.laugh_total > 0 && t.laugh_good * 2 < t.laugh_total { out.push(.Laughter) }
+    if t.yell_total > 0 && t.yell_good * 2 < t.yell_total { out.push(.Yelling) }
+    out
+}
+
+/// The words beside the key that lowers the sensitivity, when there is such a key.
+pub fn picks_alarm(t: PickTally) -> str {
+    let kinds = false_alarm_kinds(t)
+    if kinds.len() == 0 { return "" }
+    let which = if kinds.len() == 2 { "laughter and yelling" } else { kinds[0].name() }
+    "More than half of your ${which} clips were false alarms."
+}
+
+/// One step lower, or none at the lowest step.
+pub fn lower_sensitivity(now: u32) -> Option<u32> {
+    if now == 0 { .None } else { .Some(now - 1) }
+}
+
+pub fn sensitivity_name(step: u32) -> str {
+    match step {
+        0 => "Low"
+        2 => "High"
+        _ => "Medium"
+    }
+}
+
+priv fn judged(kind: str, good: bool, at: i64) -> Pick { Pick { key: "", kind: kind.clone(), good, at } }
+
+test "only clips saved for laughter or yelling are reactions" {
+    assert reaction_of("Laughter") == .Some(.Laughter) && reaction_of("Funny fail") == .Some(.Laughter)
+    assert reaction_of("Excitement") == .Some(.Yelling) && reaction_of("Big play") == .Some(.Yelling)
+    for other in ["", "Ace", "4K", "3K", "Double headshot", "Pentakill", "Quadra kill", "Triple kill", "Objective", "Objective steal", "Boss kill", "Keystone timed", "PvP streak", "Double kill"] {
+        assert reaction_of(other).is_none()
+    }
+    assert Reaction.Laughter.name() == "laughter" && Reaction.Yelling.name() == "yelling"
+    assert reaction_named("laughter") == .Some(.Laughter) && reaction_named("yelling") == .Some(.Yelling) && reaction_named("music").is_none()
+}
+
+test "an answer is chosen, switched and taken back, and kept whole in a file" {
+    let all = choose_pick([], "doom\\one.mp4", .Laughter, true, 100)
+    assert all.len() == 1 && all[0].key == "doom\\one.mp4" && all[0].kind == "laughter" && all[0].good && all[0].at == 100
+    assert pick_for_key(all, "doom\\one.mp4") is .Some(p) && p.good && p.kind == "laughter"
+    // Switching changes the answer, not the count.
+    let switched = choose_pick(all, "doom\\one.mp4", .Laughter, false, 200)
+    assert switched.len() == 1 && !switched[0].good && switched[0].at == 200
+    // The same answer again takes it back.
+    assert choose_pick(switched, "doom\\one.mp4", .Laughter, false, 300).len() == 0
+    // Another clip has its own.
+    let two = choose_pick(switched, "doom\\two.mp4", .Yelling, true, 400)
+    assert two.len() == 2 && pick_for_key(two, "doom\\two.mp4") is .Some(q) && q.kind == "yelling"
+    let text = picks_text(two)
+    let back = read_picks(text)
+    assert back is .Some(kept) && kept == two
+    // Nothing but the key, kind, answer and time is kept.
+    assert text.contains("\"key\"") && text.contains("\"kind\"") && text.contains("\"good\"") && text.contains("\"at\"")
+    assert read_picks("{\"picks\":[{\"key\":\"a\",\"kind\":\"music\",\"good\":true,\"at\":1}]}").is_none()
+    assert read_picks("{\"picks\":[").is_none()
+}
+
+test "a renamed clip keeps its answer, and a deleted one is still counted without its key" {
+    let all = [Pick { key: "doom\\one.mp4", kind: "laughter", good: true, at: 10 }, Pick { key: "doom\\two.mp4", kind: "yelling", good: false, at: 20 }]
+    // Before the file moves, the new name already has the answer.
+    let copied = copy_pick_key(all, "doom\\one.mp4", "doom\\renamed.mp4")
+    assert pick_for_key(copied, "doom\\renamed.mp4") is .Some(p) && p.at == 10 && p.key == "doom\\renamed.mp4"
+    assert pick_for_key(copied, "doom\\one.mp4") is .Some(p) && p.at == 10
+    let moved = drop_pick_key(copied, "doom\\one.mp4")
+    assert pick_for_key(moved, "doom\\renamed.mp4") is .Some(p) && p.at == 10 && pick_for_key(moved, "doom\\one.mp4").is_none()
+    // A case-only or same-key rename keeps it as it was.
+    assert copy_pick_key(moved, "doom\\renamed.mp4", "doom\\renamed.mp4") == moved
+    // Deleting keeps the count and the day, but no key.
+    let gone = forget_pick_keys(all, ["doom\\two.mp4"])
+    assert gone.len() == 2 && pick_for_key(gone, "doom\\two.mp4").is_none()
+    let dead = gone[1]
+    assert dead.key == "" && dead.kind == "yelling" && !dead.good && dead.at == 20
+    let t = pick_tally(gone)
+    assert t.total == 2 && t.good == 1 && t.laugh_total == 1 && t.yell_total == 1 && t.yell_good == 0
+}
+
+test "enough answers make the two lines, with their limits" {
+    // Four answers are not yet shown.
+    let four: Vec<Pick> = [judged("laughter", true, 1), judged("laughter", true, 2), judged("yelling", true, 3), judged("yelling", false, 4)]
+    assert picks_summary(pick_tally(four)) == "" && picks_alarm(pick_tally(four)) == ""
+    // Five are shown, and only the kinds answered are named.
+    let five = [judged("laughter", true, 1), judged("laughter", true, 2), judged("laughter", true, 3), judged("laughter", true, 4), judged("laughter", false, 5)]
+    assert picks_summary(pick_tally(five)) == "Of 5 reaction clips you judged, 4 were good: 4 of 5 laughter."
+    assert picks_alarm(pick_tally(five)) == "" && false_alarm_kinds(pick_tally(five)).len() == 0
+    // The example, word for word.
+    let many: Vec<Pick> = []
+    for i in 0..10u64 { many.push(judged("laughter", i < 9, i.to_i64())) }
+    for i in 0..13u64 { many.push(judged("yelling", i < 8, i.to_i64())) }
+    let tally = pick_tally(many)
+    assert tally.total == 23 && tally.good == 17
+    assert picks_summary(tally) == "Of 23 reaction clips you judged, 17 were good: 9 of 10 laughter, 8 of 13 yelling."
+    assert picks_alarm(tally) == "" && false_alarm_kinds(tally).len() == 0
+    // Ten are needed before the second line, and more than half of one kind must be false.
+    let nine: Vec<Pick> = []
+    for _ in 0..9u64 { nine.push(judged("laughter", false, 1)) }
+    assert picks_alarm(pick_tally(nine)) == ""
+    let ten: Vec<Pick> = []
+    for _ in 0..10u64 { ten.push(judged("laughter", false, 1)) }
+    assert picks_alarm(pick_tally(ten)) == "More than half of your laughter clips were false alarms."
+    let half: Vec<Pick> = []
+    for i in 0..10u64 { half.push(judged("yelling", i >= 5, i.to_i64())) }
+    assert picks_alarm(pick_tally(half)) == ""
+    // Both kinds can be over half, which names both.
+    let both: Vec<Pick> = []
+    for i in 0..6u64 { both.push(judged("laughter", i < 1, i.to_i64())) }
+    for i in 0..6u64 { both.push(judged("yelling", i < 2, i.to_i64())) }
+    assert picks_alarm(pick_tally(both)) == "More than half of your laughter and yelling clips were false alarms."
+    // Deleted clips' answers (no key) count too.
+    let deleted: Vec<Pick> = []
+    for i in 0..10u64 { deleted.push(judged("yelling", i < 2, i.to_i64())) }
+    assert pick_tally(deleted).total == 10 && picks_alarm(pick_tally(deleted)).len() > 0
+}
+
+test "sensitivity goes down one step and stops at the lowest" {
+    assert lower_sensitivity(2) == .Some(1) && lower_sensitivity(1) == .Some(0) && lower_sensitivity(0).is_none()
+    assert sensitivity_name(0) == "Low" && sensitivity_name(1) == "Medium" && sensitivity_name(2) == "High"
+}
