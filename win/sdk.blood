@@ -134,6 +134,7 @@ pub const IMFMediaEngine_SetDefaultPlaybackRate: u64 = 22
 pub const IMFMediaEngine_SetPlaybackRate: u64 = 24
 pub const IMFMediaEngineEx_FrameStep: u64 = 51
 pub const IMFMediaEngineEx_GetNumberOfStreams: u64 = 54
+pub const IMFMediaEngineEx_GetStreamSelection: u64 = 56
 pub const IMFMediaEngineEx_SetStreamSelection: u64 = 57
 pub const IMFMediaEngineEx_ApplyStreamSelections: u64 = 58
 pub const IMFMediaEngineEx_SetCurrentTimeEx: u64 = 80
