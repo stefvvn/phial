@@ -124,7 +124,7 @@ if __name__ == '__main__':
             liquid = pixels(ectoplasm(0)) if name == 'SEANCE' else frames[0]
             fill = Image.fromarray(np.vstack((liquid, liquid[::-1]))).resize((512, 256))
             yield name, flask, loop + asset(name+'_FILL', fill, 'JPEG')
-        yield 'LIBERTY', stencil(), asset('LIBERTY_FILL', streets())
+        yield 'LIBERTY', stencil(), asset('LIBERTY_FILL', streets(), 'JPEG')
 
     for name, flask, textures in with_icons():
         library += textures

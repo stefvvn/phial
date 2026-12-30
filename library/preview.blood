@@ -121,7 +121,7 @@ priv fn sample_card(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
             v.decorative()
             shade(mut v, CARD_R)
             v.stack("frame", ui.Box { h: .Fill, style: v.style(ui.Style { radius: CARD_R, bg: .Some(card_bg()), clip_children: true }) }) { mut v =>
-                if liberty() { v.image("scene", ui.Size { w, h }, FILL_IMAGE) }
+                if liberty() { city_map(mut v, w, h, o.at) }
                 else { blood(mut v, "scene", w, h, CARD_R, 60.0) }
                 let night = dusk_night()
                 v.col("dusk", ui.Box { h: .Fill, justify: .End }) { mut v =>

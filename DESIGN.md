@@ -47,7 +47,7 @@ Every surface, control, and accent should feel carved from dark celestial glass 
 
 ### Liberty
 
-Use black and charcoal surfaces, fine neutral borders and square keys with a 2 px radius. Selected tabs use bold amber lettering. Primary actions use dark lettering on solid amber (#ffb022). Keep the waveform white and the voice track amber. The street map stays still as the playhead reveals it. Use the same map in the Appearance sample and keep the controls free of texture and glow.
+Use black and charcoal surfaces, fine neutral borders and square keys with a 2 px radius. Selected tabs use bold amber lettering. Primary actions use dark lettering on solid amber (#ffb022). Keep the waveform white and the voice track amber. The street map scrolls with playback and freezes on pause. Use the same map in the Appearance sample and keep the controls free of texture and glow.
 
 ### Séance, Flashpoint and Rimebound
 

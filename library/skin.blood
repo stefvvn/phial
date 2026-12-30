@@ -64,7 +64,7 @@ pub fn tint(astral: u32, elder: u32, cloud: u32, alpha: f32) -> ui.Color needs {
 }
 
 /// The picture's number. The window hands out its own from 1, and has 256.
-pub const FILL_IMAGE: ui.ImageId = ui.ImageId { raw: 256 }
+priv const FILL_IMAGE: ui.ImageId = ui.ImageId { raw: 256 }
 
 /// Gives the window the repeating texture it is drawn with for the chosen elixir.
 /// Calling again replaces slot 256 in place so switching themes updates live.
@@ -662,6 +662,9 @@ pub fn chips(mut v: ui.View<Msg>, labels: [str], pick: u64, choose: |u64| -> Msg
     let classic = classic_skin()
     let font = ui.Font.aligned(12.5, if liberty() { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
     let track = v.style(if liberty() { ui.Style { pad: ui.Insets.all(3.0) } } else { ui.Style { pad: ui.Insets.all(3.0), ..groove(10.0) } })
+    // An eight-choice row adds 12 points to each label. The default button insets
+    // would take 16 of them and make Windows shorten even a label that fits.
+    let label_pad = ui.Insets.xy(4.0, 0.0)
     let idle_hover = if classic { rgb(0x3a2529, 1.0) } else { tint(0x1d2b4e, 0x214c33, 0x435574, 1.0) }
     v.row("track", ui.Box { w: .Hug, h: .Hug, gap: 2.0, style: track }) { mut v =>
         for i in 0..labels.len() {
@@ -670,7 +673,7 @@ pub fn chips(mut v: ui.View<Msg>, labels: [str], pick: u64, choose: |u64| -> Msg
             v.stack(labels[i], ui.Box { w: .Fixed(w), h: .Fixed(CHIP_H) }) { mut v =>
                 if liberty() {
                     let hit = v.style(ui.Style {
-                        font, color: .Some(if on { look().accent } else { look().muted })
+                        font, pad: label_pad, color: .Some(if on { look().accent } else { look().muted })
                         hover_color: .Some(rgb(0xffffff, 1.0)), bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x242424, 1.0))
                     })
                     v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
@@ -682,7 +685,7 @@ pub fn chips(mut v: ui.View<Msg>, labels: [str], pick: u64, choose: |u64| -> Msg
                         shadowed_label(mut v, labels[i], font)
                     } else {
                         let hit = v.style(ui.Style {
-                            font, color: .Some(if on { rgb(0xffffff, 1.0) } else { look().muted }), hover_color: .Some(rgb(0xffffff, 1.0))
+                            font, pad: label_pad, color: .Some(if on { rgb(0xffffff, 1.0) } else { look().muted }), hover_color: .Some(rgb(0xffffff, 1.0))
                             ..if on { over_blood(7.0) } else { ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(idle_hover) } }
                         })
                         v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
@@ -960,17 +963,43 @@ test "celestial mist blends across the loop and follows the clip clock" {
     assert mist_phase(1.125) == mist_phase(3601.125)
 }
 
+/// Scroll the same panorama through the sample card and timeline. It repeats
+/// every 48 seconds, so seeking always gives the same view without a timer.
+priv const MAP_W: f32 = 768.0
+
+priv fn map_offset(seconds: f64) -> f32 {
+    let turns = std.num.max(seconds, 0.0) / 48.0
+    ((turns - turns.to_u64().to_f64()) * MAP_W.to_f64()).to_f32()
+}
+
+pub fn city_map(mut v: ui.View<Msg>, w: f32, h: f32, seconds: f64) {
+    let offset = map_offset(seconds)
+    let run = w + offset
+    v.col("streets", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.decorative()
+        v.row("blocks", ui.Box { w: .Fixed(run), h: .Fixed(TILE_H) }) { mut v =>
+            for i in 0..((run / MAP_W).to_u64() + 1) {
+                v.row_ix(i, ui.Box { w: .Fixed(MAP_W) }) { mut v =>
+                    v.image("map", ui.Size { w: MAP_W, h: TILE_H }, FILL_IMAGE)
+                }
+            }
+        }
+    }
+}
+
+test "Liberty scrolls with playback and repeats at the map seam" {
+    assert map_offset(-1.0) == 0.0 && map_offset(48.0) == 0.0
+    assert map_offset(27.0) == 432.0 && map_offset(27.25) == 436.0
+    assert map_offset(3600.25) == map_offset(0.25)
+    check_elixir(LIBERTY_FILL[..], 256, (MAP_W * 2.0).to_u64())
+}
+
 pub fn filled(mut v: ui.View<Msg>, w: f32, seconds: f64, frames: [ui.ImageId]) needs { Skin } {
     if w < 1.0 { return }
     if liberty() {
-        // Reveal a stationary map under the waveform. Only the clip edge moves.
-        v.stack("tube", ui.Box { w: .Fixed(w), h: .Fixed(TUBE_H), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.stack("tube", ui.Box { w: .Fixed(w), h: .Fixed(TUBE_H) }) { mut v =>
             v.decorative()
-            v.row("streets", ui.Box { w: .Hug, h: .Fill }) { mut v =>
-                for i in 0..((w / TILE_W).to_u64() + 1) {
-                    v.row_ix(i, ui.Box { w: .Fixed(TILE_W) }) { mut v => v.image("tile", ui.Size { w: TILE_W, h: TILE_H }, FILL_IMAGE) }
-                }
-            }
+            city_map(mut v, w, TUBE_H, seconds)
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TUBE_H - 2.0, w, 2.0), fill: look().accent })
         }
         return
@@ -1090,11 +1119,11 @@ test "Astral and Vial skins provide distinct palettes and valid textures" {
     assert a.w == 512 && a.h == 256 && b.w == 512 && b.h == 256
 }
 
-priv fn check_elixir(bytes: [u8], height: u64) {
+priv fn check_elixir(bytes: [u8], height: u64, width: u64 = MIST_WIDTH) {
     let sheet = try { image.decode(bytes, image.Caps {})? } catch {
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { assert false; return }
     }
-    assert sheet.w.to_u64() == MIST_WIDTH && sheet.h.to_u64() == height
+    assert sheet.w.to_u64() == width && sheet.h.to_u64() == height
 }
 
 test "Elderbloom and Cloud have distinct glass and complete playback loops" {
@@ -1118,6 +1147,6 @@ test "the game themes have distinct palettes and complete textures" {
         assert brewed(theme, 0xe0c284) == b[5] && brewed(theme, 0xffffff) == 0xffffff && top_ink(theme) == b[1]
     }
     assert blended(0x000000, 0xff8040, 0.0) == 0 && blended(0x000000, 0xff8040, 1.0) == 0xff8040
-    for fill in [SEANCE_FILL[..], FLASHPOINT_FILL[..], RIMEBOUND_FILL[..], LIBERTY_FILL[..]] { check_elixir(fill, 256) }
+    for fill in [SEANCE_FILL[..], FLASHPOINT_FILL[..], RIMEBOUND_FILL[..]] { check_elixir(fill, 256) }
     for mist in [SEANCE_MIST[..], FLASHPOINT_MIST[..], RIMEBOUND_MIST[..]] { check_elixir(mist, MIST_FRAMES * MIST_HEIGHT) }
 }
