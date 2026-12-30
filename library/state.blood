@@ -74,6 +74,8 @@ pub enum Msg {
     HoverTimeline { at: Option<f32> }
     /// Jumps/frames the next or previous Major moment.
     StepMoment { forward: bool }
+    /// Plays only the best moments of an open recording, or goes back to the whole one.
+    Highlights
     /// Switches the active Settings category tab (0..=5).
     SettingsTab { tab: u32 }
     /// Something on the preview of a theme was touched.
@@ -229,6 +231,12 @@ pub struct Opened {
     pub sought: f32 = -1.0
     /// Dual-channel audio peak envelope for timeline rendering.
     pub wave: Option<clip.Wave> = .None
+    /// The best moments of an open recording, ready before it is drawn.
+    pub highlights: Vec<clip.Highlight> = []
+    /// Whether it plays only those, which one, and whether the needle has arrived there yet.
+    pub highlighting: bool = false
+    pub highlight_at: u64 = 0
+    pub highlight_arrived: bool = false
 }
 
 /// The menu of a clip that was right-clicked.
@@ -537,7 +545,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .ToggleGame => s.toggle_track(true)
         .ToggleVoice => s.toggle_track(false)
         .MatchDetails => s.with_open({ mut o => o.details = !o.details })
-        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
+        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .Highlights | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
         .SettingsTab(tab) => { s.connect = false; s.settings_tab = std.num.min(tab, 5); s.keep_sample() }
@@ -1256,6 +1264,9 @@ priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.N
 priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     if stay { s.shut_clip() } else { s.close_clip() }
     let o = Opened { to: item.seconds, item: item.clone() }
+    if item.taped {
+        o.highlights = clip.highlights(item.marks, (item.seconds * 10_000_000.0).to_i64())
+    }
     if item.taped && item.summary is .Some(live) { o.item.summary = .Some(enriched_summary(live)) }
     o.band = first_band_height(o.item)
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
@@ -1397,6 +1408,23 @@ priv fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui
 /// The needle is drawn again when it has moved by one of this many parts of the bar: less than can be seen.
 priv const STEPS: f64 = 6000.0
 
+/// What watching highlights does as the needle moves: wait, note that it arrived in the current range, go to the
+/// next range, or stop at the end of the last one.
+@derive(Copy, Eq) pub enum HighlightMove { Stay, Arrive, Next { index: u64 }, Done }
+
+/// Seeking takes time, so what the player still says after a jump is not taken for the range it was sent away from.
+pub fn highlight_move(at: f64, index: u64, arrived: bool, ranges: [clip.Highlight]) -> HighlightMove {
+    if index >= ranges.len() { return .Stay }
+    let from = ranges[index].from.to_f64() / 10_000_000.0
+    let to = ranges[index].to.to_f64() / 10_000_000.0
+    if !arrived {
+        if at >= from - 0.05 && at <= std.num.min(from + 1.0, to) { return .Arrive }
+        return .Stay
+    }
+    if at < to - 0.01 { return .Stay }
+    if index + 1 < ranges.len() { .Next { index: index + 1 } } else { .Done }
+}
+
 /// Keeps the open clip's clock, and plays the kept part round and round. True when the needle has moved.
 priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
     if o.player is .Some(p) {
@@ -1421,7 +1449,33 @@ priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
             }
             // The player's clock steps back a little when the sound starts. The needle waits for it.
             if at > o.at || o.at - at > 0.3 { o.at = at }
-            if o.at >= o.to - 0.01 || p.ended() {
+            if o.highlighting && o.highlights.len() > 0 {
+                match highlight_move(o.at, o.highlight_at, o.highlight_arrived, o.highlights) {
+                    .Stay => {}
+                    .Arrive => o.highlight_arrived = true
+                    .Next { index } => {
+                        let next_at = o.highlights[index].from.to_f64() / 10_000_000.0
+                        o.highlight_at = index
+                        o.highlight_arrived = false
+                        o.at = next_at
+                        o.early = 0
+                        go(mut o, next_at)
+                        p.speed(o.speed.to_f64() / 100.0)
+                        p.play(true)
+                        return true
+                    }
+                    .Done => {
+                        let end = o.highlights[o.highlight_at].to.to_f64() / 10_000_000.0
+                        o.at = end
+                        o.playing = false
+                        o.highlighting = false
+                        o.highlight_arrived = false
+                        p.play(false)
+                        o.drawn = o.at
+                        return true
+                    }
+                }
+            } else if o.at >= o.to - 0.01 || p.ended() {
                 if o.loop_trim {
                     o.at = o.from
                     o.early = 0
@@ -1491,6 +1545,11 @@ pub fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
         let goto: Option<f64> = .None
         let set_speed = false
         let stepped = false
+        // Seeking by hand or stepping leaves the highlights.
+        match msg {
+            .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .StepFrame { .. } | .From { .. } | .To { .. } => { o.highlighting = false; o.highlight_arrived = false }
+            _ => {}
+        }
         match msg {
             .Play => {
                 o.playing = !o.playing
@@ -1524,6 +1583,18 @@ pub fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
                 }
             }
             .ToggleLoop => o.loop_trim = !o.loop_trim
+            .Highlights => if o.highlights.len() > 0 {
+                if o.highlighting {
+                    o.highlighting = false
+                    o.highlight_arrived = false
+                } else {
+                    o.highlighting = true
+                    o.highlight_at = 0
+                    o.highlight_arrived = false
+                    o.playing = true
+                    goto = .Some(o.highlights[0].from.to_f64() / 10_000_000.0)
+                }
+            }
             .HoverTimeline(at) => { o.hover_at = at; return }
             .Hold(by) => o.held = by
             .From(at) => { o.from = std.num.clamp(at.to_f64() * length, 0.0, o.to - least); goto = .Some(o.from) }

@@ -1,0 +1,247 @@
+/// The best moments of a recording, chosen from its marks, for playing only those.
+/// It reads what is in the file and makes no new media.
+namespace clip
+
+/// A stretch of a recording worth watching, in the recording's clock (100 ns), and why.
+@derive(Eq) pub struct Highlight { pub from: i64, pub to: i64, pub why: str }
+
+/// How much is watched, more or less, before only the user's own marks are added.
+pub const HIGHLIGHT_BUDGET: i64 = 90 * SECOND
+priv const BEFORE: i64 = 10 * SECOND
+priv const AFTER: i64 = 5 * SECOND
+/// A reaction this close to something that happened belongs to it.
+priv const REACTION_NEAR: i64 = 5 * SECOND
+/// Ranges closer than this are one, so the player does not jump out and straight back in.
+priv const MERGE_GAP: i64 = 2 * SECOND
+
+/// Worth of each kind of moment. Ties are settled by time, so only the order matters.
+priv const OWN_WORTH: u32 = 1_000
+priv const BARON_WORTH: u32 = 600
+priv const VICTORY_WORTH: u32 = 580
+priv const DRAGON_WORTH: u32 = 560
+priv const INHIBITOR_WORTH: u32 = 540
+priv const OBJECTIVE_WORTH: u32 = 520
+priv const MULTI_WORTH: u32 = 400
+priv const MULTI_STEP: u32 = 20
+priv const TOWER_WORTH: u32 = 300
+priv const KILL_WORTH: u32 = 200
+priv const REACTION_BONUS: u32 = 150
+priv const REACTION_WORTH: u32 = 100
+
+/// One moment before it is widened to a range.
+priv struct Event { first: i64, last: i64, worth: u32, why: str, own: bool }
+
+/// A range before the budget picks it.
+priv struct Range { from: i64, to: i64, worth: u32, why: str, own: bool }
+
+/// How long all of these are together, in 100 ns.
+pub fn total_time(ranges: [Highlight]) -> i64 {
+    let total: i64 = 0
+    for r in ranges { total += r.to - r.from }
+    total
+}
+
+/// Makes a streak event once its kills are known to belong together.
+priv fn add_streak(mut events: Vec<Event>, n: u32, first: i64, last: i64) {
+    if n == 1 {
+        events.push(Event { first, last, worth: KILL_WORTH, why: "Kill", own: false })
+    } else {
+        events.push(Event { first, last, worth: MULTI_WORTH + n * MULTI_STEP, why: "${n} kills", own: false })
+    }
+}
+
+/// The best moments of `marks` in a recording `length` (100 ns) long, in the order they happen.
+pub fn highlights(marks: [Mark], length: i64) -> Vec<Highlight> {
+    if length <= 0 || marks.len() == 0 { return [] }
+    let sorted: Vec<Mark> = []
+    for m in marks { sorted.push(m) }
+    sorted.sort_by_key({ m => m.at })
+
+    let events: Vec<Event> = []
+    let reactions: Vec<(i64, What)> = []
+    let streak_n: u32 = 0
+    let streak_first: i64 = 0
+    let streak_last: i64 = 0
+    for m in sorted {
+        match m.what {
+            .Kill | .Headshot => {
+                // A death ends a streak, and kills too far apart start another.
+                if streak_n > 0 && m.at - streak_last <= CS_STREAK_GAP {
+                    streak_n += 1
+                    streak_last = m.at
+                } else {
+                    if streak_n > 0 { add_streak(mut events, streak_n, streak_first, streak_last) }
+                    streak_n = 1
+                    streak_first = m.at
+                    streak_last = m.at
+                }
+            }
+            .Death => {
+                if streak_n > 0 { add_streak(mut events, streak_n, streak_first, streak_last); streak_n = 0 }
+            }
+            .Own => events.push(Event { first: m.at, last: m.at, worth: OWN_WORTH, why: "Your mark", own: true }),
+            .Baron => events.push(Event { first: m.at, last: m.at, worth: BARON_WORTH, why: "Baron", own: false }),
+            .Victory => events.push(Event { first: m.at, last: m.at, worth: VICTORY_WORTH, why: "Victory", own: false }),
+            .Dragon => events.push(Event { first: m.at, last: m.at, worth: DRAGON_WORTH, why: "Dragon", own: false }),
+            .Inhibitor => events.push(Event { first: m.at, last: m.at, worth: INHIBITOR_WORTH, why: "Inhibitor", own: false }),
+            .Objective => events.push(Event { first: m.at, last: m.at, worth: OBJECTIVE_WORTH, why: "Objective", own: false }),
+            .Tower => events.push(Event { first: m.at, last: m.at, worth: TOWER_WORTH, why: "Tower", own: false }),
+            .Laugh | .Shout => reactions.push((m.at, m.what)),
+            // Deaths, assists and a loss alone are not moments.
+            .Assist | .Defeat => {}
+        }
+    }
+    if streak_n > 0 { add_streak(mut events, streak_n, streak_first, streak_last) }
+
+    // A reaction next to a moment makes it worth more; one on its own is a small moment.
+    for (at, what) in reactions {
+        let near = false
+        for i in 0..events.len() {
+            let gap = if at < events[i].first { events[i].first - at } else if at > events[i].last { at - events[i].last } else { 0 }
+            if gap <= REACTION_NEAR {
+                events[i].worth += REACTION_BONUS
+                near = true
+            }
+        }
+        if !near {
+            events.push(Event { first: at, last: at, worth: REACTION_WORTH, why: if what == .Laugh { "Laughter" } else { "Excitement" }, own: false })
+        }
+    }
+
+    let ranges: Vec<Range> = []
+    for e in events {
+        let from = std.num.max(e.first - BEFORE, 0)
+        let to = std.num.min(e.last + AFTER, length)
+        if to > from { ranges.push(Range { from, to, worth: e.worth, why: e.why.clone(), own: e.own }) }
+    }
+    if ranges.len() == 0 { return [] }
+    ranges.sort_by_key({ r => r.from })
+
+    // Overlapping or very close ranges are one, keeping the best reason.
+    let merged: Vec<Range> = []
+    for r in ranges {
+        let n = merged.len()
+        if n > 0 && r.from - merged[n - 1].to < MERGE_GAP {
+            let better = r.worth > merged[n - 1].worth
+            let to = std.num.max(merged[n - 1].to, r.to)
+            let worth = std.num.max(merged[n - 1].worth, r.worth)
+            let own = merged[n - 1].own || r.own
+            merged[n - 1].to = to
+            merged[n - 1].worth = worth
+            merged[n - 1].own = own
+            if better { merged[n - 1].why = r.why.clone() }
+        } else { merged.push(r.clone()) }
+    }
+
+    // The best fill about a minute and a half; the user's own marks are always in.
+    let chosen = Vec.filled(merged.len(), false)
+    let filled: i64 = 0
+    let taken: u64 = 0
+    while taken < merged.len() {
+        let best: u64 = 0
+        let found = false
+        for i in 0..merged.len() {
+            if chosen[i] { continue }
+            if !found { best = i; found = true; continue }
+            if merged[i].worth > merged[best].worth || (merged[i].worth == merged[best].worth && merged[i].from < merged[best].from) { best = i }
+        }
+        if !found { break }
+        taken += 1
+        if merged[best].own {
+            chosen[best] = true
+        } else if filled < HIGHLIGHT_BUDGET {
+            chosen[best] = true
+            filled += merged[best].to - merged[best].from
+        }
+    }
+
+    let out: Vec<Highlight> = []
+    for i in 0..merged.len() {
+        if chosen[i] { out.push(Highlight { from: merged[i].from, to: merged[i].to, why: merged[i].why.clone() }) }
+    }
+    out
+}
+
+test "no marks or no time make no highlights" {
+    assert highlights([], 100 * SECOND).len() == 0
+    assert highlights([Mark { at: SECOND, what: .Own }], 0).len() == 0
+}
+
+test "a single kill is one short range" {
+    let r = highlights([Mark { at: 30 * SECOND, what: .Kill }], 60 * SECOND)
+    assert r == [Highlight { from: 20 * SECOND, to: 35 * SECOND, why: "Kill" }]
+}
+
+test "overlapping and very close events become one range" {
+    // The kill's range 10..25 overlaps the own mark's 24..39.
+    let r = highlights([Mark { at: 20 * SECOND, what: .Kill }, Mark { at: 34 * SECOND, what: .Own }], 60 * SECOND)
+    assert r == [Highlight { from: 10 * SECOND, to: 39 * SECOND, why: "Your mark" }]
+    // 16 s apart is two streaks, and their ranges have 1 s between them.
+    let near = highlights([Mark { at: 20 * SECOND, what: .Kill }, Mark { at: 36 * SECOND, what: .Kill }], 60 * SECOND)
+    assert near == [Highlight { from: 10 * SECOND, to: 41 * SECOND, why: "Kill" }]
+}
+
+test "a reaction alone is a small moment" {
+    assert highlights([Mark { at: 30 * SECOND, what: .Laugh }], 60 * SECOND) == [Highlight { from: 20 * SECOND, to: 35 * SECOND, why: "Laughter" }]
+    assert highlights([Mark { at: 30 * SECOND, what: .Shout }], 60 * SECOND) == [Highlight { from: 20 * SECOND, to: 35 * SECOND, why: "Excitement" }]
+    // Deaths and assists alone are not moments.
+    assert highlights([Mark { at: 10 * SECOND, what: .Death }, Mark { at: 20 * SECOND, what: .Assist }], 60 * SECOND).len() == 0
+}
+
+test "kills close together are one multikill, and a death ends it" {
+    let r = highlights([Mark { at: 10 * SECOND, what: .Kill }, Mark { at: 12 * SECOND, what: .Headshot }, Mark { at: 14 * SECOND, what: .Kill }], 60 * SECOND)
+    assert r == [Highlight { from: 0, to: 19 * SECOND, why: "3 kills" }]
+    let split = highlights([Mark { at: 10 * SECOND, what: .Kill }, Mark { at: 12 * SECOND, what: .Death }, Mark { at: 14 * SECOND, what: .Kill }], 60 * SECOND)
+    assert split == [Highlight { from: 0, to: 19 * SECOND, why: "Kill" }]
+}
+
+test "a reaction near an event raises it instead of making a moment of its own" {
+    // Seven kills' ranges are 15 s each, so only six fit the budget. The last one has a laugh, so it
+    // is taken ahead of the sixth plain kill.
+    let marks: Vec<Mark> = []
+    for s in [20i64, 60, 100, 140, 180, 220] { marks.push(Mark { at: s * SECOND, what: .Kill }) }
+    marks.push(Mark { at: 260 * SECOND, what: .Kill })
+    marks.push(Mark { at: 263 * SECOND, what: .Laugh })
+    let r = highlights(marks, 300 * SECOND)
+    assert r.len() == 6
+    assert r[5] == Highlight { from: 250 * SECOND, to: 265 * SECOND, why: "Kill" }
+    assert r[4].from == 170 * SECOND && r.len() == 6
+}
+
+test "two objectives at the same time are one range with the better reason" {
+    let r = highlights([Mark { at: 50 * SECOND, what: .Dragon }, Mark { at: 50 * SECOND, what: .Baron }], 100 * SECOND)
+    assert r == [Highlight { from: 40 * SECOND, to: 55 * SECOND, why: "Baron" }]
+    let r2 = highlights([Mark { at: 50 * SECOND, what: .Baron }, Mark { at: 50 * SECOND, what: .Own }], 100 * SECOND)
+    assert r2 == [Highlight { from: 40 * SECOND, to: 55 * SECOND, why: "Your mark" }]
+}
+
+test "a very short recording is clamped to its length" {
+    assert highlights([Mark { at: SECOND, what: .Kill }], 3 * SECOND) == [Highlight { from: 0, to: 3 * SECOND, why: "Kill" }]
+    assert highlights([Mark { at: 0, what: .Own }], SECOND / 2) == [Highlight { from: 0, to: SECOND / 2, why: "Your mark" }]
+}
+
+test "marks at the very start and end stay inside the recording" {
+    let r = highlights([Mark { at: 0, what: .Own }, Mark { at: 40 * SECOND, what: .Own }], 40 * SECOND)
+    assert r == [Highlight { from: 0, to: 5 * SECOND, why: "Your mark" }, Highlight { from: 30 * SECOND, to: 40 * SECOND, why: "Your mark" }]
+}
+
+test "the budget takes the best, and ties go to the earlier one" {
+    let marks: Vec<Mark> = []
+    for s in [20i64, 50, 80, 110, 140, 170, 200, 230] { marks.push(Mark { at: s * SECOND, what: .Kill }) }
+    let r = highlights(marks.clone(), 300 * SECOND)
+    assert r.len() == 6
+    assert total_time(r) == 90 * SECOND
+    assert r[0].from == 10 * SECOND && r[5].from == 160 * SECOND
+    // Same input, same answer.
+    assert highlights(marks, 300 * SECOND) == r
+}
+
+test "the user's own marks are in even beyond the budget" {
+    let marks: Vec<Mark> = []
+    for s in [20i64, 50, 80, 110, 140, 170] { marks.push(Mark { at: s * SECOND, what: .Kill }) }
+    marks.push(Mark { at: 250 * SECOND, what: .Own })
+    let r = highlights(marks, 300 * SECOND)
+    assert r.len() == 7
+    assert total_time(r) == 105 * SECOND
+    assert r[6] == Highlight { from: 240 * SECOND, to: 255 * SECOND, why: "Your mark" }
+}

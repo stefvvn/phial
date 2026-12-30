@@ -508,6 +508,7 @@ pub fn clip_keys(o: Opened, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'p' }, none, .StepMoment(false))
         v.key(ui.KeyIn.Char { ch: 'n' }, none, .StepMoment(true))
         v.key(ui.KeyIn.Char { ch: 'l' }, none, .ToggleLoop)
+        v.key(ui.KeyIn.Char { ch: 'h' }, none, .Highlights)
         v.key(ui.KeyIn.Char { ch: 'm' }, none, .Mute)
         v.key(ui.KeyIn.Char { ch: 'i' }, none, .MarkFrom)
         v.key(ui.KeyIn.Char { ch: 'o' }, none, .MarkTo)

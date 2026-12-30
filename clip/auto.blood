@@ -57,7 +57,7 @@ priv const STRONGER_MARGIN: u32 = 15
 /// How much higher one must score to take the place of the weakest.
 priv const REPLACE_MARGIN: u32 = 8
 /// Kills this close together are one streak, and headshots this close a double.
-priv const CS_STREAK_GAP: i64 = 15 * SECOND
+pub const CS_STREAK_GAP: i64 = 15 * SECOND
 priv const CS_HS_GAP: i64 = 4 * SECOND
 /// A reaction this soon after something happened in the game belongs to it.
 priv const FUSION_WINDOW: i64 = 8 * SECOND

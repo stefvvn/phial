@@ -19,6 +19,7 @@
 - **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, faceted crystal app & Stream Deck icons, and Astral Starlight Chime sounds, with live theme switching under Settings > Appearance
 - **Copy for Discord**: one-click size-targeted GPU H.264/AAC export (`10 MB` / `50 MB` / `100 MB` limit, lossless fast-path when small enough) straight to the clipboard for `Ctrl+V`. For long recordings, **Frame 30 s** selects a range around the playhead first.
 - **Player review controls**: playback speed (`0.25×` / `0.5×` / `1×` / `2×`), frame-stepping (`,` / `.`), trim-range loop (`l`), four marker styles and major moment navigation (`P` / `N`), which names the moment you land on. Rest the pointer on a key to see what it does and its shortcut
+- **Highlights**: on a long recording, one key (`H`) plays only its best moments back to back in the existing player, and its tip says how long they are
 - **Full screen**: the button at the end of the player, a double-click on the picture, `f` or `F11`. The controls hide while nothing is touched, and `Esc` goes back.
 - **Next and previous clip**: arrows at the sides of the picture, `Page Down` and `Page Up`, or `Ctrl` with the arrow keys, also in full screen. They stay within what you searched for, and after deleting a clip the next one opens.
 - **Skim through a clip in the list**: move the pointer across its picture. Only the clip you point at is opened for it. Pointing at the timeline of an open clip shows that place in a small picture above it.

@@ -35,10 +35,21 @@ priv fn some_clip(path: str, marked: bool) -> Item {
 }
 
 priv fn on_page(item: Item, move items: Vec<Item>, full: bool, classic: bool = false, hover_at: Option<f32> = .None) -> Drawn {
-    let s = State { host: 0, settings: clip.Settings { vial_style: classic }, items, page: .Clip, open: .Some(Opened { to: item.seconds, item: item.clone(), hover_at }), now: clip.SECOND }
+    let o = Opened { to: item.seconds, item: item.clone(), hover_at }
+    if item.taped { o.highlights = clip.highlights(item.marks, (item.seconds * 10_000_000.0).to_i64()) }
+    let s = State { host: 0, settings: clip.Settings { vial_style: classic }, items, page: .Clip, open: .Some(o), now: clip.SECOND }
     s.full.on = full
     s.full.shown = true
     Drawn { s }
+}
+
+/// The switches of the keys of a clip, as drawn: inside the strip when they have words, or beside each other.
+priv fn switches_at(w: ui.Scene<Msg>, full: bool) -> ui.Id {
+    let clip_page = ui.key("window").child("root").child("clip")
+    let row = if full { ui.key("window").child("full").child("over").child("bar").child("controls").child("actions") }
+        else if w.rect_of(clip_page.child("actions_stack")).is_some() { clip_page.child("actions_stack").child("playback") } else { clip_page.child("actions") }
+    let strip = row.child("switches")
+    if w.rect_of(strip.child("inner")).is_some() { strip.child("inner") } else { strip }
 }
 
 test "the picture is above the bar, at the place pointed at, and stays in the window" {
@@ -233,6 +244,53 @@ test "the keys under a clip fit at every width, and stay where they are while it
     // With everything there can be: two rows where it is narrow, then pictures on one, then words. Windows' font is some
     // 30 % narrower than the one of these tests, so words come earlier there.
     assert fits[0] == .Two && fits[4] == .Icons && fits[6] == .Short && fits[fits.len() - 1] == .Short
+    // A recording with Highlights in the strip fits too, and nothing moves while it is trimmed.
+    for wide in [760.0f32, 820.0, 900.0, 1000.0, 1122.0, 1200.0, 1300.0, 1450.0, 1600.0, 1900.0, 2560.0] { for both in [false, true] {
+        let i = some_clip("a.mp4", true)
+        i.taped = true
+        i.seconds = 1232.0
+        i.bytes = 2_500_000_000
+        let d = on_page(i.clone(), [i], false, both)
+        change(mut d, { mut o => o.multi_audio = both; o.at = 1007.0 })
+        if d.s.open is .Some(o) { assert o.highlights.len() == 1 }
+        let page = ui.key("window").child("root").child("clip")
+        let was: Vec<ui.Rect> = []
+        for state in 0..4 {
+            if state == 1 { change(mut d, { mut o => o.from = 990.0; o.to = 1034.8 }) }
+            if state == 2 { change(mut d, { mut o => o.from = 0.0; o.to = 1100.0; o.speed = 25 }) }
+            if state == 3 { change(mut d, { mut o => o.to = 1232.0; o.keep_voice = false }) }
+            let w = drawn_at(d, [wide, 790.0])
+            let end = wide - EDGE
+            let two = w.rect_of(page.child("actions_stack")).is_some()
+            let cut = state == 1 || state == 2 || state == 3 && both
+            let plays = if two { page.child("actions_stack").child("playback") } else { page.child("actions") }
+            assert in_order(w, plays, PLAYS, end) == 9
+            let .Some(sr) = w.rect_of(plays.child("switches")) else { assert false; return }
+            let strip = if w.rect_of(plays.child("switches").child("inner")).is_some() { plays.child("switches").child("inner") } else { plays.child("switches") }
+            let .Some(hr) = w.rect_of(strip.child("highlights")) else { assert false; return }
+            assert hr.x >= sr.x - 0.6 && hr.x + hr.w <= sr.x + sr.w + 0.6 && hr.w >= BUTTON_H - 0.1
+            if two {
+                let row = page.child("actions_stack").child("actions")
+                assert in_order(w, row, FILES, end) == 4 + if cut { 2 } else { 0 }
+            } else {
+                let side = plays.child("side")
+                let .Some(s) = w.rect_of(side) else { assert false; return }
+                let .Some(f) = w.rect_of(plays.child("fill")) else { assert false; return }
+                assert s.x >= f.x + f.w && s.x + s.w <= end + 0.6
+                let files = w.rect_of(side.child("copy")).is_some()
+                if files { assert in_order(w, side, FILES, end) == 4 + if cut { 2 } else { 0 } } else { assert cut && in_order(w, side, TRIMS, end) == 3 }
+            }
+            let now: Vec<ui.Rect> = []
+            for id in [page.child("stage"), page.child("times"), plays.child("speed"), plays.child("switches"), plays.child("time_box"), plays.child("fill")] {
+                let .Some(r) = w.rect_of(id) else { assert false; return }
+                now.push(r)
+            }
+            let last = if two { page.child("actions_stack") } else { page.child("actions") }
+            let .Some(foot) = w.rect_of(last) else { assert false; return }
+            assert std.f32.abs(790.0 - foot.y - foot.h - FOOT) < 0.6
+            if state == 0 { was = now } else { for k in 0..now.len() { assert std.f32.abs(now[k].x - was[k].x) < 0.1 && now[k].y == was[k].y && std.f32.abs(now[k].w - was[k].w) < 0.1 && now[k].h == was[k].h } }
+        }
+    } }
 }
 
 test "loop and the tracks are switched, as words and as pictures" {
@@ -256,6 +314,65 @@ test "loop and the tracks are switched, as words and as pictures" {
         let off = drawn_at(d, [wide, 790.0])
         assert off.rect_of(strip.child("loop").child("lit")).is_none() && off.rect_of(strip.child("voice_audio").child("lit")).is_some()
     }
+}
+
+test "Highlights plays a recording's best moments, and is only under one that has them" {
+    let i = some_clip("a.mp4", false)
+    i.taped = true
+    i.seconds = 20.0
+    i.marks = [clip.Mark { at: 10 * clip.SECOND, what: .Kill }]
+    for full in [false, true] {
+        let d = on_page(i.clone(), [i.clone()], full)
+        let w = drawn_at(d, [1122.0, 790.0])
+        let strip = switches_at(w, full)
+        let .Some(r) = w.rect_of(strip.child("highlights")) else { assert false; return }
+        // What is pointed at says how long the highlights are.
+        w.input_with(mut d, .Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, show_drawn, hear_drawn)
+        let .Some(t) = d.tip else { assert false; return }
+        assert t.said == "Play the highlights, 0:15" && t.keys == "H"
+        press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Highlights
+        w.input_with(mut d, .Key { key: ui.KeyIn.Char { ch: 'h' } }, show_drawn, hear_drawn)
+        assert d.said.len() == 2 && d.said[1] is .Highlights
+        // When it is on it looks on, as the other switches do.
+        change(mut d, { mut o => o.highlighting = true })
+        let on = drawn_at(d, [1122.0, 790.0])
+        assert on.rect_of(strip.child("highlights").child("lit")).is_some()
+        change(mut d, { mut o => o.highlighting = false })
+        let off = drawn_at(d, [1122.0, 790.0])
+        assert off.rect_of(strip.child("highlights").child("lit")).is_none()
+    }
+    // A recording with nothing worth watching has no such key.
+    let quiet = some_clip("b.mp4", false)
+    quiet.taped = true
+    quiet.marks = [clip.Mark { at: 5 * clip.SECOND, what: .Death }, clip.Mark { at: 8 * clip.SECOND, what: .Assist }]
+    let none = on_page(quiet.clone(), [quiet], false)
+    let w = drawn_at(none, [1122.0, 790.0])
+    assert w.rect_of(switches_at(w, false).child("highlights")).is_none()
+    // A short clip has none either.
+    let short = some_clip("c.mp4", true)
+    let d = on_page(short.clone(), [short], false)
+    let w2 = drawn_at(d, [1122.0, 790.0])
+    assert w2.rect_of(switches_at(w2, false).child("highlights")).is_none()
+}
+
+test "highlights go to the next range only after the needle is in the one it was sent to" {
+    let ranges = [
+        clip.Highlight { from: 10 * clip.SECOND, to: 25 * clip.SECOND, why: "Kill" }
+        clip.Highlight { from: 40 * clip.SECOND, to: 55 * clip.SECOND, why: "Baron" }
+    ]
+    // The old place, after pressing Highlights later in the recording, does not skip the first range.
+    assert highlight_move(100.0, 0, false, ranges) == .Stay
+    assert highlight_move(10.0, 0, false, ranges) == .Arrive
+    assert highlight_move(12.0, 0, true, ranges) == .Stay
+    assert highlight_move(25.0, 0, true, ranges) == .Next { index: 1 }
+    // Nor does the end of the last range, while the player is still on its way to the next.
+    assert highlight_move(25.0, 1, false, ranges) == .Stay
+    assert highlight_move(100.0, 1, false, ranges) == .Stay
+    assert highlight_move(40.0, 1, false, ranges) == .Arrive
+    assert highlight_move(54.9, 1, true, ranges) == .Stay
+    assert highlight_move(55.0, 1, true, ranges) == .Done
+    assert highlight_move(10.0, 5, false, ranges) == .Stay
 }
 
 test "the marks to show open right above their key" {

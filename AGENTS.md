@@ -29,6 +29,8 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
+- Watching highlights (`clip/highlights.blood`, `library/state.blood`) only plays ranges in the existing player: it
+  makes no files and changes no trim.
 - Deleting asks first and goes to the recycle bin. The one exception is `recorder/tidy.blood`, which keeps the
   recordings Phial makes on its own within the room the user set. It may only delete those (`sess` in the file), with
   the name they were saved under and no star, and nothing when the stars cannot be read.
