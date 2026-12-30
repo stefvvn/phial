@@ -866,10 +866,12 @@ priv fn storage_section(s: State, st: clip.Storage, mut v: ui.View<Msg>) needs {
             for i in STORAGE_GAMES..st.games.len() { rest += st.games[i].bytes }
             storage_game_row(mut v, "other", "Other games", rest, st.total, bar_w)
         }
-        let safe = if st.stars_ok {
-            "${storage_size(st.protected)} is safe; Phial may delete ${storage_size(st.reclaimable)} on its own when it needs room."
+        let safe = if !s.settings.auto_record || s.settings.record_space == 0 {
+            "Phial deletes none of it on its own."
+        } else if st.stars_ok {
+            "${storage_size(st.protected)} is safe. Phial may delete ${storage_size(st.reclaimable)} of recordings it made on its own, when they need the room."
         } else {
-            "${storage_size(st.total)} is safe; stars could not be read, so Phial may delete nothing on its own."
+            "Your stars could not be read, so Phial deletes nothing on its own."
         }
         v.row("safe", ui.Box { align: .Center, h: .Fixed(26.0), pad: ROW }) { mut v =>
             v.text("text", fitted(mut v, safe, 12.0, ui.FACE_REGULAR, inner), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
@@ -927,6 +929,14 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     choices(mut v, "discord_limit", "Discord clip size limit", ["10 MB", "50 MB", "100 MB"], [10, 50, 100], c.discord_mb, { n => .DiscordLimit(n) })
                     switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
                 }
+                // The last of its page: it is there once the drive has answered, and nothing may move for it.
+                if s.scanned && s.disk.is_some() {
+                    if s.storage is .Some(st) {
+                        section(mut v, "disk", "On the disk", "What your clips, recordings and screenshots take.") { mut v =>
+                            storage_section(s, st, mut v)
+                        }
+                    }
+                }
             } else if tab == 1 {
                 let eff_note = if c.record_space == 0 {
                     "Phial never deletes them, so keep an eye on the disk."
@@ -944,13 +954,6 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     if c.auto_record {
                         choices(mut v, "space", "Space for these recordings", ["Auto", "50 GB", "100 GB", "250 GB", "500 GB", "No limit"], [clip.RECORD_SPACE_AUTO, 50, 100, 250, 500, 0], c.record_space, { n => .RecordSpace(n) })
                         if s.disk is .Some(disk) { headroom_meter(s, disk, mut v) }
-                    }
-                }
-                if s.scanned && s.disk.is_some() {
-                    if s.storage is .Some(st) {
-                        section(mut v, "disk", "On the disk", "What your clips, recordings and screenshots take. Nothing here deletes anything.") { mut v =>
-                            storage_section(s, st, mut v)
-                        }
                     }
                 }
                 section(mut v, "auto", "Auto clips", "Saves a clip when people laugh or yell, and of big plays. Phial listens on this computer only.") { mut v =>

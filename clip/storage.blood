@@ -82,11 +82,11 @@ pub fn storage(files: [DiskFile], stars_ok: bool, user_gb: u32, drive: Option<(u
         else { .Equal }
     })
     let eligible: Vec<Stored> = []
-    let where: Vec<u64> = []
+    let place: Vec<u64> = []
     for i in 0..files.len() {
         if can_clean(files[i], stars_ok) {
             eligible.push(Stored { saved: files[i].saved, bytes: files[i].bytes })
-            where.push(i)
+            place.push(i)
             out.reclaimable += files[i].bytes
         }
     }
@@ -99,7 +99,7 @@ pub fn storage(files: [DiskFile], stars_ok: bool, user_gb: u32, drive: Option<(u
         user_record_cap(user_gb, 0)
     }
     for i in too_much(eligible, 0, most) {
-        out.going.push(where[i])
+        out.going.push(place[i])
         out.going_bytes += eligible[i].bytes
     }
     out

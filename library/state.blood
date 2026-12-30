@@ -908,11 +908,12 @@ pub fn State.starred(s: State, path: str) -> bool {
     s.stars.any({ k => k == key })
 }
 
-/// Works out what the clips on show take on disk from what the list already knows. Grouping and
-/// sorting thousands takes more than a draw should, so this runs when the page opens or the list changes.
+/// Works out what all clips take on disk from what the list already knows. Grouping and sorting thousands
+/// takes more than a draw should, so this runs when the settings open or something in it changes under them.
 pub fn State.refresh_storage(mut s: State) {
+    if s.page != .Settings { return }
     let files: Vec<clip.DiskFile> = []
-    for item in s.items {
+    for item in s.all_items {
         let kind: clip.Kind = if !item.video { .Screenshot } else if item.session { .Session } else if item.taped { .Recording } else { .Clip }
         let key = clip.star_key(item.path)
         files.push(clip.DiskFile {
