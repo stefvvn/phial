@@ -76,6 +76,18 @@ test "the picture is above the bar, at the place pointed at, and stays in the wi
     } } } }
 }
 
+test "what Phial says under an open clip is not over its time and keys" {
+    for size in [[1280.0f32, 800.0], [1900.0, 1000.0], [820.0, 600.0]] { for marked in [false, true] {
+        let i = some_clip("a.mp4", marked)
+        let d = on_page(i.clone(), [i], false, false, .None)
+        d.s.notice = "Saved the covered copy (429 KB)"
+        let w = drawn_at(d, size)
+        let .Some(pill) = w.rect_of(ui.key("window").child("notice").child("pill")) else { assert false; return }
+        let .Some(bar) = w.rect_of(ui.key("window").child("root").child("clip").child("times").child("timeline")) else { assert false; return }
+        assert pill.y + pill.h <= bar.y && pill.y > size[1] / 3.0
+    } }
+}
+
 test "the arrows at the sides of a clip go to the ones beside it" {
     let items: Vec<Item> = [some_clip("a.mp4", false), some_clip("b.mp4", false), some_clip("c.mp4", false)]
     for full in [false, true] {

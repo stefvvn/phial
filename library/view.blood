@@ -68,7 +68,8 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         // Above the strip, which is in the way of it.
         let strip_lift: f32 = if s.uploading.is_some() && s.exporting.is_some() { raised + STRIP_ROOM * 2.0 }
             else if s.uploading.is_some() || s.exporting.is_some() { raised + STRIP_ROOM }
-            else { 0.0 }
+            // Over the picture of an open clip, not over the time and the keys under it.
+            else { lift(s, mut v) }
         if s.full.on { strip_lift = if s.full.shown { FULL_BAR } else { 0.0 } }
         if s.crash_pending.len() > 0 { crash_notice(s, strip_lift + if s.notice.len() > 0 { 52.0 } else { 0.0 }, mut v) }
         if s.notice.len() > 0 { notice(s.notice, strip_lift, mut v) }

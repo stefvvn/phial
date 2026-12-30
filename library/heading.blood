@@ -7,9 +7,14 @@ priv const STREAK: i64 = 15 * clip.SECOND
 priv const LOL_STREAK: i64 = 10 * clip.SECOND
 
 /// What the card and the page of a clip are headed with: its name, or `Triple kill · Mirage`, or for a whole
-/// match who or where it was, or else the game.
+/// match who or where it was, or else the game. A copy says what it is, or it could not be told from the clip beside it.
 pub fn Item.heading(i: Item) -> str {
     if i.name.len() > 0 { return i.name.clone() }
+    let kind = clip.copy_kind(i.source, clip.stem_of(i.path))
+    if kind.len() > 0 { "${i.told()} (${kind})" } else { i.told() }
+}
+
+priv fn Item.told(i: Item) -> str {
     if i.played() is .Some(s) { let kind = s.kind(i.place); return if kind.len() > 0 { "${s.champion} · ${kind}" } else { s.champion.clone() } }
     if i.wow_played() is .Some(w) { let h = w.headline(); if h.len() > 0 { return h } }
     let did = if i.taped { "" } else { i.deed() }
@@ -89,6 +94,18 @@ test "a clip is headed with what happened and where" {
     assert saved_of(cs, "Mirage", "", [(1, .Kill), (4, .Death), (6, .Kill)]).heading() == "2 kills · Mirage"
     assert saved_of(cs, "", "", [(1, .Kill)]).heading() == "1 kill · Counter-Strike 2" && saved_of(cs, "Mirage", "", []).heading() == "Mirage · Counter-Strike 2"
     assert saved_of("DOOM", "", "", [(1, .Own)]).heading() == "DOOM" && saved_of("DOOM", "", "Laughter", []).heading() == "Laughter · DOOM"
+}
+
+test "a copy is headed like its clip, and says what it is" {
+    let i = saved_of("DOOM", "", "", [(1, .Kill), (3, .Kill)])
+    i.path = "D:\\Clips\\DOOM\\DOOM 2026-12-25 13.39.11.mp4"
+    assert i.heading() == "Double kill · DOOM"
+    i.path = "D:\\Clips\\DOOM\\DOOM 2026-12-25 13.39.11 (covered).mp4"
+    assert i.heading() == "Double kill · DOOM (covered)"
+    i.path = "D:\\Clips\\DOOM\\DOOM 2026-12-25 13.39.11 trim.mp4"
+    assert i.heading() == "Double kill · DOOM"
+    i.name = "The good one"
+    assert i.heading() == "The good one"
 }
 
 test "a League clip is headed with the champion, and says what was stolen" {
