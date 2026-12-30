@@ -296,6 +296,8 @@ pub struct State {
     pub choosing_game: bool = false
     /// The keys of what has a star.
     pub stars: Vec<str> = []
+    /// Whether `stars` could be read. When not, nothing is reclaimable.
+    pub stars_ok: bool = true
     /// The clip that is getting a name, and the name so far.
     pub naming: Option<Naming> = .None
     pub scanned: bool = false
@@ -434,6 +436,8 @@ pub struct State {
     /// The performance snapshot and its short on-demand sampler.
     pub perf: Perf = Perf {}
     pub last_export: Option<ExportStats> = .None
+    /// What the clips take on disk, worked out when Settings opens or the list changes.
+    pub storage: Option<clip.Storage> = .None
     pub quitting: bool = false
 }
 
@@ -540,7 +544,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.page = page
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d) }
+            if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d); s.refresh_storage() }
             if page == .Builds { s.look_for_builds(d) }
             if page == .Performance { s.start_performance(d) }
             s.keep_sample()
@@ -763,7 +767,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .Marks => s.settings.marks = !s.settings.marks
         .OpenAfter => s.settings.open_after = !s.settings.open_after
         .AutoRecord => { s.settings.auto_record = !s.settings.auto_record; s.ask_disk(d) }
-        .RecordSpace(v) => { s.settings.record_space = v; s.ask_disk(d) }
+        .RecordSpace(v) => { s.settings.record_space = v; s.ask_disk(d); s.refresh_storage() }
         .AutoClip => { s.settings.auto_clip = !s.settings.auto_clip; s.want_model(d) }
         .AutoVoice => { s.settings.auto_voice = !s.settings.auto_voice; s.want_model(d) }
         .AutoEvents => s.settings.auto_events = !s.settings.auto_events
@@ -970,6 +974,29 @@ pub fn State.starred(s: State, path: str) -> bool {
     s.stars.any({ k => k == key })
 }
 
+/// Works out what all clips take on disk from what the list already knows. Grouping and sorting thousands
+/// takes more than a draw should, so this runs when the settings open or something in it changes under them.
+pub fn State.refresh_storage(mut s: State) {
+    if s.page != .Settings { return }
+    let files: Vec<clip.DiskFile> = []
+    for item in s.all_items {
+        let kind: clip.Kind = if !item.video { .Screenshot } else if item.session { .Session } else if item.taped { .Recording } else { .Clip }
+        let key = clip.star_key(item.path)
+        files.push(clip.DiskFile {
+            game: item.source.clone(),
+            bytes: item.bytes,
+            kind,
+            starred: s.stars.any({ k => k == key }),
+            as_saved: clip.as_saved(item.source, clip.stem_of(item.path)),
+            saved: item.saved,
+        })
+    }
+    let drive: Option<(u64, u64)> = if s.disk is .Some(d) {
+        if d.total > 0 { .Some((d.free, d.total)) } else { .None }
+    } else { .None }
+    s.storage = .Some(clip.storage(files, s.stars_ok, s.settings.record_space, drive))
+}
+
 priv fn State.apply_filter(mut s: State) {
     // The last clip of the game may be gone.
     if s.narrow.game.len() > 0 && !s.all_items.any({ i => i.source == s.narrow.game }) { s.narrow.game = "" }
@@ -977,6 +1004,7 @@ priv fn State.apply_filter(mut s: State) {
     let look = Look.new(s.narrow.words.value, s.zone, day_of(s.today, s.zone))
     for i in s.all_items { if s.narrow.keeps(i, s.starred(i.path), look) { kept.push(i.clone()) } }
     s.items = kept
+    s.refresh_storage()
 }
 
 /// Shows what the list is narrowed down to now, from the top.
@@ -999,7 +1027,9 @@ priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, st
     s.stars = left
     // The recorder deletes what has no star.
     if !win.save_stars(s.stars) { s.stars = before; s.say("Could not save the star"); return }
+    s.stars_ok = true
     if s.narrow.sort == .Starred { s.apply_filter(); s.asked = .None; s.selected = [p.clone() for p in s.selected if s.items.any({ i => i.path == p })] }
+    s.refresh_storage()
 }
 
 /// Gives a file another name in its folder.
@@ -1246,6 +1276,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.disk = stats
             s.disk_at = s.now
             s.disk_waiting = false
+            s.refresh_storage()
             s.dirty = true
         }
         .Thumb { path, picture } => {
