@@ -31,8 +31,8 @@ priv const REACTION_WORTH: u32 = 100
 /// One moment before it is widened to a range.
 priv struct Event { first: i64, last: i64, worth: u32, why: str, own: bool }
 
-/// A range before the budget picks it.
-priv struct Range { from: i64, to: i64, worth: u32, why: str, own: bool }
+/// A range, and what it is worth.
+priv struct Range { from: i64, to: i64, worth: u32, why: str }
 
 /// How long all of these are together, in 100 ns.
 pub fn total_time(ranges: [Highlight]) -> i64 {
@@ -108,58 +108,51 @@ pub fn highlights(marks: [Mark], length: i64) -> Vec<Highlight> {
         }
     }
 
-    let ranges: Vec<Range> = []
+    // The best first, and of equals the earlier.
+    events.sort_by({ a, b =>
+        if a.worth != b.worth { if a.worth > b.worth { .Less } else { .Greater } }
+        else if a.first < b.first { .Less } else if a.first > b.first { .Greater } else { .Equal }
+    })
+    // The user's own marks are always in. The rest is added until it fills about a minute and a half, before any
+    // are joined: in a busy match everything touches, and all of it would be one moment.
+    let own: Vec<Range> = []
+    for e in events { if e.own { add_range(mut own, e, length) } }
+    let chosen = own.clone()
+    let free = time_of(own) + HIGHLIGHT_BUDGET
     for e in events {
-        let from = std.num.max(e.first - BEFORE, 0)
-        let to = std.num.min(e.last + AFTER, length)
-        if to > from { ranges.push(Range { from, to, worth: e.worth, why: e.why.clone(), own: e.own }) }
+        if e.own { continue }
+        if time_of(chosen) >= free { break }
+        add_range(mut chosen, e, length)
     }
-    if ranges.len() == 0 { return [] }
-    ranges.sort_by_key({ r => r.from })
+    [Highlight { from: r.from, to: r.to, why: r.why.clone() } for r in chosen]
+}
 
-    // Overlapping or very close ranges are one, keeping the best reason.
-    let merged: Vec<Range> = []
-    for r in ranges {
-        let n = merged.len()
-        if n > 0 && r.from - merged[n - 1].to < MERGE_GAP {
-            let better = r.worth > merged[n - 1].worth
-            let to = std.num.max(merged[n - 1].to, r.to)
-            let worth = std.num.max(merged[n - 1].worth, r.worth)
-            let own = merged[n - 1].own || r.own
-            merged[n - 1].to = to
-            merged[n - 1].worth = worth
-            merged[n - 1].own = own
-            if better { merged[n - 1].why = r.why.clone() }
-        } else { merged.push(r.clone()) }
-    }
-
-    // The best fill about a minute and a half; the user's own marks are always in.
-    let chosen = Vec.filled(merged.len(), false)
-    let filled: i64 = 0
-    let taken: u64 = 0
-    while taken < merged.len() {
-        let best: u64 = 0
-        let found = false
-        for i in 0..merged.len() {
-            if chosen[i] { continue }
-            if !found { best = i; found = true; continue }
-            if merged[i].worth > merged[best].worth || (merged[i].worth == merged[best].worth && merged[i].from < merged[best].from) { best = i }
-        }
-        if !found { break }
-        taken += 1
-        if merged[best].own {
-            chosen[best] = true
-        } else if filled < HIGHLIGHT_BUDGET {
-            chosen[best] = true
-            filled += merged[best].to - merged[best].from
+/// Adds what surrounds an event to `ranges`, which are in order and apart. What it overlaps or nearly touches
+/// becomes one with it, for the best of the reasons.
+priv fn add_range(mut ranges: Vec<Range>, e: Event, length: i64) {
+    let r = Range { from: std.num.max(e.first - BEFORE, 0), to: std.num.min(e.last + AFTER, length), worth: e.worth, why: e.why.clone() }
+    if r.to <= r.from { return }
+    let out: Vec<Range> = []
+    let placed = false
+    for o in ranges {
+        if o.to + MERGE_GAP <= r.from { out.push(o.clone()) }
+        else if r.to + MERGE_GAP <= o.from {
+            if !placed { out.push(r.clone()); placed = true }
+            out.push(o.clone())
+        } else {
+            if o.worth > r.worth { r.worth = o.worth; r.why = o.why.clone() }
+            r.from = std.num.min(r.from, o.from)
+            r.to = std.num.max(r.to, o.to)
         }
     }
+    if !placed { out.push(r) }
+    ranges = out
+}
 
-    let out: Vec<Highlight> = []
-    for i in 0..merged.len() {
-        if chosen[i] { out.push(Highlight { from: merged[i].from, to: merged[i].to, why: merged[i].why.clone() }) }
-    }
-    out
+priv fn time_of(ranges: [Range]) -> i64 {
+    let total: i64 = 0
+    for r in ranges { total += r.to - r.from }
+    total
 }
 
 test "no marks or no time make no highlights" {
@@ -244,4 +237,14 @@ test "the user's own marks are in even beyond the budget" {
     assert r.len() == 7
     assert total_time(r) == 105 * SECOND
     assert r[6] == Highlight { from: 240 * SECOND, to: 255 * SECOND, why: "Your mark" }
+}
+
+test "a match full of kills is not one long moment" {
+    // Six minutes of single kills 16 s apart, whose ranges all touch, with three more right after one of them. The next is 13 s later and belongs to them.
+    let marks: Vec<Mark> = []
+    for i in 0..24i64 { marks.push(Mark { at: (20 + i * 16) * SECOND, what: .Kill }) }
+    for i in 1..4i64 { marks.push(Mark { at: (20 + 10 * 16 + i) * SECOND, what: .Kill }) }
+    let r = highlights(marks, 500 * SECOND)
+    assert total_time(r) >= HIGHLIGHT_BUDGET && total_time(r) < HIGHLIGHT_BUDGET + 30 * SECOND
+    assert r.any({ h => h.why == "5 kills" })
 }

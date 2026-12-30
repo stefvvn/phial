@@ -1413,16 +1413,25 @@ priv const STEPS: f64 = 6000.0
 @derive(Copy, Eq) pub enum HighlightMove { Stay, Arrive, Next { index: u64 }, Done }
 
 /// Seeking takes time, so what the player still says after a jump is not taken for the range it was sent away from.
-pub fn highlight_move(at: f64, index: u64, arrived: bool, ranges: [clip.Highlight]) -> HighlightMove {
-    if index >= ranges.len() { return .Stay }
+/// `ended` is whether the player is at the end of the film, which can be a little before the last range is over.
+pub fn highlight_move(at: f64, index: u64, arrived: bool, ended: bool, ranges: [clip.Highlight]) -> HighlightMove {
+    if index >= ranges.len() { return .Done }
+    let after: HighlightMove = if index + 1 < ranges.len() { .Next { index: index + 1 } } else { .Done }
+    if ended { return after }
     let from = ranges[index].from.to_f64() / 10_000_000.0
     let to = ranges[index].to.to_f64() / 10_000_000.0
     if !arrived {
-        if at >= from - 0.05 && at <= std.num.min(from + 1.0, to) { return .Arrive }
+        // Not only at its start: a busy computer may look for the first time some seconds into it.
+        if at >= from - 0.05 && at <= to - 0.5 { return .Arrive }
         return .Stay
     }
-    if at < to - 0.01 { return .Stay }
-    if index + 1 < ranges.len() { .Next { index: index + 1 } } else { .Done }
+    if at < to - 0.01 { .Stay } else { after }
+}
+
+/// What is said over the timeline as a range begins: why it is one, and how many there are.
+pub fn highlight_label(ranges: [clip.Highlight], index: u64, now: i64) -> Landed {
+    let r = ranges[index]
+    Landed { said: "${r.why}, ${index + 1} of ${ranges.len()}", at: r.from.to_f64() / 10_000_000.0, until: now + 3 * clip.SECOND }
 }
 
 /// Keeps the open clip's clock, and plays the kept part round and round. True when the needle has moved.
@@ -1450,13 +1459,14 @@ priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
             // The player's clock steps back a little when the sound starts. The needle waits for it.
             if at > o.at || o.at - at > 0.3 { o.at = at }
             if o.highlighting && o.highlights.len() > 0 {
-                match highlight_move(o.at, o.highlight_at, o.highlight_arrived, o.highlights) {
+                match highlight_move(o.at, o.highlight_at, o.highlight_arrived, p.ended(), o.highlights) {
                     .Stay => {}
                     .Arrive => o.highlight_arrived = true
                     .Next { index } => {
                         let next_at = o.highlights[index].from.to_f64() / 10_000_000.0
                         o.highlight_at = index
                         o.highlight_arrived = false
+                        o.landed = .Some(highlight_label(o.highlights, index, win.now()))
                         o.at = next_at
                         o.early = 0
                         go(mut o, next_at)
@@ -1465,8 +1475,6 @@ priv fn step(mut o: Opened) -> bool needs { win.Os, std.Unsafe } {
                         return true
                     }
                     .Done => {
-                        let end = o.highlights[o.highlight_at].to.to_f64() / 10_000_000.0
-                        o.at = end
                         o.playing = false
                         o.highlighting = false
                         o.highlight_arrived = false
@@ -1592,6 +1600,7 @@ pub fn State.playback(mut s: State, msg: Msg) needs { win.Os, std.Unsafe } {
                     o.highlight_at = 0
                     o.highlight_arrived = false
                     o.playing = true
+                    o.landed = .Some(highlight_label(o.highlights, 0, win.now()))
                     goto = .Some(o.highlights[0].from.to_f64() / 10_000_000.0)
                 }
             }

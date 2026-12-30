@@ -362,17 +362,22 @@ test "highlights go to the next range only after the needle is in the one it was
         clip.Highlight { from: 40 * clip.SECOND, to: 55 * clip.SECOND, why: "Baron" }
     ]
     // The old place, after pressing Highlights later in the recording, does not skip the first range.
-    assert highlight_move(100.0, 0, false, ranges) == .Stay
-    assert highlight_move(10.0, 0, false, ranges) == .Arrive
-    assert highlight_move(12.0, 0, true, ranges) == .Stay
-    assert highlight_move(25.0, 0, true, ranges) == .Next { index: 1 }
+    assert highlight_move(100.0, 0, false, false, ranges) == .Stay
+    assert highlight_move(10.0, 0, false, false, ranges) == .Arrive
+    // Also when the computer was too busy to look at once.
+    assert highlight_move(14.0, 0, false, false, ranges) == .Arrive
+    assert highlight_move(12.0, 0, true, false, ranges) == .Stay
+    assert highlight_move(25.0, 0, true, false, ranges) == .Next { index: 1 }
     // Nor does the end of the last range, while the player is still on its way to the next.
-    assert highlight_move(25.0, 1, false, ranges) == .Stay
-    assert highlight_move(100.0, 1, false, ranges) == .Stay
-    assert highlight_move(40.0, 1, false, ranges) == .Arrive
-    assert highlight_move(54.9, 1, true, ranges) == .Stay
-    assert highlight_move(55.0, 1, true, ranges) == .Done
-    assert highlight_move(10.0, 5, false, ranges) == .Stay
+    assert highlight_move(25.0, 1, false, false, ranges) == .Stay
+    assert highlight_move(100.0, 1, false, false, ranges) == .Stay
+    assert highlight_move(40.0, 1, false, false, ranges) == .Arrive
+    assert highlight_move(54.9, 1, true, false, ranges) == .Stay
+    assert highlight_move(55.0, 1, true, false, ranges) == .Done
+    // A film can be over a little before its last range.
+    assert highlight_move(54.6, 1, true, true, ranges) == .Done
+    assert highlight_move(10.0, 5, false, false, ranges) == .Done
+    assert highlight_label(ranges, 1, 0).said == "Baron, 2 of 2"
 }
 
 test "the marks to show open right above their key" {
