@@ -280,6 +280,27 @@ pub fn about(path: str) -> About needs { std.sys.Fs } {
     About { lead, w: video.width, h: video.height, frame_sec: frame_duration(video), hevc: video.hevc, multi_audio: m.has_separate_audio(), wave: m.wave }
 }
 
+/// How long a picture lasts in the file, from its own tables when `about` could not read it:
+/// an MP4's video track timing or an MKV's DefaultDuration.
+priv fn source_frame_sec(path: str, info: About) -> f64 needs { std.sys.Fs } {
+    if clip.is_mkv(path) {
+        let head = try {
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            read_part(fd, 0, 65_536)?
+        } catch { std.sys.IoError { .. } => [] }
+        if clip.mkv_frame_seconds(head.view_of()) is .Some(sec) { return sec }
+        return info.frame_sec
+    }
+    let moov = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        read_moov(fd)?
+    } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => [] }
+    if clip.video_frame_seconds(moov.view_of()) is .Some(sec) { return sec }
+    info.frame_sec
+}
+
 /// Average frame duration of a video stream in seconds, clamped to 15..240 fps (defaults to 60 fps).
 pub fn frame_duration(video: clip.Stream) -> f64 {
     let sum: i64 = 0
@@ -528,7 +549,7 @@ priv fn run_discord_transcode(
     for attempt in 0..2u32 {
         let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
         let res = try {
-            win.transcode(path, dst, from, to, info.lead, audio_stream, p, .None, progress)?
+            win.transcode(path, dst, from, to, info.lead, audio_stream, p, .None, [], progress)?
         } catch {
             win.Error { what, .. } => {
                 let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
@@ -587,10 +608,10 @@ pub fn export_upright(
     let has_audio = !info.multi_audio || keep_game || keep_voice
     let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
     let base = try { base_of(path, folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
-    let final = upright_destination(base)
-    let temp = upright_temp(final)
+    let final = film_destination(base, "upright")
+    let temp = film_temp(final)
     let res = try {
-        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(cut), progress)?
+        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(cut), [], progress)?
     } catch {
         win.Error { what, .. } => {
             remove_quiet(temp)
@@ -608,7 +629,7 @@ pub fn export_upright(
                 remove_quiet(temp)
                 fail TrimError { why: "Could not finish the upright clip" }
             }
-            let out = upright_destination(base)
+            let out = film_destination(base, "upright")
             let renamed = try { std.sys.Fs.rename(temp, out)?; true } catch { std.sys.IoError { .. } => false }
             if !renamed {
                 remove_quiet(temp)
@@ -620,19 +641,94 @@ pub fn export_upright(
     }
 }
 
-/// `<base> (upright).mp4`, with a number when that one exists.
-priv fn upright_destination(base: str) -> str needs { std.sys.Fs } {
-    let out = "${base} (upright).mp4"
+pub enum CoverExport {
+    Ready { path: str, bytes: u64 }
+    Cancelled
+}
+
+/// Saves `[from, to]` of `path` beside it, or in `folder` when one is given, as an MP4 with
+/// `boxes` painted solid black over the picture. The picture keeps its own size (even, at most
+/// 3840 by 2160) and frame rate up to 60, and the sounds that are kept. The result is written
+/// under a temporary name and renamed when it is whole. `seen` is its size as the window played
+/// it. Only that temporary file is removed when it fails or is cancelled.
+pub fn export_cover(
+    path: str,
+    from: f64,
+    to: f64,
+    keep_game: bool,
+    keep_voice: bool,
+    boxes: [clip.Cover],
+    seen: [u32; 2],
+    folder: str,
+    progress: |u32| -> bool,
+) -> CoverExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let info = about(path)
+    if info.w == 0 || info.h == 0 {
+        // A film of another program. The window knows its size from playing it.
+        if seen[0] < 32 || seen[1] < 32 { fail TrimError { why: "Could not read the size of this clip" } }
+        info.w = seen[0]
+        info.h = seen[1]
+    }
+    let from_sec = std.num.max(from, 0.0)
+    let to_sec = if to > from_sec { std.num.min(to, from_sec + 24.0 * 3600.0) } else { from_sec + 0.1 }
+    let frame_sec = source_frame_sec(path, info)
+    let src_fps = if frame_sec > 0.001 { std.f64.round(1.0 / frame_sec).to_u32() } else { 60 }
+    let fps = std.num.clamp(src_fps, 1, clip.COVER_MOST_FPS)
+    let (out_w, out_h) = clip.cover_size(info.w, info.h)
+    let plan = clip.EncodePlan {
+        width: out_w, height: out_h, fps,
+        video_bps: clip.cover_video_bps(out_w, out_h, fps),
+        audio_bps: clip.COVER_AUDIO_BPS, target_bytes: 0
+    }
+    let has_audio = !info.multi_audio || keep_game || keep_voice
+    let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
+    let base = try { base_of(path, folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
+    let final = film_destination(base, "covered")
+    let temp = film_temp(final)
+    let res = try {
+        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .None, boxes, progress)?
+    } catch {
+        win.Error { what, .. } => {
+            remove_quiet(temp)
+            fail TrimError { why: "Could not ${what}" }
+        }
+    }
+    match res {
+        .Cancelled => {
+            remove_quiet(temp)
+            .Cancelled
+        }
+        .Done(_) => {
+            let laid = try { upright_layout(temp, path, from_sec, to_sec, keep_game, keep_voice)?; true } catch { std.sys.IoError { .. } => false }
+            if !laid {
+                remove_quiet(temp)
+                fail TrimError { why: "Could not finish the covered clip" }
+            }
+            let out = film_destination(base, "covered")
+            let renamed = try { std.sys.Fs.rename(temp, out)?; true } catch { std.sys.IoError { .. } => false }
+            if !renamed {
+                remove_quiet(temp)
+                fail TrimError { why: "Could not finish the covered clip" }
+            }
+            let bytes = try { std.sys.Fs.stat(out)?.len } catch { std.sys.IoError { .. } => 0 }
+            .Ready { path: out, bytes }
+        }
+    }
+}
+
+/// `<base> (<what>).mp4`, with a number when that one exists.
+priv fn film_destination(base: str, what: str) -> str needs { std.sys.Fs } {
+    let out = "${base} (${what}).mp4"
     let n: u64 = 2
     while exists_or_true(out) {
-        out = "${base} (upright ${n}).mp4"
+        out = "${base} (${what} ${n}).mp4"
         n += 1
     }
     out
 }
 
 /// A temporary name of our own that is not there yet.
-priv fn upright_temp(final: str) -> str needs { std.sys.Fs } {
+priv fn film_temp(final: str) -> str needs { std.sys.Fs } {
     // Not .part: the recorder takes those for recordings to finish.
     let out = "${final}.new"
     let n: u64 = 2

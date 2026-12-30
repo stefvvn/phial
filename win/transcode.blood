@@ -18,7 +18,8 @@ pub enum TranscodeOut {
 
 /// Transcodes `[from_sec, to_sec]` of `src_path` to an H.264/AAC MP4 at `dst_path` according to `plan`.
 /// With `cut`, the reader is asked for the cut's scaled size and each picture is copied out at its
-/// cut size; without it the picture is written as it comes.
+/// cut size. `covers` are painted black after any scaling or cut and before the encoder. Without
+/// either, the picture is written as it comes.
 /// `audio_stream` is 1 (mixed), 2 (Game), 3 (Voice), or None (muted).
 /// `progress` is called with `0..=99` percent and returns `false` to cancel.
 pub fn transcode(
@@ -30,6 +31,7 @@ pub fn transcode(
     audio_stream: Option<u32>,
     plan: clip.EncodePlan,
     cut: Option<clip.Upright>,
+    covers: [clip.Cover],
     progress: |u32| -> bool,
 ) -> TranscodeOut needs { Os, std.Unsafe, std.sys.Fs } fails { Error } {
     let _ = Api.mf_startup(MF_VERSION, 1)
@@ -86,19 +88,21 @@ pub fn transcode(
     ok(Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, v_idx, 1), "select video stream")?
 
     // Request NV12 at target scaled resolution; fall back to native NV12 if driver declines scaling.
+    let painting = covers.len() > 0
     let want_w = if cut is .Some(u) { u.scaled_w } else { plan.width }
     let want_h = if cut is .Some(u) { u.scaled_h } else { plan.height }
     let v_dec = media_type()?
     let _ = set_guid(v_dec, MF_MT_MAJOR_TYPE, MFMediaType_Video)
     let _ = set_guid(v_dec, MF_MT_SUBTYPE, MFVideoFormat_NV12)
     let _ = set_u64(v_dec, MF_MT_FRAME_SIZE, pair(want_w, want_h))
-    if cut is .Some(_) { let _ = set_u64(v_dec, MF_MT_FRAME_RATE, pair(plan.fps, 1)) }
+    if cut is .Some(_) || painting { let _ = set_u64(v_dec, MF_MT_FRAME_RATE, pair(plan.fps, 1)) }
     let set_v = Call.i3(method(reader, IMFSourceReader_SetCurrentMediaType), reader, v_idx, 0, v_dec)
     release(v_dec)
     let out_w = plan.width
     let out_h = plan.height
     if set_v < 0 {
         if cut is .Some(_) { fail Error { what: "scale this clip for upright", hr: set_v.to_u32() } }
+        if painting { fail Error { what: "scale this clip for covers", hr: set_v.to_u32() } }
         let v_plain = media_type()?
         let _ = set_guid(v_plain, MF_MT_MAJOR_TYPE, MFMediaType_Video)
         let _ = set_guid(v_plain, MF_MT_SUBTYPE, MFVideoFormat_NV12)
@@ -123,8 +127,12 @@ pub fn transcode(
         }
         out_w = u.width
         out_h = u.height
+    } else if painting {
+        if actual_sz == 0 || out_w != plan.width || out_h != plan.height {
+            fail Error { what: "scale this clip for covers", hr: 0x8000_4005u32 }
+        }
     }
-    let stride_attr: i32 = if cut is .Some(_) {
+    let stride_attr: i32 = if cut is .Some(_) || painting {
         wr32(scratch, 112, 0)
         if Call.guid_1(method(v_in_type, IMFAttributes_GetUINT32), v_in_type, [MF_MT_DEFAULT_STRIDE], scratch + 112) >= 0 {
             rd32(scratch, 112).to_i32()
@@ -181,7 +189,7 @@ pub fn transcode(
     release(v_out)
     ok(add_v, "add H.264 stream")?
     let v_sink_idx = rd32(scratch, 8).to_u64()
-    let v_feed: u64 = if cut is .Some(u) { nv12_type(u.width, u.height, plan.fps)? } else { 0 }
+    let v_feed: u64 = if cut is .Some(u) { nv12_type(u.width, u.height, plan.fps)? } else if painting { nv12_type(out_w, out_h, plan.fps)? } else { 0 }
     let in_hr = Call.i3(method(writer, IMFSinkWriter_SetInputMediaType), writer, v_sink_idx, if v_feed != 0 { v_feed } else { v_in_type }, 0)
     if v_feed != 0 { release(v_feed) }
     ok(in_hr, "configure H.264 encoder input")?
@@ -266,7 +274,11 @@ pub fn transcode(
                     let final_ts = if last_v_out >= 0 && out_ts <= last_v_out { last_v_out + 10_000 } else { out_ts }
                     let duration = if min_v_step > 0 { 10_000_000 / plan.fps.to_i64() } else { 0 }
                     let made: Option<u64> = if cut is .Some(u) {
-                        try { .Some(upright_sample(sample, u, stride_attr, scratch, final_ts, duration)?) } catch {
+                        try { .Some(upright_sample(sample, u, covers, stride_attr, scratch, final_ts, duration)?) } catch {
+                            Error { what, hr } => { release(sample); fail Error { what, hr } }
+                        }
+                    } else if painting {
+                        try { .Some(cover_sample(sample, out_w.to_u64(), out_h.to_u64(), covers, stride_attr, scratch, final_ts, duration)?) } catch {
                             Error { what, hr } => { release(sample); fail Error { what, hr } }
                         }
                     } else {
@@ -354,8 +366,8 @@ priv fn nv12_stride(len: u64, w: u64, h: u64, pitch: i32, named: i32) -> u64 {
     w
 }
 
-/// Copies the cut part of one decoded NV12 sample into a new sample of the cut's size.
-priv fn upright_sample(sample: u64, cut: clip.Upright, named_stride: i32, scratch: u64, ts: i64, duration: i64) -> u64 needs { Os, std.Unsafe } fails { Error } {
+/// Locks one decoded NV12 sample and copies its bytes out, with its stride and row count.
+priv fn read_nv12(sample: u64, w: u64, h: u64, named_stride: i32, scratch: u64) -> (Vec<u8>, u64, u64) needs { Os, std.Unsafe } fails { Error } {
     let buf: u64 = 0
     ok(Call.out2(method(sample, IMFSample_GetBufferByIndex), sample, 0, mut buf), "read a video frame")?
     if buf == 0 { fail Error { what: "read a video frame", hr: 0x8000_4005u32 } }
@@ -377,8 +389,6 @@ priv fn upright_sample(sample: u64, cut: clip.Upright, named_stride: i32, scratc
     if lhr < 0 { release(buf); fail Error { what: "read a video frame", hr: lhr.to_u32() } }
     let ptr = rd64(scratch, 136)
     let len = rd32(scratch, 148).to_u64()
-    let w = cut.scaled_w.to_u64()
-    let h = cut.scaled_h.to_u64()
     let stride = nv12_stride(len, w, h, pitch, named_stride)
     let rows = if stride > 0 { len * 2 / (stride * 3) } else { 0 }
     if stride < w || rows < h || stride * rows * 3 / 2 > len {
@@ -390,25 +400,53 @@ priv fn upright_sample(sample: u64, cut: clip.Upright, named_stride: i32, scratc
     let _ = Api.copy_out(mut src.view_of_mut(), ptr, len)
     let _ = Call.i0(method(buf, IMFMediaBuffer_Unlock), buf)
     release(buf)
-    let out = cut.copy_nv12(src.view_of(), stride, rows)
+    (src, stride, rows)
+}
 
+/// Wraps one packed NV12 picture in a new sample with this time.
+priv fn sample_nv12(out: [u8], ts: i64, duration: i64, scratch: u64, what: str) -> u64 needs { Os, std.Unsafe } fails { Error } {
     let mbuf: u64 = 0
     let bhr = Api.mf_create_buffer(out.len().to_u32(), mut mbuf)
-    if bhr < 0 { fail Error { what: "write an upright frame", hr: bhr.to_u32() } }
+    if bhr < 0 { fail Error { what: what.clone(), hr: bhr.to_u32() } }
     wr64(scratch, 152, 0)
     let dlhr = Call.i3(method(mbuf, IMFMediaBuffer_Lock), mbuf, scratch + 152, 0, 0)
-    if dlhr < 0 { release(mbuf); fail Error { what: "write an upright frame", hr: dlhr.to_u32() } }
-    let _ = Api.copy_in(rd64(scratch, 152), out.view_of(), out.len())
+    if dlhr < 0 { release(mbuf); fail Error { what: what.clone(), hr: dlhr.to_u32() } }
+    let _ = Api.copy_in(rd64(scratch, 152), out, out.len())
     let _ = Call.i0(method(mbuf, IMFMediaBuffer_Unlock), mbuf)
     let _ = Call.i1(method(mbuf, IMFMediaBuffer_SetCurrentLength), mbuf, out.len())
     let made: u64 = 0
     let shr = Api.mf_create_sample(mut made)
-    if shr < 0 { release(mbuf); fail Error { what: "write an upright frame", hr: shr.to_u32() } }
+    if shr < 0 { release(mbuf); fail Error { what: what.clone(), hr: shr.to_u32() } }
     let _ = Call.i1(method(made, IMFSample_AddBuffer), made, mbuf)
     release(mbuf)
     let _ = Call.i1(method(made, IMFSample_SetSampleTime), made, ts.to_u64())
     if duration > 0 { let _ = Call.i1(method(made, IMFSample_SetSampleDuration), made, duration.to_u64()) }
     made
+}
+
+/// Copies the cut part of one decoded NV12 sample into a new sample of the cut's size, painting
+/// covers black in that cut picture when there are any.
+priv fn upright_sample(sample: u64, cut: clip.Upright, covers: [clip.Cover], named_stride: i32, scratch: u64, ts: i64, duration: i64) -> u64 needs { Os, std.Unsafe } fails { Error } {
+    let (src, stride, rows) = read_nv12(sample, cut.scaled_w.to_u64(), cut.scaled_h.to_u64(), named_stride, scratch)?
+    let out = cut.copy_nv12(src.view_of(), stride, rows)
+    if covers.len() > 0 {
+        let cw = cut.width.to_u64()
+        let ch = cut.height.to_u64()
+        if !clip.paint_covers(mut out.view_of_mut(), cw, ch, cw, ch, covers) {
+            fail Error { what: "cover a video frame", hr: 0x8000_4005u32 }
+        }
+    }
+    sample_nv12(out.view_of(), ts, duration, scratch, "write an upright frame")?
+}
+
+/// Copies one decoded NV12 sample tight at the picture size and paints covers black into it.
+priv fn cover_sample(sample: u64, width: u64, height: u64, covers: [clip.Cover], named_stride: i32, scratch: u64, ts: i64, duration: i64) -> u64 needs { Os, std.Unsafe } fails { Error } {
+    let (src, stride, rows) = read_nv12(sample, width, height, named_stride, scratch)?
+    let out = clip.copy_nv12(src.view_of(), stride, rows, 0, 0, width, height)
+    if !clip.paint_covers(mut out.view_of_mut(), width, height, width, height, covers) {
+        fail Error { what: "cover a video frame", hr: 0x8000_4005u32 }
+    }
+    sample_nv12(out.view_of(), ts, duration, scratch, "write a covered frame")?
 }
 
 priv fn open_sink_writer(create_writer: u64, dst_path: str, hardware: bool, scratch: u64) -> u64 needs { Os, std.Unsafe } {

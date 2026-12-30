@@ -1349,3 +1349,181 @@ test "Save highlights is offered for a recording with highlights, fits at every 
     let row_id = if w.rect_of(page.child("actions_stack")).is_some() { page.child("actions_stack").child("actions") } else { page.child("actions").child("side") }
     assert w.rect_of(row_id.child("save_highlights")).is_none()
 }
+test "the menu offers Cover parts only for videos and fits at 760" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    d.s.page = .Clips
+    d.s.open = .None
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    let w = drawn_at(d, [760.0f32, 540.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    let .Some(row) = w.rect_of(panel.child("cover")) else { assert false; return }
+    let .Some(all) = w.rect_of(panel) else { assert false; return }
+    assert all.y >= 0.0 && all.y + all.h <= 540.0
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .StartCover
+    // A screenshot has no picture to cover.
+    let picture = Item { path: "a.png", source: "DOOM", video: false, bytes: 1, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+    let d2 = on_page(picture.clone(), [picture], false)
+    d2.s.page = .Clips
+    d2.s.open = .None
+    d2.s.menu = .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+    let w2 = drawn_at(d2, [760.0f32, 540.0])
+    assert w2.rect_of(panel.child("cover")).is_none()
+}
+
+test "cover mode draws, moves, resizes and removes parts inside the picture at 760 and 1120" {
+    for wide in [760.0f32, 1120.0] {
+        let i = some_clip("a.mp4", false)
+        let d = on_page(i.clone(), [i.clone()], false)
+        change(mut d, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers {}) })
+        let w = drawn_at(d, [wide, 790.0])
+        let page_id = ui.key("window").child("root").child("clip")
+        let stage_id = page_id.child("stage")
+        let pic_id = stage_id.child("cover_layer").child("cover_pic")
+        let actions_id = page_id.child("cover_actions")
+        let .Some(stage) = w.rect_of(stage_id) else { assert false; return }
+        let .Some(pic) = w.rect_of(pic_id) else { assert false; return }
+        let .Some(actions) = w.rect_of(actions_id) else { assert false; return }
+        // The picture sits inside the stage, with the covered layer exactly over it.
+        assert pic.x >= stage.x - 0.5 && pic.x + pic.w <= stage.x + stage.w + 0.5
+        assert pic.y >= stage.y - 0.5 && pic.y + pic.h <= stage.y + stage.h + 0.5
+        let (ew, eh) = contain(640, 480, wide - EDGE * 2.0, stage.h)
+        assert std.f32.abs(pic.w - ew) < 1.0 && std.f32.abs(pic.h - eh) < 1.0
+        // Cancel and the off Save button fit inside the window and do not overlap the hint.
+        let .Some(cancel) = w.rect_of(actions_id.child("cancel").child("hit")) else { assert false; return }
+        let .Some(save_off) = w.rect_of(actions_id.child("save")) else { assert false; return }
+        assert actions.x >= 0.0 && actions.x + actions.w <= wide - EDGE + 0.6
+        assert cancel.x + cancel.w <= save_off.x + 0.6 && save_off.x + save_off.w <= wide - EDGE + 0.6
+        if w.rect_of(actions_id.child("hint")) is .Some(h) {
+            assert h.x < cancel.x && h.x + h.w <= cancel.x + 0.6
+        }
+        // Dragging on the picture draws a part, with the fractions of the picture itself.
+        let x0 = pic.x + 0.2 * pic.w
+        let y0 = pic.y + 0.3 * pic.h
+        let x1 = pic.x + 0.6 * pic.w
+        let y1 = pic.y + 0.7 * pic.h
+        w.input_with(mut d, .Move { x: x0, y: y0 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Down { x: x0, y: y0 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Move { x: x1, y: y1 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Up { x: x1, y: y1 }, show_drawn, hear_drawn)
+        let begins = 0u64
+        let drags = 0u64
+        let dones = 0u64
+        for m in d.said {
+            match m {
+                .CoverBegin { x, y } => { begins += 1; assert std.f32.abs(x - 0.2) < 0.01 && std.f32.abs(y - 0.3) < 0.01 }
+                .CoverDrag { dx, dy } => { drags += 1; assert std.f32.abs(dx - 0.4) < 0.01 && std.f32.abs(dy - 0.4) < 0.01 }
+                .CoverDone => dones += 1
+                .Press => assert false
+                _ => {}
+            }
+        }
+        assert begins == 1 && drags >= 1 && dones == 1
+
+        // One part is exactly where its fractions put it in the picture, even with bars beside it.
+        let d2 = on_page(i.clone(), [i.clone()], false)
+        let box = clip.Cover { x: 0.25, y: 0.25, w: 0.4, h: 0.3 }
+        change(mut d2, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers { boxes: [box] }) })
+        let w2 = drawn_at(d2, [wide, 790.0])
+        let .Some(pic2) = w2.rect_of(pic_id) else { assert false; return }
+        let .Some(face) = w2.rect_of(pic_id.child("box_0").child("face")) else { assert false; return }
+        assert std.f32.abs(face.x - (pic2.x + 0.25 * pic2.w)) < 1.5 && std.f32.abs(face.w - 0.4 * pic2.w) < 1.5
+        assert std.f32.abs(face.y - (pic2.y + 0.25 * pic2.h)) < 1.5 && std.f32.abs(face.h - 0.3 * pic2.h) < 1.5
+        assert face.x >= pic2.x - 0.5 && face.x + face.w <= pic2.x + pic2.w + 0.5
+        // Dragging inside it moves it.
+        let cx = face.x + face.w / 2.0
+        let cy = face.y + face.h / 2.0
+        w2.input_with(mut d2, .Move { x: cx, y: cy }, show_drawn, hear_drawn)
+        w2.input_with(mut d2, .Down { x: cx, y: cy }, show_drawn, hear_drawn)
+        w2.input_with(mut d2, .Move { x: cx + 0.1 * pic2.w, y: cy + 0.1 * pic2.h }, show_drawn, hear_drawn)
+        w2.input_with(mut d2, .Up { x: cx + 0.1 * pic2.w, y: cy + 0.1 * pic2.h }, show_drawn, hear_drawn)
+        let grabbed = false
+        let moved = false
+        for m in d2.said {
+            if m is .CoverGrab { index } { assert index == 0; grabbed = true }
+            if m is .CoverDrag { dx, dy } { assert std.f32.abs(dx - 0.1) < 0.01 && std.f32.abs(dy - 0.1) < 0.01; moved = true }
+        }
+        assert grabbed && moved
+        // Its small x removes it.
+        let .Some(close) = w2.rect_of(pic_id.child("box_0").child("close_at").child("close").child("hit")) else { assert false; return }
+        d2.said.clear()
+        press_at(mut d2, mut w2, [close.x + close.w / 2.0, close.y + close.h / 2.0])
+        assert d2.said.any({ m => m is .CoverRemove { index: 0 } })
+        // Its lower right corner resizes it.
+        let d3 = on_page(i.clone(), [i.clone()], false)
+        change(mut d3, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers { boxes: [box] }) })
+        let w3 = drawn_at(d3, [wide, 790.0])
+        let .Some(pic3) = w3.rect_of(pic_id) else { assert false; return }
+        let .Some(resize) = w3.rect_of(pic_id.child("box_0").child("resize_at").child("resize").child("hit")) else { assert false; return }
+        let rx = resize.x + resize.w / 2.0
+        let ry = resize.y + resize.h / 2.0
+        w3.input_with(mut d3, .Move { x: rx, y: ry }, show_drawn, hear_drawn)
+        w3.input_with(mut d3, .Down { x: rx, y: ry }, show_drawn, hear_drawn)
+        w3.input_with(mut d3, .Move { x: rx + 0.1 * pic3.w, y: ry - 0.1 * pic3.h }, show_drawn, hear_drawn)
+        w3.input_with(mut d3, .Up { x: rx + 0.1 * pic3.w, y: ry - 0.1 * pic3.h }, show_drawn, hear_drawn)
+        let resized = false
+        let dragged = false
+        for m in d3.said {
+            if m is .CoverResize { index } { assert index == 0; resized = true }
+            if m is .CoverDrag { dx, dy } { assert std.f32.abs(dx - 0.1) < 0.01 && std.f32.abs(dy + 0.1) < 0.01; dragged = true }
+        }
+        assert resized && dragged
+    }
+}
+
+test "the Save covered copy button is off until a part is covered, and Cancel and Escape leave" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i], false)
+    change(mut d, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers {}) })
+    let w = drawn_at(d, [1120.0, 790.0])
+    let actions = ui.key("window").child("root").child("clip").child("cover_actions")
+    assert w.rect_of(actions.child("save").child("hit")).is_none()
+    let .Some(off_save) = w.rect_of(actions.child("save")) else { assert false; return }
+    d.said.clear()
+    press_at(mut d, mut w, [off_save.x + off_save.w / 2.0, off_save.y + off_save.h / 2.0])
+    assert d.said.is_empty()
+    let .Some(cancel) = w.rect_of(actions.child("cancel").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .CancelCover
+    d.said.clear()
+    w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+    assert d.said.len() == 1 && d.said[0] is .CancelCover
+    // With a part covered, Save is on and sends its message.
+    let box = clip.Cover { x: 0.2, y: 0.2, w: 0.3, h: 0.3 }
+    change(mut d, { mut o => o.cover = .Some(Covers { boxes: [box] }) })
+    let w2 = drawn_at(d, [1120.0, 790.0])
+    let .Some(save) = w2.rect_of(actions.child("save").child("hit")) else { assert false; return }
+    d.said.clear()
+    press_at(mut d, mut w2, [save.x + save.w / 2.0, save.y + save.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SaveCover
+}
+
+test "four covered parts fill the set and say so, with no fifth drawn" {
+    assert cover_hint(0).contains("Drag on the picture") && cover_hint(4).contains("4 of 4")
+    let i = some_clip("a.mp4", false)
+    for wide in [760.0f32, 1120.0] {
+        let d = on_page(i.clone(), [i.clone()], false)
+        let boxes: Vec<clip.Cover> = [
+            clip.Cover { x: 0.05, y: 0.05, w: 0.15, h: 0.15 },
+            clip.Cover { x: 0.25, y: 0.05, w: 0.15, h: 0.15 },
+            clip.Cover { x: 0.05, y: 0.25, w: 0.15, h: 0.15 },
+            clip.Cover { x: 0.25, y: 0.25, w: 0.15, h: 0.15 },
+        ]
+        change(mut d, { mut o => o.w = 640; o.h = 480; o.whole = [640, 480]; o.cover = .Some(Covers { boxes: boxes.clone() }) })
+        let w = drawn_at(d, [wide, 790.0])
+        let pic_id = ui.key("window").child("root").child("clip").child("stage").child("cover_layer").child("cover_pic")
+        let .Some(pic) = w.rect_of(pic_id) else { assert false; return }
+        for k in 0..4u64 { assert w.rect_of(pic_id.child("box_${k}")).is_some() }
+        let actions = ui.key("window").child("root").child("clip").child("cover_actions")
+        assert w.rect_of(actions.child("hint")).is_some() && w.rect_of(actions.child("save").child("hit")).is_some()
+        // Dragging in an empty part of the picture does not draw a fifth.
+        let x0 = pic.x + 0.8 * pic.w
+        let y0 = pic.y + 0.8 * pic.h
+        w.input_with(mut d, .Move { x: x0, y: y0 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Down { x: x0, y: y0 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Move { x: x0 + 20.0, y: y0 + 20.0 }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Up { x: x0 + 20.0, y: y0 + 20.0 }, show_drawn, hear_drawn)
+        for m in d.said { assert !(m is .CoverBegin { .. }) }
+    }
+}

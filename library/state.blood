@@ -98,6 +98,23 @@ pub enum Msg {
     CancelUpright
     /// Moves the upright frame's middle to this part of the picture's width.
     UprightFocus { focus: f32 }
+    /// Shows the frame to cover parts of a clip and save a copy with them black.
+    StartCover
+    /// Saves the open clip with its covered parts painted black.
+    SaveCover
+    CancelCover
+    /// Starts a covered part at this place of the picture and drags it.
+    CoverBegin { x: f32, y: f32 }
+    /// Drags the covered part under the pointer from inside it.
+    CoverGrab { index: u64 }
+    /// Drags the lower right corner of a covered part.
+    CoverResize { index: u64 }
+    /// Moves or resizes the part being dragged by this much of the picture.
+    CoverDrag { dx: f32, dy: f32 }
+    CoverDone
+    /// Ends a drag without its change, taking away a part just begun.
+    CoverAbort
+    CoverRemove { index: u64 }
     /// Saves a recording's highlights, or the open clip's, as one new clip beside it.
     SaveHighlights
     Copy
@@ -225,6 +242,24 @@ pub struct Thumb { pub path: str, pub image: ui.ImageId = ui.ImageId.none(), pub
 /// Where one is after going to the next moment, and until when that is said.
 pub struct Landed { pub said: str, pub at: f64, pub until: i64 }
 
+/// What a drag on a covered part is doing.
+@derive(Copy, Eq) pub enum CoverGrip { Draw, Move, Resize }
+
+/// Where a covered part was when a drag began.
+@derive(Copy) pub struct CoverStart {
+    pub grip: CoverGrip
+    pub index: u64
+    pub sx: f32
+    pub sy: f32
+    pub from: clip.Cover
+}
+
+/// The covered parts chosen in cover mode, and the drag in progress.
+pub struct Covers {
+    pub boxes: Vec<clip.Cover> = []
+    pub grab: Option<CoverStart> = .None
+}
+
 pub struct Opened {
     /// Whether the band shows what its front leaves out.
     pub details: bool = false
@@ -269,6 +304,8 @@ pub struct Opened {
     pub trimming: bool = false
     /// While choosing the part of the width kept upright: the focus from 0 at the left to 1 at the right.
     pub upright: Option<f32> = .None
+    /// While covering parts of the picture before saving a copy.
+    pub cover: Option<Covers> = .None
     pub saving_highlights: bool = false
     /// Whether it has the game and the microphone apart, and which are heard.
     pub multi_audio: bool = false
@@ -323,7 +360,7 @@ pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.Text
     pub tags_missing: bool = false
 }
 
-@derive(Copy, Eq) pub enum ExportKind { Discord, Upright }
+@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Cover }
 
 /// Active export shown in the bottom progress strip.
 pub struct ExportWork {
@@ -659,7 +696,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     if s.page == .Clip {
         if s.full.on { return }
         if s.open is .Some(o) {
-            if o.upright.is_some() { return }
+            if o.upright.is_some() || o.cover.is_some() { return }
             for i in 0..s.items.len() { if s.items[i].path == o.item.path { s.menu = .Some(Menu { index: i, x, y }); break } }
         }
         return
@@ -781,6 +818,58 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                 s.with_open({ mut o => o.upright = .Some(f) })
             }
         }
+        .StartCover => s.start_cover(d, targets)
+        .SaveCover => s.save_cover(d)
+        .CancelCover => s.with_open({ mut o => o.cover = .None })
+        .CoverBegin { x, y } => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.begin(x, y)
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverGrab { index } => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.grab(index, .Move)
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverResize { index } => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.grab(index, .Resize)
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverDrag { dx, dy } => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.drag(dx, dy)
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverDone => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.done()
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverAbort => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.abort()
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverRemove { index } => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.remove(index)
+                o.cover = .Some(move c)
+            }
+        })
         .SaveHighlights => {
             if targets.len() == 1 {
                 let path = targets[0].clone()
@@ -1870,6 +1959,20 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.exporting = .None
             s.say(why)
         }
+        .Cover { bytes, .. } => {
+            s.exporting = .None
+            s.say("Saved the covered copy (${size_name(bytes)})")
+            s.rescan(d)
+            s.dirty = true
+        }
+        .CoverCancelled => {
+            s.exporting = .None
+            s.say("Saving covered copy cancelled")
+        }
+        .CoverError { why } => {
+            s.exporting = .None
+            s.say(why)
+        }
         .Checked { release, asked } => {
             if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Phial is up to date" }) }
             // Not in the place of one that is being fetched.
@@ -2410,7 +2513,102 @@ priv fn State.start_upright(mut s: State, d: Desk, targets: Vec<str>) needs { wi
         s.open_item(d, found, false)
         s.opened = path.clone()
     }
-    s.with_open({ mut o => o.upright = .Some(0.5) })
+    s.with_open({ mut o => { o.cover = .None; o.upright = .Some(0.5) } })
+    s.dirty = true
+}
+
+/// Starts a covered part at this place, or does nothing when there are already four.
+priv fn Covers.begin(mut c: Covers, x: f32, y: f32) {
+    if c.boxes.len() >= clip.COVER_MOST { return }
+    let bx = std.num.clamp(x, 0.0, 1.0)
+    let by = std.num.clamp(y, 0.0, 1.0)
+    let started = clip.Cover.at(bx, by)
+    let index = c.boxes.len()
+    c.boxes.push(started)
+    c.grab = .Some(CoverStart { grip: .Draw, index, sx: bx, sy: by, from: started })
+}
+
+/// Begins dragging a part that is already there.
+priv fn Covers.grab(mut c: Covers, index: u64, grip: CoverGrip) {
+    if index < c.boxes.len() {
+        c.grab = .Some(CoverStart { grip, index, sx: 0.0, sy: 0.0, from: c.boxes[index] })
+    }
+}
+
+/// Moves, resizes or draws the part being dragged by this much of the picture.
+priv fn Covers.drag(mut c: Covers, dx: f32, dy: f32) {
+    if c.grab is .Some(g) {
+        if g.index < c.boxes.len() {
+            let next = match g.grip {
+                .Draw => clip.Cover.dragged(g.sx, g.sy, g.sx + dx, g.sy + dy)
+                .Move => g.from.moved(dx, dy)
+                .Resize => g.from.resized(g.from.w + dx, g.from.h + dy)
+            }
+            c.boxes[g.index] = next
+        }
+    }
+}
+
+priv fn Covers.done(mut c: Covers) { c.grab = .None }
+
+/// Ends a drag without keeping it: a part just begun goes away, and one moved or resized goes back.
+priv fn Covers.abort(mut c: Covers) {
+    if c.grab is .Some(g) {
+        if g.grip == .Draw {
+            if g.index < c.boxes.len() { let _ = try { c.boxes.remove(g.index)?; true } catch { std.NotFound { .. } => false } }
+        } else if g.index < c.boxes.len() {
+            c.boxes[g.index] = g.from
+        }
+        c.grab = .None
+    }
+}
+
+priv fn Covers.remove(mut c: Covers, index: u64) {
+    if index < c.boxes.len() { let _ = try { c.boxes.remove(index)?; true } catch { std.NotFound { .. } => false } }
+    c.grab = .None
+}
+
+/// Does the same for covering parts of a clip with black rectangles.
+priv fn State.start_cover(mut s: State, d: Desk, targets: Vec<str>) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    if s.full.on { return }
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    let item = Option<Item>.None
+    if s.page == .Clip {
+        if s.open is .Some(o) { if o.item.path == path && o.item.video { item = .Some(o.item.clone()) } }
+    } else {
+        for i in s.all_items { if i.path == path && i.video { item = .Some(i.clone()) } }
+    }
+    let .Some(found) = item else { return }
+    let same = if s.open is .Some(o) { o.item.path == path } else { false }
+    if !same {
+        s.open_item(d, found, false)
+        s.opened = path.clone()
+    }
+    s.with_open({ mut o => { o.upright = .None; o.cover = .Some(Covers {}) } })
+    s.dirty = true
+}
+
+/// Starts saving the open clip with its covered parts black between the trim grips, with the sounds kept.
+priv fn State.save_cover(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    let job = Option<(str, f64, f64, bool, bool, Vec<clip.Cover>, str, [u32; 2], str)>.None
+    if s.open is .Some(o) {
+        if o.item.video {
+            if o.cover is .Some(c) {
+                if c.boxes.len() > 0 {
+                    job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, c.boxes.clone(), o.item.heading(), o.whole, s.save_folder(o.item)))
+                }
+            }
+        }
+    }
+    let .Some((path, from, to, keep_game, keep_voice, boxes, title, seen, folder)) = job else { return }
+    d.begin_export()
+    d.add(.Cover { path, from, to, keep_game, keep_voice, boxes, seen, folder })
+    s.waiting += 1
+    s.exporting = .Some(ExportWork { title, kind: .Cover })
+    s.with_open({ mut o => o.cover = .None })
     s.dirty = true
 }
 
@@ -2495,6 +2693,46 @@ test "a game for a profile is keyed by program, or known from the game itself, n
     s.all_items = [doom.clone(), other, profile_item("d.mp4", "Desktop", "")]
     s.settings.profiles = [clip.Profile { program: "doom2", name: "DOOM" }]
     assert s.profile_games() == [("doom", "DOOM")]
+}
+
+test "covered parts are drawn, moved, resized, removed and at most four" {
+    let c = Covers {}
+    c.begin(0.2, 0.3)
+    assert c.boxes.len() == 1 && c.boxes[0].w == clip.COVER_MIN && c.grab.is_some()
+    c.drag(0.4, 0.2)
+    assert std.f32.abs(c.boxes[0].x - 0.2) < 0.0001 && std.f32.abs(c.boxes[0].y - 0.3) < 0.0001
+    assert std.f32.abs(c.boxes[0].w - 0.4) < 0.0001 && std.f32.abs(c.boxes[0].h - 0.2) < 0.0001
+    c.done()
+    assert c.grab.is_none()
+    // Moving keeps its size and stays inside the picture.
+    c.grab(0, .Move)
+    c.drag(0.8, 0.8)
+    assert std.f32.abs(c.boxes[0].x - 0.6) < 0.0001 && std.f32.abs(c.boxes[0].y - 0.8) < 0.0001
+    assert std.f32.abs(c.boxes[0].w - 0.4) < 0.0001 && std.f32.abs(c.boxes[0].h - 0.2) < 0.0001
+    c.abort()
+    assert std.f32.abs(c.boxes[0].x - 0.2) < 0.0001 && std.f32.abs(c.boxes[0].y - 0.3) < 0.0001
+    // Resizing grows from the upper left corner and stops at 2 % and at the picture's edge.
+    c.grab(0, .Resize)
+    c.drag(0.3, -1.0)
+    assert std.f32.abs(c.boxes[0].w - 0.7) < 0.0001 && c.boxes[0].h == clip.COVER_MIN
+    c.abort()
+    // A fifth part is not begun, and a new one can be drawn again after one is removed.
+    for i in 0..4u64 {
+        c.begin(0.1 + i.to_f32() * 0.2, 0.1)
+        c.drag(0.1, 0.1)
+        c.done()
+    }
+    assert c.boxes.len() == 4
+    c.begin(0.05, 0.05)
+    assert c.boxes.len() == 4 && c.grab.is_none()
+    c.remove(1)
+    assert c.boxes.len() == 3
+    c.begin(0.05, 0.05)
+    c.drag(0.1, 0.1)
+    c.done()
+    assert c.boxes.len() == 4
+    c.abort()
+    assert c.boxes.len() == 4
 }
 
 test "clips of other folders are kept apart for stars and are never Phial's on disk" {

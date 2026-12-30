@@ -118,7 +118,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let saves = if n == 1 && video && s.items[m.index].taped { clip.highlights(s.items[m.index].marks, (s.items[m.index].seconds * 10_000_000.0).to_i64()).len() > 0 } else { false }
     // The open clip is not opened or selected.
     let listed = s.page == .Clips
-    let rows: f32 = if n > 1 { 5.0 } else { (if listed { 0.0 } else { -2.0 }) + (if video { 11.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } }
+    let rows: f32 = if n > 1 { 5.0 } else { (if listed { 0.0 } else { -2.0 }) + (if video { 12.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } }
     let starred = !s.targets().any({ p => !s.starred(p) })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
@@ -139,6 +139,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 menu_row(mut v, "copy", if n > 1 { "Copy ${n} files" } else { "Copy" }, "doc.on.doc", false, .Copy)
                 if n == 1 && video { menu_row(mut v, "discord", "Copy for Discord", "\u{e72d}", false, .CopyDiscord) }
                 if n == 1 && video { menu_row(mut v, "upright", "Save upright", "\u{e123}", false, .StartUpright) }
+                if n == 1 && video { menu_row(mut v, "cover", "Cover parts", "\u{e72a}", false, .StartCover) }
                 if n == 1 { menu_row(mut v, "show", "Show in folder", "folder", false, .Reveal) }
                 if saves { menu_row(mut v, "save_highlights", "Save highlights", "\u{e786}", false, .SaveHighlights) }
                 if n == 1 && video { menu_row(mut v, "upload", "Upload to YouTube", UPLOAD, false, .Upload) }
@@ -259,7 +260,9 @@ priv fn export_strip(dw: ExportWork, bottom: f32, mut v: ui.View<Msg>) needs { S
                 v.col("words", ui.Box { gap: 3.0 }) { mut v =>
                     let title = fitted(mut v, dw.title, 13.5, ui.FACE_MEDIUM, inner - 96.0)
                     v.text("title", title, v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
-                    let status = if dw.kind == .Upright {
+                    let status = if dw.kind == .Cover {
+                        if dw.cancelling { "Cancelling covered copy…" } else { "Saving covered copy · ${dw.percent}%" }
+                    } else if dw.kind == .Upright {
                         if dw.cancelling { "Cancelling upright clip…" } else { "Saving upright · ${dw.percent}%" }
                     } else if dw.cancelling { "Cancelling Discord export…" } else { "Preparing for Discord · ${dw.percent}%" }
                     v.text("status", status, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
@@ -501,6 +504,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                 }
             } else { still(s, o, room_w, room_h, mut v) }
             if o.upright is .Some(focus) { upright_layer(o, room_w, room_h, focus, mut v) }
+            if o.cover is .Some(c) { cover_layer(o, c, room_w, room_h, mut v) }
             if under { turners(s, o, mut v) }
         }
         if o.item.video {
@@ -509,11 +513,12 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                 timeline(o, room_w, EDGE, s.mist, mut v)
             }
         }
-        if o.upright is .Some(_) { upright_actions(room_w, mut v) } else { controls(s, o, fit, room_w, mut v) }
+        if o.upright is .Some(_) { upright_actions(room_w, mut v) } else if o.cover is .Some(c) { cover_actions(c, room_w, mut v) } else { controls(s, o, fit, room_w, mut v) }
     }
     // They belong to the name or title while one is typed, and to what is asked.
     if s.naming.is_some() || s.upload_asks() { return }
     if o.upright.is_some() { v.key(.Escape, ui.Mods {}, .CancelUpright) }
+    else if o.cover.is_some() { v.key(.Escape, ui.Mods {}, .CancelCover) }
     else { v.key(.Escape, ui.Mods {}, if o.details && banded && o.item.summary.is_some() { .MatchDetails } else { .Go(.Clips) }) }
     clip_keys(o, mut v)
 }
@@ -574,6 +579,118 @@ priv fn upright_actions(room_w: f32, mut v: ui.View<Msg>) needs { Skin } {
         v.space()
         button(mut v, "cancel", "Cancel", .Glass, .CancelUpright)
         button(mut v, "save", "Save upright", .Blood, .SaveUpright)
+    }
+}
+
+/// The covered parts over the picture, kept as fractions of the picture itself.
+priv fn cover_layer(o: Opened, c: Covers, room_w: f32, room_h: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let (pw, ph) = contain(o.w, o.h, room_w, room_h)
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let box_style = v.style(ui.Style { bg: .Some(rgb(0x000000, 1.0)), border_w: 2.0, border: .Some(gold()), radius: 2.0 })
+    let grip_hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0xffffff, 0.12)) })
+    let remove_hit = v.style(ui.Style {
+        corners: .Circle, bg: .Some(ui.Color.from_rgb(0x000000, 0.72)),
+        hover_bg: .Some(ui.Color.from_rgb(0x000000, 0.92)), border_w: 1.0, border: .Some(gold())
+    })
+    let full = c.boxes.len() >= clip.COVER_MOST
+    v.col("cover_layer", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.stack("cover_pic", ui.Box { w: .Fixed(pw), h: .Fixed(ph) }) { mut v =>
+            v.rect("touch", ui.Box { h: .Fill, style: clear })
+            v.on_drag({ e =>
+                if full { .None } else {
+                    let x = std.num.clamp((e.x - e.rect.x) / std.num.max(e.rect.w, 1.0), 0.0, 1.0)
+                    let y = std.num.clamp((e.y - e.rect.y) / std.num.max(e.rect.h, 1.0), 0.0, 1.0)
+                    match e.kind {
+                        .Start => .Some(.CoverBegin { x, y })
+                        .Move => .Some(.CoverDrag { dx: e.dx / std.num.max(pw, 1.0), dy: e.dy / std.num.max(ph, 1.0) })
+                        .End => .Some(.CoverDone)
+                        .Cancel => .Some(.CoverAbort)
+                    }
+                }
+            })
+            for i in 0..c.boxes.len() {
+                let b = c.boxes[i]
+                let bx = std.num.clamp(b.x, 0.0, 1.0) * pw
+                let by = std.num.clamp(b.y, 0.0, 1.0) * ph
+                let bw = std.num.clamp(b.w, 0.0, 1.0) * pw
+                let bh = std.num.clamp(b.h, 0.0, 1.0) * ph
+                let right = std.num.max(pw - bx - bw, 0.0)
+                let bottom = std.num.max(ph - by - bh, 0.0)
+                v.stack("box_${i}", ui.Box { h: .Fill, pad: ui.Insets { left: bx, top: by, right, bottom } }) { mut v =>
+                    v.rect("face", ui.Box { h: .Fill, style: box_style })
+                    v.on_drag({ e => match e.kind {
+                        .Start => .Some(.CoverGrab { index: i })
+                        .Move => .Some(.CoverDrag { dx: e.dx / std.num.max(pw, 1.0), dy: e.dy / std.num.max(ph, 1.0) })
+                        .End => .Some(.CoverDone)
+                        .Cancel => .Some(.CoverAbort)
+                    } })
+                    let side = std.num.min(20.0, std.num.max(std.num.min(bw, bh), 12.0))
+                    let close_x = std.num.max(bw - side, 0.0)
+                    let close_bottom = std.num.max(bh - side, 0.0)
+                    v.col("close_at", ui.Box { h: .Fill, pad: ui.Insets { left: close_x, top: 0.0, right: 0.0, bottom: close_bottom } }) { mut v =>
+                        v.stack("close", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+                            v.button_box("hit", "Remove this covered part", .Fill, .Fill, remove_hit, .CoverRemove { index: i })
+                            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.decorative()
+                                v.text("x", "\u{00d7}", v.style(text_style(13.0, ui.FACE_SEMIBOLD, rgb(0xffffff, 1.0))))
+                            }
+                        }
+                    }
+                    let handle = std.num.min(18.0, std.num.max(std.num.min(bw, bh), 10.0))
+                    let handle_x = std.num.max(bw - handle, 0.0)
+                    let handle_y = std.num.max(bh - handle, 0.0)
+                    v.col("resize_at", ui.Box { h: .Fill, pad: ui.Insets { left: handle_x, top: handle_y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.stack("resize", ui.Box { w: .Fixed(handle), h: .Fixed(handle) }) { mut v =>
+                            v.rect("hit", ui.Box { h: .Fill, style: grip_hit })
+                            v.on_drag({ e => match e.kind {
+                                .Start => .Some(.CoverResize { index: i })
+                                .Move => .Some(.CoverDrag { dx: e.dx / std.num.max(pw, 1.0), dy: e.dy / std.num.max(ph, 1.0) })
+                                .End => .Some(.CoverDone)
+                                .Cancel => .Some(.CoverAbort)
+                            } })
+                            v.col("grip", ui.Box { h: .Fill, align: .End, justify: .End }) { mut v =>
+                                v.decorative()
+                                let mark = std.num.min(10.0, handle)
+                                v.rect("corner", ui.Box { w: .Fixed(mark), h: .Fixed(mark), style: v.style(ui.Style { bg: .Some(gold()), radius: 2.0 }) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the keys under the picture say while parts are covered.
+pub fn cover_hint(count: u64) -> str {
+    if count >= clip.COVER_MOST { "4 of 4 parts covered. Drag inside one to move it, or its corner to resize." }
+    else { "Drag on the picture to cover a part. Drag inside one to move it, or its corner to resize." }
+}
+
+/// The keys under the picture while parts are covered: they take the place of the usual ones.
+priv fn cover_actions(c: Covers, room_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let hint = cover_hint(c.boxes.len())
+    v.row("cover_actions", ui.Box { h: .Fixed(BUTTON_H), align: .Center, gap: 8.0 }) { mut v =>
+        let room = std.num.max(room_w - button_width(mut v, "Cancel") - button_width(mut v, "Save covered copy") - 16.0, 0.0)
+        if room > 40.0 {
+            v.text("hint", fitted(mut v, hint, 13.0, ui.FACE_REGULAR, room), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        }
+        v.space()
+        button(mut v, "cancel", "Cancel", .Glass, .CancelCover)
+        if c.boxes.len() > 0 {
+            button(mut v, "save", "Save covered copy", .Blood, .SaveCover)
+        } else {
+            let w = button_width(mut v, "Save covered copy")
+            v.stack("save", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
+                let off = v.style(ui.Style { radius: 8.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), opacity: 0.45 })
+                v.rect("glass", ui.Box { h: .Fill, style: off })
+                v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    v.text("label", "Save covered copy", v.style(text_style(13.0, ui.FACE_MEDIUM, t.subtle)))
+                }
+            }
+        }
     }
 }
 
