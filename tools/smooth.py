@@ -9,6 +9,8 @@ Needs ffmpeg, ffplay and numpy. It puts the settings back and leaves nothing beh
 
 Good: 60 frames a second, no late frames, answers within a second, and no odd sound. Other programs
 that play something show up as odd sound too.
+On a screen of 120 Hz ffplay itself shows only some 57 pictures a second, so compare with a build of main there. Phial
+records the screen of the window in front: with that on another screen the picture stands still, and few are counted.
 """
 import ctypes, glob, json, mmap, os, shutil, struct, subprocess, sys, tempfile, threading, time
 import numpy as np

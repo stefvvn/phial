@@ -21,7 +21,8 @@ This repository is public. Keep names, machine paths and keys out of it.
   video task never waits for a lock (`try_with`, and what did not fit waits its turn). Check with
   `python tools/smooth.py` and again with as many busy processes as the processor has cores.
 - A press is answered with a sound at once, before anything is saved.
-- Phial's own sounds are not in clips (`Echo` in `win/audio.blood`).
+- Phial's own sounds are not in clips (`Echo` in `win/audio.blood`). They are nearly notes, so under a note or music they
+  fit about as well a little off their place: what the game played until then is taken out of both first (`habits`).
 - Clips are as loud as the game was, whatever Windows' volume is: most outputs are recorded after it, so
   `Listener` makes up for it. Try at 30 % volume too.
 - Sound and picture start together in the file, without its edit list: Windows' player ignores that
@@ -368,7 +369,8 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   Other sound than AAC of 1024 is refused.
 - **Graphics card** (`gpu_adapter`, `win/adapters.blood`): remembered by name and hardware numbers, never by its place in
   the list. A missing one never stops the recorder: it takes the automatic one, and the settings say so. A change waits
-  until the recordings that are open are finished.
+  until the recordings that are open are finished. A display that a program made up, as streaming programs do, has the name
+  and numbers of the card that draws for it and is left out (`only_shows`).
 - **MKV** (`clip/mkv.blood`): for recordings and for clips. Frames of all streams are in the order of their time, a cluster
   for each picture group, so a group waits in memory for the sound beside it. In a `Void` at the end is the same `moov` as
   an MP4 has, with where each frame is (`plac`): so the window lists, trims and exports an MKV with the code for MP4s.
