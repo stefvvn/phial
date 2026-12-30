@@ -1,12 +1,14 @@
 /// What the window knows, and what happens when something is pressed.
 namespace library
 
-@derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds, Performance }
+@derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds, Performance, Welcome }
 
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
+    /// A welcome quality: 0 Light, 1 Good, 2 Best.
+    WelcomeQuality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
     Sound, Microphone, MicrophoneVolume { v: u32 }, PushToTalk, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice, CrashReports,
@@ -14,6 +16,13 @@ namespace library
     ProfileFlag { index: u64, field: u32, choice: u32 },
     /// A game's own limit on auto clips: `PROFILE_INHERIT` as everywhere, or the number.
     ProfileLimit { index: u64, value: u32 },
+    /// A game's own replay length, resolution, frame rate, bit rate or codec: `PROFILE_INHERIT` as
+    /// everywhere, or its value (the codec as 0 H.264 and 1 HEVC).
+    ProfileSeconds { index: u64, value: u32 },
+    ProfileHeight { index: u64, value: u32 },
+    ProfileFps { index: u64, value: u32 },
+    ProfileMbps { index: u64, value: u32 },
+    ProfileCodec { index: u64, value: u32 },
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -98,6 +107,23 @@ pub enum Msg {
     CancelUpright
     /// Moves the upright frame's middle to this part of the picture's width.
     UprightFocus { focus: f32 }
+    /// Shows the frame to cover parts of a clip and save a copy with them black.
+    StartCover
+    /// Saves the open clip with its covered parts painted black.
+    SaveCover
+    CancelCover
+    /// Starts a covered part at this place of the picture and drags it.
+    CoverBegin { x: f32, y: f32 }
+    /// Drags the covered part under the pointer from inside it.
+    CoverGrab { index: u64 }
+    /// Drags the lower right corner of a covered part.
+    CoverResize { index: u64 }
+    /// Moves or resizes the part being dragged by this much of the picture.
+    CoverDrag { dx: f32, dy: f32 }
+    CoverDone
+    /// Ends a drag without its change, taking away a part just begun.
+    CoverAbort
+    CoverRemove { index: u64 }
     /// Saves a recording's highlights, or the open clip's, as one new clip beside it.
     SaveHighlights
     /// Joins the selected videos, oldest saved first, into one new video beside the first.
@@ -155,6 +181,10 @@ pub enum Msg {
     /// Keeps the whole clip again.
     Whole
     Set { change: Change }
+    /// Leaves the welcome page, by Start clipping or Escape.
+    LeaveWelcome
+    /// Adds one of the folders of other programs offered on the welcome page.
+    ImportFolder { index: u64 }
     /// Waits for the keys of a hotkey, or stops waiting.
     ChooseKey { index: u64 }
     /// Waits for the single key of push to talk, or stops waiting.
@@ -234,6 +264,24 @@ pub struct Thumb { pub path: str, pub image: ui.ImageId = ui.ImageId.none(), pub
 /// Where one is after going to the next moment, and until when that is said.
 pub struct Landed { pub said: str, pub at: f64, pub until: i64 }
 
+/// What a drag on a covered part is doing.
+@derive(Copy, Eq) pub enum CoverGrip { Draw, Move, Resize }
+
+/// Where a covered part was when a drag began.
+@derive(Copy) pub struct CoverStart {
+    pub grip: CoverGrip
+    pub index: u64
+    pub sx: f32
+    pub sy: f32
+    pub from: clip.Cover
+}
+
+/// The covered parts chosen in cover mode, and the drag in progress.
+pub struct Covers {
+    pub boxes: Vec<clip.Cover> = []
+    pub grab: Option<CoverStart> = .None
+}
+
 pub struct Opened {
     /// Whether the band shows what its front leaves out.
     pub details: bool = false
@@ -278,6 +326,8 @@ pub struct Opened {
     pub trimming: bool = false
     /// While choosing the part of the width kept upright: the focus from 0 at the left to 1 at the right.
     pub upright: Option<f32> = .None
+    /// While covering parts of the picture before saving a copy.
+    pub cover: Option<Covers> = .None
     pub saving_highlights: bool = false
     /// Whether it has the game and the microphone apart, and which are heard.
     pub multi_audio: bool = false
@@ -333,10 +383,14 @@ pub const RECAP_LIST_H: f32 = 240.0
     pub taken: u64 = 0
     /// What a minute takes now, in megabytes, once there is enough to tell.
     pub minute: Option<u64> = .None
+    /// The replay length in force in the recorder, or 0 when it is not known.
+    pub replay_limit: u32 = 0
     /// How long the recording is that is being made.
     pub taping: Option<u64> = .None
     /// True when WoW has been running without writing a combat log.
     pub wow_log_missing: bool = false
+    /// How many clips were asked for since the recorder started.
+    pub asked: u64 = 0
 }
 
 /// Drive space and eligible auto-recording usage, fetched on the worker thread.
@@ -348,7 +402,7 @@ pub const RECAP_LIST_H: f32 = 240.0
     pub tags_missing: bool = false
 }
 
-@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join, Recap }
+@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join, Cover, Recap }
 
 /// Active export shown in the bottom progress strip.
 pub struct ExportWork {
@@ -453,6 +507,15 @@ pub struct State {
     pub microphones: Vec<win.Microphone> = []
     /// Local graphics adapters for the Selected GPU control, in DXGI's order.
     pub adapters: Vec<win.Adapter> = []
+    /// Total physical memory, when the welcome page asks for it.
+    pub total_memory: u64 = 0
+    /// Other programs' folders found once for the welcome page, and whether they were looked for.
+    pub welcome_imports: Vec<clip.ImportFolder> = []
+    pub imports_looked: bool = false
+    /// Whether the recorder said a clip was asked for or saved since the welcome page opened.
+    pub welcome_heard: bool = false
+    pub welcome_asked: u64 = 0
+    pub welcome_saved: u64 = 0
     pub listened: i64 = 0
     /// What the key under the pointer says of itself.
     pub told: Hint = Hint {}
@@ -592,6 +655,32 @@ pub fn State.ask_disk(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     d.add(.Disk(s.folder()))
 }
 
+/// Whether the recorder heard that a clip was asked for: one was since, or one was saved.
+pub fn welcome_signal(asked_before: u64, saved_before: u64, asked: u64, saved: u64) -> bool {
+    asked != asked_before || saved != saved_before
+}
+
+/// Gets the welcome page ready before it is drawn: hardware from Windows, free space from the
+/// worker, and once in that worker the folders of other programs. Nothing here opens a microphone.
+pub fn State.enter_welcome(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    s.welcome_heard = false
+    s.welcome_asked = s.recorder.asked
+    s.welcome_saved = s.saved
+    if win.Page.open() is .Some(p) {
+        s.welcome_asked = p.get(.Asked)
+        s.welcome_saved = p.get(.Saved)
+        p.close()
+    }
+    s.adapters = win.adapters()
+    s.total_memory = win.total_memory()
+    s.ask_disk(d)
+    if !s.imports_looked {
+        s.imports_looked = true
+        s.waiting += 1
+        d.add(.DefaultFolders { videos: win.known_folder(win.FOLDER_VIDEOS), own: s.folder(), others: s.settings.other_folders.clone() })
+    }
+}
+
 fn State.say(mut s: State, text: str) { s.notice = text.clone(); s.notice_until = s.now + 5 * clip.SECOND }
 
 /// What copying and deleting are about: the open clip, the one with the menu, or the selected ones.
@@ -719,7 +808,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     if s.page == .Clip {
         if s.full.on { return }
         if s.open is .Some(o) {
-            if o.upright.is_some() { return }
+            if o.upright.is_some() || o.cover.is_some() { return }
             for i in 0..s.items.len() { if s.items[i].path == o.item.path { s.menu = .Some(Menu { index: i, x, y }); break } }
         }
         return
@@ -786,6 +875,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d); s.refresh_storage() }
             if page == .Builds { s.look_for_builds(d) }
             if page == .Performance { s.start_performance(d) }
+            if page == .Welcome { s.enter_welcome(d) }
             s.keep_sample()
         }
         .RefreshPerformance => s.refresh_performance(d)
@@ -843,6 +933,58 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                 s.with_open({ mut o => o.upright = .Some(f) })
             }
         }
+        .StartCover => s.start_cover(d, targets)
+        .SaveCover => s.save_cover(d)
+        .CancelCover => s.with_open({ mut o => o.cover = .None })
+        .CoverBegin { x, y } => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.begin(x, y)
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverGrab { index } => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.grab(index, .Move)
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverResize { index } => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.grab(index, .Resize)
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverDrag { dx, dy } => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.drag(dx, dy)
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverDone => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.done()
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverAbort => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.abort()
+                o.cover = .Some(move c)
+            }
+        })
+        .CoverRemove { index } => s.with_open({ mut o =>
+            if std.mem.take(mut o.cover) is .Some(taken) {
+                let c = move taken
+                c.remove(index)
+                o.cover = .Some(move c)
+            }
+        })
         .SaveHighlights => {
             if targets.len() == 1 {
                 let path = targets[0].clone()
@@ -981,6 +1123,27 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Keep => s.doomed = []
         .DeleteNow => s.delete(d)
         .Set(change) => s.change(d, change)
+        .LeaveWelcome => {
+            if s.settings.welcomed { s.on(d, t, .Go(.Clips)) }
+            else {
+                s.settings.welcomed = true
+                s.save_settings()
+                s.on(d, t, .Go(.Clips))
+            }
+        }
+        .ImportFolder(index) => if index < s.welcome_imports.len() {
+            let folder = s.welcome_imports[index].path.clone()
+            let why = clip.folder_add(s.folder(), s.settings.other_folders.view_of(), folder.clone())
+            if why == .Accepted {
+                s.settings.other_folders.push(clip.tidy_folder(folder))
+                let left: Vec<clip.ImportFolder> = []
+                for i in 0..s.welcome_imports.len() { if i != index { left.push(s.welcome_imports[i].clone()) } }
+                s.welcome_imports = left
+                s.save_settings()
+                s.say("Added the folder.")
+                s.ask_others(d)
+            } else { s.say(clip.folder_refusal(why)) }
+        }
         .ChooseKey(index) => {
             let same = s.choosing == .Some(.Hotkey { index })
             s.stop_choosing()
@@ -1150,6 +1313,10 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
             s.custom = v > 2
             s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom })
         }
+        .WelcomeQuality(v) => {
+            s.custom = false
+            s.settings.use_welcome_quality(clip.welcome_quality_of(v))
+        }
         .Marks => s.settings.marks = !s.settings.marks
         .OpenAfter => s.settings.open_after = !s.settings.open_after
         .AutoRecord => { s.settings.auto_record = !s.settings.auto_record; s.ask_disk(d) }
@@ -1222,6 +1389,31 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .ProfileLimit { index, value } => if index < s.settings.profiles.len() {
             let p = s.settings.profiles[index].clone()
             p.auto_limit = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
+            s.settings.profiles[index] = p
+        }
+        .ProfileSeconds { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.seconds = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
+            s.settings.profiles[index] = p
+        }
+        .ProfileHeight { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.height = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
+            s.settings.profiles[index] = p
+        }
+        .ProfileFps { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.fps = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
+            s.settings.profiles[index] = p
+        }
+        .ProfileMbps { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.mbps = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
+            s.settings.profiles[index] = p
+        }
+        .ProfileCodec { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.hevc = if value == clip.PROFILE_INHERIT { Option<bool>.None } else { .Some(value == 1) }
             s.settings.profiles[index] = p
         }
         .KeyGone(index) => s.drop_hotkey(index)
@@ -1376,15 +1568,7 @@ pub fn State.settle_now(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
 }
 
 fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let path = win.settings_path()
-    let done = try {
-        std.sys.Fs.make_dir_all(win.folder_of(path))?
-        let bytes: Vec<u8> = []
-        bytes.push_str(std.json.encode(s.settings))
-        std.sys.Fs.write(path, bytes)?
-        true
-    } catch { std.sys.IoError { .. } => false }
-    if done { let _ = win.ask(win.ASK_RELOAD, 0, 0) } else { s.say("Could not save the settings") }
+    if win.save_settings(s.settings.clone()) { let _ = win.ask(win.ASK_RELOAD, 0, 0) } else { s.say("Could not save the settings") }
 }
 
 priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
@@ -1853,6 +2037,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         // It changes all the time, and only the settings show it.
         let held = p.get(.Seconds)
         if s.page == .Settings && held >= 10 { r.minute = .Some(p.get(.Bytes) * 60 / held / 1_000_000) }
+        r.replay_limit = p.get(.ReplaySeconds).to_u32()
         r.text = if r.failed { p.text(.Error) } else { p.text(.Source) }
         let since = p.get(.Recording).to_i64()
         if r.running && since > 0 { r.taping = .Some((std.num.max(s.now - since, 0) / clip.SECOND).to_u64()) }
@@ -1860,9 +2045,20 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         if r.running && s.trouble.is_some() && s.trouble != .Some(trouble) { s.say(p.text(.Error)); s.dirty = true }
         s.trouble = .Some(trouble)
         r.wow_log_missing = r.running && (p.get(.WowLog) & win.WOW_LOG_MISSING) != 0
+        r.asked = p.get(.Asked)
         let saved = p.get(.Saved)
         p.close()
         if saved != s.saved { s.saved = saved; s.rescan(d) }
+        if s.page == .Welcome && !s.welcome_heard && r.running {
+            // A recorder that started again begins its counts at zero.
+            if r.asked < s.welcome_asked || saved < s.welcome_saved {
+                s.welcome_asked = r.asked
+                s.welcome_saved = saved
+            } else if welcome_signal(s.welcome_asked, s.welcome_saved, r.asked, saved) {
+                s.welcome_heard = true
+                s.dirty = true
+            }
+        }
     }
     if s.recorder != r { s.dirty = true }
     s.recorder = r
@@ -1922,6 +2118,10 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 s.other_scans = folders
                 s.adopt_items(d)
             }
+        }
+        .DefaultFolders { folders } => {
+            s.welcome_imports = folders
+            s.dirty = true
         }
         .Crashes(rows) => {
             s.checking_crashes = false
@@ -2020,6 +2220,20 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.say("Saving upright clip cancelled")
         }
         .UprightError { why } => {
+            s.exporting = .None
+            s.say(why)
+        }
+        .Cover { bytes, .. } => {
+            s.exporting = .None
+            s.say("Saved the covered copy (${size_name(bytes)})")
+            s.rescan(d)
+            s.dirty = true
+        }
+        .CoverCancelled => {
+            s.exporting = .None
+            s.say("Saving covered copy cancelled")
+        }
+        .CoverError { why } => {
             s.exporting = .None
             s.say(why)
         }
@@ -2592,7 +2806,102 @@ priv fn State.start_upright(mut s: State, d: Desk, targets: Vec<str>) needs { wi
         s.open_item(d, found, false)
         s.opened = path.clone()
     }
-    s.with_open({ mut o => o.upright = .Some(0.5) })
+    s.with_open({ mut o => { o.cover = .None; o.upright = .Some(0.5) } })
+    s.dirty = true
+}
+
+/// Starts a covered part at this place, or does nothing when there are already four.
+priv fn Covers.begin(mut c: Covers, x: f32, y: f32) {
+    if c.boxes.len() >= clip.COVER_MOST { return }
+    let bx = std.num.clamp(x, 0.0, 1.0)
+    let by = std.num.clamp(y, 0.0, 1.0)
+    let started = clip.Cover.at(bx, by)
+    let index = c.boxes.len()
+    c.boxes.push(started)
+    c.grab = .Some(CoverStart { grip: .Draw, index, sx: bx, sy: by, from: started })
+}
+
+/// Begins dragging a part that is already there.
+priv fn Covers.grab(mut c: Covers, index: u64, grip: CoverGrip) {
+    if index < c.boxes.len() {
+        c.grab = .Some(CoverStart { grip, index, sx: 0.0, sy: 0.0, from: c.boxes[index] })
+    }
+}
+
+/// Moves, resizes or draws the part being dragged by this much of the picture.
+priv fn Covers.drag(mut c: Covers, dx: f32, dy: f32) {
+    if c.grab is .Some(g) {
+        if g.index < c.boxes.len() {
+            let next = match g.grip {
+                .Draw => clip.Cover.dragged(g.sx, g.sy, g.sx + dx, g.sy + dy)
+                .Move => g.from.moved(dx, dy)
+                .Resize => g.from.resized(g.from.w + dx, g.from.h + dy)
+            }
+            c.boxes[g.index] = next
+        }
+    }
+}
+
+priv fn Covers.done(mut c: Covers) { c.grab = .None }
+
+/// Ends a drag without keeping it: a part just begun goes away, and one moved or resized goes back.
+priv fn Covers.abort(mut c: Covers) {
+    if c.grab is .Some(g) {
+        if g.grip == .Draw {
+            if g.index < c.boxes.len() { let _ = try { c.boxes.remove(g.index)?; true } catch { std.NotFound { .. } => false } }
+        } else if g.index < c.boxes.len() {
+            c.boxes[g.index] = g.from
+        }
+        c.grab = .None
+    }
+}
+
+priv fn Covers.remove(mut c: Covers, index: u64) {
+    if index < c.boxes.len() { let _ = try { c.boxes.remove(index)?; true } catch { std.NotFound { .. } => false } }
+    c.grab = .None
+}
+
+/// Does the same for covering parts of a clip with black rectangles.
+priv fn State.start_cover(mut s: State, d: Desk, targets: Vec<str>) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    if s.full.on { return }
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    let item = Option<Item>.None
+    if s.page == .Clip {
+        if s.open is .Some(o) { if o.item.path == path && o.item.video { item = .Some(o.item.clone()) } }
+    } else {
+        for i in s.all_items { if i.path == path && i.video { item = .Some(i.clone()) } }
+    }
+    let .Some(found) = item else { return }
+    let same = if s.open is .Some(o) { o.item.path == path } else { false }
+    if !same {
+        s.open_item(d, found, false)
+        s.opened = path.clone()
+    }
+    s.with_open({ mut o => { o.upright = .None; o.cover = .Some(Covers {}) } })
+    s.dirty = true
+}
+
+/// Starts saving the open clip with its covered parts black between the trim grips, with the sounds kept.
+priv fn State.save_cover(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    let job = Option<(str, f64, f64, bool, bool, Vec<clip.Cover>, str, [u32; 2], str)>.None
+    if s.open is .Some(o) {
+        if o.item.video {
+            if o.cover is .Some(c) {
+                if c.boxes.len() > 0 {
+                    job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, c.boxes.clone(), o.item.heading(), o.whole, s.save_folder(o.item)))
+                }
+            }
+        }
+    }
+    let .Some((path, from, to, keep_game, keep_voice, boxes, title, seen, folder)) = job else { return }
+    d.begin_export()
+    d.add(.Cover { path, from, to, keep_game, keep_voice, boxes, seen, folder })
+    s.waiting += 1
+    s.exporting = .Some(ExportWork { title, kind: .Cover })
+    s.with_open({ mut o => o.cover = .None })
     s.dirty = true
 }
 
@@ -2711,6 +3020,13 @@ test "the recap of a day opens from what the list knows and its choice changes w
     assert s.recapping.is_none()
 }
 
+test "a request or a saved clip tells the welcome page the recorder heard it" {
+    assert !welcome_signal(0, 0, 0, 0)
+    assert welcome_signal(0, 0, 1, 0)
+    assert welcome_signal(5, 2, 5, 3)
+    assert !welcome_signal(5, 2, 5, 2)
+}
+
 priv fn profile_item(move path: str, move source: str, move program: str) -> Item {
     Item { path, source, program, video: true, bytes: 1, saved: 0, seconds: 1.0, marks: [], place: "", auto: "", focus: .None }
 }
@@ -2736,6 +3052,46 @@ test "a game for a profile is keyed by program, or known from the game itself, n
     s.all_items = [doom.clone(), other, profile_item("d.mp4", "Desktop", "")]
     s.settings.profiles = [clip.Profile { program: "doom2", name: "DOOM" }]
     assert s.profile_games() == [("doom", "DOOM")]
+}
+
+test "covered parts are drawn, moved, resized, removed and at most four" {
+    let c = Covers {}
+    c.begin(0.2, 0.3)
+    assert c.boxes.len() == 1 && c.boxes[0].w == clip.COVER_MIN && c.grab.is_some()
+    c.drag(0.4, 0.2)
+    assert std.f32.abs(c.boxes[0].x - 0.2) < 0.0001 && std.f32.abs(c.boxes[0].y - 0.3) < 0.0001
+    assert std.f32.abs(c.boxes[0].w - 0.4) < 0.0001 && std.f32.abs(c.boxes[0].h - 0.2) < 0.0001
+    c.done()
+    assert c.grab.is_none()
+    // Moving keeps its size and stays inside the picture.
+    c.grab(0, .Move)
+    c.drag(0.8, 0.8)
+    assert std.f32.abs(c.boxes[0].x - 0.6) < 0.0001 && std.f32.abs(c.boxes[0].y - 0.8) < 0.0001
+    assert std.f32.abs(c.boxes[0].w - 0.4) < 0.0001 && std.f32.abs(c.boxes[0].h - 0.2) < 0.0001
+    c.abort()
+    assert std.f32.abs(c.boxes[0].x - 0.2) < 0.0001 && std.f32.abs(c.boxes[0].y - 0.3) < 0.0001
+    // Resizing grows from the upper left corner and stops at 2 % and at the picture's edge.
+    c.grab(0, .Resize)
+    c.drag(0.3, -1.0)
+    assert std.f32.abs(c.boxes[0].w - 0.7) < 0.0001 && c.boxes[0].h == clip.COVER_MIN
+    c.abort()
+    // A fifth part is not begun, and a new one can be drawn again after one is removed.
+    for i in 0..4u64 {
+        c.begin(0.1 + i.to_f32() * 0.2, 0.1)
+        c.drag(0.1, 0.1)
+        c.done()
+    }
+    assert c.boxes.len() == 4
+    c.begin(0.05, 0.05)
+    assert c.boxes.len() == 4 && c.grab.is_none()
+    c.remove(1)
+    assert c.boxes.len() == 3
+    c.begin(0.05, 0.05)
+    c.drag(0.1, 0.1)
+    c.done()
+    assert c.boxes.len() == 4
+    c.abort()
+    assert c.boxes.len() == 4
 }
 
 test "clips of other folders are kept apart for stars and are never Phial's on disk" {

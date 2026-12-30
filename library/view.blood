@@ -39,6 +39,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
                 .Settings => settings(s, mut v)
                 .Builds => builds(s, mut v)
                 .Performance => performance(s, mut v)
+                .Welcome => welcome(s, mut v)
             }
         } }
         let raised = if s.uploading.is_some() || s.exporting.is_some() { lift(s, mut v) } else { 0.0 }
@@ -120,7 +121,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let joinable = n > 1 && s.join_count() >= 2
     // The open clip is not opened or selected.
     let listed = s.page == .Clips
-    let rows: f32 = if n > 1 { if joinable { 6.0 } else { 5.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 11.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } }
+    let rows: f32 = if n > 1 { if joinable { 6.0 } else { 5.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 12.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } }
     let starred = !s.targets().any({ p => !s.starred(p) })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
@@ -142,6 +143,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 if joinable { menu_row(mut v, "join", "Join into one video", "\u{e786}", false, .Join) }
                 if n == 1 && video { menu_row(mut v, "discord", "Copy for Discord", "\u{e72d}", false, .CopyDiscord) }
                 if n == 1 && video { menu_row(mut v, "upright", "Save upright", "\u{e123}", false, .StartUpright) }
+                if n == 1 && video { menu_row(mut v, "cover", "Cover parts", "\u{ed1a}", false, .StartCover) }
                 if n == 1 { menu_row(mut v, "show", "Show in folder", "folder", false, .Reveal) }
                 if saves { menu_row(mut v, "save_highlights", "Save highlights", "\u{e786}", false, .SaveHighlights) }
                 if n == 1 && video { menu_row(mut v, "upload", "Upload to YouTube", UPLOAD, false, .Upload) }
@@ -264,6 +266,7 @@ priv fn export_strip(dw: ExportWork, bottom: f32, mut v: ui.View<Msg>) needs { S
                     v.text("title", title, v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
                     let status = match dw.kind {
                         .Upright => if dw.cancelling { "Cancelling upright clip…" } else { "Saving upright · ${dw.percent}%" }
+                        .Cover => if dw.cancelling { "Cancelling covered copy…" } else { "Saving covered copy · ${dw.percent}%" }
                         .Join => if dw.cancelling { "Cancelling join…" } else { "Joining · ${dw.percent}%" }
                         .Recap => if dw.cancelling { "Cancelling recap…" } else { "Saving recap · ${dw.percent}%" }
                         .Discord => if dw.cancelling { "Cancelling Discord export…" } else { "Preparing for Discord · ${dw.percent}%" }
@@ -344,6 +347,13 @@ priv fn grouping_switch(s: State, mut v: ui.View<Msg>) needs { Skin } {
 /// What the header says and offers, between `from` and `end`.
 priv fn headline(s: State, from: f32, end: f32, mut v: ui.View<Msg>) -> [f32; 4] needs { Skin } {
     let t = look()
+    if s.page == .Welcome {
+        let bw = button_width(mut v, "Start clipping")
+        v.text("title", "Welcome to Phial", v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+        v.space()
+        button(mut v, "start_clipping", "Start clipping", .Blood, .LeaveWelcome)
+        return [0.0, std.num.max(end - bw - APART, from), 0.0, 0.0]
+    }
     let r = s.recorder
     let good = r.running && !r.failed
     let tail: Vec<Offer> = []
@@ -507,7 +517,9 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                 }
             } else { still(s, o, room_w, room_h, mut v) }
             if o.upright is .Some(focus) { upright_layer(o, room_w, room_h, focus, mut v) }
-            if under { turners(s, o, mut v) }
+            if o.cover is .Some(c) { cover_layer(o, c, room_w, room_h, mut v) }
+            // Not while parts are covered: they are in the way at the sides, and lead away from what was drawn.
+            if under && o.cover.is_none() { turners(s, o, mut v) }
         }
         if o.item.video {
             v.col("times", ui.Box { gap: 0.0 }) { mut v =>
@@ -515,11 +527,12 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                 timeline(o, room_w, EDGE, s.mist, mut v)
             }
         }
-        if o.upright is .Some(_) { upright_actions(room_w, mut v) } else { controls(s, o, fit, room_w, mut v) }
+        if o.upright is .Some(_) { upright_actions(room_w, mut v) } else if o.cover is .Some(c) { cover_actions(c, room_w, mut v) } else { controls(s, o, fit, room_w, mut v) }
     }
     // They belong to the name or title while one is typed, and to what is asked.
     if s.naming.is_some() || s.upload_asks() { return }
     if o.upright.is_some() { v.key(.Escape, ui.Mods {}, .CancelUpright) }
+    else if o.cover.is_some() { v.key(.Escape, ui.Mods {}, .CancelCover) }
     else { v.key(.Escape, ui.Mods {}, if o.details && banded && o.item.summary.is_some() { .MatchDetails } else { .Go(.Clips) }) }
     clip_keys(o, mut v)
 }
@@ -583,6 +596,132 @@ priv fn upright_actions(room_w: f32, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// The covered parts over the picture, kept as fractions of the picture itself.
+priv fn cover_layer(o: Opened, c: Covers, room_w: f32, room_h: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let (pw, ph) = contain(o.w, o.h, room_w, room_h)
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let box_style = v.style(ui.Style { bg: .Some(rgb(0x000000, 1.0)), border_w: 2.0, border: .Some(gold()), radius: 2.0 })
+    let grip_hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0xffffff, 0.12)) })
+    let remove_hit = v.style(ui.Style {
+        corners: .Circle, bg: .Some(ui.Color.from_rgb(0x000000, 0.72)),
+        hover_bg: .Some(ui.Color.from_rgb(0x000000, 0.92)), border_w: 1.0, border: .Some(gold()),
+        font: ui.Font.sized(0.0, 0u8)
+    })
+    let full = c.boxes.len() >= clip.COVER_MOST
+    v.col("cover_layer", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.stack("cover_pic", ui.Box { w: .Fixed(pw), h: .Fixed(ph) }) { mut v =>
+            v.rect("touch", ui.Box { h: .Fill, style: clear })
+            v.on_drag({ e =>
+                // The last one there may be is still being drawn when there are as many as can be.
+                if full && e.kind == .Start { .None } else {
+                    let x = std.num.clamp((e.x - e.rect.x) / std.num.max(e.rect.w, 1.0), 0.0, 1.0)
+                    let y = std.num.clamp((e.y - e.rect.y) / std.num.max(e.rect.h, 1.0), 0.0, 1.0)
+                    match e.kind {
+                        .Start => .Some(.CoverBegin { x, y })
+                        .Move => .Some(.CoverDrag { dx: e.dx / std.num.max(pw, 1.0), dy: e.dy / std.num.max(ph, 1.0) })
+                        .End => .Some(.CoverDone)
+                        .Cancel => .Some(.CoverAbort)
+                    }
+                }
+            })
+            for i in 0..c.boxes.len() {
+                let b = c.boxes[i]
+                let bx = std.num.clamp(b.x, 0.0, 1.0) * pw
+                let by = std.num.clamp(b.y, 0.0, 1.0) * ph
+                let bw = std.num.clamp(b.w, 0.0, 1.0) * pw
+                let bh = std.num.clamp(b.h, 0.0, 1.0) * ph
+                let right = std.num.max(pw - bx - bw, 0.0)
+                let bottom = std.num.max(ph - by - bh, 0.0)
+                v.stack("box_${i}", ui.Box { h: .Fill, pad: ui.Insets { left: bx, top: by, right, bottom } }) { mut v =>
+                    v.rect("face", ui.Box { h: .Fill, style: box_style })
+                    v.on_drag({ e => match e.kind {
+                        .Start => .Some(.CoverGrab { index: i })
+                        .Move => .Some(.CoverDrag { dx: e.dx / std.num.max(pw, 1.0), dy: e.dy / std.num.max(ph, 1.0) })
+                        .End => .Some(.CoverDone)
+                        .Cancel => .Some(.CoverAbort)
+                    } })
+                    let handle = std.num.min(18.0, std.num.max(std.num.min(bw, bh), 10.0))
+                    let handle_x = std.num.max(bw - handle, 0.0)
+                    let handle_y = std.num.max(bh - handle, 0.0)
+                    v.col("resize_at", ui.Box { h: .Fill, pad: ui.Insets { left: handle_x, top: handle_y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.stack("resize", ui.Box { w: .Fixed(handle), h: .Fixed(handle) }) { mut v =>
+                            v.rect("hit", ui.Box { h: .Fill, style: grip_hit })
+                            v.on_drag({ e => match e.kind {
+                                .Start => .Some(.CoverResize { index: i })
+                                .Move => .Some(.CoverDrag { dx: e.dx / std.num.max(pw, 1.0), dy: e.dy / std.num.max(ph, 1.0) })
+                                .End => .Some(.CoverDone)
+                                .Cancel => .Some(.CoverAbort)
+                            } })
+                            v.col("grip", ui.Box { h: .Fill, align: .End, justify: .End }) { mut v =>
+                                v.decorative()
+                                let mark = std.num.min(10.0, handle)
+                                v.rect("corner", ui.Box { w: .Fixed(mark), h: .Fixed(mark), style: v.style(ui.Style { bg: .Some(gold()), radius: 2.0 }) })
+                            }
+                        }
+                    }
+                }
+            }
+            // Over all of them, so that none is under another part or under the corner of a small one.
+            for i in 0..c.boxes.len() {
+                let (cx, cy) = cover_close(c.boxes[i], pw, ph)
+                v.stack("close_${i}", ui.Box { h: .Fill, pad: ui.Insets { left: cx, top: cy, right: std.num.max(pw - cx - COVER_CLOSE, 0.0), bottom: std.num.max(ph - cy - COVER_CLOSE, 0.0) } }) { mut v =>
+                    v.button_box("hit", "Remove this covered part", .Fill, .Fill, remove_hit, .CoverRemove { index: i })
+                    v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.text("x", "\u{e711}", v.style(text_style(9.0, ICONS, rgb(0xffffff, 1.0))))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv const COVER_CLOSE: f32 = 20.0
+
+/// Where the key that removes a covered part is, in a picture shown at `pw` by `ph`: in its upper right corner, or
+/// beside it when the part is so small that it would cover it.
+pub fn cover_close(b: clip.Cover, pw: f32, ph: f32) -> (f32, f32) {
+    let (left, top, right) = (b.x * pw, b.y * ph, (b.x + b.w) * pw)
+    let roomy = b.w * pw >= COVER_CLOSE * 2.5 && b.h * ph >= COVER_CLOSE * 2.0
+    let x = if roomy { right - COVER_CLOSE } else if right + 4.0 + COVER_CLOSE <= pw { right + 4.0 } else { left - 4.0 - COVER_CLOSE }
+    let y = if roomy { top } else { top - COVER_CLOSE + 8.0 }
+    (std.num.clamp(x, 0.0, std.num.max(pw - COVER_CLOSE, 0.0)), std.num.clamp(y, 0.0, std.num.max(ph - COVER_CLOSE, 0.0)))
+}
+
+/// What the keys under the picture say while parts are covered.
+pub fn cover_hint(count: u64) -> str {
+    if count >= clip.COVER_MOST { "4 of 4 parts covered. Drag one to move it." }
+    else if count > 0 { "Drag to cover another part, or drag one to move it." }
+    else { "Drag on the picture to cover a part of it." }
+}
+
+/// The keys under the picture while parts are covered: they take the place of the usual ones.
+priv fn cover_actions(c: Covers, room_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let hint = cover_hint(c.boxes.len())
+    v.row("cover_actions", ui.Box { h: .Fixed(BUTTON_H), align: .Center, gap: 8.0 }) { mut v =>
+        let room = std.num.max(room_w - button_width(mut v, "Cancel") - button_width(mut v, "Save covered copy") - 16.0, 0.0)
+        if room > 40.0 {
+            v.text("hint", fitted(mut v, hint, 13.0, ui.FACE_REGULAR, room), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+        }
+        v.space()
+        button(mut v, "cancel", "Cancel", .Glass, .CancelCover)
+        if c.boxes.len() > 0 {
+            button(mut v, "save", "Save covered copy", .Blood, .SaveCover)
+        } else {
+            let w = button_width(mut v, "Save covered copy")
+            v.stack("save", ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
+                let off = v.style(ui.Style { radius: 8.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), opacity: 0.45 })
+                v.rect("glass", ui.Box { h: .Fill, style: off })
+                v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    v.text("label", "Save covered copy", v.style(text_style(13.0, ui.FACE_MEDIUM, t.subtle)))
+                }
+            }
+        }
+    }
+}
+
 /// At the sides of the picture: to the clips beside this one in the list.
 pub fn turners(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let (before, after) = (beside(s.items, o.item, false, s.full.on).is_some(), beside(s.items, o.item, true, s.full.on).is_some())
@@ -608,15 +747,18 @@ priv fn turner(key: str, label: str, glyph: str, msg: Msg, mut v: ui.View<Msg>) 
 /// The keys for an open clip, also while it fills the screen.
 pub fn clip_keys(o: Opened, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
-    v.key(.Delete, none, .Delete)
-    v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
-    v.key(.PageUp, none, .Turn(false))
-    v.key(.PageDown, none, .Turn(true))
-    v.key(.Left, ui.Mods { cmd: true }, .Turn(false))
-    v.key(.Right, ui.Mods { cmd: true }, .Turn(true))
+    // While parts are covered, copying would take the clip as it was, and the others leave what was drawn.
+    if o.cover.is_none() {
+        v.key(.Delete, none, .Delete)
+        v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
+        v.key(.PageUp, none, .Turn(false))
+        v.key(.PageDown, none, .Turn(true))
+        v.key(.Left, ui.Mods { cmd: true }, .Turn(false))
+        v.key(.Right, ui.Mods { cmd: true }, .Turn(true))
+    }
     if o.item.video {
         v.key(.Space, none, .Play)
-        v.key(ui.KeyIn.Char { ch: 'f' }, none, .Full)
+        if o.cover.is_none() { v.key(ui.KeyIn.Char { ch: 'f' }, none, .Full) }
         v.key(.Left, none, .Nudge(-1.0))
         v.key(.Right, none, .Nudge(1.0))
         v.key(ui.KeyIn.Char { ch: ',' }, none, .StepFrame(false))
@@ -932,6 +1074,166 @@ priv fn files_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// The first page a new user sees: one short page of what Phial has chosen already.
+priv fn welcome(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
+    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: 8.0 } })
+    let section_w = std.num.min(v.width() - side * 2.0, 720.0)
+    v.col("welcome_page", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("welcome", ui.Box { h: .Fill, gap: 8.0, style: pad }) { mut v =>
+            section(mut v, "welcome_hotkey", "Save a clip", "") { mut v => welcome_hotkey(s, mut v) }
+            section(mut v, "welcome_quality", "Quality", "") { mut v => welcome_quality(s, section_w, mut v) }
+            section(mut v, "welcome_files", "Where clips go", "") { mut v => welcome_files(s, section_w, mut v) }
+            section(mut v, "welcome_recording", "Recording", "") { mut v => welcome_recording(s, mut v) }
+            welcome_privacy(mut v)
+            if welcome_has_imports(s) {
+                section(mut v, "welcome_imports", "Show clips from other programs", "Phial lists them where they are, and never copies, changes or deletes them.") { mut v => welcome_imports(s, section_w, mut v) }
+            }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .LeaveWelcome)
+}
+
+priv fn welcome_hotkey(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let found = clip.first_clip_hotkey(c.hotkeys)
+    v.row("hotkey", ui.Box { align: .Center, h: .Fixed(38.0), gap: 12.0, pad: ROW }) { mut v =>
+        match found {
+            .Some(k) => {
+                let h = c.hotkeys[k]
+                let choosing = s.choosing == .Some(.Hotkey { index: k })
+                let taken = !choosing && (s.recorder.taken >> k) & 1 == 1
+                keycap(mut v, if choosing { "Press the keys" } else { h.name() }, choosing, .ChooseKey(k))
+                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("saves", if taken { "In use elsewhere. Choose other keys." } else { "Saves the last ${spelled(h.seconds)}" }, v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+                    let line = if s.welcome_heard { "Phial heard it" } else if choosing { "Press the keys to change it" } else { "Press it now to try" }
+                    v.text("line", line, v.style(text_style(12.5, if s.welcome_heard { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if s.welcome_heard { t.text } else { t.muted })))
+                }
+            }
+            .None => {
+                keycap(mut v, "Add", false, .AddKey)
+                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("saves", "No hotkey saves a clip yet.", v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+                    v.text("line", "Choose keys to save one", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+                }
+            }
+        }
+    }
+}
+
+priv fn welcome_quality(s: State, section_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let dedicated: u64 = 0
+    for a in s.adapters { if a.memory > dedicated { dedicated = a.memory } }
+    let rec = clip.recommended_quality(dedicated, s.total_memory)
+    let pick: u64 = match c.welcome_quality() {
+        .Some(q) => q.index().to_u64()
+        .None => 3
+    }
+    v.row("pick", ui.Box { align: .Center, h: .Fixed(32.0), pad: ROW }) { mut v =>
+        chips(mut v, ["Light", "Good", "Best"], pick, { i => .Set(.WelcomeQuality { v: i.to_u32() }) })
+    }
+    welcome_quality_details(s, rec, section_w, mut v)
+    v.row("advice", ui.Box { h: .Fixed(18.0), pad: ROW }) { mut v =>
+        let advice = "Recommended: ${rec.label()}. ${clip.recommendation_why(dedicated, s.total_memory)}"
+        v.text("line", fitted(mut v, advice, 11.5, ui.FACE_REGULAR, section_w - 8.0 - ROW.left - ROW.right), v.style(text_style(11.5, ui.FACE_REGULAR, t.muted)))
+    }
+}
+
+priv fn welcome_quality_details(s: State, rec: clip.WelcomeQuality, section_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let card_w = std.num.max((section_w - 4.0 - ROW.left - ROW.right - 16.0) / 3.0, 120.0)
+    v.row("details", ui.Box { align: .Center, h: .Fixed(32.0), gap: 8.0, pad: ROW }) { mut v =>
+        for q in clip.WELCOME_QUALITIES {
+            let spec = q.video()
+            let opt = clip.Settings { height: spec.0, fps: spec.1, mbps: spec.2, seconds: c.seconds }
+            let clip30 = opt.megabytes(30, s.screen_w, s.screen_h) * 1_000_000
+            let replay = replay_memory(opt, s.screen_w, s.screen_h)
+            let shape = if spec.0 == 0 { "Same as display" } else { "${spec.0}p" }
+            let specs = "${q.label()} · ${shape} ${spec.1} fps · ${spec.2} Mbps"
+            let sizes = "30 s: ${size_name(clip30)} · Replay: ${size_name(replay)}"
+            v.col("option_${q.index()}", ui.Box { w: .Fixed(card_w), h: .Fixed(30.0), gap: 1.0, justify: .Center }) { mut v =>
+                v.text("specs", fitted(mut v, specs, 10.5, ui.FACE_REGULAR, card_w), v.style(text_style(10.5, ui.FACE_REGULAR, if rec == q { t.text } else { t.muted })))
+                v.text("sizes", fitted(mut v, sizes, 11.0, ui.FACE_MEDIUM, card_w), v.style(text_style(11.0, ui.FACE_MEDIUM, t.text)))
+            }
+        }
+    }
+}
+
+priv fn welcome_files(s: State, section_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let folder_label = if c.folder.len() > 0 { c.folder.clone() } else if s.mine is .Some(_) { "Videos\\Phial Dev" } else { "Videos\\Phial" }
+    let open_w = button_width(mut v, "Open")
+    let change_w = button_width(mut v, "Change")
+    v.row("folder", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
+        let room = std.num.max(section_w - 4.0 - ROW.left - ROW.right - open_w - change_w - 32.0, 100.0)
+        v.text("path", middle_fitted(mut v, folder_label, 13.5, ui.FACE_REGULAR, room), v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        button(mut v, "open", "Open", .Glass, .OpenFolder)
+        button(mut v, "change", "Change", .Glass, .PickFolder)
+    }
+    v.row("free", ui.Box { align: .Center, h: .Fixed(18.0), pad: ROW }) { mut v =>
+        let free = if s.disk is .Some(d) && d.total > 0 { "${size_name(d.free)} free" } else if s.disk_waiting { "Checking free space" } else { "Free space is not known" }
+        v.text("line", free, v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+    }
+}
+
+priv fn welcome_recording(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let c = s.settings
+    switch(mut v, "microphone", "Record your microphone", c.microphone, .Set(.Microphone))
+    switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
+}
+
+priv fn welcome_privacy(mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    v.row("privacy", ui.Box { h: .Fixed(22.0), pad: ROW }) { mut v =>
+        v.text("line", "Clips stay on this computer unless you upload them. Crash reports go only if you say so. Phial looks for updates by itself.", v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+    }
+}
+
+priv fn welcome_has_imports(s: State) -> bool {
+    for f in s.welcome_imports {
+        if !s.settings.other_folders.any({ o => clip.same_folder(o, f.path) }) { return true }
+    }
+    false
+}
+
+priv fn welcome_imports(s: State, section_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let add_w = button_width(mut v, "Add")
+    for i in 0..s.welcome_imports.len() {
+        let f = s.welcome_imports[i]
+        let listed = s.settings.other_folders.any({ o => clip.same_folder(o, f.path) })
+        if !listed { welcome_import_row(s, section_w, add_w, i, f, mut v) }
+    }
+}
+
+priv fn welcome_import_row(s: State, section_w: f32, add_w: f32, i: u64, f: clip.ImportFolder, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    v.row("import_${i}", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
+        let room = std.num.max(section_w - 4.0 - ROW.left - ROW.right - add_w - 28.0, 120.0)
+        v.col("what", ui.Box { w: .Fixed(room), gap: 1.0 }) { mut v =>
+            v.text("name", f.name, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+            v.text("path", middle_fitted(mut v, f.path, 11.5, ui.FACE_REGULAR, room), v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+        }
+        v.space()
+        button(mut v, "add", "Add", .Glass, .ImportFolder { index: i })
+    }
+}
+
+priv fn welcome_about_row(mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    v.row("welcome_page", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
+        v.text("title", "Welcome page", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        button(mut v, "show", "Show the welcome page", .Glass, .Go(.Welcome))
+    }
+}
+
 /// A path in the middle of which too much is replaced by an ellipsis, keeping its start and end.
 priv fn middle_fitted(mut v: ui.View<Msg>, text: str, size: f32, face: u8, w: f32) -> str {
     let font = ui.Font.sized(size, face)
@@ -1032,11 +1334,28 @@ priv fn profile_choice(v: Option<bool>) -> u32 {
     match v { .None => 0, .Some(true) => 1, .Some(false) => 2 }
 }
 
+/// How much a clip of these values takes, each in a slot as wide as the others, for the lengths it can have.
+priv fn profile_sizes(c: clip.Settings, screen_w: u32, screen_h: u32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    v.row("size", ui.Box { align: .Center, h: .Fixed(44.0), gap: 6.0, pad: ROW }) { mut v =>
+        v.text("title", "Size of a clip", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        for n in [30u32, 60, 120, 300, 600] {
+            if n > c.seconds { continue }
+            v.row("at_${n}", ui.Box { w: .Fixed(108.0), gap: 6.0, align: .Center, justify: .End }) { mut v =>
+                v.text("length", short(n), v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+                v.text("size", size_name(c.megabytes(n, screen_w, screen_h) * 1_000_000), v.style(text_style(12.5, ui.FACE_MEDIUM, t.text)))
+            }
+        }
+    }
+}
+
 /// One game's settings of its own: its name, a key to remove them, and what differs.
 priv fn profile_block(s: State, index: u64, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let p = s.settings.profiles[index].clone()
     let limit = if p.auto_limit is .Some(n) { n } else { clip.PROFILE_INHERIT }
+    let in_force = clip.video_settings(s.settings, p.program, p.name)
     v.col("profile_${index}", ui.Box { gap: 0.0 }) { mut v =>
         v.row("head", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
             v.col("what", ui.Box { gap: 2.0 }) { mut v =>
@@ -1050,6 +1369,18 @@ priv fn profile_block(s: State, index: u64, mut v: ui.View<Msg>) needs { Skin } 
         choices(mut v, "auto_clip", "Save highlights automatically", ["Default", "On", "Off"], [0u32, 1, 2], profile_choice(p.auto_clip), { n => .ProfileFlag { index, field: 1, choice: n } })
         choices(mut v, "microphone", "Record your microphone", ["Default", "On", "Off"], [0u32, 1, 2], profile_choice(p.microphone), { n => .ProfileFlag { index, field: 2, choice: n } })
         choices(mut v, "auto_limit", "Most auto clips", ["Default", "3", "5", "10", "No limit"], [clip.PROFILE_INHERIT, 3, 5, 10, 0], limit, { n => .ProfileLimit { index, value: n } })
+        v.col("quality", ui.Box { gap: 0.0 }) { mut v =>
+            v.row("head", ui.Box { align: .Center, h: .Fixed(32.0), pad: ROW }) { mut v =>
+                v.text("title", "Quality", v.style(text_style(12.5, ui.FACE_SEMIBOLD, t.muted)))
+            }
+            choices(mut v, "seconds", "How far back a clip can go", ["Default", "30 s", "1 min", "2 min", "3 min", "5 min", "10 min"], [clip.PROFILE_INHERIT, 30, 60, 120, 180, 300, 600], if p.seconds is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileSeconds { index, value: n } })
+            choices(mut v, "height", "Resolution", ["Default", "720p", "1080p", "1440p", "4K", "Same as display"], [clip.PROFILE_INHERIT, 720, 1080, 1440, 2160, 0], if p.height is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileHeight { index, value: n } })
+            choices(mut v, "fps", "Frames per second", ["Default", "30", "60", "120"], [clip.PROFILE_INHERIT, 30, 60, 120], if p.fps is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileFps { index, value: n } })
+            choices(mut v, "mbps", "Bitrate in Mbps, which sets the size", ["Default", "8", "15", "20", "30", "50", "80"], [clip.PROFILE_INHERIT, 8, 15, 20, 30, 50, 80], if p.mbps is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileMbps { index, value: n } })
+            let codec = if p.hevc is .Some(b) { if b { 1 } else { 0 } } else { clip.PROFILE_INHERIT }
+            choices(mut v, "codec", "Video codec", ["Default", "H.264", "HEVC (H.265)"], [clip.PROFILE_INHERIT, 0, 1], codec, { n => .ProfileCodec { index, value: n } })
+            profile_sizes(in_force, s.screen_w, s.screen_h, mut v)
+        }
     }
 }
 
@@ -1060,7 +1391,10 @@ priv fn profiles_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
             v.text("text", "No game has settings of its own.", v.style(text_style(12.5, ui.FACE_REGULAR, look().subtle)))
         }
     }
-    for i in 0..c.profiles.len() { profile_block(s, i, mut v) }
+    for i in 0..c.profiles.len() {
+        if i > 0 { v.row("apart_${i}", ui.Box { h: .Fixed(18.0) }) { mut v => v.space() } }
+        profile_block(s, i, mut v)
+    }
     v.row("add", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
         v.text("title", "Add a game from your clips", v.style(text_style(13.5, ui.FACE_REGULAR, look().text)))
         v.space()
@@ -1334,7 +1668,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     if s.recorder.wow_log_missing { wow_log_hint(mut v) }
                     switch(mut v, "after", "Open Phial after a game you clipped", c.open_after, .Set(.OpenAfter))
                 }
-                section(mut v, "profiles", "Settings for one game", "What a game does differently from the rest. Default is what your other settings say. You can also right-click a clip of the game.") { mut v => profiles_section(s, mut v) }
+                section(mut v, "profiles", "Settings for one game", "What a game does differently from the rest. Default is what your other settings say. When the quality differs, the replay starts again as the game starts and as it closes. You can also right-click a clip of the game.") { mut v => profiles_section(s, mut v) }
                 if c.not_games.len() > 0 {
                     section(mut v, "not_games", "Not games", "Phial does not record these as games. Right-click a clip to add what it is of.") { mut v =>
                         for i in 0..c.not_games.len() { refused_row(i, c.not_games[i], mut v) }
@@ -1376,6 +1710,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             } else {
                 section(mut v, "about", "Updates", "") { mut v =>
                     about_row(s, about, mut v)
+                    welcome_about_row(mut v)
                     if s.mine.is_none() { switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds)) }
                 }
                 diagnostics_section(s, mut v)

@@ -29,6 +29,14 @@ pub fn first_hotkeys() -> Vec<Hotkey> {
 /// Whether it saves something, as `seconds` says.
 pub fn Hotkey.saves(h: Hotkey) -> bool { !h.record && !h.mark }
 
+/// The first hotkey that saves a clip with keys chosen.
+pub fn first_clip_hotkey(all: [Hotkey]) -> Option<u64> {
+    for i in 0..all.len() {
+        if all[i].saves() && all[i].seconds > 0 && all[i].key != 0 { return .Some(i) }
+    }
+    .None
+}
+
 /// `Ctrl + Alt + F8`
 pub fn Hotkey.name(h: Hotkey) -> str {
     let out = ""
@@ -117,4 +125,12 @@ test "hotkeys are named and only spare keys stand alone" {
 test "a hotkey works while running and crouching" {
     assert Hotkey { key: 0x75, with: ALT }.also() == [ALT | CTRL, ALT | SHIFT, ALT | CTRL | SHIFT]
     assert Hotkey { key: 0x75, with: CTRL }.also() == [CTRL | SHIFT]
+}
+
+test "the first hotkey that saves a clip is the one the welcome page shows" {
+    let all = [Hotkey { key: 0x75, with: ALT, seconds: 0 }, Hotkey { key: 0x76, with: ALT, record: true }, Hotkey { key: 0x77, with: ALT, seconds: 30 }]
+    assert first_clip_hotkey(all) == .Some(2)
+    assert first_clip_hotkey([Hotkey { key: 0x76, with: ALT, record: true }, Hotkey { key: 0x77, with: ALT, seconds: 0 }]).is_none()
+    assert first_clip_hotkey([Hotkey { seconds: 30 }]).is_none()
+    assert first_clip_hotkey(first_hotkeys()) == .Some(0)
 }

@@ -345,8 +345,10 @@ pub fn quiet_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) needs {
     let font = ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
     let w = v.measure_text(label, font) + 16.0
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(18.0) }) { mut v =>
-        let hit = v.style(ui.Style { font, color: .Some(t.muted), hover_color: .Some(t.text), ..key_glass(6.0) })
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(6.0) })
         v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
+        // By itself, because a key this low has no room for the word within its edge.
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); v.text("word", label, v.style(text_style(11.0, ui.FACE_MEDIUM, t.muted))) }
     }
 }
 

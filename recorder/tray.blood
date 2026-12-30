@@ -106,8 +106,8 @@ pub fn Tray.menu(t: Tray, s: clip.Settings, recording: bool) -> Choice needs { w
     let _ = win.Api.append_menu(menu, 0, 1, win.wide("Open Phial").view_of())
     let _ = win.Api.append_menu(menu, 0, 2, win.wide("Open clips folder").view_of())
     let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
-    for seconds in [10u32, 30, 60, 120] {
-        if seconds <= s.seconds { let _ = win.Api.append_menu(menu, 0, 100 + seconds.to_u64(), win.wide("Clip the last ${length(seconds)}${shortcut(s, seconds)}").view_of()) }
+    for seconds in clip_lengths(s.seconds) {
+        let _ = win.Api.append_menu(menu, 0, 100 + seconds.to_u64(), win.wide("Clip the last ${length(seconds)}${shortcut(s, seconds)}").view_of())
     }
     let _ = win.Api.append_menu(menu, 0, 3, win.wide("Take a screenshot${shortcut(s, 0)}").view_of())
     let _ = win.Api.append_menu(menu, 0, 6, win.wide("${if recording { "Stop recording" } else { "Start recording" }}${record_shortcut(s)}").view_of())
@@ -150,4 +150,20 @@ priv fn record_shortcut(s: clip.Settings) -> str {
 
 pub fn length(seconds: u32) -> str {
     if seconds == 60 { "minute" } else if seconds % 60 == 0 { "${seconds / 60} minutes" } else { "${seconds} seconds" }
+}
+
+/// The clip lengths the tray menu offers, up to the replay length in force.
+pub fn clip_lengths(seconds: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n in [10u32, 30, 60, 120] { if n <= seconds { out.push(n) } }
+    out
+}
+
+test "the tray menu offers clip lengths up to the replay length in force" {
+    let shortest = clip_lengths(30)
+    assert shortest == [10, 30]
+    let minute = clip_lengths(60)
+    assert minute == [10, 30, 60]
+    let longer = clip_lengths(300)
+    assert longer == [10, 30, 60, 120]
 }

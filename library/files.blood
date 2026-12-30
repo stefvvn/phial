@@ -199,6 +199,29 @@ pub fn scan_others(folders: [str], own: [Item], mut known: Known, go: || -> bool
 /// Enough for the marks of a long recording.
 priv const MOST_NOTES: u64 = 32_768
 
+/// Whether `root` or up to two subfolders below it hold a video.
+priv fn holds_video(root: str, depth: u32) -> bool needs { std.sys.Fs, win.Os } {
+    let list = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return false }
+    for e in list {
+        let full = clip.in_folder(root, e.name)
+        if skipped(full, e) { continue }
+        if e.kind is .File && clip.is_film(e.name) { return true }
+        if e.kind is .Dir && depth > 0 && holds_video(full, depth - 1) { return true }
+    }
+    false
+}
+
+/// Looks once at the places other programs put their videos and returns those with videos that
+/// can be offered, at most three. This never opens their files or changes them.
+pub fn default_imports(videos: str, own: str, others: [str], go: || -> bool) -> Vec<clip.ImportFolder> needs { std.sys.Fs, win.Os } {
+    let probes: Vec<clip.DefaultPlace> = []
+    for p in clip.program_places(videos) {
+        if !go() { break }
+        probes.push(clip.DefaultPlace { name: p.name.clone(), path: p.path.clone(), has_videos: holds_video(p.path.clone(), 2) })
+    }
+    clip.import_folders(probes.view_of(), own, others)
+}
+
 /// Reads part of a file.
 priv fn read_part(fd: std.os.Fd, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let b = std.bytes.Bytes.new()
@@ -278,6 +301,27 @@ pub fn about(path: str) -> About needs { std.sys.Fs } {
     let video = m.streams[0]
     let lead = if video.chunks.len() == 0 { 0.0 } else { std.num.max(0.0 - video.chunks[0].start.to_f64() / 10_000_000.0, 0.0) }
     About { lead, w: video.width, h: video.height, frame_sec: frame_duration(video), hevc: video.hevc, multi_audio: m.has_separate_audio(), wave: m.wave }
+}
+
+/// How long a picture lasts in the file, from its own tables when `about` could not read it:
+/// an MP4's video track timing or an MKV's DefaultDuration.
+priv fn source_frame_sec(path: str, info: About) -> f64 needs { std.sys.Fs } {
+    if clip.is_mkv(path) {
+        let head = try {
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            read_part(fd, 0, 65_536)?
+        } catch { std.sys.IoError { .. } => [] }
+        if clip.mkv_frame_seconds(head.view_of()) is .Some(sec) { return sec }
+        return info.frame_sec
+    }
+    let moov = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        read_moov(fd)?
+    } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => [] }
+    if clip.video_frame_seconds(moov.view_of()) is .Some(sec) { return sec }
+    info.frame_sec
 }
 
 /// Average frame duration of a video stream in seconds, clamped to 15..240 fps (defaults to 60 fps).
@@ -605,7 +649,7 @@ priv fn run_discord_transcode(
     for attempt in 0..2u32 {
         let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
         let res = try {
-            win.transcode(path, dst, from, to, info.lead, audio_stream, p, .None, 0, 99, progress)?
+            win.transcode(path, dst, from, to, info.lead, audio_stream, p, .None, [], 0, 99, progress)?
         } catch {
             win.Error { what, .. } => {
                 let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
@@ -664,10 +708,10 @@ pub fn export_upright(
     let has_audio = !info.multi_audio || keep_game || keep_voice
     let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
     let base = try { base_of(path, folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
-    let final = upright_destination(base)
-    let temp = upright_temp(final)
+    let final = film_destination(base, "upright")
+    let temp = film_temp(final)
     let res = try {
-        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(.Crop(cut)), 0, 99, progress)?
+        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(.Crop(cut)), [], 0, 99, progress)?
     } catch {
         win.Error { what, .. } => {
             remove_quiet(temp)
@@ -685,7 +729,7 @@ pub fn export_upright(
                 remove_quiet(temp)
                 fail TrimError { why: "Could not finish the upright clip" }
             }
-            let out = upright_destination(base)
+            let out = film_destination(base, "upright")
             let renamed = try { std.sys.Fs.rename(temp, out)?; true } catch { std.sys.IoError { .. } => false }
             if !renamed {
                 remove_quiet(temp)
@@ -697,19 +741,96 @@ pub fn export_upright(
     }
 }
 
-/// `<base> (upright).mp4`, with a number when that one exists.
-priv fn upright_destination(base: str) -> str needs { std.sys.Fs } {
-    let out = "${base} (upright).mp4"
+pub enum CoverExport {
+    Ready { path: str, bytes: u64 }
+    Cancelled
+}
+
+/// Saves `[from, to]` of `path` beside it, or in `folder` when one is given, as an MP4 with
+/// `boxes` painted solid black over the picture. The picture keeps its own size (even, at most
+/// 3840 by 2160) and frame rate up to 60, and the sounds that are kept. The result is written
+/// under a temporary name and renamed when it is whole. `seen` is its size as the window played
+/// it. Only that temporary file is removed when it fails or is cancelled.
+pub fn export_cover(
+    path: str,
+    from: f64,
+    to: f64,
+    keep_game: bool,
+    keep_voice: bool,
+    boxes: [clip.Cover],
+    seen: [u32; 2],
+    folder: str,
+    progress: |u32| -> bool,
+) -> CoverExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let info = about(path)
+    if info.w == 0 || info.h == 0 {
+        // A film of another program. The window knows its size from playing it.
+        if seen[0] < 32 || seen[1] < 32 { fail TrimError { why: "Could not read the size of this clip" } }
+        info.w = seen[0]
+        info.h = seen[1]
+    }
+    let from_sec = std.num.max(from, 0.0)
+    let to_sec = if to > from_sec { std.num.min(to, from_sec + 24.0 * 3600.0) } else { from_sec + 0.1 }
+    let frame_sec = source_frame_sec(path, info)
+    let src_fps = if frame_sec > 0.001 { std.f64.round(1.0 / frame_sec).to_u32() } else { 60 }
+    let fps = std.num.clamp(src_fps, 1, clip.COVER_MOST_FPS)
+    let (out_w, out_h) = clip.cover_size(info.w, info.h)
+    // The whole picture, copied at this size, so that each frame is one of our own to paint on.
+    let whole = clip.Fit { width: out_w, height: out_h, picture_w: out_w, picture_h: out_h, left: 0, top: 0 }
+    let plan = clip.EncodePlan {
+        width: out_w, height: out_h, fps,
+        video_bps: clip.cover_video_bps(out_w, out_h, fps),
+        audio_bps: clip.COVER_AUDIO_BPS, target_bytes: 0
+    }
+    let has_audio = !info.multi_audio || keep_game || keep_voice
+    let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
+    let base = try { base_of(path, folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
+    let final = film_destination(base, "covered")
+    let temp = film_temp(final)
+    let res = try {
+        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(.Fit(whole)), boxes, 0, 99, progress)?
+    } catch {
+        win.Error { what, .. } => {
+            remove_quiet(temp)
+            fail TrimError { why: "Could not ${what}" }
+        }
+    }
+    match res {
+        .Cancelled => {
+            remove_quiet(temp)
+            .Cancelled
+        }
+        .Done(_) => {
+            let laid = try { upright_layout(temp, path, from_sec, to_sec, keep_game, keep_voice)?; true } catch { std.sys.IoError { .. } => false }
+            if !laid {
+                remove_quiet(temp)
+                fail TrimError { why: "Could not finish the covered clip" }
+            }
+            let out = film_destination(base, "covered")
+            let renamed = try { std.sys.Fs.rename(temp, out)?; true } catch { std.sys.IoError { .. } => false }
+            if !renamed {
+                remove_quiet(temp)
+                fail TrimError { why: "Could not finish the covered clip" }
+            }
+            let bytes = try { std.sys.Fs.stat(out)?.len } catch { std.sys.IoError { .. } => 0 }
+            .Ready { path: out, bytes }
+        }
+    }
+}
+
+/// `<base> (<what>).mp4`, with a number when that one exists.
+priv fn film_destination(base: str, what: str) -> str needs { std.sys.Fs } {
+    let out = "${base} (${what}).mp4"
     let n: u64 = 2
     while exists_or_true(out) {
-        out = "${base} (upright ${n}).mp4"
+        out = "${base} (${what} ${n}).mp4"
         n += 1
     }
     out
 }
 
 /// A temporary name of our own that is not there yet.
-priv fn upright_temp(final: str) -> str needs { std.sys.Fs } {
+priv fn film_temp(final: str) -> str needs { std.sys.Fs } {
     // Not .part: the recorder takes those for recordings to finish.
     let out = "${final}.new"
     let n: u64 = 2
@@ -886,7 +1007,7 @@ priv fn finish_join(
     let fds = try { open_sources(paths)? } catch {
         std.sys.IoError { .. } => fail TrimError { why: "Could not read the clips to join" }
     }
-    let temp = upright_temp(dest)
+    let temp = film_temp(dest)
     let written = try {
         write_film_many(fds.view_linear(), joined, temp, mkv, base_pct, span_pct, progress)?
     } catch {
@@ -1032,7 +1153,7 @@ pub fn export_join(
             cleanup_temps(temps.view_of())
             return .Cancelled
         }
-        let temp = upright_temp(dest)
+        let temp = film_temp(dest)
         temps.push(temp.clone())
         let fit = clip.fit_inside(m.width, m.height, canvas_w, canvas_h)
         let shape: clip.Shape = .Fit(fit)
@@ -1040,7 +1161,7 @@ pub fn export_join(
         let from_sec = std.num.max(m.from, 0.0)
         let to_sec = if m.to > from_sec { std.num.min(m.to, std.num.max(m.duration, from_sec + 0.1)) } else { std.num.max(m.duration, from_sec + 0.1) }
         let res = try {
-            win.transcode(m.path.clone(), temp, from_sec, to_sec, m.lead, audio_stream, plan, .Some(shape), done, span, progress)?
+            win.transcode(m.path.clone(), temp, from_sec, to_sec, m.lead, audio_stream, plan, .Some(shape), [], done, span, progress)?
         } catch {
             win.Error { what, .. } => {
                 cleanup_temps(temps.view_of())
@@ -1329,6 +1450,36 @@ test "a join can be named, and ranges of one file that touch at key frames are n
         let second = try { export_join(jobs, folder.clone(), "Recap 2026-07-10", { _ => true })? } catch { TrimError { .. } => JoinExport.Cancelled }
         let .Ready { path: dest2, .. } = second else { assert false; return }
         assert dest2 == "${folder}\\Recap 2026-07-10 2.mp4"
+    } }
+}
+
+test "default places of other programs are looked into only where they hold videos" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_imports")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path().clone()
+        let videos = "${root}\\Videos"
+        let ok = try {
+            std.sys.Fs.make_dir_all("${videos}\\Medal\\Apex")?
+            std.sys.Fs.make_dir_all("${videos}\\Outplayed")?
+            std.sys.Fs.make_dir_all("${videos}\\NVIDIA")?
+            std.sys.Fs.make_dir_all("${videos}\\Captures")?
+            std.sys.Fs.write("${videos}\\Medal\\Apex\\a.mp4", [1u8])?
+            std.sys.Fs.write("${videos}\\NVIDIA\\b.mkv", [1u8])?
+            std.sys.Fs.write("${videos}\\Captures\\c.mp4", [1u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok
+        let got = default_imports(videos, "${root}\\clips", [], { => true })
+        assert got.len() == 3 && got[0].name == "Medal" && got[1].name == "NVIDIA" && got[2].name == "Xbox Game Bar"
+        assert got[0].path == "${videos}\\Medal" && got[2].path == "${videos}\\Captures"
+        // A folder already listed is not offered again.
+        let again = default_imports(videos, "${root}\\clips", ["c:/wrong".clone()], { => true })
+        assert again.len() == 3
+        let listed = default_imports(videos, "${root}\\clips", ["${videos}\\Medal"], { => true })
+        assert listed.len() == 2 && listed[0].name == "NVIDIA"
+        // Nothing when the Videos folder is Phial's own clips folder.
+        assert default_imports(videos, videos, [], { => true }).len() == 0
     } }
 }
 

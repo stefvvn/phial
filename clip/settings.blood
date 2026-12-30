@@ -90,6 +90,100 @@ pub struct Settings {
     pub show_deaths: bool = true
     pub show_reactions: bool = true
     pub show_objectives: bool = true
+    /// Whether the first-start page was left, or Phial was already used before it existed.
+    pub welcomed: bool = false
+}
+
+/// Reads the `welcomed` field only if the file has it, to tell an old file from a new one.
+@derive(std.Json) priv struct WelcomeMark {
+    welcomed: Option<bool> = .None
+}
+
+/// Whether a settings file as found at start shows the welcome page. A file that is not there
+/// yet does, unless Phial was `used` before: a file is only written when something is changed, so
+/// one who kept everything as it was has none. One written before the page was left does. An
+/// older file without the field, a damaged one, or one that cannot be read does not.
+pub fn welcome_shown(found: bool, text: Option<str>, used: bool) -> bool {
+    if !found { return !used }
+    let .Some(raw) = text else { return false }
+    let mark = try { std.json.decode<WelcomeMark>(raw)? } catch { std.json.Bad { .. } => return false }
+    match mark.welcomed {
+        .Some(false) => true
+        _ => false
+    }
+}
+
+/// Settings as loaded from a file that was there or not, with `welcomed` carried over so that
+/// an old or damaged file is never mistaken for a new user after the settings are saved again.
+pub fn loaded_settings(found: bool, text: Option<str>, used: bool) -> Settings {
+    let s = if text is .Some(t) { Settings.read(t) } else { Settings {} }
+    let out = s
+    out.welcomed = !welcome_shown(found, text, used)
+    out
+}
+
+/// The three choices on the welcome page.
+@derive(Copy, Eq) pub enum WelcomeQuality { Light, Good, Best }
+
+pub const WELCOME_QUALITIES: [WelcomeQuality; 3] = [.Light, .Good, .Best]
+
+/// Lines, frames per second and megabits per second for a welcome choice.
+pub fn WelcomeQuality.video(q: WelcomeQuality) -> (u32, u32, u32) {
+    match q {
+        .Light => (1080, 30, 8)
+        .Good => (1080, 60, 15)
+        .Best => (0, 60, 50)
+    }
+}
+
+pub fn WelcomeQuality.index(q: WelcomeQuality) -> u32 {
+    match q { .Light => 0, .Good => 1, .Best => 2 }
+}
+
+pub fn welcome_quality_of(v: u32) -> WelcomeQuality {
+    match v { 0 => .Light, 1 => .Good, _ => .Best }
+}
+
+pub fn WelcomeQuality.label(q: WelcomeQuality) -> str {
+    match q { .Light => "Light", .Good => "Good", .Best => "Best" }
+}
+
+/// The welcome choice these settings match, or none when they match none of them.
+pub fn Settings.welcome_quality(s: Settings) -> Option<WelcomeQuality> {
+    for q in [WelcomeQuality.Light, .Good, .Best] {
+        let (height, fps, mbps) = q.video()
+        if s.height == height && s.fps == fps && s.mbps == mbps { return .Some(q) }
+    }
+    .None
+}
+
+pub fn Settings.use_welcome_quality(mut s: Settings, q: WelcomeQuality) {
+    let (height, fps, mbps) = q.video()
+    s.height = height
+    s.fps = fps
+    s.mbps = mbps
+}
+
+/// A graphics card with this much memory of its own is a card of its own.
+pub const OWN_GRAPHICS_BYTES: u64 = 2_000_000_000
+/// Enough system memory that the largest replay fits without strain.
+pub const PLENTY_MEMORY_BYTES: u64 = 16_000_000_000
+
+/// Which quality is recommended from what is known without measuring: Best only with a graphics
+/// card of its own and enough memory, Good otherwise.
+pub fn recommended_quality(dedicated_graphics: u64, memory: u64) -> WelcomeQuality {
+    if dedicated_graphics >= OWN_GRAPHICS_BYTES && memory >= PLENTY_MEMORY_BYTES { .Best } else { .Good }
+}
+
+/// Why that one is recommended, in a few words.
+pub fn recommendation_why(dedicated_graphics: u64, memory: u64) -> str {
+    if recommended_quality(dedicated_graphics, memory) == .Best {
+        "It suits your graphics card and memory."
+    } else if dedicated_graphics < OWN_GRAPHICS_BYTES {
+        "It works with any graphics card."
+    } else {
+        "It takes less memory."
+    }
 }
 
 /// Whether a recording can be played by others before it is finished.
@@ -365,4 +459,54 @@ test "the crash notice starts on and older settings keep working" {
     let saved = Settings.read(std.json.encode(old))
     assert !saved.crash_notice && saved.crash_seen == 123
     assert Settings.read("{\"crash_notice\":false,\"crash_seen\":-5}").crash_seen == 0
+}
+
+test "only a new install with no settings file sees the welcome page" {
+    assert welcome_shown(false, .None, false)
+    // One who used Phial and never changed a setting has no file.
+    assert !welcome_shown(false, .None, true) && loaded_settings(false, .None, true).welcomed
+    let fresh = std.json.encode(Settings { welcomed: false })
+    assert welcome_shown(true, .Some(fresh.clone()), false)
+    let done = std.json.encode(Settings { welcomed: true })
+    assert !welcome_shown(true, .Some(done.clone()), false)
+    // An older file has no field, and a damaged or unreadable one is not new either.
+    assert !welcome_shown(true, .Some("{\"seconds\":60}"), false)
+    assert !welcome_shown(true, .Some("{}"), false)
+    assert !welcome_shown(true, .Some("not json"), false)
+    assert !welcome_shown(true, .None, false)
+    // Loading marks an old, damaged or unreadable file welcomed, so saving never brings the page back.
+    let old = loaded_settings(true, .Some("{\"seconds\":60}"), false)
+    assert old.welcomed && old.seconds == 60
+    assert loaded_settings(true, .Some("not json"), false).welcomed
+    assert loaded_settings(true, .None, false).welcomed
+    assert !loaded_settings(false, .None, false).welcomed
+    assert !loaded_settings(true, .Some(fresh), false).welcomed
+    assert loaded_settings(true, .Some(done), false).welcomed
+}
+
+test "the welcome qualities match only their own settings" {
+    let s = Settings.read("{}")
+    assert s.welcome_quality() == .Some(.Good)
+    for q in [WelcomeQuality.Light, .Good, .Best] {
+        s.use_welcome_quality(q)
+        assert s.welcome_quality() == .Some(q)
+        let (height, fps, mbps) = q.video()
+        assert s.height == height && s.fps == fps && s.mbps == mbps
+        assert Settings.read(std.json.encode(s)).welcome_quality() == .Some(q)
+    }
+    assert Settings { height: 1080, fps: 30, mbps: 15 }.welcome_quality().is_none()
+    assert Settings { height: 0, fps: 60, mbps: 30 }.welcome_quality().is_none()
+    assert Settings { height: 720, fps: 60, mbps: 8 }.welcome_quality().is_none()
+    assert WelcomeQuality.Best.video() == (0, 60, 50) && WelcomeQuality.Light.label() == "Light"
+}
+
+test "best is recommended only with a graphics card of its own and enough memory" {
+    assert recommended_quality(0, 64_000_000_000) == .Good
+    assert recommended_quality(OWN_GRAPHICS_BYTES - 1, 64_000_000_000) == .Good
+    assert recommended_quality(8_000_000_000, PLENTY_MEMORY_BYTES - 1) == .Good
+    assert recommended_quality(OWN_GRAPHICS_BYTES, PLENTY_MEMORY_BYTES) == .Best
+    assert recommended_quality(16_000_000_000, 32_000_000_000) == .Best
+    assert recommendation_why(0, 32_000_000_000).contains("any graphics card")
+    assert recommendation_why(8_000_000_000, 8_000_000_000).contains("less memory")
+    assert recommendation_why(8_000_000_000, 32_000_000_000).contains("graphics card")
 }

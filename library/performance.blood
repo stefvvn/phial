@@ -28,6 +28,8 @@ pub struct PerfStatus {
     pub game: bool = false,
     pub replay_seconds: u64 = 0,
     pub replay_bytes: u64 = 0,
+    /// The replay length in force in the recorder, or 0 when it does not say.
+    pub replay_limit: u32 = 0,
     pub frames: u64 = 0,
     pub epoch: u64 = 0, pub sampled: i64 = 0
     pub pictures: u64 = 0, pub repeats: u64 = 0, pub payload: u64 = 0
@@ -104,6 +106,19 @@ pub fn perf_config(s: clip.Settings, screen_w: u32, screen_h: u32) -> PerfConfig
     }
 }
 
+/// Memory the replay holds for these settings, in bytes: the encoded video and sound of its length.
+pub fn replay_memory(c: clip.Settings, screen_w: u32, screen_h: u32) -> u64 {
+    let cfg = perf_config(c, screen_w, screen_h)
+    let sized = clip.Settings { height: cfg.height, fps: cfg.fps, mbps: cfg.mbps, hevc: cfg.hevc }
+    sized.megabytes(cfg.seconds, screen_w, screen_h) * 1_000_000
+}
+
+/// The forecast's replay length, taken from the recorder's page when it says which is in force.
+pub fn with_replay_limit(c: PerfConfig, limit: u32) -> PerfConfig {
+    if limit < 10 { return c }
+    PerfConfig { seconds: limit, ..c }
+}
+
 /// Reads the status page once. Older recorders expose only these fields, so no field says that
 /// a file is growing or that settings were acknowledged.
 pub fn read_performance_status() -> PerfStatus needs { win.Os, std.Unsafe } {
@@ -117,6 +132,7 @@ pub fn read_performance_status() -> PerfStatus needs { win.Os, std.Unsafe } {
         r.game = p.get(.Game) != 0
         r.replay_seconds = p.get(.Seconds)
         r.replay_bytes = p.get(.Bytes)
+        r.replay_limit = p.get(.ReplaySeconds).to_u32()
         r.sampled = p.get(.VideoAt).to_i64()
         r.epoch = p.get(.VideoEpoch)
         r.frames = p.get(.Frames)
@@ -437,7 +453,7 @@ priv fn State.perf_point(mut s: State) -> PerfPoint needs { win.Os, std.Unsafe }
     let sys = win.performance_sample()
     PerfPoint {
         at, stamp: wall_stamp(), status, sys, folder: s.folder()
-        config: perf_config(s.settings, s.screen_w, s.screen_h)
+        config: with_replay_limit(perf_config(s.settings, s.screen_w, s.screen_h), status.replay_limit)
     }
 }
 
@@ -659,6 +675,15 @@ pub fn performance(s: State, mut v: ui.View<Msg>) needs { Skin } {
     v.key(.Escape, ui.Mods {}, .Go(.Settings))
 }
 
+test "replay memory comes from the same size functions as clips" {
+    let good = clip.Settings { height: 1080, fps: 60, mbps: 15, seconds: 120 }
+    assert replay_memory(good, 2560, 1440) == 227_000_000
+    let light = clip.Settings { height: 1080, fps: 30, mbps: 8, seconds: 120 }
+    assert replay_memory(light, 2560, 1440) == 122_000_000
+    let best = clip.Settings { height: 0, fps: 60, mbps: 50, seconds: 120 }
+    assert replay_memory(best, 2560, 1440) == 752_000_000
+}
+
 test "size and rate forecasts use the lightweight formulas" {
     assert video_mb(30, 120) == 450 && video_mb(8, 30) == 30
     assert tenths_text(gb_hour_tenths(30)) == "13.5" && tenths_text(gb_hour_tenths(15)) == "6.8" && tenths_text(gb_hour_tenths(8)) == "3.6"
@@ -719,6 +744,16 @@ test "a recording snapshot shows held replay, process costs and submitted FPS, a
     // While pending, rates say so instead of showing zero.
     let pending = build_snapshot(base, .None, sb, .None, c, true, "2026-12-30 12:00:00", false, sb.at)
     assert pending.cpu_title.contains("Measuring") && pending.delivery_title.contains("measuring")
+}
+
+test "the forecast says how long the replay is in force" {
+    let c = PerfConfig { seconds: 120, fps: 60, mbps: 30, w: 2560, h: 1440 }
+    assert with_replay_limit(c, 0).seconds == 120 && with_replay_limit(c, 5).seconds == 120
+    let short = with_replay_limit(c, 60)
+    assert short.seconds == 60 && short.mbps == 30 && short.fps == 60
+    let base = PerfStatus { available: true, running: true, state: win.STATE_RECORDING, source: "DOOM", replay_seconds: 50, replay_bytes: 100, frames: 10 }
+    let snap = build_snapshot(base, .None, win.SysSample {}, .None, short, false, "", false, 0)
+    assert snap.replay_title == "50 s ready of 60 s" && snap.estimate_title.contains("for 60 s") && snap.estimate_title.contains("225 MB")
 }
 
 test "series reset on format, recording or restart" {

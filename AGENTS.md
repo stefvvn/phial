@@ -29,6 +29,14 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.
+- The first-start page ("Welcome to Phial", `welcome` in `library/view.blood`) is seen only with a new install:
+  no settings file and nothing left of earlier use, or a file written before the page was left (`welcomed`,
+  `welcome_shown` and `loaded_settings` in `clip/settings.blood`). There is only a file once something was changed, so
+  clips, stars, tags and trims also tell of earlier use (`used_before` in `win/identity.blood`). An existing file
+  without the field, a damaged or an unreadable one never shows it, and loading marks it welcomed so saving never
+  brings the page back. Start clipping or Escape leaves the page and saves it;
+  Settings > About opens it again. Its folders of other programs are looked for once in the worker
+  (`DefaultFolders`) and shown last, at most three, added to `other_folders` in place and never copied or changed.
 - Watching highlights (`clip/highlights.blood`, `library/state.blood`) only plays ranges in the existing player: it
   makes no files and changes no trim.
 - Deleting asks first and goes to the recycle bin. The one exception is `recorder/tidy.blood`, which keeps the
@@ -142,15 +150,22 @@ Silence that is filled in is beside the pictures of its time (`places` in `clip/
 file: Windows' player takes the film to be over when it goes there. Older recordings have it there, so the window goes
 on when the player says so too soon (`resume_at` in `library/state.blood`).
 
-One game can differ from the rest in `auto_record`, `auto_clip`, `microphone` and `auto_limit`: a sparse profile in
-`profiles` of the settings (`clip/profiles.blood`, `GameSettings`/`effective`/`effective_named`). A game is keyed by
-its program's file name in small letters without `.exe` (`game_key`, `clip_game` in `clip/profiles.blood`), with WoW
-clients, League of Legends and Counter-Strike recognised by their own rules, and `not_games` winning over any profile.
-The recorder resolves the four values once when the game or the settings change into `Control.game_settings`
-(`recorder/shared.blood`), never per frame; before a game is known, listeners such as Counter-Strike's run when
-`clip.wants_game_listener` is true for any profile. The video task keeps the resolved game while its process runs even
-on the desktop, so alt-tabbing does not start a replay or recording again, and `records_followed` goes by the settings
-of the game being recorded when the user looks at another one.
+One game can differ from the rest in `auto_record`, `auto_clip`, `microphone`, `auto_limit`, the replay length
+`seconds`, resolution `height`, `fps`, bit rate `mbps` and codec `hevc`: a sparse profile in `profiles` of the
+settings (`clip/profiles.blood`, `GameSettings`/`effective`/`effective_named`/`video_settings`). Missing is as
+everywhere, and damaged values are clamped or dropped (`clean_profile`). A game is keyed by its program's file name in
+small letters without `.exe` (`game_key`, `clip_game` in `clip/profiles.blood`), with WoW clients, League of Legends
+and Counter-Strike recognised by their own rules, and `not_games` winning over any profile. The recorder resolves the
+values once when the game or the settings change into `Control.game_settings` and lays them over the settings in
+`Control.video` (`recorder/shared.blood`), never per frame and with `try_with`; before a game is known, listeners such
+as Counter-Strike's run when `clip.wants_game_listener` is true for any profile. The video task keeps the resolved game
+while its process runs even on the desktop, so alt-tabbing does not start a replay or recording again, and
+`records_followed` goes by the settings of the game being recorded when the user looks at another one. The ring starts
+again only when the resolved values really differ from those in use (`same_capture`/`ring_change`), and never while a
+recording is open or a clip is being saved (`Control.saving`): the change waits for its turn, and a clip afterwards
+holds only what the ring holds since then. The tray menu, `longest` for auto clips, the shared page's `ReplaySeconds`
+and the library's performance and diagnostics use the replay length in force. On the game's page the new rows sit in
+a group "Quality", each has a way back to Default, and the clip size estimate uses the values in force.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
@@ -182,6 +197,14 @@ that exist, most used first, as on, partly on or off, and takes a new one typed 
 by one tag when there is any, search finds tags by how their words start, and an open clip shows its tags small in its
 header. A tagged automatic recording is safe like a starred one, and `recorder/tidy.blood` deletes nothing when the
 stars or the tags cannot be read.
+
+"Cover parts" in the right-click menu of a video, and on its page where "Save upright" is, opens cover mode. Dragging
+on the picture places up to four solid black rectangles (`Cover` in `clip/cover.blood`), kept as fractions of the
+picture, at least 2 % on either side; they can be moved, resized at the lower right corner and removed with their x.
+Saving writes `<name> (covered).mp4` beside it (or in `save_folder` for another folder), keeping the trim and the
+sounds kept. `win/transcode.blood` paints the rectangles after scaling and before the encoder, fails rather than write
+an uncovered frame (so it asks for a `shape`, which makes each picture one of our own), and the file shares `upright_layout` and `upright_movie` so it is listed and keeps what is known
+like an upright clip. The original is never changed and rectangles are not kept when the mode is left.
 
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
@@ -217,9 +240,9 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   with at least two moments offers a quiet `Recap` key, worked out from the list when it changes and never while it is drawn.
   The panel picks 1 minute, 2 minutes (at first), 5 minutes or everything from a recording's `clip.highlights` ranges and
   saved clips with their kept trims, leaving out screenshots, other folders and Phial's own exports while their originals
-  are there, and counting a clip and a recording range of the same game once by times of day (starred or trimmed clips
-  win). Moments are never cut, ties are settled the same way every time, at most 50 are kept, and it saves through the
-  join export as `Recap <yyyy-mm-dd>.mp4` in `Recap` under Phial's own clips folder.
+  are there. `settle` shows no second twice, by the times of day: a clip in a recording's range counts once, and clips that
+  overlap give up only what they share, so the end a clip was saved for stays. The length cuts no moment and passes over
+  one that is too long. Ties are settled the same way every time, at most 50 are kept, and it saves through the join export as `Recap <yyyy-mm-dd>.mp4` in `Recap` under Phial's own clips folder.
 - **MP4s of other programs** (`clip.parse`): their chunks need not start at key frames. `parse` takes them apart at every
   key frame and marks those that start without one (`Chunk.mid`); only the others are cut at or listed as key frames.
   What Phial cannot cut right (pictures in another order than shown, other sound than AAC of 1024) is refused.

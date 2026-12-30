@@ -24,19 +24,58 @@ priv fn settings_of(dev: bool) -> str needs { Os, std.Unsafe } { "${known_folder
 
 pub fn settings_path() -> str needs { Os, std.Unsafe } { settings_of(is_dev()) }
 
+/// Whether `path` is there, and its text when it can be read. A file that is there but cannot be
+/// read still counts as there, so an unreadable old settings file never looks like a new install.
+priv fn settings_text(path: str) -> (bool, Option<str>) needs { std.sys.Fs } {
+    let present = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
+    if !present { return (false, Option<str>.None) }
+    let text = try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => Option<str>.None }
+    (true, text)
+}
+
+/// Whether Phial was used here before, for one who never changed a setting and so has no file of them:
+/// it saved a clip, or keeps stars, tags or trims.
+priv fn used_before(dev: bool) -> bool needs { Os, std.Unsafe, std.sys.Fs } { left_behind(folder_of(settings_of(dev)), clips_of(dev)) }
+
+priv fn left_behind(kept: str, clips: str) -> bool needs { std.sys.Fs } {
+    for name in ["stars.json", "tags.json", "cuts.json"] {
+        if try { std.sys.Fs.exists("${kept}\\${name}")? } catch { std.sys.IoError { .. } => true } { return true }
+    }
+    try { std.sys.Fs.list(clips)?.len() > 0 } catch { std.sys.IoError { .. } => false }
+}
+
 /// The settings. A dev build starts with those of the released Phial; a fresh install of Phial
-/// seeds from an older Vial settings file if present, without writing back to it.
+/// seeds from an older Vial settings file if present, without writing back to it. Nothing is written
+/// here: a file is there once something is changed or the welcome page is left.
 pub fn load_settings() -> clip.Settings needs { Os, std.Unsafe, std.sys.Fs } {
     let dev = is_dev()
-    if text_of(settings_of(dev)) is .Some(text) { return clip.Settings.read(text) }
+    let (present, text) = settings_text(settings_of(dev))
+    if present { return clip.loaded_settings(true, text, true) }
     if !dev {
         let legacy = "${known_folder(FOLDER_ROAMING)}\\Vial\\settings.json"
-        return clip.Settings.read(text_of(legacy) ?? "{}")
+        let (old, old_text) = settings_text(legacy)
+        return clip.loaded_settings(old, old_text, used_before(false))
     }
-    let s = clip.Settings.read(text_of(settings_of(false)) ?? "{}")
+    let (released, released_text) = settings_text(settings_of(false))
+    let s = clip.loaded_settings(released, released_text, used_before(false) || used_before(true))
     // Beside the clips folder the user picked, and not in it.
     if s.folder.len() > 0 { s.folder = "${s.folder} Dev" }
     move s
+}
+
+/// Writes the settings, making the folder first. False when it could not be written.
+pub fn save_settings(s: clip.Settings) -> bool needs { Os, std.Unsafe, std.sys.Fs } {
+    write_settings_at(settings_path(), s)
+}
+
+priv fn write_settings_at(path: str, s: clip.Settings) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        let bytes: Vec<u8> = []
+        bytes.push_str(std.json.encode(s))
+        std.sys.Fs.write(path, bytes)?
+        true
+    } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
@@ -101,7 +140,9 @@ pub fn forget_dev_settings() needs { Os, std.Unsafe, std.sys.Fs } {
 }
 
 /// Where clips go when the user picked no folder.
-pub fn clips_folder() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_VIDEOS)}\\${if is_dev() { "Phial Dev" } else { "Phial" }}" }
+pub fn clips_folder() -> str needs { Os, std.Unsafe } { clips_of(is_dev()) }
+
+priv fn clips_of(dev: bool) -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_VIDEOS)}\\${if dev { "Phial Dev" } else { "Phial" }}" }
 
 /// Where `voice.bin` is kept once it was downloaded.
 pub fn model_path() -> str needs { Os, std.Unsafe } { "${known_folder(FOLDER_LOCAL)}\\${if is_dev() { "Phial Dev" } else { "Phial" }}\\voice.bin" }
@@ -114,6 +155,29 @@ pub fn discord_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_pat
 
 test "a program's folder" {
     assert folder_of("C:\\a\\b.exe") == "C:\\a" && folder_of("b.exe") == ""
+}
+
+test "who used Phial before is known without a settings file, and a file that cannot be read is still one" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_settings")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let (kept, clips) = ("${td.path()}\\Phial", "${td.path()}\\Clips")
+        let path = "${kept}\\settings.json"
+        assert settings_text(path) == (false, Option<str>.None) && !left_behind(kept, clips)
+        // An empty folder is there after looking into it, which says nothing.
+        std.sys.Fs.make_dir_all(clips)?
+        assert !left_behind(kept, clips)
+        std.sys.Fs.make_dir_all("${clips}\\DOOM")?
+        assert left_behind(kept, clips) && !left_behind(kept, "${clips}\\none")
+        assert write_settings_at(path, clip.Settings { welcomed: false, seconds: 60 })
+        assert !left_behind(kept, "${clips}\\none")
+        let (there, text) = settings_text(path)
+        assert there && clip.welcome_shown(true, text, true)
+        assert write_settings_at("${kept}\\cuts.json", clip.Settings {}) && left_behind(kept, "${clips}\\none")
+        std.sys.Fs.write(path, [0xffu8, 0xfe])?
+        let (there, unread) = settings_text(path)
+        assert there && unread.is_none() && !clip.welcome_shown(true, unread, false)
+    }
 }
 
 test "tags are kept whole in a file, and one that cannot be read is left alone" {

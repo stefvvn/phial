@@ -100,7 +100,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     set_autostart(settings.autostart)
     let resolved = clip.effective_named(settings, "", "")
     let s = Shared {
-        control: std.sync.Mutex.new(Control { settings: settings.clone(), target: .Display(win.primary_monitor()), game_settings: resolved })
+        control: std.sync.Mutex.new(Control { settings: settings.clone(), video: clip.video_settings(settings.clone(), "", ""), target: .Display(win.primary_monitor()), game_settings: resolved })
         ring: std.sync.Mutex.new(clip.Ring {})
         wave: std.sync.Mutex.new(clip.WaveRing {})
         auto: std.sync.Mutex.new(AutoFeed {})
@@ -208,13 +208,11 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 hotkeys(s, hwnd, new.hotkeys)
                 let marks = s.control.with { mut c =>
                     let marks = new.marks != c.settings.marks || clip.wants_game_listener(new) != clip.wants_game_listener(c.settings)
-                    // Only what changes the encoded video starts the recording again.
-                    let same = new.height == c.settings.height && new.fps == c.settings.fps && new.mbps == c.settings.mbps
-                        && new.hevc == c.settings.hevc && new.seconds == c.settings.seconds && new.display == c.settings.display
-                        && new.gpu_adapter == c.settings.gpu_adapter
-                    if !same { c.version += 1 }
+                    let old_gpu = c.settings.gpu_adapter.clone()
                     c.settings = new.clone()
+                    // Only what changes the encoded video in force, or its device, starts the recording again.
                     resolve_game(mut c)
+                    if new.gpu_adapter != old_gpu { c.version += 1 }
                     c.model_check += 1
                     marks
                 }
@@ -241,7 +239,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 if what == CLICK { open_library("") }
                 if what == RIGHT_CLICK {
                     let recording = s.page.get(.Recording) != 0
-                    match tray.menu(s.control.with({ mut c => c.settings.clone() }), recording) {
+                    match tray.menu(s.control.with({ mut c => c.video.clone() }), recording) {
                         .Library => open_library("")
                         .Update => open_library("--update")
                         .Clip(seconds) => request(s, chimes, .Clip { id: 0, seconds, at: win.now() })
@@ -388,7 +386,9 @@ priv fn sound(s: Shared, chimes: Chimes, which: Sound) needs { win.Os, std.Unsaf
 priv fn request(s: Shared, chimes: Chimes, move r: Request) needs { win.Os, std.Unsafe } {
     sound(s, chimes, if r is .Screenshot(_) { .Screenshot } else { .Clip })
     if r is .Clip { seconds, at, .. } {
+        s.page.set(.Asked, s.page.get(.Asked) + 1)
         let from = at - seconds.to_i64() * clip.SECOND
+        s.control.with { mut c => c.saving += 1 }
         s.ring.with { mut g => g.keep(from) }
         let _ = s.auto.try_with { mut f => f.own.push((from, at)) }
         let _ = win.Api.set_event(s.auto_wake)

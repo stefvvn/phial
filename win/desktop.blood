@@ -230,11 +230,25 @@ pub fn time_stamp() -> str needs { Os } {
     "${t[0]}-${two(t[1])}-${two(t[3])} ${two(t[4])}.${two(t[5])}.${two(t[6])}"
 }
 
+/// Total physical memory on this computer, in bytes, or 0 when Windows will not say.
+pub fn total_memory() -> u64 needs { Os, std.Unsafe } {
+    let p = zalloc(64)
+    wr32(p, 0, 64)
+    let ok = Api.memory_status(p) != 0
+    let total = if ok { rd64(p, 8) } else { 0 }
+    Api.mem_free(p)
+    total
+}
+
 /// Nanoseconds since 1970, as files and Windows' log have them. `now` counts from when Windows started.
 pub fn unix_time() -> i64 needs { Api } {
     let since_1601: u64 = 0
     Api.system_time(mut since_1601)
     (since_1601.to_i64() - 116_444_736_000_000_000) * 100
+}
+
+test "total memory is read from Windows" {
+    provide { std.Unsafe } { provide { Api, Call } { assert total_memory() > 0 } }
 }
 
 test "the time of day is told as files have it" {
