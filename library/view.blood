@@ -53,6 +53,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if s.naming is .Some(n) { seen.name = naming(n, mut v) }
         if s.tagging is .Some(t) { seen.tag = tagging(t, s, mut v) }
         if s.recapping is .Some(r) { recap(r, s, mut v) }
+        if s.joining is .Some(j) { join_panel(j, s, mut v) }
         if s.doomed.len() > 0 { confirm(s, mut v) }
         if s.asking is .Some(a) { seen.title = ask_upload(a, mut v) }
         if s.asking_smaller is .Some(a) { smaller_question(a, mut v) }
@@ -584,7 +585,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
         if o.upright is .Some(_) { upright_actions(room_w, mut v) } else if o.cover is .Some(c) { cover_actions(c, room_w, mut v) } else { controls(s, o, fit, room_w, mut v) }
     }
     // They belong to the name or title while one is typed, and to what is asked.
-    if s.naming.is_some() || s.upload_asks() || s.smaller_asks() { return }
+    if s.naming.is_some() || s.upload_asks() || s.smaller_asks() || s.joining_asks() { return }
     if o.upright.is_some() { v.key(.Escape, ui.Mods {}, .CancelUpright) }
     else if o.cover.is_some() { v.key(.Escape, ui.Mods {}, .CancelCover) }
     else { v.key(.Escape, ui.Mods {}, if o.details && banded && o.item.summary.is_some() { .MatchDetails } else { .Go(.Clips) }) }
@@ -1771,7 +1772,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             }
         }
     }
-    if !s.upload_asks() && !s.smaller_asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
+    if !s.upload_asks() && !s.smaller_asks() && !s.joining_asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
 }
 
 /// The released Phial and the builds to try.

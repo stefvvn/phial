@@ -43,7 +43,7 @@ pub fn show(s: State, mut seen: Seen, mut v: ui.View<Msg>) needs { win.Os } {
     // The toolkit also draws only to look what is under the pointer, and passes over most of it.
     let .Some(free) = now.free else { return }
     seen = now
-    if s.window != 0 { set_top(s.window, free, s.menu.is_none() && !s.filtering && !s.choosing_game && !s.choosing_tag && s.tagging.is_none()) }
+    if s.window != 0 { set_top(s.window, free, s.menu.is_none() && !s.filtering && !s.choosing_game && !s.choosing_tag && s.tagging.is_none() && s.joining.is_none()) }
 }
 
 pub fn drag_waits(hwnd: u64) -> bool needs { win.Os } { win.Api.get_prop(hwnd, WAITS) != 0 }

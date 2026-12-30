@@ -1642,6 +1642,45 @@ test "selected clips join beside the first as one new file, and cancel leaves on
     } }
 }
 
+test "a joined film plays its parts in the order they are given and is named after the first" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_join_order")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path().clone()
+        let dir = "${root}\\DOOM"
+        let a = "${dir}\\one.mp4"
+        let b = "${dir}\\two.mp4"
+        let c = "${dir}\\three.mp4"
+        let ok = try {
+            std.sys.Fs.make_dir_all(dir)?
+            join_film(a, false, 0u8)?
+            join_film(b, false, 80u8)?
+            join_film(c, false, 160u8)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok
+        let jobs = [
+            JoinPart { path: c.clone(), from: 0.0, to: 2.0 }
+            JoinPart { path: a.clone(), from: 0.0, to: 2.0 }
+            JoinPart { path: b.clone(), from: 0.0, to: 2.0 }
+        ]
+        let made = try { export_join(jobs, "", "", { _ => true })? } catch { TrimError { .. } => JoinExport.Cancelled }
+        let .Ready { path, .. } = made else { assert false; return }
+        assert path.ends_with("three joined.mp4")
+        let out = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => [] }
+        let whole = try { read_whole(path)? } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => clip.Movie {} }
+        let at_two: u8 = 255
+        let at_four: u8 = 255
+        let first: u8 = 255
+        for ch in whole.streams[0].chunks {
+            if ch.start == 0 { first = out[ch.offset] }
+            if ch.start == 2 * clip.SECOND { at_two = out[ch.offset] }
+            if ch.start == 4 * clip.SECOND { at_four = out[ch.offset] }
+        }
+        assert first == 160 && at_two == 0 && at_four == 80
+    } }
+}
+
 test "a join can be named, and ranges of one file that touch at key frames are not shown twice" {
     provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host } {
         let td = try { std.r#test.TempDir.with_prefix("phial_join_named")? } catch { std.sys.IoError { .. } => { assert false; return } }
