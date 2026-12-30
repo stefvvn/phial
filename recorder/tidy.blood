@@ -7,15 +7,20 @@ namespace recorder
 pub fn tidy(s: Shared, growing: u64) needs { win.Os, std.Unsafe, std.sys.Fs } {
     // A profile may record while the global switch is off; its sessions still stay within the room.
     // Neither this nor the global switch ever makes anything but a session file deletable below.
-    let (on, user_gb) = s.control.with { mut c => (clip.any_auto_record(c.settings), c.settings.record_space) }
+    let (on, user_gb, others) = s.control.with { mut c => (clip.any_auto_record(c.settings), c.settings.record_space, c.settings.other_folders.clone()) }
     if !on || user_gb == 0 { return }
     let .Some(stars) = win.load_stars() else { return }
     let root = folder(s)
+    // A clips folder that is another folder, or inside one, is never Phial's to clean up.
+    for o in others { if clip.same_folder(root, o) || clip.path_inside(root, o) { return } }
     let paths: Vec<str> = []
     let all: Vec<clip.Stored> = []
     let auto_bytes = growing
     for d in listed(root) {
         if !(d.kind is .Dir) { continue }
+        let dir = "${root}\\${d.name}"
+        // Never look into a folder the user added as another folder.
+        if others.any({ o => clip.same_folder(dir, o) || clip.path_inside(dir, o) || clip.path_inside(o, dir) }) { continue }
         for f in listed("${root}\\${d.name}") {
             if !clip.is_film(f.name) || !clip.as_saved(d.name, clip.stem_of(f.name)) { continue }
             let path = "${root}\\${d.name}\\${f.name}"

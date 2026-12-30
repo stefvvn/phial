@@ -159,6 +159,19 @@ moment (`Control.soon`), and stopping it then means that this game is not record
 gives a clip is its file's name. Without one the window heads it with what is known of it (`library/heading.blood`),
 and the file keeps its name.
 
+Other folders (`other_folders` in the settings, `clip/folders.blood`, `scan_others` in `library/files.blood`) show
+videos of other programs in place beside Phial's own. Empty, repeated, nested or more than 8 folders are refused with
+the reason in the status line (`folder_add`); paths compare without case, slash direction or a trailing slash
+(`norm_path`). Their own task (`other_work` in `library/worker.blood`) scans up to two subfolders deep, skips
+hidden/system folders and links or junctions, keeps each folder's video count (None when it cannot be read), and
+drops a video byte-for-byte the same as an own clip by size then a cached digest. Videos that did not change are not
+opened again (`Known`), and the trims of clips there are kept while their folder cannot be read (`is_unread`). Phial's own clips are listed first
+while that task is still going, so a slow, missing or offline folder never holds it up or empties it. A clip from
+another folder has no invented events, matches or results: its game is its first subfolder's name or `Videos`. Its
+star is kept under its whole path (`star_key_other`), so another folder's file of the same name never shares it.
+Trimming one saves into its game folder in Phial's own clips folder, never the other folder; `clip/storage.blood`,
+`refresh_storage` and `recorder/tidy.blood` never count or clean its files.
+
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
   Without the second step the program has a console and no icon.

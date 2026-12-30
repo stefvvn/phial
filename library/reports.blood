@@ -98,7 +98,10 @@ test "crashes are sent on their own only after a yes, and only later ones" {
 
 test "a report is asked for once, and never without one of the two" {
     provide { std.Unsafe } { provide { win.Api, win.Call } {
-        let d = Desk { inbox: std.sync.Mutex.new(Inbox {}), wake: win.Api.create_event(0, 0, 0, 0), look: win.Api.create_event(0, 0, 0, 0) }
+        let d = Desk {
+            inbox: std.sync.Mutex.new(Inbox {}), other: std.sync.Mutex.new(OtherInbox {})
+            wake: win.Api.create_event(0, 0, 0, 0), look: win.Api.create_event(0, 0, 0, 0), other_wake: win.Api.create_event(0, 0, 0, 0)
+        }
         let rows = [win.Incident { at: 300, offset: 3 }, win.Incident { at: 200, offset: 2 }, win.Incident { at: 100, offset: 1 }].to_vec()
         let s = State { host: 0, settings: clip.Settings { crash_seen: 100 } }
         // Asking is what happens until the user says otherwise.
@@ -120,7 +123,8 @@ test "a report is asked for once, and never without one of the two" {
         let jobs = d.inbox.with { mut i => std.mem.take(mut i.jobs) }
         assert jobs.len() == 1
         if jobs[0] is .Report { all, asked } { assert !asked && all.len() == 2 && all[0].at == 200 && all[1].at == 300 } else { assert false }
-        let Desk { inbox, .. } = move d
+        let Desk { inbox, other, .. } = move d
         let _ = inbox.into_inner()
+        let _ = other.into_inner()
     } }
 }

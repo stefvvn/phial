@@ -169,6 +169,10 @@ pub fn star_key(path: str) -> str {
     std.text.ascii_lower_str(path[from..path.len()].clone())
 }
 
+/// What a star of a file outside Phial's own folders is kept under: its whole path, so that two
+/// files of the same name in different folders never share one.
+pub fn star_key_other(path: str) -> str { norm_path(path) }
+
 @derive(std.Json) priv struct Stars { stars: Vec<str> = [] }
 
 pub fn stars_text(all: Vec<str>) -> str { std.json.encode(Stars { stars: all.clone() }) }
@@ -360,6 +364,10 @@ test "a star stays with its clip when the folder moves" {
     assert star_key("D:\\Clips\\DOOM\\One.mp4") == "doom\\one.mp4" && star_key("E:\\a\\b\\DOOM\\One.mp4") == "doom\\one.mp4"
     assert read_stars(stars_text(["doom\\one.mp4"])) == .Some(["doom\\one.mp4"])
     assert read_stars("{\"stars\":[\"a").is_none()
+    // Files of the same name in other folders never share a star, also when their folders are named alike.
+    assert star_key_other("D:\\Medal\\Apex\\One.mp4") != star_key_other("D:\\Medal\\Hades\\One.mp4")
+    assert star_key_other("D:\\Medal\\Apex\\One.mp4") != star_key_other("E:\\Other\\Apex\\One.mp4")
+    assert star_key_other("D:/Medal/Apex/One.mp4") == star_key_other("d:\\medal\\apex\\one.mp4")
 }
 
 test "the oldest recordings go first and the last one stays" {

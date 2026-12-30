@@ -29,7 +29,12 @@ pub struct Item {
     pub notes: Vec<clip.MarkNote> = []
     /// The program it is of, when its name alone does not say what that is.
     pub program: str = ""
+    /// Whether it is a video in another folder the user added, never changed or deleted by Phial on its own.
+    pub other: bool = false
 }
+
+/// What a look into another folder found: how many videos it holds, or None when it cannot be read.
+pub struct FolderScan { pub path: str, pub videos: Option<u64> = .None }
 
 /// Everything in Phial's folder, newest first. Folders are one level deep, as Phial makes them. Files
 /// that are in `known` and have not changed are not opened again.
@@ -56,6 +61,140 @@ pub fn scan(folder: str, known: Vec<Item>) -> Vec<Item> needs { std.sys.Fs } {
 }
 
 pub fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] } }
+
+/// A file whose contents were already hashed, kept between scans.
+pub struct Print { pub bytes: u64, pub saved: i64, pub digest: str }
+
+/// What is known of the videos in other folders since the last look: those that did not change are not opened again.
+pub struct Known { pub prints: Map<str, Print> = Map.new<str, Print>(), pub items: Map<str, Item> = Map.new<str, Item>() }
+
+priv struct Candidate { path: str, game: str, bytes: u64, saved: i64 }
+
+/// Hidden and system folders, and links or junctions, are not looked into.
+priv fn skipped(path: str, e: std.sys.DirEntry) -> bool needs { win.Os } {
+    if e.hidden || e.kind is .Symlink { return true }
+    let attrs = win.Api.file_attributes(win.wide(path).view_of())
+    attrs == 0xffff_ffff || (attrs & (0x2 | 0x4 | 0x400)) != 0
+}
+
+priv fn folder_candidates(root: str) -> (Vec<Candidate>, u64, bool) needs { std.sys.Fs, win.Os } {
+    let out: Vec<Candidate> = []
+    let total: u64 = 0
+    let top = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return (out, 0, false) }
+    for e in top {
+        let full = clip.in_folder(root, e.name)
+        if skipped(full, e) { continue }
+        if e.kind is .File {
+            if clip.is_film(e.name) {
+                let stat = try { std.sys.Fs.stat(full)? } catch { std.sys.IoError { .. } => continue }
+                out.push(Candidate { path: full, game: clip.other_game(e.name), bytes: stat.len, saved: stat.modified.ns })
+                total += 1
+            }
+        } else if e.kind is .Dir {
+            let game = clip.other_game("${e.name}\\x")
+            let second = try { std.sys.Fs.list(full)? } catch { std.sys.IoError { .. } => [] }
+            for e2 in second {
+                let full2 = "${full}\\${e2.name}"
+                if skipped(full2, e2) { continue }
+                if e2.kind is .File {
+                    if clip.is_film(e2.name) {
+                        let stat = try { std.sys.Fs.stat(full2)? } catch { std.sys.IoError { .. } => continue }
+                        out.push(Candidate { path: full2, game: game.clone(), bytes: stat.len, saved: stat.modified.ns })
+                        total += 1
+                    }
+                } else if e2.kind is .Dir {
+                    let third = try { std.sys.Fs.list(full2)? } catch { std.sys.IoError { .. } => [] }
+                    for e3 in third {
+                        let full3 = "${full2}\\${e3.name}"
+                        if skipped(full3, e3) { continue }
+                        if e3.kind is .File && clip.is_film(e3.name) {
+                            let stat = try { std.sys.Fs.stat(full3)? } catch { std.sys.IoError { .. } => continue }
+                            out.push(Candidate { path: full3, game: game.clone(), bytes: stat.len, saved: stat.modified.ns })
+                            total += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (out, total, true)
+}
+
+/// Hashes a file's whole contents, in pieces so that a large video costs no memory.
+priv fn digest_of(path: str, go: || -> bool) -> Option<str> needs { std.sys.Fs } {
+    let file = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Fs.close_quiet(move file)
+    let total = try { std.sys.Fs.size(file)? } catch { std.sys.IoError { .. } => return .None }
+    let h = std.crypto.Sha256.new()
+    let at: u64 = 0
+    while at < total {
+        if !go() { return .None }
+        let want = std.num.min(1_048_576, total - at)
+        let part = try { read_part(file, at, want)? } catch { std.sys.IoError { .. } => return .None }
+        if part.len() == 0 { return .None }
+        h.update(part.view_of())
+        at += part.len()
+    }
+    .Some(std.enc.hex_32(h.finish()))
+}
+
+priv fn cached_digest(path: str, bytes: u64, saved: i64, mut cache: Map<str, Print>, go: || -> bool) -> Option<str> needs { std.sys.Fs } {
+    if cache.get_cloned(path) is .Some(p) {
+        if p.bytes == bytes && p.saved == saved && p.digest.len() > 0 { return .Some(p.digest) }
+        if p.bytes == bytes && p.saved == saved && p.digest.len() == 0 { return .None }
+    }
+    let digest = digest_of(path, go) ?? ""
+    if !go() { return .None }
+    cache.insert(path.clone(), Print { bytes, saved, digest: digest.clone() })
+    if digest.len() > 0 { .Some(digest) } else { .None }
+}
+
+/// Scans the other folders the user added, newest first, leaving out videos byte-for-byte the
+/// same as one of `own`. It stops early when `go` says no. Every folder's video count is kept, with None when it cannot be read.
+pub fn scan_others(folders: [str], own: [Item], mut known: Known, go: || -> bool) -> (Vec<Item>, Vec<FolderScan>) needs { std.sys.Fs, win.Os } {
+    let scans: Vec<FolderScan> = []
+    let candidates: Vec<Candidate> = []
+    for folder in folders {
+        let (found, total, ok) = folder_candidates(folder)
+        scans.push(FolderScan { path: folder.clone(), videos: if ok { .Some(total) } else { .None } })
+        for c in move found { candidates.push(move c) }
+    }
+    let own_sizes: Vec<u64> = []
+    for i in own { if i.video { own_sizes.push(i.bytes) } }
+    let cand_sizes: Vec<u64> = [c.bytes for c in candidates]
+    let matches = clip.matching_sizes(own_sizes.view_of(), cand_sizes.view_of())
+    let check = Map.new<u64, bool>()
+    for i in matches { check.insert(i, true) }
+    let out: Vec<Item> = []
+    let seen = Map.new<str, Item>()
+    for i in 0..candidates.len() {
+        if !go() { break }
+        let c = candidates[i]
+        let duplicate = false
+        if check.lookup(i) is .Some(_) {
+            if cached_digest(c.path, c.bytes, c.saved, mut known.prints, go) is .Some(digest) {
+                for o in own {
+                    if o.video && o.bytes == c.bytes {
+                        if cached_digest(o.path, o.bytes, o.saved, mut known.prints, go) is .Some(d) && d == digest { duplicate = true; break }
+                    }
+                }
+            }
+        }
+        if duplicate { continue }
+        if known.items.get_cloned(c.path) is .Some(had) { if had.bytes == c.bytes && had.saved == c.saved { seen.insert(c.path.clone(), had.clone()); out.push(had); continue } }
+        let item = Item {
+            path: c.path.clone(), source: c.game.clone(), video: true, bytes: c.bytes, saved: c.saved,
+            seconds: 0.0, marks: [], place: "", auto: "", focus: .None, name: clip.stem_of(c.path), other: true
+        }
+        measure(mut item)
+        seen.insert(c.path.clone(), item.clone())
+        out.push(move item)
+    }
+    // Only what is still there.
+    known.items = seen
+    out.sort_by_key({ i => 0 - i.saved })
+    (out, scans)
+}
 
 /// Enough for the marks of a long recording.
 priv const MOST_NOTES: u64 = 32_768
@@ -105,6 +244,8 @@ priv fn measure(mut item: Item) needs { std.sys.Fs } {
     if mvhd.0 != "mvhd" || at + 28 > head.len() { return }
     let rate = be32(head, at + 20)
     if rate > 0 { item.seconds = be32(head, at + 24).to_f64() / rate.to_f64() }
+    // Another program's video holds no Phial marks, matches or results.
+    if item.other { return }
     let (marks, place) = clip.read_notes(head[at..head.len()])
     item.marks = marks
     item.taped = taped
@@ -225,7 +366,12 @@ pub struct TrimError { pub why: str }
 /// Saves the part of a clip from `from` to `to` seconds as a new clip beside it, keeping only the
 /// game, the microphone or both. An MKV stays one.
 pub fn trim(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool) -> str needs { std.sys.Fs } fails { TrimError } {
-    try { trim_file(path, from, to, keep_game, keep_voice)? } catch {
+    trim_into(path, from, to, keep_game, keep_voice, "")?
+}
+
+/// The same, but into `folder` (a game's folder in Phial's own clips) instead of beside the source.
+pub fn trim_into(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, folder: str) -> str needs { std.sys.Fs } fails { TrimError } {
+    try { trim_file(path, from, to, keep_game, keep_voice, folder)? } catch {
         clip.BadMovie { why } => fail TrimError { why: "This file cannot be trimmed: ${why}" }
         std.sys.IoError { .. } => fail TrimError { why: "Could not write the trimmed clip" }
     }
@@ -240,9 +386,16 @@ pub fn save_ranges(path: str, ranges: [clip.Highlight], keep_game: bool, keep_vo
     }
 }
 
-/// Gives a new file beside `path` its `.part` first, and renames it only when it is whole.
-priv fn save_beside(source: std.os.Fd, path: str, m: clip.Movie, what: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let base = path[0..path.len() - 4].clone()
+/// What a new file made from `path` is called before its ending: beside it, or in `folder` when one is given.
+priv fn base_of(path: str, folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if folder.len() == 0 { return path[0..path.len() - 4].clone() }
+    std.sys.Fs.make_dir_all(folder)?
+    "${folder}\\${clip.stem_of(path)}"
+}
+
+/// Writes a new file beside `path`, or in `folder`, as `.part` first, and renames it only when it is whole.
+priv fn save_beside(source: std.os.Fd, path: str, folder: str, m: clip.Movie, what: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = base_of(path, folder)?
     let ending = if clip.is_mkv(path) { ".mkv" } else { ".mp4" }
     let new = "${base} ${what}${ending}"
     let n: u64 = 2
@@ -257,13 +410,13 @@ priv fn save_beside(source: std.os.Fd, path: str, m: clip.Movie, what: str) -> s
     new
 }
 
-priv fn trim_file(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool) -> str needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
+priv fn trim_file(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, folder: str) -> str needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
     let source = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move source)
     let whole = clip.parse(read_moov(source)?)?
     let m = whole.cut((from * 10_000_000.0).to_i64(), (to * 10_000_000.0).to_i64()).with_audio(keep_game, keep_voice)
     if m.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
-    save_beside(source, path, m, "trim")?
+    save_beside(source, path, folder, m, "trim")?
 }
 
 priv fn save_ranges_file(path: str, ranges: [clip.Highlight], keep_game: bool, keep_voice: bool) -> str needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
@@ -274,7 +427,7 @@ priv fn save_ranges_file(path: str, ranges: [clip.Highlight], keep_game: bool, k
     for r in ranges { times.push((r.from, r.to)) }
     let joined = clip.join_ranges(whole, times).with_audio(keep_game, keep_voice)
     if joined.streams.len() == 0 || joined.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
-    save_beside(source, path, joined, "highlights")?
+    save_beside(source, path, "", joined, "highlights")?
 }
 
 /// Losslessly trims `path` directly to `dst` (used by Discord export's fast path).
@@ -404,7 +557,7 @@ pub enum UprightExport {
     Cancelled
 }
 
-/// Saves `[from, to]` of `path` as an upright 1080 by 1920 MP4 beside it, keeping the part of the
+/// Saves `[from, to]` of `path` as an upright 1080 by 1920 MP4 beside it, or in `folder` when one is given, keeping the part of the
 /// width around `focus`, and the sounds that are kept. The result is written under a temporary name
 /// and renamed when it is whole. `seen` is its size as the window played it. Only that temporary file is removed when it fails or is cancelled.
 pub fn export_upright(
@@ -415,6 +568,7 @@ pub fn export_upright(
     keep_voice: bool,
     focus: f32,
     seen: [u32; 2],
+    folder: str,
     progress: |u32| -> bool,
 ) -> UprightExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
     let info = about(path)
@@ -432,7 +586,8 @@ pub fn export_upright(
     let plan = clip.EncodePlan { width: cut.width, height: cut.height, fps, video_bps: clip.upright_video_bps(fps), audio_bps: clip.UPRIGHT_AUDIO_BPS, target_bytes: 0 }
     let has_audio = !info.multi_audio || keep_game || keep_voice
     let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
-    let final = upright_destination(path)
+    let base = try { base_of(path, folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
+    let final = upright_destination(base)
     let temp = upright_temp(final)
     let res = try {
         win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(cut), progress)?
@@ -453,7 +608,7 @@ pub fn export_upright(
                 remove_quiet(temp)
                 fail TrimError { why: "Could not finish the upright clip" }
             }
-            let out = upright_destination(path)
+            let out = upright_destination(base)
             let renamed = try { std.sys.Fs.rename(temp, out)?; true } catch { std.sys.IoError { .. } => false }
             if !renamed {
                 remove_quiet(temp)
@@ -465,9 +620,8 @@ pub fn export_upright(
     }
 }
 
-/// `<name> (upright).mp4`, with a number when that one exists, beside the original.
-priv fn upright_destination(path: str) -> str needs { std.sys.Fs } {
-    let base = path[0..path.len() - 4].clone()
+/// `<base> (upright).mp4`, with a number when that one exists.
+priv fn upright_destination(base: str) -> str needs { std.sys.Fs } {
     let out = "${base} (upright).mp4"
     let n: u64 = 2
     while exists_or_true(out) {
@@ -743,5 +897,84 @@ test "highlights are saved beside a clip as one new file, and never overwrite an
         let after = try { std.sys.Fs.read("${root}\\DOOM\\a.mp4")? } catch { std.sys.IoError { .. } => [] }
         assert before == after
         for e in entries("${root}\\DOOM") { assert !e.name.ends_with(".part") }
+    }
+}
+
+test "other folders are read one and two levels deep, without duplicates, hidden folders, links or invented marks" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_other")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path().clone()
+        let ok = try {
+            for d in ["own\\DOOM", "other\\Halo\\sub", "other\\Halo\\sub\\deeper", "other\\Hidden", "other\\System"] {
+                std.sys.Fs.make_dir_all("${root}\\${d}")?
+            }
+            film_on_disk("${root}\\own\\DOOM\\same.mp4", false)?
+            let bytes = std.sys.Fs.read("${root}\\own\\DOOM\\same.mp4")?
+            // A byte-for-byte copy in another folder is listed once.
+            std.sys.Fs.write("${root}\\other\\root.mp4", bytes.clone())?
+            // A different file that still has Phial's boxes: its marks and results are not shown.
+            let changed = bytes.clone()
+            changed.push(0)
+            std.sys.Fs.write("${root}\\other\\Halo\\sub\\nested.mp4", changed.clone())?
+            std.sys.Fs.write("${root}\\other\\Halo\\sub\\deeper\\too-deep.mp4", changed.clone())?
+            film_on_disk("${root}\\other\\root.mkv", true)?
+            std.sys.Fs.write("${root}\\other\\picture.png", [1u8, 2, 3])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok
+        let hidden = "${root}\\other\\Hidden"
+        let system = "${root}\\other\\System"
+        assert win.Api.set_file_attributes(win.wide(hidden).view_of(), 0x12) != 0
+        assert win.Api.set_file_attributes(win.wide(system).view_of(), 0x14) != 0
+        let changed = try { std.sys.Fs.read("${root}\\other\\Halo\\sub\\nested.mp4")? } catch { std.sys.IoError { .. } => [] }
+        let _ = try { std.sys.Fs.write("${root}\\other\\Hidden\\h.mp4", changed.clone())?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.write("${root}\\other\\System\\s.mp4", changed.clone())?; true } catch { std.sys.IoError { .. } => false }
+
+        let own = scan("${root}\\own", [])
+        assert own.len() == 1
+        let known = Known {}
+        let folders: Vec<str> = ["${root}\\other", "${root}\\missing"]
+        let (items, scans) = scan_others(folders.view_of(), own.view_of(), mut known, { => true })
+        assert scans.len() == 2 && scans[0].videos == .Some(3) && scans[1].videos.is_none()
+        assert items.len() == 2
+        let root_ok = items.any({ i => i.path.ends_with("\\root.mkv") && i.source == "Videos" && i.other && i.video })
+        let nested_ok = items.any({ i => i.path.ends_with("\\nested.mp4") && i.source == "Halo" && i.other && i.video })
+        assert root_ok && nested_ok
+        // Nothing is made up from the boxes Phial put in the file itself.
+        for i in items {
+            assert i.seconds > 0.0 && i.marks.len() == 0 && !i.taped && !i.session && i.summary.is_none() && i.wow_summary.is_none() && i.auto.len() == 0 && i.place.len() == 0
+        }
+        // A second look with the same cache sees the same.
+        let (again, scans2) = scan_others(folders.view_of(), own.view_of(), mut known, { => true })
+        assert known.items.len() == items.len() && known.prints.len() > 0
+        assert again.len() == items.len() && scans2[0].videos == .Some(3) && scans2[1].videos.is_none()
+    } }
+}
+
+test "trimming a clip from another folder saves it in the user's own folder" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_trim_other")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path().clone()
+        let ok = try {
+            std.sys.Fs.make_dir_all("${root}\\own\\DOOM")?
+            std.sys.Fs.make_dir_all("${root}\\other\\Apex")?
+            film_on_disk("${root}\\other\\Apex\\a.mp4", false)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok
+        let original = "${root}\\other\\Apex\\a.mp4"
+        let _ = try { std.sys.Fs.remove("${original}.raw")?; true } catch { std.sys.IoError { .. } => false }
+        let before = try { std.sys.Fs.read(original)? } catch { std.sys.IoError { .. } => [] }
+        let new = try { trim_into(original, 1.0, 3.0, true, true, "${root}\\own\\Apex")? } catch { TrimError { .. } => "" }
+        assert new.starts_with("${root}\\own\\Apex\\") && new.ends_with(".mp4") && new.contains("a trim")
+        // The other folder is exactly as it was.
+        let there = entries("${root}\\other\\Apex")
+        assert there.len() == 1 && there[0].name == "a.mp4"
+        assert (try { std.sys.Fs.read(original)? } catch { std.sys.IoError { .. } => [] }) == before
+        // What was saved is one of Phial's own clips now.
+        let own = scan("${root}\\own", [])
+        assert own.len() == 1 && own[0].path == new && own[0].source == "Apex" && !own[0].other
     }
 }
