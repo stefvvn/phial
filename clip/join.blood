@@ -84,6 +84,22 @@ priv fn take_audio(mut out: Vec<Chunk>, from: [Chunk], anchor: i64, rate: i64, s
     if left > 0 { add_silence(mut out, anchor, rate, start + placed, left) }
 }
 
+/// Joins these parts of `whole`, each from and to in the clip's own time.
+pub fn join_ranges(whole: Movie, ranges: [(i64, i64)]) -> Movie {
+    let parts: Vec<Movie> = []
+    for r in ranges {
+        let from = r.0
+        // What is shown from its key frame on counts from there, so its marks and its waveform are of what is shown.
+        if parts.len() > 0 && whole.streams.len() > 0 {
+            let key = Option<i64>.None
+            for c in whole.streams[0].chunks { if c.start <= from { key = .Some(c.start) } else { break } }
+            if key is .Some(k) { from = std.num.max(k, whole.from) }
+        }
+        parts.push(whole.clone().cut(from, r.1))
+    }
+    join_movies(parts)
+}
+
 /// Joins parts cut out of one recording, in the order they are given. Their picture and sound
 /// are re-timed so each follows the one before it directly, and marks and notes outside every
 /// range are dropped. What a trim keeps of the game is kept; what makes a file an automatic
@@ -213,6 +229,7 @@ priv fn join_movies_wave(parts: [Movie]) -> Option<Wave> {
     let has_voice = false
     let game: Vec<u8> = []
     let voice: Vec<u8> = []
+    let length: i64 = 0
     for p in parts {
         if p.wave is .Some(w) {
             if !any { hz = w.hz; has_voice = w.has_voice; any = true }
@@ -220,6 +237,13 @@ priv fn join_movies_wave(parts: [Movie]) -> Option<Wave> {
             for b in w.game { game.push(b) }
             for b in w.voice { voice.push(b) }
         }
+        // A part is not a whole number of steps long, and what is over must not add up from join to join.
+        length += p.to - p.from
+        let steps = ((length * hz.to_i64() + SECOND / 2) / SECOND).to_u64()
+        game.truncate(std.num.min(steps, game.len()))
+        voice.truncate(std.num.min(steps, voice.len()))
+        while any && game.len() < steps { game.push(0) }
+        while any && voice.len() < steps { voice.push(0) }
     }
     if !any || (game.len() == 0 && voice.len() == 0) { return Option<Wave>.None }
     .Some(Wave { hz, has_voice, game, voice })
@@ -365,7 +389,7 @@ test "the waveform is rebuilt from the ranges" {
     let j = join_movies(parts)
     let .Some(jw) = j.wave else { assert false; return }
     let .Some(pw) = parts[0].wave else { assert false; return }
-    assert jw.hz == 4 && jw.has_voice && jw.game.len() == 15
+    assert jw.hz == 4 && jw.has_voice && jw.game.len() == 14
     assert jw.game[0] == pw.game[0] && jw.voice[0] == pw.voice[0]
 }
 
@@ -402,4 +426,21 @@ test "sound stays with the picture through fifty joins without drift" {
     let end_idx = all.len()
     let end_time = anchor + (end_idx.to_i64() * 1024 / rate) * SECOND + ((end_idx.to_i64() * 1024 % rate) * SECOND) / rate
     assert away(end_time, j.to) <= frame + 2
+}
+
+test "the waveform and the marks stay beside the picture after many joins" {
+    let whole = made_movie(120, 2, 2)
+    whole.wave = .Some(Wave { hz: 4, has_voice: false, game: [(i / 4).to_u8() for i in 0..480u64], voice: [0u8 for i in 0..480u64] })
+    // A mark between the key frame and where the range was asked to start is shown, so it counts.
+    whole.marks = [Mark { at: 1001 * SECOND / 10, what: .Kill }, Mark { at: 1005 * SECOND / 10, what: .Death }]
+    let ranges: Vec<(i64, i64)> = []
+    for i in 0..11i64 { ranges.push(((i * 10) * SECOND + 3 * SECOND / 10, (i * 10 + 3) * SECOND + SECOND / 10)) }
+    let j = join_ranges(whole, ranges)
+    let .Some(w) = j.wave else { assert false; return }
+    // The first is 2.8 s, the others from their key frame 3.1 s.
+    assert j.to - j.from == 28 * SECOND / 10 + 10 * (31 * SECOND / 10)
+    assert w.game.len() == 135 && w.voice.len() == 135
+    let kill = 28 * SECOND / 10 + 9 * (31 * SECOND / 10) + SECOND / 10
+    assert j.marks.len() == 2 && j.marks[0].at - j.from == kill
+    assert w.game[(kill * 4 / SECOND).to_u64()] == 100 || w.game[(kill * 4 / SECOND).to_u64() + 1] == 100
 }

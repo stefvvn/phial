@@ -84,15 +84,6 @@ priv fn trim_width(o: Opened, long: bool, mut v: ui.View<Msg>) -> f32 {
 }
 
 
-priv fn save_highlights_width(mut v: ui.View<Msg>) -> f32 { std.num.max(button_width(mut v, "Save highlights") - 6.0, 0.0) }
-
-/// Whether "Save highlights" fits beside the other keys. It takes the place of Copy for Discord,
-/// which is still in the clip's menu, so the row never grows wider than it was.
-priv fn save_highlights_room(s: State, o: Opened, mut v: ui.View<Msg>) -> bool {
-    if !wants_save(o) { return false }
-    save_highlights_width(mut v) <= discord_most(mut v, s.discord_limit(), true)
-}
-
 /// The most the keys for the file take.
 priv fn file_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
     let w = if o.item.video { discord_most(mut v, s.discord_limit(), fit != .Wide && fit != .Long) + KEY_GAP } else { 0.0 }
@@ -102,9 +93,6 @@ priv fn file_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
         _ => w + button_width(mut v, "Copy") + BUTTON_H + button_width(mut v, "Delete") + KEY_GAP * 2.0
     }
 }
-
-/// Whether the clip has highlights to save, they are on show and it is trimmed so Save trim is there.
-priv fn wants_save(o: Opened) -> bool { o.item.taped && o.highlights.len() > 0 && o.highlighting && is_cut(o) }
 
 /// The room for the keys at the right, whether the clip is trimmed or not.
 priv fn side_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
@@ -178,9 +166,8 @@ priv fn time_readout(o: Opened, whole: bool, mut v: ui.View<Msg>) needs { Skin }
     }
 }
 
-priv fn trim_controls(o: Opened, long: bool, save: bool, mut v: ui.View<Msg>) needs { Skin } {
+priv fn trim_controls(o: Opened, long: bool, mut v: ui.View<Msg>) needs { Skin } {
     button(mut v, "whole", if o.from > 0.0 || o.to < o.item.seconds { "Undo trim" } else { "Reset audio" }, .Glass, .Whole)
-    if save { wide_button(mut v, "save_highlights", "Save highlights", .Glass, save_highlights_width(mut v), .SaveHighlights) }
     button(mut v, "trim", save_label(o, long), .Blood, .Trim)
 }
 
@@ -197,12 +184,18 @@ pub fn live_discord_estimate(s: State, o: Opened) -> clip.DiscordEstimate {
     clip.discord_estimate(dur, total, o.w, o.h, src_fps, o.hevc, trimmed, is_remixed(o), o.item.bytes, s.discord_limit(), has_audio)
 }
 
+/// Copy for Discord. While the highlights are played it is Save highlights: that key is never wider, so the others stay
+/// where they are, and Copy for Discord is still in the clip's menu.
 priv fn discord_key(s: State, o: Opened, compact: bool, mut v: ui.View<Msg>) needs { Skin } {
-    if o.item.video { discord_vessel_button(mut v, "discord", live_discord_estimate(s, o), s.discord.is_some(), compact, .CopyDiscord) }
+    if o.item.taped && o.highlighting && o.highlights.len() > 0 {
+        let w = std.num.min(button_width(mut v, "Save highlights"), discord_most(mut v, s.discord_limit(), compact))
+        wide_button(mut v, "save_highlights", if o.saving_highlights { "Saving" } else { "Save highlights" }, .Glass, w, .SaveHighlights)
+        tell(mut v, "Save them as one new clip", .SaveHighlights)
+    } else if o.item.video { discord_vessel_button(mut v, "discord", live_discord_estimate(s, o), s.discord.is_some(), compact, .CopyDiscord) }
 }
 
-priv fn file_actions(s: State, o: Opened, fit: Fit, save: bool, mut v: ui.View<Msg>) needs { Skin } {
-    if !save { discord_key(s, o, fit != .Wide && fit != .Long, mut v) }
+priv fn file_actions(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) needs { Skin } {
+    discord_key(s, o, fit != .Wide && fit != .Long, mut v)
     if fit == .Small { icon_button(mut v, "copy", "Copy", "doc.on.doc", .Copy) } else { button(mut v, "copy", "Copy", .Glass, .Copy); tell(mut v, "Copy the file", .Copy) }
     if fit == .Wide || fit == .Long { button(mut v, "show", "Show in folder", .Glass, .Reveal) } else { icon_button(mut v, "show", "Show in folder", "folder", .Reveal) }
     if fit == .Small { icon_button(mut v, "delete", "Delete", "trash", .Delete) } else { button(mut v, "delete", "Delete", .Danger, .Delete); tell(mut v, "Move to the recycle bin", .Delete) }
@@ -211,22 +204,21 @@ priv fn file_actions(s: State, o: Opened, fit: Fit, save: bool, mut v: ui.View<M
 /// All of them, under the timeline.
 pub fn controls(s: State, o: Opened, fit: Fit, room: f32, mut v: ui.View<Msg>) needs { Skin } {
     let cut = is_cut(o)
-    let save = save_highlights_room(s, o, mut v)
     if fit == .Two {
         v.col("actions_stack", ui.Box { gap: KEY_GAP }) { mut v =>
             v.row("playback", ui.Box { gap: KEY_GAP, align: .Center }) { mut v =>
                 playback_row(s, o, false, room, mut v)
             }
             v.row("actions", ui.Box { gap: KEY_GAP, align: .Center }) { mut v =>
-                if cut { trim_controls(o, false, save, mut v) }
+                if cut { trim_controls(o, false, mut v) }
                 v.space()
-                file_actions(s, o, fit, save, mut v)
+                file_actions(s, o, fit, mut v)
             }
         }
         return
     }
     v.row("actions", ui.Box { gap: KEY_GAP, align: .Center }) { mut v =>
-        if !o.item.video { v.space(); file_actions(s, o, fit, false, mut v); return }
+        if !o.item.video { v.space(); file_actions(s, o, fit, mut v); return }
         playback_controls(s, o, fit == .Icons || fit == .Small, mut v)
         v.space()
         time_readout(o, true, mut v)
@@ -234,9 +226,9 @@ pub fn controls(s: State, o: Opened, fit: Fit, room: f32, mut v: ui.View<Msg>) n
         // As wide with a trim as without, so the time and the key beside it stay where they are.
         let w = side_width(s, o, fit, mut v)
         v.row("side", ui.Box { w: .Fixed(w), gap: KEY_GAP, align: .Center, justify: .End }) { mut v =>
-            if cut && fit != .Wide && !save { discord_key(s, o, true, mut v) }
-            if cut { trim_controls(o, fit == .Wide || fit == .Long, save, mut v) }
-            if !cut || fit == .Wide { file_actions(s, o, fit, save, mut v) }
+            if cut && fit != .Wide { discord_key(s, o, true, mut v) }
+            if cut { trim_controls(o, fit == .Wide || fit == .Long, mut v) }
+            if !cut || fit == .Wide { file_actions(s, o, fit, mut v) }
         }
     }
 }

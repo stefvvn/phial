@@ -270,9 +270,9 @@ priv fn save_ranges_file(path: str, ranges: [clip.Highlight], keep_game: bool, k
     let source = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move source)
     let whole = clip.parse(read_moov(source)?)?
-    let parts: Vec<clip.Movie> = []
-    for r in ranges { parts.push(whole.clone().cut(r.from, r.to)) }
-    let joined = clip.join_movies(parts).with_audio(keep_game, keep_voice)
+    let times: Vec<(i64, i64)> = []
+    for r in ranges { times.push((r.from, r.to)) }
+    let joined = clip.join_ranges(whole, times).with_audio(keep_game, keep_voice)
     if joined.streams.len() == 0 || joined.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
     save_beside(source, path, joined, "highlights")?
 }
