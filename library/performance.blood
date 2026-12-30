@@ -604,6 +604,66 @@ priv fn perf_row(mut v: ui.View<Msg>, key: str, inner: f32, narrow: bool, label:
     }
 }
 
+/// One remembered failure: what failed, when and where, how often, and at most one way to fix it.
+priv fn trouble_card(mut v: ui.View<Msg>, s: State, key: str, tr: clip.Trouble, inner: f32) needs { Skin } {
+    let t = look()
+    let panel = v.style(ui.Style { pad: ui.Insets.xy(14.0, 10.0), ..glass(10.0) })
+    let room = std.num.max(inner - 28.0, 80.0)
+    let kind = clip.TroubleKind.of(tr.kind) ?? .Clip
+    let fix = clip.fix_for(kind, tr.why)
+    let when_text = when(tr.at, s)
+    let count_text = clip.times_text(tr.count)
+    let when_w = v.measure_text(when_text, ui.Font.sized(12.0, ui.FACE_REGULAR))
+    let count_w = v.measure_text(count_text, ui.Font.sized(11.5, ui.FACE_MEDIUM))
+    v.col(key, ui.Box { gap: 4.0, style: panel }) { mut v =>
+        v.row("head", ui.Box { align: .Center, h: .Fixed(22.0), gap: 8.0 }) { mut v =>
+            let title_room = std.num.max(room - when_w - count_w - 16.0, 100.0)
+            v.text("title", fitted(mut v, kind.title(), 13.0, ui.FACE_SEMIBOLD, title_room), v.style(text_style(13.0, ui.FACE_SEMIBOLD, t.text)))
+            v.space()
+            v.text("count", count_text, v.style(text_style(11.5, ui.FACE_MEDIUM, t.muted)))
+            v.text("when", when_text, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+        }
+        if tr.game.len() > 0 {
+            v.text("game", fitted(mut v, tr.game.clone(), 12.0, ui.FACE_REGULAR, room), v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
+        let lines = wrapped(mut v, tr.why.clone(), 12.0, room)
+        if lines.len() > 0 {
+            v.col("why", ui.Box { gap: 2.0 }) { mut v =>
+                for i in 0..lines.len() {
+                    v.row_ix(i, ui.Box {}) { mut v => v.text("line", lines[i], v.style(text_style(12.0, ui.FACE_REGULAR, t.muted))) }
+                }
+            }
+        }
+        if fix != .None {
+            v.row("actions", ui.Box { align: .Center, h: .Fixed(32.0) }) { mut v =>
+                v.space()
+                button(mut v, "fix", fix.label(), .Glass, .FixTrouble { what: fix })
+            }
+        }
+    }
+}
+
+/// "What went wrong": the failures from the last 7 days, newest first, three unless Show all.
+priv fn troubles_section(s: State, inner: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let recent = clip.recent_troubles(s.troubles, s.today)
+    if recent.len() == 0 { return }
+    let t = look()
+    let shown: u64 = if s.troubles_all { recent.len() } else { std.num.min(recent.len(), clip.TROUBLE_SHOWN) }
+    v.col("troubles", ui.Box { gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center, h: .Fixed(36.0), gap: 8.0 }) { mut v =>
+            v.text("title", "What went wrong", v.style(text_style(14.0, ui.FACE_SEMIBOLD, t.text)))
+            v.space()
+            if recent.len() > clip.TROUBLE_SHOWN {
+                quiet_button(mut v, "more", if s.troubles_all { "Show fewer" } else { "Show all" }, .ShowAllTroubles)
+            }
+            quiet_button(mut v, "clear", "Clear", .ClearTroubles)
+        }
+        for i in 0..shown {
+            trouble_card(mut v, s, "trouble_${i}", recent[i], inner)
+        }
+    }
+}
+
 /// Full-width detail page under Settings > Recording > Performance.
 pub fn performance(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
@@ -645,6 +705,7 @@ pub fn performance(s: State, mut v: ui.View<Msg>) needs { Skin } {
                         v.text("hint", "Refresh takes two readings one second apart.", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
                     }
                 }
+                troubles_section(s, inner, mut v)
                 perf_row(mut v, "replay", inner, narrow, "Replay", snap.replay_title, snap.replay_detail)
                 perf_row(mut v, "memory", inner, narrow, "Memory", snap.memory_title, snap.memory_detail)
                 perf_row(mut v, "processing", inner, narrow, "Processing", snap.cpu_title, snap.cpu_detail)
@@ -879,6 +940,84 @@ priv fn perf_test_snapshot() -> PerfSnapshot {
     let sys = win.SysSample { at: clip.SECOND, cpus: 8, recorder: win.ProcSample { ok: true, pid: 7, created: 5, memory: 792_000_000 }, library: win.ProcSample { ok: true, pid: 2, created: 9, memory: 155_000_000 } }
     let st = PerfStatus { available: true, running: true, state: win.STATE_RECORDING, source: "DOOM", replay_seconds: 120, replay_bytes: 666_000_000, frames: 1000, width: 1920, height: 1080, recording: clip.SECOND }
     build_snapshot(st, .None, sys, .None, c, false, "2026-12-30 12:00:00", false, 10 * clip.SECOND)
+}
+
+priv fn perf_troubles(now: i64, count: u64) -> Vec<clip.Trouble> {
+    let all: Vec<clip.Trouble> = []
+    let kinds: [clip.TroubleKind; 5] = [.Clip, .Disk, .Screenshot, .Sound, .Capture]
+    for i in 0..count {
+        let kind = kinds[i % 5]
+        let why = match kind {
+            .Disk => "Could not write to D:\\Secret\\Videos\\Phial. Is the disk full?"
+            .Sound => "The microphone you picked is not connected, so Phial uses the one Windows uses until it is back."
+            .Capture => "The chosen graphics card is not connected, so Phial records with the automatic one."
+            .Clip => "Nothing has been recorded yet"
+            .Recording => "The recording could not be started"
+            _ => "Could not make a PNG"
+        }
+        let at = now - (i.to_i64() + 1) * 60 * 1_000_000_000
+        let game = if i % 2 == 0 { "DOOM" } else { "Counter-Strike 2" }
+        all = clip.add_trouble(all, at, kind, why, game)
+    }
+    all
+}
+
+test "what went wrong shows none, one and five at 760 and 1120, with Show all, Clear and the fix key" {
+    let day: i64 = 20_644
+    let now = day * clip.TROUBLE_DAY_NS + (20 * 3600 + 41 * 60) * 1_000_000_000
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        // None: no section at all.
+        let none = PerfDrawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Performance, today: now, zone: 0, perf: Perf { snapshot: .Some(perf_test_snapshot()), active: true } } }
+        let w = perf_scene(none, size)
+        let page = ui.key("window").child("root").child("performance_page").child("performance")
+        assert w.rect_of(page.child("troubles")).is_none()
+        // One: its row, time, count, game, reason and the one key that helps.
+        let one = PerfDrawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Performance, today: now, zone: 0, perf: Perf { snapshot: .Some(perf_test_snapshot()), active: true } } }
+        one.s.troubles = clip.add_trouble([], now, .Disk, "Could not write to D:\\Secret\\Videos\\Phial. Is the disk full?", "DOOM")
+        let w = perf_scene(one, size)
+        let section = page.child("troubles")
+        let .Some(all) = w.rect_of(section) else { assert false; return }
+        assert all.x >= EDGE - 0.5 && all.x + all.w <= size[0] - EDGE + 0.5
+        let .Some(row) = w.rect_of(section.child("trouble_0")) else { assert false; return }
+        assert row.x >= EDGE - 0.5 && row.x + row.w <= size[0] - EDGE + 0.5
+        for key in ["title", "count", "when"] {
+            let .Some(r) = w.rect_of(section.child("trouble_0").child("head").child(key)) else { assert false; return }
+            assert r.x >= row.x - 0.5 && r.x + r.w <= row.x + row.w + 0.5
+        }
+        for key in ["game", "why", "actions"] {
+            let .Some(r) = w.rect_of(section.child("trouble_0").child(key)) else { assert false; return }
+            assert r.x >= row.x - 0.5 && r.x + r.w <= row.x + row.w + 0.5
+        }
+        assert w.rect_of(section.child("trouble_0").child("actions").child("fix")) is .Some(_)
+        let .Some(clear) = w.rect_of(section.child("head").child("clear").child("hit")) else { assert false; return }
+        perf_press(mut one, mut w, [clear.x + clear.w / 2.0, clear.y + clear.h / 2.0])
+        assert one.said.any({ m => m is .ClearTroubles })
+        // Show all is not there for one.
+        assert w.rect_of(section.child("head").child("more")).is_none()
+        // Five: three shown at first, Show all gives the rest, and every row fits.
+        let five = PerfDrawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Performance, today: now, zone: 0, perf: Perf { snapshot: .Some(perf_test_snapshot()), active: true } } }
+        five.s.troubles = perf_troubles(now, 5)
+        let w = perf_scene(five, size)
+        let section = page.child("troubles")
+        assert w.rect_of(section.child("trouble_0")) is .Some(_) && w.rect_of(section.child("trouble_2")) is .Some(_)
+        assert w.rect_of(section.child("trouble_3")).is_none()
+        let .Some(more) = w.rect_of(section.child("head").child("more").child("hit")) else { assert false; return }
+        perf_press(mut five, mut w, [more.x + more.w / 2.0, more.y + more.h / 2.0])
+        assert five.said.any({ m => m is .ShowAllTroubles })
+        five.s.troubles_all = true
+        let w = perf_scene(five, size)
+        for i in 0..5u64 {
+            let .Some(row) = w.rect_of(section.child("trouble_${i}")) else { assert false; return }
+            assert row.x >= EDGE - 0.5 && row.x + row.w <= size[0] - EDGE + 0.5
+            let .Some(head) = w.rect_of(section.child("trouble_${i}").child("head")) else { assert false; return }
+            assert head.x >= row.x - 0.5 && head.x + head.w <= row.x + row.w + 0.5
+        }
+        // The fix key of the Disk row says Free some room and asks for the settings.
+        let .Some(fix) = w.rect_of(section.child("trouble_1").child("actions").child("fix").child("hit")) else { assert false; return }
+        five.said = []
+        perf_press(mut five, mut w, [fix.x + fix.w / 2.0, fix.y + fix.h / 2.0])
+        assert five.said.len() == 1 && five.said[0] is .FixTrouble { what: .FreeRoom }
+    }
 }
 
 test "the performance page fits every theme, keeps stable rows and returns to Recording" {
