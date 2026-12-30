@@ -1666,3 +1666,112 @@ test "four covered parts fill the set and say so, with no fifth drawn" {
         for m in d.said { assert !(m is .CoverBegin { .. }) }
     }
 }
+
+test "the menu offers Make smaller for one and several videos and fits at 760 and 1120" {
+    let a = listed("a.mp4", "DOOM", 1_000, true, false)
+    let b = listed("b.mkv", "DOOM", 2_000, true, false)
+    let shot = listed("c.png", "DOOM", 3_000, false, false)
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    for wide in [760.0f32, 1120.0] {
+        // One video.
+        let d = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [a.clone()], items: [a.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+        } }
+        let w = drawn_at(d, [wide, 540.0])
+        let .Some(row) = w.rect_of(panel.child("smaller")) else { assert false; return }
+        let .Some(all) = w.rect_of(panel) else { assert false; return }
+        assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= 540.0
+        press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .MakeSmaller
+        // Several, with a screenshot left out of the work.
+        let d2 = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [a.clone(), b.clone(), shot.clone()], items: [a.clone(), b.clone(), shot.clone()],
+            selected: ["a.mp4", "b.mkv", "c.png"], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+        } }
+        let w2 = drawn_at(d2, [wide, 540.0])
+        let .Some(row2) = w2.rect_of(panel.child("smaller")) else { assert false; return }
+        let .Some(all2) = w2.rect_of(panel) else { assert false; return }
+        assert all2.x >= 0.0 && all2.x + all2.w <= wide + 0.6 && all2.y >= 0.0 && all2.y + all2.h <= 540.0
+        press_at(mut d2, mut w2, [row2.x + 40.0, row2.y + row2.h / 2.0])
+        assert d2.said.len() == 1 && d2.said[0] is .MakeSmaller
+        // A screenshot has no picture to make smaller.
+        let d3 = Drawn { s: State {
+            host: 0, settings: clip.Settings {}, all_items: [shot.clone()], items: [shot.clone()],
+            page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0 })
+        } }
+        let w3 = drawn_at(d3, [wide, 540.0])
+        assert w3.rect_of(panel.child("smaller")).is_none()
+    }
+}
+
+test "the question for making smaller shows its sizes and picks at 760 and 1120" {
+    for wide in [760.0f32, 1120.0] {
+        for offers in [false, true] {
+            let w0: u32 = if offers { 3840 } else { 1920 }
+            let h0: u32 = if offers { 2160 } else { 1080 }
+            let ask = SmallerAsk {
+                parts: [SmallerPart { path: "a.mp4", bytes: 700_000_000, seconds: 600.0, folder: "" }],
+                sources: [clip.SmallerSource { bytes: 700_000_000, seconds: 600.0, w: w0, h: h0, fps: 60, audio_bps: clip.SMALLER_AUDIO_BPS }],
+                total_bytes: 700_000_000, choice: .Half, offers_1080p: offers
+            }
+            let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Clips, asking_smaller: .Some(ask) } }
+            let w = drawn_at(d, [wide, 540.0])
+            let panel = ui.key("window").child("question").child("place").child("panel")
+            let .Some(all) = w.rect_of(panel) else { assert false; return }
+            assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= 540.0
+            for key in ["smaller_half", "smaller_quarter"] {
+                let .Some(row) = w.rect_of(panel.child(key)) else { assert false; return }
+                assert row.x >= all.x && row.x + row.w <= all.x + all.w && row.y >= all.y && row.y + row.h <= all.y + all.h
+                let .Some(lbl) = w.rect_of(panel.child(key).child("face").child("label")) else { assert false; return }
+                let .Some(about) = w.rect_of(panel.child(key).child("face").child("about")) else { assert false; return }
+                assert lbl.x >= row.x && about.x + about.w <= row.x + row.w + 0.6 && lbl.x + lbl.w <= about.x + 0.6
+            }
+            if offers {
+                let .Some(row) = w.rect_of(panel.child("smaller_1080p")) else { assert false; return }
+                assert row.x >= all.x && row.x + row.w <= all.x + all.w
+            } else { assert w.rect_of(panel.child("smaller_1080p")).is_none() }
+            let .Some(half) = w.rect_of(panel.child("smaller_half").child("hit")) else { assert false; return }
+            let .Some(quarter) = w.rect_of(panel.child("smaller_quarter").child("hit")) else { assert false; return }
+            let .Some(cancel) = w.rect_of(panel.child("answers").child("cancel").child("hit")) else { assert false; return }
+            let .Some(make) = w.rect_of(panel.child("answers").child("make").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [half.x + half.w / 2.0, half.y + half.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .PickSmaller { choice: clip.SmallerChoice.Half }
+            press_at(mut d, mut w, [quarter.x + quarter.w / 2.0, quarter.y + quarter.h / 2.0])
+            assert d.said.len() == 2 && d.said[1] is .PickSmaller { choice: clip.SmallerChoice.Quarter }
+            if offers {
+                let .Some(p1080) = w.rect_of(panel.child("smaller_1080p").child("hit")) else { assert false; return }
+                press_at(mut d, mut w, [p1080.x + p1080.w / 2.0, p1080.y + p1080.h / 2.0])
+                assert d.said.len() == 3 && d.said[2] is .PickSmaller { choice: clip.SmallerChoice.P1080 }
+            }
+            press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+            assert d.said[d.said.len() - 1] is .CloseSmaller
+            press_at(mut d, mut w, [make.x + make.w / 2.0, make.y + make.h / 2.0])
+            assert d.said[d.said.len() - 1] is .StartSmaller
+            w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+            assert d.said[d.said.len() - 1] is .CloseSmaller
+            w.input_with(mut d, .Key { key: .Enter }, show_drawn, hear_drawn)
+            assert d.said[d.said.len() - 1] is .StartSmaller
+        }
+    }
+}
+
+test "the strip says making smaller with its place and percent and fits at 760 and 1120" {
+    let card = ui.key("window").child("export_strip").child("card")
+    for wide in [760.0f32, 1120.0] {
+        for (at, total) in [(2u32, 5u32), (0u32, 1u32)] {
+            let d = Drawn { s: State {
+                host: 0, settings: clip.Settings {}, page: .Clips,
+                exporting: .Some(ExportWork { title: "Dragon steal · Ahri", kind: .Smaller, percent: 40, at, total })
+            } }
+            let w = drawn_at(d, [wide, 600.0])
+            let .Some(c) = w.rect_of(card) else { assert false; return }
+            assert c.x >= 0.0 && c.x + c.w <= wide + 0.6 && c.y >= 0.0 && c.y + c.h <= 600.0
+            assert w.rect_of(card.child("top").child("words").child("title")).is_some()
+            assert w.rect_of(card.child("top").child("words").child("status")).is_some()
+            let .Some(cancel) = w.rect_of(card.child("top").child("cancel").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .CancelExport
+        }
+    }
+}

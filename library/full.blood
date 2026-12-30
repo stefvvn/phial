@@ -111,7 +111,7 @@ pub fn State.watch_pointer(mut s: State) needs { win.Os } {
     let on_bar = here && at[1].to_f32() > r[3].to_f32() - FULL_BAR * scale_of(s.window)
     let paused = if s.open is .Some(o) { !o.playing } else { false }
     // The pointer may be on another screen, for something else.
-    if here && at != s.full.pointer || s.full.shown && on_bar || paused || s.filtering || s.doomed.len() > 0 { s.full.stirred = s.now }
+    if here && at != s.full.pointer || s.full.shown && on_bar || paused || s.filtering || s.doomed.len() > 0 || s.smaller_asks() { s.full.stirred = s.now }
     s.full.pointer = at
     let shown = s.now - s.full.stirred < LINGER
     if shown == s.full.shown { return }
