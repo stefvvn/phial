@@ -141,6 +141,13 @@ over 60 ms, and the recorder passes the microphone through it before mixing, for
 hear. The sound task reads the one key with `GetAsyncKeyState` as often as it comes by anyway, so no key is taken from
 the game. A press counts from the look before it (`Talk.glance`), as the sound since then is still to come.
 
+Settings > Auto & Games has "What Phial knows of your games": one row each for League of Legends, Counter-Strike 2,
+World of Warcraft and every other game, with what is marked, what a recording follows and what it needs in the pure
+table `clip/known.blood`. A row opens to short lines and the time the recorder last heard from that game in this run
+(`HeardCs`, `HeardLol`, `HeardWow`, after `Asked` on the shared page; `HeardTimes` says the recorder keeps them, so an
+older recorder shows no line). WoW's missing-log hint is the row's state, not a separate row. `clip/known.blood`'s
+test checks every kind of mark against what the parsers produce.
+
 A recording from start to stop follows the ring to the disk (`recorder/tape.blood`, `clip/tape.blood`). It grows
 as `Phial <time>.mp4.part` (or `.mkv.part`) in the clips folder, gets its index and its name at the end, and is finished at the
 next start if Phial was killed. Unlike a clip's, its `moov` is last. As in a clip, the game and the microphone have

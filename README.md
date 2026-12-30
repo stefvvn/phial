@@ -37,6 +37,7 @@
 - **Auto clips**: automatic clips for kills, objectives, laughter, and excitement, detected locally
 - **League of Legends**: timeline marks for kills and objectives, plus a compact match summary with a clickable item build, runes and post-game stats when available
 - **World of Warcraft**: timeline marks, named boss/event signs, encounter & Mythic+ summary cards, auto clips from `/combatlog` (all WoW flavors), and a quiet `/combatlog` reminder in Settings
+- **What Phial knows of your games** (Settings > Auto & Games): one row each for League of Legends, Counter-Strike 2, World of Warcraft and every other game, showing what is marked, what a recording follows, what it needs and when the recorder last heard from it
 - **Celestial Mist**: sapphire clouds and drifting stardust follow playback on the Astral timeline and freeze when paused. Elderbloom carries golden pollen and fern fronds through emerald glass. Cloud has cool white milk, a pearl stopper and dark waveforms over the played part. Séance has a watchful eye in green smoke over a noir skyline, Flashpoint sends copper sparks up through graphite smoke, and Rimebound is still blue ice with a slow reflection. Classic Vial keeps its crimson flow.
 - **Theme preview**: under Settings > Appearance, a sample clip shows the picked theme and marker style on a card, buttons and a timeline you can play, drag and trim
 - **Audio waveform on the timeline**: dual-channel Game + Voice/Mic peak waveform inside the trim bar (stored in `moov/udta/wave`, with background decoding for older clips)
