@@ -99,14 +99,15 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
             tick += 1
 
             if at - looked >= LOOK {
-                looked = at
-                // A change of game or settings is looked at once here, not for each frame.
+                // A change of game or settings is looked at once here, not for each frame. When someone holds the
+                // lock, all of it waits for the next frame.
                 let seen_control = s.control.try_with { mut c =>
                     // A minimized game that closed leaves the desktop with the global settings.
                     if c.profile_pid != 0 && c.game != c.profile_pid && !win.runs(c.profile_pid) { drop_profile(mut c) }
                     (c.version != version, c.quit, c.settings.not_games.clone(), c.reels.len() > 0, c.saving > 0)
                 }
                 if seen_control is .Some(state) {
+                    looked = at
                     let (again, stop, refused, recording, saving) = state
                     if stop { break }
                     if again {

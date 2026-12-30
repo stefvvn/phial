@@ -1074,7 +1074,7 @@ priv fn profile_block(s: State, index: u64, mut v: ui.View<Msg>) needs { Skin } 
             choices(mut v, "codec", "Video codec", ["Inherited", "H.264", "HEVC (H.265)"], [clip.PROFILE_INHERIT, 0, 1], codec, { n => .ProfileCodec { index, value: n } })
             profile_sizes(in_force, s.screen_w, s.screen_h, mut v)
             v.row("note", ui.Box { align: .Center, h: .Fixed(30.0), pad: ROW }) { mut v =>
-                v.text("text", "The replay starts again when the game starts if these differ.", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+                v.text("text", "If these differ, the replay starts again when the game starts and when it closes.", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
             }
         }
     }
