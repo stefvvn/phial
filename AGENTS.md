@@ -198,6 +198,14 @@ by one tag when there is any, search finds tags by how their words start, and an
 header. A tagged automatic recording is safe like a starred one, and `recorder/tidy.blood` deletes nothing when the
 stars or the tags cannot be read.
 
+"Cover parts" in the right-click menu of a video, and on its page where "Save upright" is, opens cover mode. Dragging
+on the picture places up to four solid black rectangles (`Cover` in `clip/cover.blood`), kept as fractions of the
+picture, at least 2 % on either side; they can be moved, resized at the lower right corner and removed with their x.
+Saving writes `<name> (covered).mp4` beside it (or in `save_folder` for another folder), keeping the trim and the
+sounds kept. `win/transcode.blood` paints the rectangles after scaling and before the encoder, fails rather than write
+an uncovered frame (so it asks for a `shape`, which makes each picture one of our own), and the file shares `upright_layout` and `upright_movie` so it is listed and keeps what is known
+like an upright clip. The original is never changed and rectangles are not kept when the mode is left.
+
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
   Without the second step the program has a console and no icon.

@@ -13,7 +13,12 @@ priv const H264_LEVEL_4_2: u32 = 42
 priv fn h264_level(w: u32, h: u32, fps: u32) -> u32 {
     let mb = ((w + 15) / 16).to_u64() * ((h + 15) / 16).to_u64()
     let rate = mb * std.num.max(fps, 1).to_u64()
-    if mb <= 8704 && rate <= 522_240 { 42 } else if mb <= 8704 && rate <= 983_040 { 51 } else if mb <= 22_080 && rate <= 589_824 { 50 } else { 51 }
+    if mb <= 8704 && rate <= 522_240 { 42 } else if mb <= 8704 && rate <= 983_040 { 51 } else if mb <= 22_080 && rate <= 589_824 { 50 } else if rate <= 983_040 { 51 } else { 52 }
+}
+
+test "the level is one the size and rate fit in" {
+    assert h264_level(1920, 1080, 60) == 42 && h264_level(2560, 1440, 30) == 50 && h264_level(2560, 1440, 60) == 51
+    assert h264_level(3840, 2160, 30) == 51 && h264_level(3840, 2160, 60) == 52
 }
 
 /// Outcome of a transcode pass.
@@ -25,7 +30,8 @@ pub enum TranscodeOut {
 
 /// Transcodes `[from_sec, to_sec]` of `src_path` to an H.264/AAC MP4 at `dst_path` according to `plan`.
 /// With `shape`, the reader is asked for the scaled size and each picture is either cut out upright
-/// or fitted inside the frame with black bars; without it the picture is written as it comes.
+/// or fitted inside the frame with black bars; without it the picture is written as it comes. `covers` are
+/// painted black on each picture before the encoder sees it, and need a `shape`.
 /// `audio_stream` is 1 (mixed), 2 (Game), 3 (Voice), or None (muted).
 /// `progress` is called with `0..=99` percent and returns `false` to cancel.
 pub fn transcode(
@@ -37,10 +43,13 @@ pub fn transcode(
     audio_stream: Option<u32>,
     plan: clip.EncodePlan,
     shape: Option<clip.Shape>,
+    covers: [clip.Cover],
     base_pct: u32,
     span_pct: u32,
     progress: |u32| -> bool,
 ) -> TranscodeOut needs { Os, std.Unsafe, std.sys.Fs } fails { Error } {
+    // Without a shape the pictures are the decoder's own, and nothing is painted on those.
+    if covers.len() > 0 && shape.is_none() { fail Error { what: "cover parts of this clip", hr: 0x8000_4005u32 } }
     let _ = Api.mf_startup(MF_VERSION, 1)
     let module = Api.load_library(wide("mfreadwrite.dll").view_of(), 0, 0x800)
     if module == 0 { fail Error { what: "load Media Foundation", hr: 0x8007_007eu32 } }
@@ -109,7 +118,7 @@ pub fn transcode(
     let out_h = plan.height
     if set_v < 0 {
         if shape is .Some(s) {
-            let what = match s { .Crop(_) => "scale this clip for upright", .Fit(_) => "scale this clip for joining" }
+            let what = match s { .Crop(_) => "scale this clip for upright", .Fit(_) => "scale this clip" }
             fail Error { what, hr: set_v.to_u32() }
         }
         let v_plain = media_type()?
@@ -133,7 +142,7 @@ pub fn transcode(
     if shape is .Some(s) {
         let (sw, sh) = s.scaled()
         if actual_sz == 0 || out_w != sw || out_h != sh {
-            let what = match s { .Crop(_) => "scale this clip for upright", .Fit(_) => "scale this clip for joining" }
+            let what = match s { .Crop(_) => "scale this clip for upright", .Fit(_) => "scale this clip" }
             fail Error { what, hr: 0x8000_4005u32 }
         }
         let (ow, oh) = s.output()
@@ -285,7 +294,7 @@ pub fn transcode(
                     let final_ts = if last_v_out >= 0 && out_ts <= last_v_out { last_v_out + 10_000 } else { out_ts }
                     let duration = if min_v_step > 0 { 10_000_000 / plan.fps.to_i64() } else { 0 }
                     let made: Option<u64> = if shape is .Some(s) {
-                        try { .Some(shape_sample(sample, s, stride_attr, scratch, final_ts, duration)?) } catch {
+                        try { .Some(shape_sample(sample, s, covers, stride_attr, scratch, final_ts, duration)?) } catch {
                             Error { what, hr } => { release(sample); fail Error { what, hr } }
                         }
                     } else {
@@ -373,8 +382,8 @@ priv fn nv12_stride(len: u64, w: u64, h: u64, pitch: i32, named: i32) -> u64 {
     w
 }
 
-/// Copies the chosen part of one decoded NV12 sample into a new sample of the output's size.
-priv fn shape_sample(sample: u64, shape: clip.Shape, named_stride: i32, scratch: u64, ts: i64, duration: i64) -> u64 needs { Os, std.Unsafe } fails { Error } {
+/// Copies the chosen part of one decoded NV12 sample into a new sample of the output's size, with `covers` black.
+priv fn shape_sample(sample: u64, shape: clip.Shape, covers: [clip.Cover], named_stride: i32, scratch: u64, ts: i64, duration: i64) -> u64 needs { Os, std.Unsafe } fails { Error } {
     let buf: u64 = 0
     ok(Call.out2(method(sample, IMFSample_GetBufferByIndex), sample, 0, mut buf), "read a video frame")?
     if buf == 0 { fail Error { what: "read a video frame", hr: 0x8000_4005u32 } }
@@ -414,20 +423,25 @@ priv fn shape_sample(sample: u64, shape: clip.Shape, named_stride: i32, scratch:
         .Crop(u) => u.copy_nv12(src.view_of(), stride, rows)
         .Fit(f) => f.pad_nv12(src.view_of(), stride, rows)
     }
-    let which = match shape { .Crop(_) => "upright", .Fit(_) => "fitted" }
+    if covers.len() > 0 {
+        let (ow, oh) = shape.output()
+        if !clip.paint_covers(mut out.view_of_mut(), ow.to_u64(), oh.to_u64(), ow.to_u64(), oh.to_u64(), covers) {
+            fail Error { what: "cover a video frame", hr: 0x8000_4005u32 }
+        }
+    }
 
     let mbuf: u64 = 0
     let bhr = Api.mf_create_buffer(out.len().to_u32(), mut mbuf)
-    if bhr < 0 { fail Error { what: "write an ${which} frame", hr: bhr.to_u32() } }
+    if bhr < 0 { fail Error { what: "write a video frame", hr: bhr.to_u32() } }
     wr64(scratch, 152, 0)
     let dlhr = Call.i3(method(mbuf, IMFMediaBuffer_Lock), mbuf, scratch + 152, 0, 0)
-    if dlhr < 0 { release(mbuf); fail Error { what: "write an ${which} frame", hr: dlhr.to_u32() } }
+    if dlhr < 0 { release(mbuf); fail Error { what: "write a video frame", hr: dlhr.to_u32() } }
     let _ = Api.copy_in(rd64(scratch, 152), out.view_of(), out.len())
     let _ = Call.i0(method(mbuf, IMFMediaBuffer_Unlock), mbuf)
     let _ = Call.i1(method(mbuf, IMFMediaBuffer_SetCurrentLength), mbuf, out.len())
     let made: u64 = 0
     let shr = Api.mf_create_sample(mut made)
-    if shr < 0 { release(mbuf); fail Error { what: "write an ${which} frame", hr: shr.to_u32() } }
+    if shr < 0 { release(mbuf); fail Error { what: "write a video frame", hr: shr.to_u32() } }
     let _ = Call.i1(method(made, IMFSample_AddBuffer), made, mbuf)
     release(mbuf)
     let _ = Call.i1(method(made, IMFSample_SetSampleTime), made, ts.to_u64())

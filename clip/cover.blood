@@ -1,0 +1,322 @@
+/// Solid black rectangles laid over a clip before it is shared, so private parts of the
+/// picture can be covered without changing the original. A rectangle is kept as fractions
+/// of the picture itself, not of the stage around it.
+namespace clip
+
+/// One covered part of the picture, from its upper left corner, as fractions 0..1.
+@derive(Copy) pub struct Cover {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+/// The smallest covered part: 2 % of the picture on either side.
+pub const COVER_MIN: f32 = 0.02
+/// The most parts one clip may cover.
+pub const COVER_MOST: u64 = 4
+/// The largest picture a covered export keeps.
+pub const COVER_MAX_W: u32 = 3840
+/// The largest picture a covered export keeps.
+pub const COVER_MAX_H: u32 = 2160
+/// The most frames a second a covered export keeps.
+pub const COVER_MOST_FPS: u32 = 60
+/// The sound of a covered clip.
+pub const COVER_AUDIO_BPS: u32 = 192_000
+
+priv fn finite_frac(v: f32) -> f32 {
+    if std.f32.is_finite(v) { v } else { 0.0 }
+}
+
+priv fn one_in(v: f32) -> f32 { std.num.clamp(finite_frac(v), 0.0, 1.0) }
+
+/// The same part inside the picture, at least 2 % on either side.
+pub fn Cover.fixed(c: Cover) -> Cover {
+    let w = if std.f32.is_finite(c.w) { std.num.clamp(c.w, COVER_MIN, 1.0) } else { COVER_MIN }
+    let h = if std.f32.is_finite(c.h) { std.num.clamp(c.h, COVER_MIN, 1.0) } else { COVER_MIN }
+    let x = if std.f32.is_finite(c.x) { std.num.clamp(c.x, 0.0, 1.0 - w) } else { 0.0 }
+    let y = if std.f32.is_finite(c.y) { std.num.clamp(c.y, 0.0, 1.0 - h) } else { 0.0 }
+    Cover { x, y, w, h }
+}
+
+/// A new smallest part at this place of the picture, pulled inside its edges.
+pub fn Cover.at(x: f32, y: f32) -> Cover {
+    let c = Cover { x, y, w: COVER_MIN, h: COVER_MIN }
+    c.fixed()
+}
+
+/// The same part moved by `dx`, `dy`, as far as the picture lets it go.
+pub fn Cover.moved(c: Cover, dx: f32, dy: f32) -> Cover {
+    let b = c.fixed()
+    let nx = if std.f32.is_finite(dx) { std.num.clamp(b.x + dx, 0.0, 1.0 - b.w) } else { b.x }
+    let ny = if std.f32.is_finite(dy) { std.num.clamp(b.y + dy, 0.0, 1.0 - b.h) } else { b.y }
+    Cover { x: nx, y: ny, w: b.w, h: b.h }
+}
+
+/// The same part from its upper left corner, with these sides, at least 2 % and inside the picture.
+pub fn Cover.resized(c: Cover, w: f32, h: f32) -> Cover {
+    let b = c.fixed()
+    let nw = if std.f32.is_finite(w) { std.num.clamp(w, COVER_MIN, 1.0 - b.x) } else { b.w }
+    let nh = if std.f32.is_finite(h) { std.num.clamp(h, COVER_MIN, 1.0 - b.y) } else { b.h }
+    Cover { x: b.x, y: b.y, w: nw, h: nh }
+}
+
+/// A part spanning the two corners of a drag, always at least 2 % on either side and inside the picture.
+pub fn Cover.dragged(x0: f32, y0: f32, x1: f32, y1: f32) -> Cover {
+    let ax = one_in(x0)
+    let ay = one_in(y0)
+    let bx = one_in(x1)
+    let by = one_in(y1)
+    let x = std.num.min(ax, bx)
+    let y = std.num.min(ay, by)
+    let w = std.num.max(ax, bx) - x
+    let h = std.num.max(ay, by) - y
+    if w < COVER_MIN {
+        w = COVER_MIN
+        if x + w > 1.0 { x = 1.0 - w }
+    }
+    if h < COVER_MIN {
+        h = COVER_MIN
+        if y + h > 1.0 { y = 1.0 - h }
+    }
+    Cover { x, y, w, h }
+}
+
+/// The picture size kept when covering parts: even sides, its own size unless larger than
+/// 3840 by 2160, and the same shape when it has to be made smaller.
+pub fn cover_size(w: u32, h: u32) -> (u32, u32) {
+    let ww = std.num.max(w, 2).to_u64()
+    let hh = std.num.max(h, 2).to_u64()
+    let ow = ww & 0xffff_fffe
+    let oh = hh & 0xffff_fffe
+    let maxw = COVER_MAX_W.to_u64()
+    let maxh = COVER_MAX_H.to_u64()
+    if ow <= maxw && oh <= maxh {
+        return (ow.to_u32(), oh.to_u32())
+    }
+    if ow * maxh > oh * maxw {
+        let nh = std.num.max(std.num.min(((oh * maxw + ow / 2) / ow) & 0xffff_fffe, maxh), 2)
+        (maxw.to_u32(), nh.to_u32())
+    } else {
+        let nw = std.num.max(std.num.min(((ow * maxh + oh / 2) / oh) & 0xffff_fffe, maxw), 2)
+        (nw.to_u32(), maxh.to_u32())
+    }
+}
+
+/// The video bitrate for a covered copy of `w` by `h` at `fps`: 8 Mbps at 1080p30 and 12 at
+/// 1080p60, scaled by the number of pixels, between 1.5 and 50 Mbps.
+pub fn cover_video_bps(w: u32, h: u32, fps: u32) -> u32 {
+    let ww = std.num.max(w, 2).to_u64()
+    let hh = std.num.max(h, 2).to_u64()
+    let f = std.num.clamp(fps, 1, COVER_MOST_FPS)
+    let base: u64 = if f <= 30 { 8_000_000 } else { 8_000_000 + (f - 30).to_u64() * 4_000_000 / 30 }
+    let pixels: u64 = 1920u64 * 1080u64
+    let scaled = (base * ww * hh + pixels / 2) / pixels
+    std.num.clamp(scaled, 1_500_000, 50_000_000).to_u32()
+}
+
+priv fn even_down(v: f32) -> u64 {
+    let n = std.num.max(std.f32.floor(v), 0.0).to_u64()
+    n & 0xffff_ffff_ffff_fffe
+}
+
+priv fn even_up(v: f32) -> u64 {
+    let n = std.num.max(std.f32.ceil(v), 0.0).to_u64()
+    (n + 1) & 0xffff_ffff_ffff_fffe
+}
+
+/// Paints these parts solid black into an NV12 picture (`Y = 16`, `U = V = 128`), with
+/// `width` by `height` being the picture shown, `stride` the bytes of a row and `rows` the
+/// rows of its luma plane including any the decoder added. Every edge is rounded outward to
+/// an even pixel so nothing at the edge of a part shows. False when the picture is not whole
+/// enough to paint, and then nothing is painted.
+pub fn paint_covers(mut picture: [u8], width: u64, height: u64, stride: u64, rows: u64, covers: [Cover]) -> bool {
+    if width < 2 || height < 2 || width % 2 != 0 || height % 2 != 0 { return false }
+    if stride < width || rows < height || rows % 2 != 0 { return false }
+    let need = stride * rows * 3 / 2
+    if picture.len() < need { return false }
+    // Every part asked for must be something that can be painted.
+    for c in covers {
+        if !std.f32.is_finite(c.x) || !std.f32.is_finite(c.y) || !std.f32.is_finite(c.w) || !std.f32.is_finite(c.h)
+            || c.w <= 0.0 || c.h <= 0.0 { return false }
+        let left = std.num.max(c.x, 0.0)
+        let top = std.num.max(c.y, 0.0)
+        let right = std.num.min(c.x + c.w, 1.0)
+        let bottom = std.num.min(c.y + c.h, 1.0)
+        if right <= left || bottom <= top { return false }
+    }
+    let luma = stride * rows
+    let wf = width.to_f32()
+    let hf = height.to_f32()
+    for c in covers {
+        let fx0 = std.num.clamp(c.x, 0.0, 1.0)
+        let fy0 = std.num.clamp(c.y, 0.0, 1.0)
+        let fx1 = std.num.clamp(c.x + c.w, 0.0, 1.0)
+        let fy1 = std.num.clamp(c.y + c.h, 0.0, 1.0)
+        if fx1 <= fx0 || fy1 <= fy0 { return false }
+        let x0 = even_down(fx0 * wf)
+        let y0 = even_down(fy0 * hf)
+        let x1 = std.num.min(even_up(fx1 * wf), width)
+        let y1 = std.num.min(even_up(fy1 * hf), height)
+        if x0 >= x1 || y0 >= y1 { return false }
+        for y in y0..y1 {
+            let row = y * stride
+            std.slice.fill(mut picture[row + x0..row + x1], 16u8)
+        }
+        let cx0 = x0 / 2
+        let cx1 = x1 / 2
+        let cy0 = y0 / 2
+        let cy1 = y1 / 2
+        for y in cy0..cy1 {
+            let row = luma + y * stride
+            std.slice.fill(mut picture[row + cx0 * 2..row + cx1 * 2], 128u8)
+        }
+    }
+    true
+}
+
+fn blank_video(width: u64, height: u64, stride: u64, rows: u64) -> Vec<u8> {
+    let buf = Vec.zeroed_u8(stride * rows * 3 / 2)
+    for i in 0..buf.len() { buf[i] = 70 }
+    let luma = stride * rows
+    for i in luma..buf.len() { buf[i] = 90 }
+    buf
+}
+
+test "covered parts stay inside the picture and are at least 2 % wide and high" {
+    let c = Cover { x: -0.5, y: 2.0, w: 0.0001, h: 4.0 }.fixed()
+    assert c.x == 0.0 && c.y == 0.0 && c.w == COVER_MIN && c.h == 1.0
+    let c = Cover { x: 0.99, y: 0.99, w: 0.2, h: 0.2 }.fixed()
+    assert c.x <= 1.0 - c.w + 0.00001 && c.y <= 1.0 - c.h + 0.00001
+    assert c.x + c.w <= 1.00001 && c.y + c.h <= 1.00001
+    let m = Cover { x: 0.4, y: 0.4, w: 0.2, h: 0.2 }.moved(0.5, -1.0)
+    assert std.f32.abs(m.x - 0.8) < 0.00001 && m.y == 0.0
+    assert m.w == 0.2 && m.h == 0.2
+    let m2 = Cover { x: 0.4, y: 0.4, w: 0.2, h: 0.2 }.moved(-0.9, 0.9)
+    assert m2.x == 0.0 && std.f32.abs(m2.y - 0.8) < 0.00001
+    let r = Cover { x: 0.5, y: 0.5, w: 0.2, h: 0.2 }.resized(0.9, 0.0001)
+    assert r.x == 0.5 && r.y == 0.5 && std.f32.abs(r.w - 0.5) < 0.00001 && r.h == COVER_MIN
+    let r2 = Cover { x: 0.5, y: 0.5, w: 0.2, h: 0.2 }.resized(-1.0, 2.0)
+    assert r2.w == COVER_MIN && std.f32.abs(r2.h - 0.5) < 0.00001
+    // A drag in any direction makes the same inside part, and a tiny one still shows.
+    let a = Cover.dragged(0.2, 0.3, 0.7, 0.8)
+    let b = Cover.dragged(0.7, 0.8, 0.2, 0.3)
+    assert std.f32.abs(a.x - b.x) < 0.00001 && std.f32.abs(a.y - b.y) < 0.00001 && std.f32.abs(a.w - b.w) < 0.00001 && std.f32.abs(a.h - b.h) < 0.00001
+    let tiny = Cover.dragged(0.5, 0.5, 0.501, 0.501)
+    assert tiny.w == COVER_MIN && tiny.h == COVER_MIN && tiny.x >= 0.0 && tiny.x + tiny.w <= 1.00001
+    let near = Cover.dragged(0.999, 0.999, 1.0, 1.0)
+    assert near.x <= 1.0 - COVER_MIN + 0.00001 && near.y <= 1.0 - COVER_MIN + 0.00001
+    let nan = Cover { x: std.f32.NAN, y: 0.2, w: std.f32.NAN, h: 0.3 }.fixed()
+    assert nan.x == 0.0 && nan.w == COVER_MIN && nan.y == 0.2
+}
+
+test "a covered copy keeps the picture size up to 4K and its frame rate up to 60" {
+    assert cover_size(1920, 1080) == (1920, 1080)
+    assert cover_size(1280, 720) == (1280, 720)
+    assert cover_size(1919, 1079) == (1918, 1078)
+    assert cover_size(3, 3) == (2, 2)
+    assert cover_size(3840, 2160) == (3840, 2160)
+    assert cover_size(4096, 2160) == (3840, 2024)
+    assert cover_size(1920, 2400) == (1728, 2160)
+    assert cover_size(7680, 4320) == (3840, 2160)
+    // 1080p60 is 12 Mbps, 1080p30 8 Mbps, 4K60 48 Mbps, and small pictures have a floor.
+    assert cover_video_bps(1920, 1080, 60) == 12_000_000
+    assert cover_video_bps(1920, 1080, 30) == 8_000_000
+    assert cover_video_bps(3840, 2160, 60) == 48_000_000
+    assert cover_video_bps(320, 180, 24) == 1_500_000
+    assert cover_video_bps(1920, 1080, 120) == cover_video_bps(1920, 1080, 60)
+    assert cover_video_bps(1920, 1080, 45) == 10_000_000
+}
+
+test "painting rounds outward to even pixels with a wider stride and extra decoder rows" {
+    // Picture 10 by 8 in 16-byte rows and 10 rows: 2 rows above the display are decoder padding.
+    let (w, h, stride, rows) = (10u64, 8u64, 16u64, 10u64)
+    let buf = blank_video(w, h, stride, rows)
+    // A part from (0.1, 0.1) to (0.21, 0.31): pixels 1..2.1 and 0..2.4, outward even to 0..4 by 0..4.
+    let ok = paint_covers(mut buf.view_of_mut(), w, h, stride, rows, [Cover { x: 0.1, y: 0.1, w: 0.11, h: 0.21 }])
+    assert ok
+    let luma = stride * rows
+    for y in 0..rows {
+        for x in 0..stride {
+            let inside = y < 4 && x < 4
+            let val = buf[y * stride + x]
+            if inside { assert val == 16 } else { assert val == 70 }
+        }
+    }
+    // Chroma of the painted 4 by 4 pixels is 2 by 2 chroma pixels, and nothing else changes.
+    for y in 0..rows / 2 {
+        for x in 0..stride {
+            let inside = y < 2 && x < 4
+            let val = buf[luma + y * stride + x]
+            if inside { assert val == 128 } else { assert val == 90 }
+        }
+    }
+    assert buf[luma + 2 * stride] == 90
+    // Bytes beyond what the picture needs are left alone.
+    let extra = b"\xaa\xbb\xcc\xdd".to_vec()
+    let all = Vec.with_capacity(buf.len() + extra.len())
+    all.push_bytes(buf.view_of())
+    all.push_bytes(extra.view_of())
+    let ok2 = paint_covers(mut all.view_of_mut(), w, h, stride, rows, [Cover { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }])
+    assert ok2 && all[buf.len()] == 0xaa && all[buf.len() + 3] == 0xdd
+}
+
+test "painting reaches the edges and joins overlapping parts" {
+    let (w, h, stride, rows) = (12u64, 8u64, 12u64, 8u64)
+    let buf = blank_video(w, h, stride, rows)
+    let ok = paint_covers(mut buf.view_of_mut(), w, h, stride, rows, [
+        Cover { x: 0.0, y: 0.0, w: 0.5, h: 1.0 },
+        // Slightly past the middle; outward rounding takes even pixels on both sides of the join.
+        Cover { x: 0.45, y: 0.25, w: 0.55, h: 0.5 },
+    ])
+    assert ok
+    let luma = stride * rows
+    for y in 0..h {
+        for x in 0..w {
+            let in_left = x < 6
+            let in_second = x >= 4 && y >= 2 && y < 6
+            let val = buf[y * stride + x]
+            if in_left || in_second { assert val == 16 } else { assert val == 70 }
+        }
+    }
+    for y in 0..h / 2 {
+        for x in 0..w {
+            let cx = x / 2
+            let in_left = cx < 3
+            let in_second = cx >= 2 && y >= 1 && y < 3
+            let val = buf[luma + y * stride + x]
+            if in_left || in_second { assert val == 128 } else { assert val == 90 }
+        }
+    }
+    // A part near the right edge is rounded outward to the picture's edge, never past it.
+    let buf2 = blank_video(w, h, stride, rows)
+    assert paint_covers(mut buf2.view_of_mut(), w, h, stride, rows, [Cover { x: 0.99, y: 0.99, w: 0.01, h: 0.01 }])
+    for y in 0..h {
+        for x in 0..w {
+            let inside = y >= 6 && x >= 10
+            let val = buf2[y * stride + x]
+            if inside { assert val == 16 } else { assert val == 70 }
+        }
+    }
+}
+
+test "a picture too small for the stride or rows is not painted" {
+    let buf = blank_video(10, 8, 16, 10)
+    assert !paint_covers(mut buf.view_of_mut(), 10, 8, 8, 10, [Cover { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }])
+    assert !paint_covers(mut buf.view_of_mut(), 10, 8, 16, 6, [Cover { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }])
+    assert !paint_covers(mut buf.view_of_mut(), 9, 8, 16, 10, [Cover { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }])
+    let small = Vec.zeroed_u8(10)
+    assert !paint_covers(mut small.view_of_mut(), 10, 8, 16, 10, [Cover { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }])
+    // A part that cannot be painted fails the whole picture, and leaves it alone.
+    let clean = blank_video(10, 8, 16, 10)
+    assert !paint_covers(mut clean.view_of_mut(), 10, 8, 16, 10, [
+        Cover { x: 0.2, y: 0.2, w: 0.2, h: 0.2 },
+        Cover { x: 0.5, y: 0.5, w: 0.0, h: 0.2 },
+    ])
+    assert clean[0] == 70
+    let odd = blank_video(10, 8, 16, 10)
+    assert !paint_covers(mut odd.view_of_mut(), 10, 8, 16, 10, [Cover { x: std.f32.NAN, y: 0.2, w: 0.2, h: 0.2 }])
+    assert odd[0] == 70
+    // None of those failures changed the picture.
+    assert buf[0] == 70
+}
