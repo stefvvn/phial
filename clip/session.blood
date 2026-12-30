@@ -170,8 +170,13 @@ pub fn star_key(path: str) -> str {
 }
 
 /// What a star of a file outside Phial's own folders is kept under: its whole path, so that two
-/// files of the same name in different folders never share one.
-pub fn star_key_other(path: str) -> str { norm_path(path) }
+/// files of the same name in different folders never share one. Its slashes lean forward, so `star_key`
+/// leaves it as it is, and whatever keeps things by path can be given this in its place.
+pub fn star_key_other(path: str) -> str {
+    let out = ""
+    for c in norm_path(path).chars() { std.text.push_scalar(mut out, if c == '\\' { 47u32 } else { c }) }
+    out
+}
 
 @derive(std.Json) priv struct Stars { stars: Vec<str> = [] }
 
@@ -368,6 +373,7 @@ test "a star stays with its clip when the folder moves" {
     assert star_key_other("D:\\Medal\\Apex\\One.mp4") != star_key_other("D:\\Medal\\Hades\\One.mp4")
     assert star_key_other("D:\\Medal\\Apex\\One.mp4") != star_key_other("E:\\Other\\Apex\\One.mp4")
     assert star_key_other("D:/Medal/Apex/One.mp4") == star_key_other("d:\\medal\\apex\\one.mp4")
+    assert star_key(star_key_other("D:\\Medal\\Apex\\One.mp4")) == "d:/medal/apex/one.mp4"
 }
 
 test "the oldest recordings go first and the last one stays" {
