@@ -223,6 +223,8 @@ pub enum Msg {
     Games
     PickGame { index: Option<u64> }
     Everything
+    /// Goes to the list narrowed to the recordings that would be deleted at the next clean-up.
+    ShowGoing
     /// Changes to the dev build of this pull request, or to the released Phial.
     Try { pr: Option<u64> }
     Start
@@ -968,7 +970,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.asking_smaller = .None
             s.choosing_tag = false
             s.page = page
-            if page == .Clips { s.refresh_recap_days() }
+            if page == .Clips { if s.narrow.going { s.apply_filter() } else { s.refresh_recap_days() } }
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
             if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d); s.refresh_storage() }
@@ -1362,7 +1364,13 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.narrow.tag = if index is .Some(i) { if i < tags.len() { tags[i].0.clone() } else { "" } } else { "" }
             s.look_again()
         }
-        .Everything => { s.narrow.words.set(""); s.narrow.game = ""; s.narrow.tag = ""; s.narrow.sort = .All; s.choosing_tag = false; s.look_again() }
+        .Everything => { s.narrow.words.set(""); s.narrow.game = ""; s.narrow.tag = ""; s.narrow.sort = .All; s.narrow.going = false; s.choosing_tag = false; s.look_again() }
+        .ShowGoing => {
+            s.narrow = Narrow { going: true }
+            s.scroll = 0.0
+            s.asked = .None
+            s.on(d, t, .Go(.Clips))
+        }
         .Try(pr) => if !s.updating {
             if s.version.len() == 0 { s.say("This copy was not installed, so it cannot change to another build"); return }
             let new = if pr is .Some(n) {
@@ -1714,40 +1722,63 @@ pub fn State.keys_of(s: State, paths: [str]) -> Vec<str> { [s.star_key_of(p) for
 /// Works out what all clips take on disk from what the list already knows. Grouping and sorting thousands
 /// takes more than a draw should, so this runs when the settings open or something in it changes under them.
 pub fn State.refresh_storage(mut s: State) {
-    if s.page != .Settings { return }
-    let files: Vec<clip.DiskFile> = []
+    if s.page != .Settings && !s.narrow.going { return }
+    let files: Vec<clip.DiskFile> = Vec.with_capacity(s.all_items.len())
+    let any_stars = s.stars.len() > 0
+    let star_keys = Map.new<str, bool>()
+    if any_stars { for k in s.stars { star_keys.insert(k.clone(), true) } }
+    let tag_keys = Map.new<str, bool>()
+    for c in s.tags { if c.tags.len() > 0 { tag_keys.insert(c.key.clone(), true) } }
+    let any_tags = tag_keys.len() > 0
     for item in s.all_items {
         if item.other { continue }
         let kind: clip.Kind = if !item.video { .Screenshot } else if item.session { .Session } else if item.taped { .Recording } else { .Clip }
-        let key = clip.star_key(item.path)
+        let starred = false
+        let tagged = false
+        if any_stars || any_tags {
+            let key = clip.star_key(item.path)
+            if any_stars { starred = star_keys.lookup(key) is .Some(_) }
+            if any_tags { tagged = tag_keys.lookup(key) is .Some(_) }
+        }
+        let as_saved = if kind == .Session { clip.as_saved(item.source, clip.stem_of(item.path)) } else { false }
         files.push(clip.DiskFile {
-            game: item.source.clone(),
-            bytes: item.bytes,
-            kind,
-            starred: s.stars.any({ k => k == key }),
-            tagged: clip.tags_for_key(s.tags, key).len() > 0,
-            as_saved: clip.as_saved(item.source, clip.stem_of(item.path)),
-            saved: item.saved,
+            game: item.source.clone(), bytes: item.bytes, kind, starred, tagged, as_saved, saved: item.saved,
         })
     }
     let drive: Option<(u64, u64)> = if s.disk is .Some(d) {
         if d.total > 0 { .Some((d.free, d.total)) } else { .None }
     } else { .None }
-    s.storage = .Some(clip.storage(files, s.stars_ok, s.tags_ok, s.settings.record_space, drive))
+    // Tidy does nothing while automatic recording is off, so nothing would go next either.
+    let space = if clip.any_auto_record(s.settings) { s.settings.record_space } else { 0 }
+    s.storage = .Some(clip.storage(files, s.stars_ok, s.tags_ok, space, drive, s.today))
 }
 
-priv fn State.apply_filter(mut s: State) {
+pub fn State.apply_filter(mut s: State) {
+    if s.narrow.going { s.refresh_storage() }
     // The last clip of the game may be gone.
     if s.narrow.game.len() > 0 && !s.all_items.any({ i => i.source == s.narrow.game }) { s.narrow.game = "" }
     if s.narrow.tag.len() > 0 && !clip.all_tags(s.tags).any({ t => clip.same_tag(t.0, s.narrow.tag) }) { s.narrow.tag = "" }
-    let kept: Vec<Item> = []
+    // The going list is worked out fresh from clip.storage; a map keeps this quick with thousands.
+    let going = Map.new<u64, bool>()
+    if s.narrow.going {
+        if s.storage is .Some(st) { for i in st.going { going.insert(i, true) } }
+    }
+    let kept: Vec<Item> = Vec.with_capacity(s.all_items.len())
     let look = Look.new(s.narrow.words.value, s.zone, day_of(s.today, s.zone))
-    for i in s.all_items {
-        let labels = s.tags_for(i.path)
-        if s.narrow.keeps(i, s.starred(i.path), labels, look) { kept.push(i.clone()) }
+    let need_labels = s.narrow.tag.len() > 0 || s.narrow.words.value.trim().len() > 0
+    let need_star = s.narrow.sort == .Starred
+    let file_i: u64 = 0
+    for i in 0..s.all_items.len() {
+        let item = s.all_items[i]
+        let in_going = false
+        if !item.other { in_going = going.lookup(file_i) is .Some(_); file_i += 1 }
+        if s.narrow.going && !in_going { continue }
+        let was_starred = if need_star { s.starred(item.path) } else { false }
+        let labels: Vec<str> = if need_labels { s.tags_for(item.path) } else { [] }
+        if s.narrow.keeps(item, was_starred, labels, look, in_going) { kept.push(item.clone()) }
     }
     s.items = kept
-    s.refresh_storage()
+    if !s.narrow.going { s.refresh_storage() }
     s.group_list()
 }
 
@@ -1778,8 +1809,13 @@ priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, st
     // The recorder deletes what has no star.
     if !win.save_stars(s.stars) { s.stars = before; s.say("Could not save the star"); return }
     s.stars_ok = true
-    if s.narrow.sort == .Starred { s.apply_filter(); s.asked = .None; s.selected = [p.clone() for p in s.selected if s.items.any({ i => i.path == p })] }
-    s.refresh_storage()
+    if s.narrow.sort == .Starred || s.narrow.going {
+        s.apply_filter()
+        s.asked = .None
+        s.selected = [p.clone() for p in s.selected if s.items.any({ i => i.path == p })]
+    } else {
+        s.refresh_storage()
+    }
     s.refresh_recap_days()
 }
 
@@ -1909,7 +1945,7 @@ priv fn State.add_tag(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
     t.field.set("")
     t.said = ""
     s.tagging = .Some(move t)
-    if s.narrow.tag.len() > 0 { s.apply_filter() }
+    if s.narrow.tag.len() > 0 || s.narrow.going { s.apply_filter() }
 }
 
 priv fn State.toggle_tag(mut s: State, word: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
@@ -1945,7 +1981,7 @@ priv fn State.toggle_tag(mut s: State, word: str) needs { win.Os, std.Unsafe, st
     }
     t.said = ""
     s.tagging = .Some(move t)
-    if s.narrow.tag.len() > 0 { s.apply_filter() }
+    if s.narrow.tag.len() > 0 || s.narrow.going { s.apply_filter() }
 }
 
 /// Gives a file another name in its folder.
@@ -2265,7 +2301,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.disk = stats
             s.disk_at = s.now
             s.disk_waiting = false
-            s.refresh_storage()
+            if s.narrow.going { s.apply_filter() } else { s.refresh_storage() }
             s.dirty = true
         }
         .Thumb { path, picture } => {
@@ -3273,4 +3309,50 @@ test "clips of other folders are kept apart for stars and are never Phial's on d
     s.refresh_storage()
     let .Some(st) = s.storage else { assert false; return }
     assert st.total == own.bytes && st.games.len() == 1 && st.games[0].game == "DOOM"
+}
+
+priv fn going_item(path: str, saved: i64, bytes: u64, session: bool) -> Item {
+    Item { path: path.clone(), source: "DOOM", video: true, bytes, saved, seconds: 20.0, marks: [], place: "", auto: "", focus: .None, taped: session, session }
+}
+
+test "the going list is worked out again when a star, tag or rename makes one safe" {
+    let base: i64 = 200 * 86_400_000_000_000
+    let other = Item { other: true, path: "D:\\Medal\\DOOM\\other.mp4", source: "DOOM", video: true, bytes: 900_000_000, saved: base, seconds: 20.0, marks: [], place: "", auto: "", focus: .None, taped: true, session: true }
+    let newest = going_item("C:\\Clips\\DOOM\\DOOM 2026-12-30 10.00.03.mp4", base, 600_000_000, true)
+    let mid = going_item("C:\\Clips\\DOOM\\DOOM 2026-12-30 10.00.02.mp4", base - 3_600_000_000_000, 600_000_000, true)
+    let oldest = going_item("C:\\Clips\\DOOM\\DOOM 2026-12-30 10.00.01.mp4", base - 7_200_000_000_000, 600_000_000, true)
+    let s = State {
+        host: 0, scanned: true, today: base, page: .Clips, all_items: [other, newest.clone(), mid.clone(), oldest.clone()], items: [],
+        settings: clip.Settings { auto_record: true, record_space: 1 },
+        disk: .Some(DiskStats { free: 500_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+        narrow: Narrow { going: true },
+    }
+    s.apply_filter()
+    assert s.items.len() == 2 && s.items[0].path == mid.path && s.items[1].path == oldest.path
+    // Starring one leaves the list at once, from storage worked out again.
+    s.stars.push(clip.star_key(mid.path.clone()))
+    s.apply_filter()
+    assert s.items.len() == 1 && s.items[0].path == oldest.path
+    let .Some(st1) = s.storage else { assert false; return }
+    assert st1.going.len() == 1 && st1.going[0] == 2
+    // A tag keeps the other one, and the one that was starred is not safe once its star is gone.
+    s.stars = []
+    s.tags = [clip.TagClip { key: clip.star_key(oldest.path.clone()), tags: ["keep"] }]
+    s.apply_filter()
+    assert s.items.len() == 1 && s.items[0].path == mid.path
+    // Renaming it keeps it too, because it no longer has the name Phial saved it under.
+    for i in 0..s.all_items.len() { if s.all_items[i].path == mid.path { s.all_items[i].path = "C:\\Clips\\DOOM\\Mid best.mp4" } }
+    s.apply_filter()
+    assert s.items.len() == 0
+    // With automatic recording off tidy does nothing, so nothing would go next.
+    let off = State {
+        host: 0, scanned: true, today: base, page: .Clips, all_items: [newest, mid, oldest], items: [],
+        settings: clip.Settings { auto_record: false, record_space: 1 },
+        disk: .Some(DiskStats { free: 500_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+        narrow: Narrow { going: true },
+    }
+    off.apply_filter()
+    assert off.items.len() == 0
+    let .Some(st2) = off.storage else { assert false; return }
+    assert st2.going.len() == 0
 }

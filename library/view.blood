@@ -32,6 +32,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
                 .Clips => {
                     let search = ui.Id.none()
                     if s.has_find() { search = find(s, mut v) }
+                    if s.narrow.going { going_line(mut v) }
                     seen = grid(s, mut v)
                     seen.search = search
                 }
@@ -1561,6 +1562,19 @@ priv fn headroom_meter(s: State, disk: DiskStats, mut v: ui.View<Msg>) needs { S
 /// Zero bytes is shown as `0 MB`, as size_name treats nothing as at least 1 KB.
 priv fn storage_size(bytes: u64) -> str { if bytes == 0 { "0 MB" } else { size_name(bytes) } }
 
+/// What the files kept in a week take, and how long the room above the floor lasts at that rate.
+pub fn growth_text(g: clip.Growth) -> str {
+    let rate = "You keep about ${size_name(g.weekly)} a week."
+    let room = match g.lasting {
+        .OverYear => "The drive has room for more than a year of it."
+        .Weeks { weeks } => "The drive has room for about ${counted(weeks, "week")} of it."
+        .Days { days } => "The drive has room for about ${counted(days, "day")} of it."
+        .Hours { hours } => "The drive has room for about ${counted(hours, "hour")} of it."
+        .None => "The drive has no room left for it."
+    }
+    "${rate} ${room}"
+}
+
 priv const STORAGE_GAMES: u64 = 8
 priv const STORAGE_NAME_W: f32 = 230.0
 priv const STORAGE_SIZE_W: f32 = 80.0
@@ -1624,8 +1638,18 @@ priv fn storage_section(s: State, st: clip.Storage, mut v: ui.View<Msg>) needs {
         }
         if clip.any_auto_record(s.settings) && st.going.len() > 0 {
             let next = "At the next clean-up, ${counted(st.going.len(), "recording")} (${storage_size(st.going_bytes)}) would be deleted."
-            v.row("next", ui.Box { align: .Center, h: .Fixed(24.0), pad: ROW }) { mut v =>
-                v.text("text", fitted(mut v, next, 12.0, ui.FACE_REGULAR, inner), v.style(text_style(12.0, ui.FACE_REGULAR, warn_gold())))
+            v.row("next", ui.Box { align: .Center, h: .Fixed(26.0), gap: 10.0, pad: ROW }) { mut v =>
+                let key_w = v.measure_text("Show them", ui.Font.sized(11.0, ui.FACE_MEDIUM)) + 16.0
+                v.text("text", fitted(mut v, next, 12.0, ui.FACE_REGULAR, std.num.max(inner - key_w - 10.0, 0.0)), v.style(text_style(12.0, ui.FACE_REGULAR, warn_gold())))
+                v.space()
+                quiet_button(mut v, "show_them", "Show them", .ShowGoing)
+            }
+        }
+        if st.growth is .Some(g) {
+            let words = growth_text(g)
+            let ink = if g.under_week() { warn_gold() } else { t.muted }
+            v.row("growth", ui.Box { align: .Center, h: .Fixed(24.0), pad: ROW }) { mut v =>
+                v.text("text", fitted(mut v, words, 12.0, ui.FACE_REGULAR, inner), v.style(text_style(12.0, ui.FACE_REGULAR, ink)))
             }
         }
     }
@@ -1865,4 +1889,17 @@ test "times and sizes read naturally" {
     assert size_name(34_200_000) == "34 MB" && size_name(1_260_000) == "1.3 MB" && size_name(900) == "1 KB" && size_name(6_730_000_000) == "6.7 GB"
     assert time_name(0, 0) == "12:00 AM" && time_name(13 * 3600 * 1_000_000_000, 60) == "1:01 PM"
     assert day_name(19_999, 20_000) == "Yesterday"
+}
+
+test "growth says what is kept and how long the room lasts, without a date" {
+    let weeks = clip.Growth { weekly: 14_000_000_000, room: 126_000_000_000, lasting: .Weeks { weeks: 9 } }
+    assert growth_text(weeks) == "You keep about 14.0 GB a week. The drive has room for about 9 weeks of it."
+    let over = clip.Growth { weekly: 1_000_000_000, room: 900_000_000_000, lasting: .OverYear }
+    assert growth_text(over).contains("more than a year") && !growth_text(over).contains("record")
+    let days = clip.Growth { weekly: 14_000_000_000, room: 5_000_000_000, lasting: .Days { days: 2 } }
+    assert growth_text(days).contains("about 2 days") && days.under_week()
+    let hours = clip.Growth { weekly: 14_000_000_000, room: 10_000_000_000, lasting: .Hours { hours: 1 } }
+    assert growth_text(hours).contains("about 1 hour") && hours.under_week()
+    let none = clip.Growth { weekly: 14_000_000_000, room: 0, lasting: .None }
+    assert growth_text(none) == "You keep about 14.0 GB a week. The drive has no room left for it." && none.under_week()
 }
