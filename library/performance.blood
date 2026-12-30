@@ -15,6 +15,7 @@ namespace library
     pub record_space: u32 = 100,
     pub w: u32 = 1920,
     pub h: u32 = 1080,
+    pub container: clip.Container = .Hybrid,
 }
 
 /// What the existing status page reports. No field here proves a writer acknowledged a file.
@@ -99,7 +100,7 @@ pub fn perf_config(s: clip.Settings, screen_w: u32, screen_h: u32) -> PerfConfig
     let (w, h) = s.size(screen_w, screen_h)
     PerfConfig {
         seconds: s.seconds, height: s.height, fps: s.fps, mbps: s.mbps, hevc: s.hevc
-        display: s.display, auto_record: s.auto_record, record_space: s.record_space, w, h
+        display: s.display, auto_record: s.auto_record, record_space: s.record_space, w, h, container: s.container()
     }
 }
 
@@ -220,7 +221,8 @@ pub fn same_series(before: PerfStatus, sb: win.SysSample, after: PerfStatus, sa:
 priv fn format_detail(st: PerfStatus, c: PerfConfig) -> str {
     let dims = if st.width > 0 && st.height > 0 { "${st.width} × ${st.height} active" } else { "${c.w} × ${c.h} expected" }
     let codec = if c.hevc { "HEVC" } else { "H.264" }
-    "${dims} · ${codec} · target ${c.fps} FPS · MP4 (classic)"
+    let file = match c.container { .Hybrid => "Hybrid MP4", .Classic => "MP4", .Mkv => "MKV" }
+    "${dims} · ${codec} · target ${c.fps} FPS · ${file}"
 }
 
 /// Builds a snapshot from one sample, or from the first and its one-second follow-up.
@@ -555,7 +557,7 @@ pub fn performance_link(mut v: ui.View<Msg>) needs { Skin } {
     v.row("performance_link", ui.Box { align: .Center, h: .Fixed(48.0), gap: 10.0, pad: ROW }) { mut v =>
         v.col("words", ui.Box { gap: 2.0 }) { mut v =>
             v.text("title", "Performance snapshot", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
-            v.text("note", "Replay held, memory, CPU, drive and target estimates", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+            v.text("note", "Memory, processor and disk use right now", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
         }
         v.space()
         button(mut v, "open", "Open snapshot", .Glass, .Go(.Performance))
@@ -705,7 +707,10 @@ test "a recording snapshot shows held replay, process costs and submitted FPS, a
     let sa = win.SysSample { at: sb.at + clip.SECOND, cpus: 8, recorder: win.ProcSample { ok: true, pid: 7, created: 5, cpu: 1_400_000, memory: 793_000_000 }, library: win.ProcSample { ok: true, pid: 2, created: 9, cpu: 2_240_000, memory: 156_000_000 } }
     let snap = build_snapshot(base, .Some(after), sb, .Some(sa), c, false, "2026-12-30 12:00:00", false, sb.at)
     assert snap.kind == .Recording && snap.capture_title == "Recording DOOM · 12 min 08 s"
-    assert snap.capture_detail.contains("2560 × 1440 active") && snap.capture_detail.contains("H.264") && snap.capture_detail.contains("target 60 FPS") && snap.capture_detail.contains("MP4 (classic)")
+    assert snap.capture_detail.contains("2560 × 1440 active") && snap.capture_detail.contains("H.264") && snap.capture_detail.contains("target 60 FPS") && snap.capture_detail.ends_with(" · Hybrid MP4")
+    for (container, name) in [(clip.Container.Classic, " · MP4"), (.Mkv, " · MKV")] {
+        assert build_snapshot(base, .None, sb, .None, PerfConfig { container, ..c }, false, "", false, sb.at).capture_detail.ends_with(name)
+    }
     assert snap.replay_title == "120 s ready of 120 s" && snap.replay_detail.contains("666 MB") && snap.replay_detail.contains("summed tracks")
     assert snap.memory_title.contains("793 MB") && snap.memory_title.contains("156 MB") && snap.memory_detail.contains("shared pages")
     assert snap.cpu_title == "Recorder CPU 0.5% · Library CPU 0.3%"
