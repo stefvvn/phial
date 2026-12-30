@@ -52,6 +52,7 @@
 - **Search, stars, and renaming** in the clip library: find clips by name, game (`cs2`, `lol`), day (`dec 24`, `yesterday`), or what happened
 - **Tags**: right-click a clip or select several to give them short tags, find them by tag or by how a tag's words start, narrow the list by a tag, and keep tagged automatic recordings out of the clean-up
 - **Group clips by session**: switch between by day and by session in the header to group one stretch of playing a game, with its clips, recordings, screenshots and match results
+- **Edit sessions**: while grouped by session, right-click a clip to start a new session there, join it with the session before of the same game, or undo the changes
 - **YouTube uploads**: direct uploads using your own Google OAuth Desktop key
 - **Fork builds & updates**: standalone installer (`Phial-Setup.exe`, unsigned) and updates from this repository
 

@@ -32,7 +32,7 @@ This repository is public. Keep names, machine paths and keys out of it.
 - The first-start page ("Welcome to Phial", `welcome` in `library/view.blood`) is seen only with a new install:
   no settings file and nothing left of earlier use, or a file written before the page was left (`welcomed`,
   `welcome_shown` and `loaded_settings` in `clip/settings.blood`). There is only a file once something was changed, so
-  clips, stars, tags and trims also tell of earlier use (`used_before` in `win/identity.blood`). An existing file
+  clips, stars, tags, session changes and trims also tell of earlier use (`used_before` in `win/identity.blood`). An existing file
   without the field, a damaged or an unreadable one never shows it, and loading marks it welcomed so saving never
   brings the page back. Start clipping or Escape leaves the page and saves it;
   Settings > About opens it again. Its folders of other programs are looked for once in the worker
@@ -212,6 +212,14 @@ that exist, most used first, as on, partly on or off, and takes a new one typed 
 by one tag when there is any, search finds tags by how their words start, and an open clip shows its tags small in its
 header. A tagged automatic recording is safe like a starred one, and `recorder/tidy.blood` deletes nothing when the
 stars or the tags cannot be read.
+
+With the list grouped "By session", the right-click menu of a clip offers "Start session here" (not for the first
+clip of a session), "Join session before" (when the session before it in time is of the same game) and "Undo session
+changes" (when the session was changed by hand); "By day" offers none. These decisions are in `sessions.json` beside
+the settings, by the same key as stars and tags (`clip/evenings.blood`, `SessionEdit`): a session starts at this clip,
+or none starts there. They follow a rename and a move of all clips, go with a deleted clip, and are left alone and said
+once when the file cannot be read. A decision about a clip that is gone does nothing and is dropped when the file is
+next written, unless its folder cannot be read. Headings, counts, results and grouping come from `evenings_with`.
 
 "Cover parts" in the right-click menu of a video, and on its page where "Save upright" is, opens cover mode. Dragging
 on the picture places up to four solid black rectangles (`Cover` in `clip/cover.blood`), kept as fractions of the
