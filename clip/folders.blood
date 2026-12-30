@@ -105,6 +105,41 @@ pub fn folder_refusal(why: FolderAdd) -> str {
     }
 }
 
+/// A folder of another program where its videos are, offered on the first page.
+@derive(Eq) pub struct ImportFolder { pub name: str = "", pub path: str = "" }
+
+/// One default place to look for another program's videos and whether it holds any.
+@derive(Eq) pub struct DefaultPlace { pub name: str = "", pub path: str = "", pub has_videos: bool = false }
+
+/// Where Medal, Outplayed, NVIDIA and Xbox Game Bar keep their videos by default.
+pub fn program_places(videos: str) -> Vec<DefaultPlace> {
+    let out: Vec<DefaultPlace> = []
+    if videos.trim().len() == 0 { return out }
+    out.push(DefaultPlace { name: "Medal", path: in_folder(videos, "Medal") })
+    out.push(DefaultPlace { name: "Outplayed", path: in_folder(videos, "Outplayed") })
+    out.push(DefaultPlace { name: "NVIDIA", path: in_folder(videos, "NVIDIA") })
+    out.push(DefaultPlace { name: "NVIDIA", path: in_folder(videos, "ShadowPlay") })
+    out.push(DefaultPlace { name: "Xbox Game Bar", path: in_folder(videos, "Captures") })
+    out
+}
+
+/// The other programs' folders with videos that are not listed already and can be added, at most
+/// the first three, one for each program.
+pub fn import_folders(places: [DefaultPlace], own: str, others: [str]) -> Vec<ImportFolder> {
+    let out: Vec<ImportFolder> = []
+    for p in places {
+        if !p.has_videos || out.len() >= 3 { continue }
+        if out.any({ o => o.name == p.name }) || out.any({ o => same_folder(o.path, p.path) }) { continue }
+        let taken: Vec<str> = []
+        for o in others { taken.push(o.clone()) }
+        for o in out { taken.push(o.path.clone()) }
+        if folder_add(own, taken.view_of(), p.path.clone()) == .Accepted {
+            out.push(ImportFolder { name: p.name.clone(), path: tidy_folder(p.path.clone()) })
+        }
+    }
+    out
+}
+
 /// The game of a video in another folder: its first subfolder's name, else `Videos`.
 /// `relative` is the path under the added folder, with the file's own name at the end.
 pub fn other_game(relative: str) -> str {
@@ -181,6 +216,39 @@ test "only candidates of a matching size are compared for duplicates" {
     for i in 0..10_000u64 { many.push(i * 7) }
     let hits = matching_sizes([7, 700], many.view_of())
     assert hits == [1u64, 100]
+}
+
+test "other programs' folders are offered only where they hold videos, up to three" {
+    let videos = "C:\\Videos"
+    let places = program_places(videos)
+    assert places.len() == 5
+    assert places[0].name == "Medal" && places[0].path == "C:\\Videos\\Medal"
+    assert places[1].name == "Outplayed" && places[2].name == "NVIDIA" && places[3].path == "C:\\Videos\\ShadowPlay"
+    assert places[4].name == "Xbox Game Bar" && places[4].path == "C:\\Videos\\Captures"
+    assert program_places("").len() == 0
+    let probes = [
+        DefaultPlace { name: "Medal", path: "C:\\Videos\\Medal", has_videos: true },
+        DefaultPlace { name: "Outplayed", path: "C:\\Videos\\Outplayed", has_videos: false },
+        DefaultPlace { name: "NVIDIA", path: "C:\\Videos\\NVIDIA", has_videos: false },
+        DefaultPlace { name: "NVIDIA", path: "C:\\Videos\\ShadowPlay", has_videos: true },
+        DefaultPlace { name: "Xbox Game Bar", path: "C:\\Videos\\Captures", has_videos: true },
+    ]
+    let got = import_folders(probes, "D:\\Clips", [])
+    assert got.len() == 3 && got[0].name == "Medal" && got[1].name == "NVIDIA" && got[1].path == "C:\\Videos\\ShadowPlay" && got[2].name == "Xbox Game Bar"
+    // Already listed, inside Phial's folder, or the same folder again are left out.
+    let got = import_folders(probes, "D:\\Clips", ["c:/videos/medal", "C:\\Videos"])
+    assert got.len() == 0
+    let got = import_folders(probes, "C:\\Videos", [])
+    assert got.len() == 0
+    // A fourth program is not offered.
+    let four = [
+        DefaultPlace { name: "Medal", path: "C:\\V\\Medal", has_videos: true },
+        DefaultPlace { name: "Outplayed", path: "C:\\V\\Outplayed", has_videos: true },
+        DefaultPlace { name: "NVIDIA", path: "C:\\V\\NVIDIA", has_videos: true },
+        DefaultPlace { name: "Xbox Game Bar", path: "C:\\V\\Captures", has_videos: true },
+    ]
+    let got = import_folders(four, "D:\\Clips", [])
+    assert got.len() == 3 && got[0].name == "Medal" && got[1].name == "Outplayed" && got[2].name == "NVIDIA"
 }
 
 test "a folder is kept without a slash at its end, and what is listed in it is known by its path" {
