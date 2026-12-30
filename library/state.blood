@@ -14,6 +14,13 @@ namespace library
     ProfileFlag { index: u64, field: u32, choice: u32 },
     /// A game's own limit on auto clips: `PROFILE_INHERIT` as everywhere, or the number.
     ProfileLimit { index: u64, value: u32 },
+    /// A game's own replay length, resolution, frame rate, bit rate or codec: `PROFILE_INHERIT` as
+    /// everywhere, or its value (the codec as 0 H.264 and 1 HEVC).
+    ProfileSeconds { index: u64, value: u32 },
+    ProfileHeight { index: u64, value: u32 },
+    ProfileFps { index: u64, value: u32 },
+    ProfileMbps { index: u64, value: u32 },
+    ProfileCodec { index: u64, value: u32 },
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -308,6 +315,8 @@ pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.Text
     pub taken: u64 = 0
     /// What a minute takes now, in megabytes, once there is enough to tell.
     pub minute: Option<u64> = .None
+    /// The replay length in force in the recorder, or 0 when it is not known.
+    pub replay_limit: u32 = 0
     /// How long the recording is that is being made.
     pub taping: Option<u64> = .None
     /// True when WoW has been running without writing a combat log.
@@ -1155,6 +1164,31 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
             p.auto_limit = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
             s.settings.profiles[index] = p
         }
+        .ProfileSeconds { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.seconds = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
+            s.settings.profiles[index] = p
+        }
+        .ProfileHeight { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.height = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
+            s.settings.profiles[index] = p
+        }
+        .ProfileFps { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.fps = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
+            s.settings.profiles[index] = p
+        }
+        .ProfileMbps { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.mbps = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
+            s.settings.profiles[index] = p
+        }
+        .ProfileCodec { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.hevc = if value == clip.PROFILE_INHERIT { Option<bool>.None } else { .Some(value == 1) }
+            s.settings.profiles[index] = p
+        }
         .KeyGone(index) => s.drop_hotkey(index)
     }
     s.save_settings()
@@ -1701,6 +1735,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         // It changes all the time, and only the settings show it.
         let held = p.get(.Seconds)
         if s.page == .Settings && held >= 10 { r.minute = .Some(p.get(.Bytes) * 60 / held / 1_000_000) }
+        r.replay_limit = p.get(.ReplaySeconds).to_u32()
         r.text = if r.failed { p.text(.Error) } else { p.text(.Source) }
         let since = p.get(.Recording).to_i64()
         if r.running && since > 0 { r.taping = .Some((std.num.max(s.now - since, 0) / clip.SECOND).to_u64()) }

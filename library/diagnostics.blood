@@ -14,10 +14,11 @@ pub fn diagnostic_lines(s: State) -> Vec<str> {
     }.clean()
     let version = if r.version.len() > 0 { r.version.clone() } else { "unknown version" }
     let status = if !s.recorder.running { "Offline" } else if s.recorder.failed { "Failed" } else if s.recorder.taping.is_some() { "Recording" } else { "Running" }
+    let replay = if s.recorder.replay_limit >= 10 { s.recorder.replay_limit } else { c.seconds }
     let lines = [
         "Phial ${version} / Recorder: ${status}",
         "Target: ${w} x ${h} / ${c.fps} FPS / ${c.mbps} Mbps",
-        "Settings: ${r.encoder.label()} / ${r.codec.label()} / ${r.writer.label()} / ${c.seconds} s replay",
+        "Settings: ${r.encoder.label()} / ${r.codec.label()} / ${r.writer.label()} / ${replay} s replay",
     ]
     if s.crashes is .Some(rows) {
         if rows.len() == 0 { lines.push("No recent Phial crashes found.") }
@@ -194,6 +195,12 @@ test "local diagnostics only include recording settings and status" {
     let text = diagnostic_summary(s)
     assert text.contains("HEVC") && text.contains("0.1.28") && text.contains("Offline")
     assert !text.contains("private")
+    // The replay length is the one in force in the recorder, or the settings when it does not say.
+    s.recorder.running = true
+    s.recorder.replay_limit = 60
+    assert diagnostic_lines(s).any({ line => line.contains("60 s replay") })
+    s.recorder.replay_limit = 0
+    assert diagnostic_lines(s).any({ line => line.contains("120 s replay") })
     s.crashes = .Some([win.Incident { component: .Library, exception: 0xc0000005, offset: 0x1234 }])
     let report = diagnostic_summary(s)
     assert report.contains("Library") && report.contains("1234") && report.contains("UTC")
