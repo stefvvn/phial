@@ -742,7 +742,7 @@ priv fn refused_row(i: u64, name: str, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
-/// Where a game's own on/off choice is among ["As everywhere", "On", "Off"].
+/// Where a game's own on/off choice is among ["Default", "On", "Off"].
 priv fn profile_choice(v: Option<bool>) -> u32 {
     match v { .None => 0, .Some(true) => 1, .Some(false) => 2 }
 }
@@ -756,15 +756,15 @@ priv fn profile_block(s: State, index: u64, mut v: ui.View<Msg>) needs { Skin } 
         v.row("head", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
             v.col("what", ui.Box { gap: 2.0 }) { mut v =>
                 v.text("name", fitted(mut v, p.name, 13.5, ui.FACE_MEDIUM, 360.0), v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
-                v.text("program", fitted(mut v, p.program, 11.5, ui.FACE_REGULAR, 360.0), v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+                if std.text.ascii_lower_str(p.name) != p.program { v.text("program", fitted(mut v, p.program, 11.5, ui.FACE_REGULAR, 360.0), v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle))) }
             }
             v.space()
             icon_button(mut v, "gone", "Remove the settings for ${p.name}", "xmark", .ProfileGone { index })
         }
-        choices(mut v, "auto_record", "Record automatically", ["As everywhere", "On", "Off"], [0u32, 1, 2], profile_choice(p.auto_record), { n => .ProfileFlag { index, field: 0, choice: n } })
-        choices(mut v, "auto_clip", "Save highlights automatically", ["As everywhere", "On", "Off"], [0u32, 1, 2], profile_choice(p.auto_clip), { n => .ProfileFlag { index, field: 1, choice: n } })
-        choices(mut v, "microphone", "Record your microphone", ["As everywhere", "On", "Off"], [0u32, 1, 2], profile_choice(p.microphone), { n => .ProfileFlag { index, field: 2, choice: n } })
-        choices(mut v, "auto_limit", "Most clips of one game", ["As everywhere", "3", "5", "10", "No limit"], [clip.PROFILE_INHERIT, 3, 5, 10, 0], limit, { n => .ProfileLimit { index, value: n } })
+        choices(mut v, "auto_record", "Record automatically", ["Default", "On", "Off"], [0u32, 1, 2], profile_choice(p.auto_record), { n => .ProfileFlag { index, field: 0, choice: n } })
+        choices(mut v, "auto_clip", "Save highlights automatically", ["Default", "On", "Off"], [0u32, 1, 2], profile_choice(p.auto_clip), { n => .ProfileFlag { index, field: 1, choice: n } })
+        choices(mut v, "microphone", "Record your microphone", ["Default", "On", "Off"], [0u32, 1, 2], profile_choice(p.microphone), { n => .ProfileFlag { index, field: 2, choice: n } })
+        choices(mut v, "auto_limit", "Most auto clips", ["Default", "3", "5", "10", "No limit"], [clip.PROFILE_INHERIT, 3, 5, 10, 0], limit, { n => .ProfileLimit { index, value: n } })
     }
 }
 
@@ -772,7 +772,7 @@ priv fn profiles_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let c = s.settings
     if c.profiles.len() == 0 {
         v.row("none", ui.Box { align: .Center, h: .Fixed(40.0), pad: ROW }) { mut v =>
-            v.text("text", "No game has settings of its own yet.", v.style(text_style(12.5, ui.FACE_REGULAR, look().subtle)))
+            v.text("text", "No game has settings of its own.", v.style(text_style(12.5, ui.FACE_REGULAR, look().subtle)))
         }
     }
     for i in 0..c.profiles.len() { profile_block(s, i, mut v) }
@@ -801,7 +801,7 @@ priv fn add_game_row(k: u64, program: str, name: str, mut v: ui.View<Msg>) needs
     v.row("game_${k}", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
         v.col("what", ui.Box { gap: 2.0 }) { mut v =>
             v.text("name", fitted(mut v, name, 13.0, ui.FACE_REGULAR, 400.0), v.style(text_style(13.0, ui.FACE_REGULAR, t.text)))
-            v.text("program", fitted(mut v, program, 11.5, ui.FACE_REGULAR, 400.0), v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
+            if std.text.ascii_lower_str(name) != program { v.text("program", fitted(mut v, program, 11.5, ui.FACE_REGULAR, 400.0), v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle))) }
         }
         v.space()
         button(mut v, "add", "Add", .Glass, .ProfileAdd { program: program.clone(), name: name.clone() })
@@ -941,16 +941,17 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     let hours = c.record_space.to_u64() * 1000 / std.num.max(c.megabytes(3600, s.screen_w, s.screen_h), 1)
                     "Above ${c.record_space} GB, about ${counted(std.num.max(hours, 1), "hour")}, the oldest are deleted for good. Those you star or rename stay."
                 }
-                section(mut v, "every", "Automatic recording", "Records each game until you close it, without the desktop.${if c.auto_record { " ${eff_note}" } else { "" }}") { mut v =>
+                section(mut v, "every", "Automatic recording", "${if !c.auto_record && clip.any_auto_record(c) { "Only the games you turned on below are recorded, until you close them, without the desktop." } else { "Records each game until you close it, without the desktop." }}${if clip.any_auto_record(c) { " ${eff_note}" } else { "" }}") { mut v =>
                     switch(mut v, "auto_record", "Record every game", c.auto_record, .Set(.AutoRecord))
-                    if c.auto_record {
+                    // A game of its own may be recorded while the rest is not, and the room is for all of them.
+                    if clip.any_auto_record(c) {
                         choices(mut v, "space", "Space for these recordings", ["Auto", "50 GB", "100 GB", "250 GB", "500 GB", "No limit"], [clip.RECORD_SPACE_AUTO, 50, 100, 250, 500, 0], c.record_space, { n => .RecordSpace(n) })
                         if s.disk is .Some(disk) { headroom_meter(s, disk, mut v) }
                     }
                 }
                 section(mut v, "auto", "Auto clips", "Saves a clip when people laugh or yell, and of big plays. Phial listens on this computer only.") { mut v =>
                     switch(mut v, "auto_clip", "Save highlights automatically", c.auto_clip, .Set(.AutoClip))
-                    if c.auto_clip {
+                    if clip.any_auto_clip(c) {
                         switch(mut v, "auto_voice", "Laughter and excitement", c.auto_voice, .Set(.AutoVoice))
                         if c.auto_voice {
                             if !s.model_ready { model_row(s, mut v) }
@@ -965,7 +966,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     if s.recorder.wow_log_missing { wow_log_hint(mut v) }
                     switch(mut v, "after", "Open Phial after a game you clipped", c.open_after, .Set(.OpenAfter))
                 }
-                section(mut v, "profiles", "Games of their own", "Choose what one game does differently from the rest. Anything left as everywhere follows the settings above. Right-click a clip to add its game.") { mut v => profiles_section(s, mut v) }
+                section(mut v, "profiles", "Settings for one game", "What a game does differently from the rest. Default is what your other settings say. You can also right-click a clip of the game.") { mut v => profiles_section(s, mut v) }
                 if c.not_games.len() > 0 {
                     section(mut v, "not_games", "Not games", "Phial does not record these as games. Right-click a clip to add what it is of.") { mut v =>
                         for i in 0..c.not_games.len() { refused_row(i, c.not_games[i], mut v) }
@@ -975,7 +976,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 section(mut v, "sound", "Sound", "") { mut v =>
                     switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
                     switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone))
-                    if c.microphone {
+                    if clip.any_microphone(c) {
                         microphone_volume(mut v, c.microphone_volume)
                         switch(mut v, "sep_audio", "Keep the microphone on a track of its own", c.separate_audio, .Set(.SeparateAudio))
                         microphones(s, mut v)

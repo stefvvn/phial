@@ -328,10 +328,11 @@ priv fn roll(s: Shared, what: u64) -> Option<bool> needs { win.Os, std.Unsafe } 
 /// Records the game (or match/encounter when the game reports match state), if the user wants
 /// automatic recordings. Makes no sound, and leaves a manual recording alone.
 priv fn follow_game(s: Shared, mut f: clip.Follow) needs { win.Os, std.Unsafe } {
+    let whom = f.whom()
     let (on, game, phase, refused, said, passed) = s.control.with { mut c =>
         let passed = c.passed
         c.passed = false
-        (c.game_settings.auto_record, c.game, c.match_phase, c.refused, c.soon, passed)
+        (records_followed(mut c, whom), c.game, c.match_phase, c.refused, c.soon, passed)
     }
     if passed { f.pass() }
     // It goes on, but is no game any more.

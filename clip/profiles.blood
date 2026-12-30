@@ -62,8 +62,15 @@ pub fn any_auto_clip(s: Settings) -> bool {
     s.profiles.any({ p => p.auto_clip is .Some(true) })
 }
 
-/// Whether the listener for what games report is wanted, before any game is known.
-pub fn wants_game_listener(s: Settings) -> bool { s.marks || any_auto_record(s) || any_auto_clip(s) }
+/// Whether any game's profile records the microphone, or the global setting does.
+pub fn any_microphone(s: Settings) -> bool {
+    if s.microphone { return true }
+    s.profiles.any({ p => p.microphone is .Some(true) })
+}
+
+/// Whether the listener for what games report is wanted, before any game is known. Auto clips everywhere alone
+/// never wanted it, so only those a profile turned on do.
+pub fn wants_game_listener(s: Settings) -> bool { s.marks || any_auto_record(s) || s.profiles.any({ p => p.auto_clip is .Some(true) }) }
 
 /// The settings for a game, its profile laid over the global ones. A program the user said is no
 /// game keeps the global settings.
@@ -202,6 +209,11 @@ test "a profile or the global switch can want recording, clips or the game liste
     assert !wants_game_listener(s)
     s.profiles[0].auto_clip = .Some(true)
     assert any_auto_clip(s) && wants_game_listener(s)
+    assert !any_microphone(s)
+    s.profiles[0].microphone = .Some(true)
+    assert any_microphone(s)
+    // Without profiles it is as it was before there were any.
+    assert !wants_game_listener(Settings { marks: false, auto_clip: true })
 }
 
 test "what the user said is no game wins over a profile" {

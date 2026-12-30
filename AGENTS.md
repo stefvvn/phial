@@ -140,7 +140,8 @@ clients, League of Legends and Counter-Strike recognised by their own rules, and
 The recorder resolves the four values once when the game or the settings change into `Control.game_settings`
 (`recorder/shared.blood`), never per frame; before a game is known, listeners such as Counter-Strike's run when
 `clip.wants_game_listener` is true for any profile. The video task keeps the resolved game while its process runs even
-on the desktop, so alt-tabbing does not start a replay or recording again.
+on the desktop, so alt-tabbing does not start a replay or recording again, and `records_followed` goes by the settings
+of the game being recorded when the user looks at another one.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
