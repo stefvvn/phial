@@ -85,10 +85,17 @@ pub enum Msg {
     MarkFrom
     MarkTo
     Trim
+    /// Shows the frame to choose the part kept when saving a clip upright.
+    StartUpright
+    /// Saves the open clip upright as it is framed.
+    SaveUpright
+    CancelUpright
+    /// Moves the upright frame's middle to this part of the picture's width.
+    UprightFocus { focus: f32 }
     Copy
     /// Compresses/prepares a video clip under Discord's file-size limit and copies it to the clipboard.
     CopyDiscord
-    CancelDiscord
+    CancelExport
     Reveal
     /// Gives a star, or takes it away when all have one.
     Star
@@ -227,6 +234,8 @@ pub struct Opened {
     /// Whether the part that is kept was picked by pressing a mark.
     pub framed: bool = false
     pub trimming: bool = false
+    /// While choosing the part of the width kept upright: the focus from 0 at the left to 1 at the right.
+    pub upright: Option<f32> = .None
     /// Whether it has the game and the microphone apart, and which are heard.
     pub multi_audio: bool = false
     pub keep_game: bool = true
@@ -267,9 +276,12 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
     pub stars_missing: bool = false
 }
 
-/// Active "Copy for Discord" export shown in the bottom progress strip.
-pub struct DiscordWork {
+@derive(Copy, Eq) pub enum ExportKind { Discord, Upright }
+
+/// Active export shown in the bottom progress strip.
+pub struct ExportWork {
     pub title: str
+    pub kind: ExportKind = .Discord
     pub percent: u32 = 0
     pub cancelling: bool = false
 }
@@ -418,7 +430,7 @@ pub struct State {
     pub asking: Option<Asking> = .None
     /// The upload the strip is about, and when its numbers were last looked at.
     pub uploading: Option<Upload> = .None
-    pub discord: Option<DiscordWork> = .None
+    pub exporting: Option<ExportWork> = .None
     pub paced: i64 = 0
     /// Whether stopping the upload, or signing out, waits for a yes.
     pub stop_asked: bool = false
@@ -486,7 +498,14 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.page != .Clips || s.doomed.len() > 0 || s.naming.is_some() || s.choosing_game || s.upload_asks() { return }
+    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.choosing_game || s.upload_asks() { return }
+    if s.page == .Clip {
+        if s.open is .Some(o) {
+            for i in 0..s.items.len() { if s.items[i].path == o.item.path { s.menu = .Some(Menu { index: i, x, y }); break } }
+        }
+        return
+    }
+    if s.page != .Clips { return }
     if pointed is .Some(index) { if index < s.items.len() { s.menu = .Some(Menu { index, x, y }) } }
 }
 
@@ -588,6 +607,15 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
         }
+        .StartUpright => s.start_upright(d, targets)
+        .SaveUpright => s.save_upright(d)
+        .CancelUpright => s.with_open({ mut o => o.upright = .None })
+        .UprightFocus { focus } => if s.open is .Some(o) {
+            if o.upright.is_some() {
+                let f = std.num.clamp(focus, 0.0, 1.0)
+                s.with_open({ mut o => o.upright = .Some(f) })
+            }
+        }
         .Copy => if targets.len() > 0 {
             let picture = targets.len() == 1 && std.text.ascii_lower_str(targets[0]).ends_with(".png")
             let png: Vec<u8> = if !picture { [] } else { try { std.sys.Fs.read(targets[0])? } catch { std.sys.IoError { .. } => [] } }
@@ -595,12 +623,12 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.say(if win.copy_files(targets, png) { copied } else { "Windows would not let the clipboard go. Try again." })
         }
         .CopyDiscord => s.start_discord(d, targets)
-        .CancelDiscord => {
-            if s.discord is .Some(w) {
+        .CancelExport => {
+            if s.exporting is .Some(w) {
                 let next = w.clone()
                 next.cancelling = true
-                s.discord = .Some(next)
-                d.cancel_discord()
+                s.exporting = .Some(next)
+                d.cancel_export()
             }
         }
         .Reveal => if targets.len() > 0 { win.reveal(targets[0]) }
@@ -1129,15 +1157,15 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube, l: Lens) needs { win.Os, win.F
             s.listen()
         }
     }
-    let (done, fetched, pictures, discord_pct) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0, i.discord_pct) }
+    let (done, fetched, pictures, export_pct) = d.inbox.with { mut i => (std.mem.take(mut i.done), i.fetched, i.wanted.len() + i.busy.len() > 0, i.export_pct) }
     s.pictures = pictures
     if fetched != s.fetched || done.len() > 0 { s.dirty = true }
     s.fetched = fetched
-    if s.discord is .Some(w) {
-        if w.percent != discord_pct {
+    if s.exporting is .Some(w) {
+        if w.percent != export_pct {
             let next = w.clone()
-            next.percent = discord_pct
-            s.discord = .Some(next)
+            next.percent = export_pct
+            s.exporting = .Some(next)
             s.dirty = true
         }
     }
@@ -1282,7 +1310,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
         .Discord { path, bytes, stats } => {
             s.last_export = .Some(stats)
-            s.discord = .None
+            s.exporting = .None
             if win.copy_files([path], []) {
                 s.say("Copied for Discord (${size_name(bytes)}) — paste with Ctrl+V")
             } else {
@@ -1291,13 +1319,27 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         }
         .DiscordError { why, stats } => {
             s.last_export = .Some(stats)
-            s.discord = .None
+            s.exporting = .None
             s.say(why)
         }
         .DiscordCancelled(stats) => {
             s.last_export = .Some(stats)
-            s.discord = .None
+            s.exporting = .None
             s.say("Discord export cancelled")
+        }
+        .Upright { bytes, .. } => {
+            s.exporting = .None
+            s.say("Saved the upright clip (${size_name(bytes)})")
+            s.rescan(d)
+            s.dirty = true
+        }
+        .UprightCancelled => {
+            s.exporting = .None
+            s.say("Saving upright clip cancelled")
+        }
+        .UprightError { why } => {
+            s.exporting = .None
+            s.say(why)
         }
         .Checked { release, asked } => {
             if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Phial is up to date" }) }
@@ -1318,7 +1360,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             let _ = win.ask(win.ASK_RELOAD, 0, 0)
         }
         .ModelFailed(why) => { s.model_loading = false; s.say(why) }
-        .Failed(why) => { s.updating = false; s.eager = false; s.discord = .None; s.with_open({ mut o => o.trimming = false }); s.say(why) }
+        .Failed(why) => { s.updating = false; s.eager = false; s.exporting = .None; s.with_open({ mut o => o.trimming = false }); s.say(why) }
     }
 }
 
@@ -1691,7 +1733,7 @@ priv fn frame_window(at: f64, length: f64, span: f64) -> (f64, f64) {
 /// When the currently open selection is too long for the Discord cap, frames a clean 30-second
 /// window around the playhead instead of failing so the user can tweak or export in one click.
 priv fn State.start_discord(mut s: State, d: Desk, targets: Vec<str>) needs { win.Os, std.Unsafe } {
-    if s.discord.is_some() { s.say("Already preparing a clip for Discord"); return }
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
     let limit_mb = s.discord_limit()
     if s.page == .Clip {
         let quick_frame = Option<(str, f64, f64, f64, f64)>.None
@@ -1701,12 +1743,13 @@ priv fn State.start_discord(mut s: State, d: Desk, targets: Vec<str>) needs { wi
                 let (a, b) = frame_window(o.at, o.item.seconds, 30.0)
                 quick_frame = .Some((o.item.path.clone(), a, b, o.item.seconds, o.at))
             } else {
+                d.begin_export()
                 d.add(.Discord {
                     path: o.item.path.clone(), from: o.from, to: o.to
                     keep_game: o.keep_game, keep_voice: o.keep_voice, limit_mb
                 })
                 s.waiting += 1
-                s.discord = .Some(DiscordWork { title: o.item.heading() })
+                s.exporting = .Some(ExportWork { title: o.item.heading(), kind: .Discord })
                 return
             }
         }
@@ -1731,12 +1774,52 @@ priv fn State.start_discord(mut s: State, d: Desk, targets: Vec<str>) needs { wi
     for item in s.all_items {
         if item.path == path && item.video {
             let (from, to) = cut_of(s.cuts, item.path, item.seconds) ?? (0.0, item.seconds)
+            d.begin_export()
             d.add(.Discord { path: item.path.clone(), from, to, keep_game: true, keep_voice: true, limit_mb })
             s.waiting += 1
-            s.discord = .Some(DiscordWork { title: item.heading() })
+            s.exporting = .Some(ExportWork { title: item.heading(), kind: .Discord })
             return
         }
     }
+}
+
+/// Opens the clip in upright mode when it is not open, and shows the frame on its page.
+priv fn State.start_upright(mut s: State, d: Desk, targets: Vec<str>) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    let item = Option<Item>.None
+    if s.page == .Clip {
+        if s.open is .Some(o) { if o.item.path == path && o.item.video { item = .Some(o.item.clone()) } }
+    } else {
+        for i in s.all_items { if i.path == path && i.video { item = .Some(i.clone()) } }
+    }
+    let .Some(found) = item else { return }
+    let same = if s.open is .Some(o) { o.item.path == path } else { false }
+    if !same {
+        s.open_item(d, found, false)
+        s.opened = path.clone()
+    }
+    s.with_open({ mut o => o.upright = .Some(0.5) })
+    s.dirty = true
+}
+
+/// Starts saving the open clip upright between the trim grips, with the sounds that are kept.
+priv fn State.save_upright(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    let job = Option<(str, f64, f64, bool, bool, f32, str)>.None
+    if s.open is .Some(o) {
+        if o.item.video {
+            if o.upright is .Some(focus) { job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, focus, o.item.heading())) }
+        }
+    }
+    let .Some((path, from, to, keep_game, keep_voice, focus, title)) = job else { return }
+    d.begin_export()
+    d.add(.Upright { path, from, to, keep_game, keep_voice, focus })
+    s.waiting += 1
+    s.exporting = .Some(ExportWork { title, kind: .Upright })
+    s.with_open({ mut o => o.upright = .None })
+    s.dirty = true
 }
 
 /// Cycles playback speed on button click: 1x -> 0.5x -> 0.25x -> 2x -> 1x.

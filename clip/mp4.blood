@@ -149,6 +149,57 @@ pub fn Movie.index(m: Movie, offsets: Vec<Vec<u64>>, wide: bool, apart: bool, mu
     close_box(mut o, moov)
 }
 
+/// The `udta` box of what Phial knows about a clip, or empty when there is nothing to say.
+pub fn notes_box(m: Movie) -> Vec<u8> {
+    let o: Vec<u8> = []
+    notes(mut o, m)
+    o
+}
+
+/// A `moov` with that `udta` box after the movie header and every chunk offset moved forward by
+/// its new size, so that it can be written before the frames it points at.
+pub fn moov_first(moov: [u8], m: Movie) -> Vec<u8> {
+    if moov.len() < 8 { return moov.to_vec() }
+    let udta = notes_box(m)
+    let first = if moov.len() >= 16 { be32(moov, 8).to_u64() } else { 0 }
+    let cut_at = if first >= 8 && 8 + first <= moov.len() { 8 + first } else { 8 }
+    let out: Vec<u8> = Vec.with_capacity(moov.len() + udta.len())
+    out.push_u32_be((moov.len() + udta.len()).to_u32())
+    out.push_bytes(moov[4..cut_at])
+    out.push_bytes(udta)
+    out.push_bytes(moov[cut_at..moov.len()])
+    shift_chunk_offsets(mut out, 8, out.len(), out.len())
+    out
+}
+
+/// Adds `delta` to every chunk offset in the tables below `start..end`.
+priv fn shift_chunk_offsets(mut o: Vec<u8>, start: u64, end: u64, delta: u64) {
+    let at = start
+    while at + 8 <= end {
+        let size = be32(o, at).to_u64()
+        if size < 8 || at + size > end { break }
+        let kind = std.text.from_utf8_lossy(o[at + 4..at + 8])
+        if kind == "stco" {
+            let n = be32(o, at + 12).to_u64()
+            for i in 0..n {
+                let pos = at + 16 + i * 4
+                if pos + 4 > at + size { break }
+                o.put_u32_be(pos, (be32(o, pos).to_u64() + delta).to_u32())
+            }
+        } else if kind == "co64" {
+            let n = be32(o, at + 12).to_u64()
+            for i in 0..n {
+                let pos = at + 16 + i * 8
+                if pos + 8 > at + size { break }
+                o.put_u64_be(pos, be64(o, pos) + delta)
+            }
+        } else if kind == "trak" || kind == "mdia" || kind == "minf" || kind == "stbl" {
+            shift_chunk_offsets(mut o, at + 8, at + size, delta)
+        }
+        at += size
+    }
+}
+
 /// What Phial knows about a clip, in boxes of its own that players skip. They come before the tracks,
 /// so that listing clips reads only the start of each file.
 priv fn notes(mut o: Vec<u8>, m: Movie) {
@@ -776,6 +827,29 @@ test "a header parses back to the same streams" {
     assert back.streams[0].chunks.len() == 5 && back.streams[0].chunks[0].offset == h.len()
     assert back.streams[0].chunks[0].start == 0 - TICKS / 2
     assert back.streams[0].chunks[3].samples[7].size == 1
+}
+
+test "a moov put first keeps its notes and moves its chunk offsets" {
+    let m = sample_movie()
+    m.place = "Mirage"
+    m.marks = [Mark { at: 2 * TICKS, what: .Kill }]
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let moov = h[f.2..f.2 + v.2].to_vec()
+    let moved = moov_first(moov.view_of(), m)
+    assert moved.len() > moov.len()
+    let (marks, place) = read_notes(moved[8..moved.len()])
+    assert place == "Mirage" && marks == [Mark { at: 2 * TICKS - TICKS / 2, what: .Kill }]
+    let before = parse(h[f.2 + v.1..f.2 + v.2])?
+    let after = parse(moved[8..moved.len()])?
+    assert after.streams.len() == before.streams.len()
+    for i in 0..before.streams.len() {
+        assert after.streams[i].chunks.len() == before.streams[i].chunks.len()
+        for k in 0..before.streams[i].chunks.len() {
+            assert after.streams[i].chunks[k].offset == before.streams[i].chunks[k].offset + moved.len()
+        }
+    }
 }
 
 test "a damaged header is refused or read, and nothing worse" {
