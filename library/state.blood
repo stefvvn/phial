@@ -163,6 +163,11 @@ pub enum Msg {
     PickSlow { choice: clip.SlowChoice }
     CloseSlow
     StartSlow
+    /// Asks how loud to make the game and microphone in the open clip's trimmed part.
+    SoundLevels
+    PickLevel { game: bool, value: u32 }
+    CloseLevels
+    StartLevels
     /// Opens the recap of a day, changes its length, leaves a moment out or scrolls its list.
     Recap { day: i64 }
     RecapLength { choice: u32 }
@@ -510,7 +515,7 @@ pub fn heard_slots(running: bool, kept: u64, cs: u64, lol: u64, wow: u64) -> (Op
     pub tags_missing: bool = false
 }
 
-@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join, Cover, Recap, Smaller, Slow }
+@derive(Copy, Eq) pub enum ExportKind { Discord, Upright, Join, Cover, Recap, Smaller, Slow, Levels }
 
 /// Active export shown in the bottom progress strip.
 pub struct ExportWork {
@@ -541,6 +546,17 @@ pub struct SlowAsk {
     pub key_from: f64 = 0.0
     pub fps: u32 = 60
     pub choice: clip.SlowChoice = .Half
+    /// Empty beside the source; otherwise the folder in Phial's own clips.
+    pub folder: str = ""
+    pub title: str = ""
+}
+
+/// The question before saving the open clip's trimmed part with other sound levels.
+pub struct LevelsAsk {
+    pub path: str = ""
+    pub from: f64 = 0.0
+    pub to: f64 = 0.0
+    pub levels: clip.Levels = clip.Levels {}
     /// Empty beside the source; otherwise the folder in Phial's own clips.
     pub folder: str = ""
     pub title: str = ""
@@ -751,6 +767,8 @@ pub struct State {
     pub asking_smaller: Option<SmallerAsk> = .None
     /// The question before saving a slowed copy of the open clip's trimmed part.
     pub asking_slow: Option<SlowAsk> = .None
+    /// The question before saving a copy of the open clip's trimmed part at other sound levels.
+    pub asking_levels: Option<LevelsAsk> = .None
     /// The upload the strip is about, and when its numbers were last looked at.
     pub uploading: Option<Upload> = .None
     pub exporting: Option<ExportWork> = .None
@@ -979,7 +997,7 @@ pub fn State.smaller_items(s: State) -> Vec<Item> {
 pub fn State.smaller_count(s: State) -> u64 { s.smaller_items().len() }
 
 /// Whether a copy is asked about, smaller or slower: the keys of what is behind the question are off.
-pub fn State.smaller_asks(s: State) -> bool { s.asking_smaller.is_some() || s.asking_slow.is_some() }
+pub fn State.smaller_asks(s: State) -> bool { s.asking_smaller.is_some() || s.asking_slow.is_some() || s.asking_levels.is_some() }
 
 pub fn State.joining_asks(s: State) -> bool { s.joining.is_some() }
 
@@ -1073,6 +1091,31 @@ priv fn State.start_slow(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     d.add(.Slow { path: a.path, from: a.from, to: a.to, choice: a.choice, folder: a.folder })
     s.waiting += 1
     s.exporting = .Some(ExportWork { title: a.title, kind: .Slow })
+    s.dirty = true
+}
+
+/// Opens the question that asks how loud to make the game and microphone in the trimmed part.
+priv fn State.open_levels(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let .Some(o) = s.open else { return }
+    if !o.item.video || !o.multi_audio { return }
+    s.asking_levels = .Some(LevelsAsk {
+        path: o.item.path.clone(), from: o.from, to: o.to
+        folder: s.save_folder(o.item), title: o.item.heading()
+    })
+    s.pause()
+    s.dirty = true
+}
+
+/// Starts saving the sound levels copy the question asked for in the worker.
+priv fn State.start_levels(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    let .Some(taken) = std.mem.take(mut s.asking_levels) else { return }
+    let a = move taken
+    if a.path.len() == 0 || a.levels.unchanged() { return }
+    d.begin_export()
+    d.add(.Levels { path: a.path, from: a.from, to: a.to, levels: a.levels, folder: a.folder })
+    s.waiting += 1
+    s.exporting = .Some(ExportWork { title: a.title, kind: .Levels })
     s.dirty = true
 }
 
@@ -1188,6 +1231,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.choosing_highlights = .None
             s.asking_smaller = .None
             s.asking_slow = .None
+            s.asking_levels = .None
             s.choosing_tag = false
             s.page = page
             if page == .Clips { if s.narrow.going { s.apply_filter() } else { s.refresh_recap_days() } }
@@ -1361,6 +1405,14 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .CloseSlow => s.asking_slow = .None
         .StartSlow => s.start_slow(d)
+        .SoundLevels => if s.exporting.is_some() { s.say("Another clip is already being saved") } else { s.open_levels(d) }
+        .PickLevel { game, value } => if std.mem.take(mut s.asking_levels) is .Some(taken) {
+            let a = move taken
+            if game { a.levels.game = value } else { a.levels.voice = value }
+            s.asking_levels = .Some(move a)
+        }
+        .CloseLevels => s.asking_levels = .None
+        .StartLevels => s.start_levels(d)
         .Recap { day } => s.open_recap(day)
         .RecapLength { choice } => s.recap_length(choice)
         .RecapToggle { key } => s.recap_toggle(key)
@@ -2843,6 +2895,20 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.exporting = .None
             s.say(why)
         }
+        .Levelled { bytes, .. } => {
+            s.exporting = .None
+            s.say("Saved the sound levels copy (${size_name(bytes)})")
+            s.rescan(d)
+            s.dirty = true
+        }
+        .LevelsCancelled => {
+            s.exporting = .None
+            s.say("Sound levels cancelled")
+        }
+        .LevelsError { why } => {
+            s.exporting = .None
+            s.say(why)
+        }
         .Joined { bytes, count, recap, .. } => {
             s.exporting = .None
             s.say(if recap { "Saved the recap (${size_name(bytes)})" } else { "Joined ${count} clips (${size_name(bytes)})" })
@@ -3231,6 +3297,7 @@ priv fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui
     s.joining = .None
     s.choosing_highlights = .None
     s.asking_slow = .None
+    s.asking_levels = .None
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         s.pulse.release()

@@ -1186,6 +1186,362 @@ pub fn export_slow(
     .Ready { path: final, bytes }
 }
 
+pub enum LevelsExport {
+    Ready { path: str, bytes: u64 }
+    Cancelled
+}
+
+/// `<base> levels.mp4` or `.mkv`, with a number when taken.
+priv fn levels_destination(base: str, mkv: bool) -> str needs { std.sys.Fs } {
+    let ending = if mkv { ".mkv" } else { ".mp4" }
+    let out = "${base} levels${ending}"
+    let n: u64 = 2
+    while exists_or_true(out) {
+        out = "${base} levels ${n}${ending}"
+        n += 1
+    }
+    out
+}
+
+priv struct OpenFiles { fds: Vec<std.os.Fd> = Vec.new_linear() }
+
+priv fn OpenFiles.add(mut f: OpenFiles, move fd: std.os.Fd) { f.fds.push(fd) }
+
+priv fn close_files(move f: OpenFiles) needs { std.sys.Fs } { close_fds(move f.fds) }
+
+/// Writes one encoded sound track beside the copy while it is made.
+priv struct AacPart {
+    source: u32 = 0
+    chunks: Vec<clip.Chunk> = []
+    samples: Vec<clip.Sample> = []
+    pending_bytes: u64 = 0
+    pending_offset: u64 = 0
+    total: u64 = 0
+    accepted: u64 = 0
+}
+
+priv fn aac_part_new(source: u32) -> AacPart { AacPart { source } }
+
+priv fn AacPart.flush_chunk(mut p: AacPart) {
+    if p.samples.len() == 0 { return }
+    let samples = std.mem.take(mut p.samples)
+    p.chunks.push(clip.Chunk { start: samples[0].at, samples, bytes: p.pending_bytes, offset: p.pending_offset, source: p.source })
+    p.pending_bytes = 0
+}
+
+priv fn AacPart.add(mut p: AacPart, fd: std.os.Fd, at: i64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if bytes.len() == 0 { return }
+    if p.samples.len() == 0 { p.pending_offset = p.total; p.pending_bytes = 0 }
+    std.sys.Fs.write_all(fd, bytes)?
+    p.samples.push(clip.Sample { at, size: bytes.len().to_u32() })
+    p.pending_bytes += bytes.len()
+    p.total += bytes.len()
+    p.accepted += 1
+    if p.samples.len() >= 47 { p.flush_chunk() }
+}
+
+priv fn AacPart.finish(mut p: AacPart) { p.flush_chunk() }
+
+/// One new sound track: a limiter, the encoder, and the frames it has written so far.
+priv struct LevelTrack {
+    enc: win.Aac
+    part: AacPart
+    limiter: clip.Limiter = clip.Limiter {}
+    pending: Vec<f32> = []
+    fed: u64 = 0
+    anchor: i64 = 0
+    end_at: i64 = 0
+    want: u64 = 0
+    closed: bool = false
+}
+
+priv fn level_track_new(move part: AacPart, anchor: i64, end_at: i64, want: u64) -> LevelTrack needs { win.Os, std.Unsafe } fails { win.Error } {
+    let enc = win.Aac.open()?
+    LevelTrack { enc, part, limiter: clip.Limiter.new(), anchor, end_at, want }
+}
+
+priv fn frame_at(anchor: i64, frame: u64) -> i64 {
+    anchor + (frame * 1024 * 10_000_000 / 48_000).to_i64()
+}
+
+priv fn LevelTrack.stop(mut t: LevelTrack) needs { win.Os, std.Unsafe } {
+    if !t.closed { t.enc.close(); t.closed = true }
+}
+
+priv fn LevelTrack.add_packets(mut t: LevelTrack, fd: std.os.Fd, move got: Vec<win.Packet>) needs { std.sys.Fs } fails { TrimError } {
+    for p in move got {
+        if p.at >= t.anchor && p.at < t.end_at && t.part.accepted < t.want {
+            try { t.part.add(fd, p.at, p.bytes.view_of())? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write the new copy" } }
+        }
+    }
+}
+
+priv fn LevelTrack.send(mut t: LevelTrack, fd: std.os.Fd, block: [f32]) needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let pcm = win.pcm16(block)
+    let at = frame_at(t.anchor, t.fed)
+    t.fed += 1
+    let got = try { t.enc.encode(at, pcm)? } catch { win.Error { .. } => fail TrimError { why: "Could not make the new sound" } }
+    t.add_packets(fd, move got)?
+}
+
+priv fn LevelTrack.feed(mut t: LevelTrack, fd: std.os.Fd, samples: [f32]) needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    t.limiter.process(samples, mut t.pending)
+    while t.pending.len() >= 2048 {
+        let block = t.pending[0..2048].to_vec()
+        t.pending.drop_front(2048)
+        t.send(fd, block.view_of())?
+    }
+}
+
+priv fn LevelTrack.finish(mut t: LevelTrack, fd: std.os.Fd) -> Vec<clip.Chunk> needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    t.limiter.finish(mut t.pending)
+    while t.pending.len() >= 2048 {
+        let block = t.pending[0..2048].to_vec()
+        t.pending.drop_front(2048)
+        t.send(fd, block.view_of())?
+    }
+    if t.pending.len() > 0 {
+        while t.pending.len() < 2048 { t.pending.push(0.0f32) }
+        let block = t.pending.clone()
+        t.pending.clear()
+        t.send(fd, block.view_of())?
+    }
+    // The encoder holds its last two frames until more come; these carry them out.
+    let zeros = Vec.filled(2048, 0.0f32)
+    let zero_pcm = win.pcm16(zeros.view_of())
+    for k in 0..8u64 {
+        let at = frame_at(t.anchor, t.want + k)
+        let got = try { t.enc.encode(at, zero_pcm)? } catch { win.Error { .. } => fail TrimError { why: "Could not make the new sound" } }
+        t.add_packets(fd, move got)?
+    }
+    t.part.finish()
+    let out = std.mem.take(mut t.part.chunks)
+    t.stop()
+    move out
+}
+
+priv fn stream_origin(m: clip.Movie, si: u64, fallback: i64) -> i64 {
+    if si < m.streams.len() {
+        for c in m.streams[si].chunks {
+            if c.samples.len() > 0 { return c.samples[0].at }
+        }
+    }
+    fallback
+}
+
+priv fn round_div(n: i64, d: i64) -> i64 {
+    if n >= 0 { (n + d / 2) / d } else { -(((-n) + d / 2) / d) }
+}
+
+priv struct SoundBlock { pub at: i64, pub samples: Vec<f32> }
+priv struct TrackCursor {
+    reader: win.AudioReader
+    origin: i64 = 0
+    anchor: i64 = 0
+    blocks: Vec<SoundBlock> = []
+    next_expected: i64 = 0
+    begun: bool = false
+    eof: bool = false
+}
+
+priv fn TrackCursor.close(mut c: TrackCursor) needs { win.Os, std.Unsafe } { c.reader.close() }
+
+/// Reads ahead until the block covering `end` or the first one after it is in `blocks`, dropping
+/// anything that ends before `start`.
+priv fn TrackCursor.ensure(mut c: TrackCursor, start: i64, end: i64) needs { win.Os, std.Unsafe } fails { TrimError } {
+    loop {
+        while c.blocks.len() > 0 {
+            let b = c.blocks[0]
+            let bf = (b.samples.len() / 2).to_i64()
+            if b.at + bf <= start { c.blocks.drop_front(1) } else { break }
+        }
+        let barrier = false
+        for b in c.blocks {
+            let bf = (b.samples.len() / 2).to_i64()
+            if b.at >= end || b.at + bf >= end { barrier = true }
+        }
+        if barrier || c.eof { break }
+        let got = try { c.reader.read()? } catch { win.Error { .. } => fail TrimError { why: "Could not read the sound of this clip" } }
+        let .Some(chunk) = got else { c.eof = true; break }
+        let frames = chunk.samples.len() / 2
+        if frames == 0 { continue }
+        let candidate = round_div((c.origin + chunk.at - c.anchor) * 48_000, 10_000_000)
+        let pos: i64 = if !c.begun {
+            c.begun = true
+            candidate
+        } else {
+            let gap = candidate - c.next_expected
+            let far = if gap < 0 { 0 - gap } else { gap }
+            if far <= 2 { c.next_expected } else { candidate }
+        }
+        c.next_expected = pos + frames.to_i64()
+        if pos + frames.to_i64() <= start { continue }
+        c.blocks.push(SoundBlock { at: pos, samples: chunk.samples })
+    }
+}
+
+/// Takes `frames` stereo frames starting at output frame `start`, with silence where the track has none.
+priv fn TrackCursor.take(mut c: TrackCursor, start: i64, frames: u64) -> Vec<f32> needs { win.Os, std.Unsafe } fails { TrimError } {
+    let end = start + frames.to_i64()
+    c.ensure(start, end)?
+    let out: Vec<f32> = Vec.filled(frames * 2, 0.0f32)
+    let i: u64 = 0
+    while i < frames {
+        if c.blocks.len() == 0 { break }
+        let b = c.blocks[0]
+        let bf = (b.samples.len() / 2).to_i64()
+        let f = start + i.to_i64()
+        if f < b.at {
+            let skip = (b.at - f).to_u64()
+            i += std.num.min(frames - i, skip)
+            continue
+        }
+        if f >= b.at + bf {
+            c.blocks.drop_front(1)
+            continue
+        }
+        let from = (f - b.at).to_u64()
+        let room = bf.to_u64() - from
+        let take = std.num.min(frames - i, room)
+        for k in 0..take {
+            out[(i + k) * 2] = b.samples[(from + k) * 2]
+            out[(i + k) * 2 + 1] = b.samples[(from + k) * 2 + 1]
+        }
+        i += take
+        if take == room { c.blocks.drop_front(1) }
+    }
+    move out
+}
+
+/// Writes the kept part of `path`, with the game and microphone at `levels`, as a new video beside
+/// it (or in `folder`): the pictures are copied, the sound is decoded, scaled, mixed with a soft
+/// limiter and encoded again. The original is never changed.
+pub fn export_levels(
+    path: str,
+    from: f64,
+    to: f64,
+    levels: clip.Levels,
+    folder: str,
+    progress: |u32| -> bool,
+) -> LevelsExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let source_files = OpenFiles {}
+    defer close_files(move source_files)
+    let source = try { std.sys.Fs.open(path.clone(), .Read)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not read the clip file" } }
+    source_files.add(move source)
+    let whole = try { clip.parse(read_moov(source_files.fds[0])?)? } catch {
+        clip.BadMovie { why } => fail TrimError { why: "This file cannot be adjusted: ${why}" }
+        std.sys.IoError { .. } => fail TrimError { why: "Could not read the clip file" }
+    }
+    if !whole.has_separate_audio() { fail TrimError { why: "This clip does not keep the game and microphone apart" } }
+    let from_i = (std.num.max(from, 0.0) * 10_000_000.0).to_i64()
+    let end_i = std.num.min((to * 10_000_000.0).to_i64(), whole.to)
+    if end_i <= from_i { fail TrimError { why: "Nothing is left to adjust" } }
+    let clean = whole.clone().with_audio(false, false)
+    let m = clean.cut(from_i, end_i)
+    if m.streams.len() == 0 || m.streams[0].chunks.len() == 0 { fail TrimError { why: "This part has no picture to keep" } }
+    m.wave = .None
+    let anchor = m.streams[0].chunks[0].start
+    let span = end_i - anchor
+    if span <= 0 { fail TrimError { why: "Nothing is left to adjust" } }
+    let target = ((span.to_f64() * 48_000.0) / 10_000_000.0).ceil().to_i64()
+    let blocks: u64 = if target <= 0 { 1 } else { ((target + 1023) / 1024).to_u64() }
+    let frames = blocks * 1024
+    let end_at = frame_at(anchor, blocks)
+    let base = try { base_of(path.clone(), folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
+    let mkv = clip.is_mkv(path)
+    let final = levels_destination(base, mkv)
+    let part = "${final}.part"
+    let mix_tmp = "${part}.mix"
+    let game_tmp = "${part}.game"
+    let voice_tmp = "${part}.voice"
+    defer remove_quiet(part.clone())
+    defer remove_quiet(mix_tmp.clone())
+    defer remove_quiet(game_tmp.clone())
+    defer remove_quiet(voice_tmp.clone())
+    let video_bytes = movie_bytes(m)
+    let need = clip.levels_need(video_bytes, frames.to_f64() / 48_000.0)
+    if !clip.levels_room_ok(win.room(win.folder_of(final.clone())), need) {
+        fail TrimError { why: "Not enough free space to save the new copy" }
+    }
+    if !progress(0) { return .Cancelled }
+    let game_origin = stream_origin(whole, 2, anchor)
+    let voice_origin = stream_origin(whole, 3, anchor)
+    let game_reader = try { win.AudioReader.open(path.clone(), 1)? } catch { win.Error { .. } => fail TrimError { why: "Could not read the game sound of this clip" } }
+    let game_cur = TrackCursor { reader: game_reader, origin: game_origin, anchor }
+    defer game_cur.close()
+    let voice_reader = try { win.AudioReader.open(path.clone(), 2)? } catch { win.Error { .. } => fail TrimError { why: "Could not read the microphone sound of this clip" } }
+    let voice_cur = TrackCursor { reader: voice_reader, origin: voice_origin, anchor }
+    defer voice_cur.close()
+    // A long recording need not be decoded from its start for a part near its end.
+    let back = clip.SECOND
+    let game_seek = anchor - game_origin - back
+    if game_seek > 0 { let _ = game_cur.reader.seek(game_seek) }
+    let voice_seek = anchor - voice_origin - back
+    if voice_seek > 0 { let _ = voice_cur.reader.seek(voice_seek) }
+    let writers = OpenFiles {}
+    defer close_files(move writers)
+    let mix_fd = try { std.sys.Fs.open(mix_tmp.clone(), .Truncate)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write the new copy" } }
+    writers.add(move mix_fd)
+    let game_fd = try { std.sys.Fs.open(game_tmp.clone(), .Truncate)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write the new copy" } }
+    writers.add(move game_fd)
+    let voice_fd = try { std.sys.Fs.open(voice_tmp.clone(), .Truncate)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write the new copy" } }
+    writers.add(move voice_fd)
+    let mix_part = aac_part_new(1)
+    let mix_track = try { level_track_new(move mix_part, anchor, end_at, blocks)? } catch { win.Error { .. } => fail TrimError { why: "Could not make the new sound" } }
+    defer mix_track.stop()
+    let game_part = aac_part_new(2)
+    let game_track = try { level_track_new(move game_part, anchor, end_at, blocks)? } catch { win.Error { .. } => fail TrimError { why: "Could not make the new sound" } }
+    defer game_track.stop()
+    let voice_part = aac_part_new(3)
+    let voice_track = try { level_track_new(move voice_part, anchor, end_at, blocks)? } catch { win.Error { .. } => fail TrimError { why: "Could not make the new sound" } }
+    defer voice_track.stop()
+    let b: u64 = 0
+    while b < blocks {
+        let start = (b * 1024).to_i64()
+        let game = game_cur.take(start, 1024)?
+        let voice = voice_cur.take(start, 1024)?
+        let (gs, vs, raw) = clip.level_buffers(levels, game.view_of(), voice.view_of())
+        mix_track.feed(writers.fds[0], raw.view_of())?
+        game_track.feed(writers.fds[1], gs.view_of())?
+        voice_track.feed(writers.fds[2], vs.view_of())?
+        b += 1
+        if b % 4 == 0 {
+            let pct = std.num.min((b * 79 / blocks).to_u32(), 79)
+            if !progress(pct) { return .Cancelled }
+        }
+    }
+    let mix_chunks = mix_track.finish(writers.fds[0])?
+    let game_chunks = game_track.finish(writers.fds[1])?
+    let voice_chunks = voice_track.finish(writers.fds[2])?
+    let mix_stream = clip.Stream { media: .Audio, name: "Phial", rate: 48_000, channels: 2, config: win.AAC_CONFIG.to_vec(), chunks: mix_chunks }
+    let game_stream = clip.Stream { media: .Audio, name: "Game", rate: 48_000, channels: 2, config: win.AAC_CONFIG.to_vec(), chunks: game_chunks }
+    let voice_stream = clip.Stream { media: .Audio, name: "Voice", rate: 48_000, channels: 2, config: win.AAC_CONFIG.to_vec(), chunks: voice_chunks }
+    m.streams.push(move mix_stream)
+    m.streams.push(move game_stream)
+    m.streams.push(move voice_stream)
+    if !m.fits_times() { fail TrimError { why: "This part is too long to adjust" } }
+    let readers = OpenFiles {}
+    defer close_files(move readers)
+    let source_rd = try { std.sys.Fs.open(path.clone(), .Read)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not read the new sound" } }
+    readers.add(move source_rd)
+    let mix_rd = try { std.sys.Fs.open(mix_tmp.clone(), .Read)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not read the new sound" } }
+    readers.add(move mix_rd)
+    let game_rd = try { std.sys.Fs.open(game_tmp.clone(), .Read)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not read the new sound" } }
+    readers.add(move game_rd)
+    let voice_rd = try { std.sys.Fs.open(voice_tmp.clone(), .Read)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not read the new sound" } }
+    readers.add(move voice_rd)
+    let written = try {
+        write_film_many(readers.fds.view_linear(), m, part.clone(), mkv, 80, 19, progress)?
+    } catch {
+        std.sys.IoError { .. } => fail TrimError { why: "Could not write the new copy" }
+    }
+    if !written { return .Cancelled }
+    let renamed = try { std.sys.Fs.rename(part.clone(), final.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if !renamed { fail TrimError { why: "Could not finish the new copy" } }
+    let bytes = try { std.sys.Fs.stat(final.clone())?.len } catch { std.sys.IoError { .. } => 0u64 }
+    .Ready { path: final, bytes }
+}
+
 /// One clip of a join, in seconds of its own file.
 pub struct JoinPart { pub path: str, pub from: f64, pub to: f64 }
 
@@ -1696,6 +2052,283 @@ priv fn join_film(path: str, mkv: bool, tag: u8) needs { std.sys.Fs } fails { st
     let source = std.sys.Fs.open("${path}.raw", .Read)?
     defer std.sys.Fs.close_quiet(move source)
     write_film(source, m, path, mkv)?
+}
+
+/// Encodes `frames` AAC frames of stereo sound, replacing the frames in `[mute_from, mute_to)`
+/// with digital silence as a turned-off microphone leaves.
+priv fn levels_encode(pcm: [f32], frames: u64, mute_from: u64, mute_to: u64) -> Vec<win.Packet> needs { win.Os, std.Unsafe } fails { win.Error } {
+    let enc = win.Aac.open()?
+    let out: Vec<win.Packet> = []
+    let end_at = win.sample_time((frames * 1024).to_i64())
+    for f in 0..frames + 8 {
+        let block = Vec.filled(2048, 0.0f32)
+        let base = f * 2048
+        for i in 0..2048u64 {
+            if base + i < pcm.len() { block[i] = pcm[base + i] }
+        }
+        let at = win.sample_time((f * 1024).to_i64())
+        let got = enc.encode(at, win.pcm16(block.view_of()))?
+        for p in move got {
+            if p.at < end_at { out.push(move p) }
+        }
+    }
+    enc.close()
+    let from = win.sample_time((mute_from * 1024).to_i64())
+    let to = win.sample_time((mute_to * 1024).to_i64())
+    for i in 0..out.len() {
+        if out[i].at >= from && out[i].at < to { out[i].bytes = clip.silence(1) }
+    }
+    move out
+}
+
+priv fn levels_track(mut raw: Vec<u8>, move packets: Vec<win.Packet>, name: str) -> clip.Stream {
+    let s = clip.Stream { media: .Audio, name: name.clone(), rate: 48_000, channels: 2, config: win.AAC_CONFIG.to_vec() }
+    let at: u64 = 0
+    while at < packets.len() {
+        let n = std.num.min(47u64, packets.len() - at)
+        let c = clip.Chunk { start: packets[at].at, samples: [], bytes: 0, offset: raw.len() }
+        for k in 0..n {
+            let p = packets[at + k]
+            c.samples.push(clip.Sample { at: p.at, size: p.bytes.len().to_u32() })
+            c.bytes += p.bytes.len()
+            raw.push_bytes(p.bytes.view_of())
+        }
+        s.chunks.push(move c)
+        at += n
+    }
+    move s
+}
+
+/// A three second clip of Phial's shape with a game tone and click, a microphone tone with a gap,
+/// and marks, place, match result, notes and a waveform to keep or leave out.
+priv fn levels_film(path: str, mkv: bool) needs { std.sys.Fs, win.Os, std.Unsafe } fails { std.sys.IoError, win.Error } {
+    let rate = 48_000u64
+    let seconds = 3u64
+    let total = seconds * rate
+    let game: Vec<f32> = Vec.filled(total * 2, 0.0f32)
+    let voice: Vec<f32> = Vec.filled(total * 2, 0.0f32)
+    let mix: Vec<f32> = Vec.filled(total * 2, 0.0f32)
+    let gap_from = 18 * rate / 10
+    let gap_to = 22 * rate / 10
+    let click_at = 15 * rate / 10
+    let click2_at = 26 * rate / 10
+    let click_len = rate / 50
+    for i in 0..total {
+        let t = i.to_f32() / rate.to_f32()
+        let tone = std.f32.sin(t * 6.2831853 * 440.0) * 0.3
+        let v = if i >= gap_from && i < gap_to { 0.0f32 } else { std.f32.sin(t * 6.2831853 * 880.0) * 0.2 }
+        let burst = if i >= click_at && i < click_at + click_len {
+            std.f32.sin((i - click_at).to_f32() / 48.0 * 6.2831853) * 0.25
+        } else if i >= click2_at && i < click2_at + click_len {
+            std.f32.sin((i - click2_at).to_f32() / 48.0 * 6.2831853) * 0.25
+        } else { 0.0f32 }
+        let g = tone + burst
+        game[i * 2] = g
+        game[i * 2 + 1] = g
+        voice[i * 2] = v
+        voice[i * 2 + 1] = v
+        mix[i * 2] = g + v
+        mix[i * 2 + 1] = g + v
+    }
+    let frames = (total + 1023) / 1024
+    let mute_from = (gap_from + 1023) / 1024
+    let mute_to = (gap_to + 1023) / 1024
+    let game_p = levels_encode(game.view_of(), frames, 0, 0)?
+    let voice_p = levels_encode(voice.view_of(), frames, mute_from, mute_to)?
+    let mix_p = levels_encode(mix.view_of(), frames, 0, 0)?
+    let m = clip.Movie {
+        from: 0, to: 3 * clip.SECOND, place: "Mirage", session: true
+        marks: [clip.Mark { at: clip.SECOND, what: .Kill }]
+        notes: [clip.MarkNote { at_ms: 500, text: "early" }, clip.MarkNote { at_ms: 2000, text: "late" }]
+        summary: .Some(clip.Summary { champion: "Ahri", id: "Ahri", kills: 12, result: "Win" })
+        wave: .Some(clip.Wave { hz: 4, has_voice: true, game: [10u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120], voice: [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] })
+    }
+    let raw: Vec<u8> = []
+    let v = clip.Stream { media: .Video, width: 320, height: 180, config: b"\x01\x64\x00\x29avcC".to_vec() }
+    for i in 0..3i64 {
+        let c = clip.Chunk { start: i * clip.SECOND, samples: [], bytes: 0, offset: raw.len() }
+        for k in 0..30i64 {
+            let at = i * clip.SECOND + k * clip.SECOND / 30
+            c.samples.push(clip.Sample { at, size: 8 })
+            c.bytes += 8
+            for j in 0..8u64 { raw.push((i * 16 + k).to_u8() ^ j.to_u8()) }
+        }
+        v.chunks.push(move c)
+    }
+    m.streams.push(move v)
+    m.streams.push(levels_track(mut raw, move mix_p, "Phial"))
+    m.streams.push(levels_track(mut raw, move game_p, "Game"))
+    m.streams.push(levels_track(mut raw, move voice_p, "Voice"))
+    std.sys.Fs.write("${path}.raw", raw)?
+    let fd = std.sys.Fs.open("${path}.raw", .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    write_film(fd, m, path, mkv)?
+}
+
+priv fn levels_decoded(path: str, ordinal: u64) -> Vec<f32> needs { win.Os, std.Unsafe } {
+    let r = try { win.AudioReader.open(path, ordinal)? } catch { win.Error { .. } => return [] }
+    defer r.close()
+    let out: Vec<f32> = []
+    loop {
+        let got = try { r.read()? } catch { win.Error { .. } => break }
+        let .Some(chunk) = got else { break }
+        for x in chunk.samples { out.push(x) }
+    }
+    move out
+}
+
+priv fn levels_rms(samples: [f32], from_frame: u64, to_frame: u64) -> f32 {
+    let sum: f32 = 0.0
+    let n: u64 = 0
+    let last = std.num.min(to_frame, samples.len() / 2)
+    let first = std.num.min(from_frame, last)
+    for i in first..last {
+        let l = samples[i * 2]
+        let r = samples[i * 2 + 1]
+        sum += l * l + r * r
+        n += 2
+    }
+    if n == 0 { 0.0 } else { std.f32.sqrt(sum / n.to_f32()) }
+}
+
+priv fn levels_peak(samples: [f32]) -> f32 {
+    let peak: f32 = 0.0
+    for x in samples {
+        let a = if x < 0.0 { 0.0 - x } else { x }
+        if a > peak { peak = a }
+    }
+    peak
+}
+
+priv fn levels_click_at(samples: [f32], from: u64, to: u64) -> i64 {
+    let best = -1i64
+    let high: f32 = 0.0
+    let last = std.num.min(to, samples.len() / 2)
+    if from >= last { return best }
+    for i in from..last {
+        let l = std.f32.abs(samples[i * 2])
+        let r = std.f32.abs(samples[i * 2 + 1])
+        let a = if l > r { l } else { r }
+        if a > high { high = a; best = i.to_i64() }
+    }
+    best
+}
+
+test "sound levels keeps the pictures, scales the sounds, keeps the click and leaves the original" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host } {
+        let _ = win.Api.co_initialize(0, 2)
+        let _ = win.Api.mf_startup(win.MF_VERSION, 1)
+        let td = try { std.r#test.TempDir.with_prefix("phial_levels")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path().clone()
+        let dir = "${root}\\DOOM"
+        let a = "${dir}\\a.mp4"
+        let b = "${dir}\\b.mkv"
+        let ok = try { std.sys.Fs.make_dir_all(dir)?; levels_film(a.clone(), false)?; levels_film(b.clone(), true)?; true } catch { std.sys.IoError { .. } | win.Error { .. } => false }
+        assert ok
+        let before_a = try { std.sys.Fs.read(a.clone())? } catch { std.sys.IoError { .. } => [] }
+        let before_b = try { std.sys.Fs.read(b.clone())? } catch { std.sys.IoError { .. } => [] }
+        let levels = clip.Levels { game: 50, voice: 200 }
+        let first = try { export_levels(a.clone(), 0.5, 2.5, levels, "", { _ => true })? } catch { TrimError { .. } => LevelsExport.Cancelled }
+        let .Ready { path, bytes } = first else { assert false; return }
+        assert path == "${dir}\\a levels.mp4" && bytes > 0
+        let m = try { read_whole(path.clone())? } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => clip.Movie {} }
+        assert m.has_separate_audio() && m.streams.len() == 4
+        assert m.wave.is_none() && !m.session && m.place == "Mirage"
+        assert m.marks == [clip.Mark { at: clip.SECOND / 2, what: .Kill }]
+        assert m.notes == [clip.MarkNote { at_ms: 0, text: "early" }, clip.MarkNote { at_ms: 1500, text: "late" }]
+        assert m.summary == .Some(clip.Summary { champion: "Ahri", id: "Ahri", kills: 12, result: "Win" })
+        // Pictures are copied, bytes and all, and the cut starts at the key frame before the grips.
+        let src_m = try { read_whole(a.clone())? } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => clip.Movie {} }
+        let video_only = src_m.clone().with_audio(false, false)
+        let cut = video_only.cut(clip.SECOND / 2, 5 * clip.SECOND / 2)
+        let src_bytes = try { std.sys.Fs.read(a.clone())? } catch { std.sys.IoError { .. } => [] }
+        let out_bytes = try { std.sys.Fs.read(path.clone())? } catch { std.sys.IoError { .. } => [] }
+        assert m.streams[0].chunks.len() == cut.streams[0].chunks.len()
+        for i in 0..cut.streams[0].chunks.len() {
+            let oc = m.streams[0].chunks[i]
+            let sc = cut.streams[0].chunks[i]
+            assert oc.start == sc.start - clip.SECOND / 2
+            assert oc.bytes == sc.bytes
+            let oo = oc.offset
+            let so = sc.offset
+            for j in 0..oc.bytes {
+                assert out_bytes[oo + j] == src_bytes[so + j]
+            }
+        }
+        // Sound levels and timing in the copy.
+        let src_game = levels_decoded(a.clone(), 1)
+        let src_voice = levels_decoded(a.clone(), 2)
+        let out_game = levels_decoded(path.clone(), 1)
+        let out_voice = levels_decoded(path.clone(), 2)
+        let out_mix = levels_decoded(path.clone(), 0)
+        assert src_game.len() > 60_000 && out_game.len() > 60_000 && out_mix.len() > 60_000 && out_voice.len() > 60_000
+        let g_from = 6 * 48_000 / 10
+        let g_to = 9 * 48_000 / 10
+        let src_g = levels_rms(src_game.view_of(), g_from, g_to)
+        let src_v = levels_rms(src_voice.view_of(), g_from, g_to)
+        let out_g = levels_rms(out_game.view_of(), g_from, g_to)
+        let out_v = levels_rms(out_voice.view_of(), g_from, g_to)
+        let out_m = levels_rms(out_mix.view_of(), g_from, g_to)
+        assert std.f32.abs(out_g / src_g - 0.5) < 0.08
+        assert std.f32.abs(out_v / src_v - 2.0) < 0.16
+        let want_mix = std.f32.sqrt((0.5 * src_g) * (0.5 * src_g) + (2.0 * src_v) * (2.0 * src_v))
+        assert std.f32.abs(out_m / want_mix - 1.0) < 0.12
+        // The click on the game track stays where it was, within 5 ms.
+        let c_from = 14 * 48_000 / 10
+        let c_to = 16 * 48_000 / 10
+        let src_click = levels_click_at(src_game.view_of(), c_from, c_to)
+        let out_click = levels_click_at(out_game.view_of(), c_from, c_to)
+        assert src_click > 0 && out_click > 0
+        let diff = out_click - src_click
+        assert diff >= -240 && diff <= 240
+        // The microphone's quiet stretch stays quiet in the right place.
+        let gap_rms = levels_rms(out_voice.view_of(), 19 * 48_000 / 10, 21 * 48_000 / 10)
+        let after_rms = levels_rms(out_voice.view_of(), 23 * 48_000 / 10, 24 * 48_000 / 10)
+        assert gap_rms < 0.005 && after_rms > 0.1
+        assert try { std.sys.Fs.read(a.clone())? } catch { std.sys.IoError { .. } => [] } == before_a
+        // A copy from a later part seeks to it, takes the next name and keeps the click in place.
+        let later = try { export_levels(a.clone(), 2.3, 2.9, clip.Levels {}, "", { _ => true })? } catch { TrimError { .. } => LevelsExport.Cancelled }
+        let .Ready { path: path2, .. } = later else { assert false; return }
+        assert path2 == "${dir}\\a levels 2.mp4"
+        let later_game = levels_decoded(path2.clone(), 1)
+        assert later_game.len() > 10_000
+        let src_click2 = levels_click_at(src_game.view_of(), 25 * 48_000 / 10, 27 * 48_000 / 10)
+        let out_click2 = levels_click_at(later_game.view_of(), 5 * 48_000 / 10, 7 * 48_000 / 10)
+        assert src_click2 > 0 && out_click2 > 0
+        let seek_diff = out_click2 - (src_click2 - 2 * 48_000)
+        assert seek_diff >= -240 && seek_diff <= 240
+        // 200 % on both stays below full scale.
+        let loud = try { export_levels(a.clone(), 0.5, 2.5, clip.Levels { game: 200, voice: 200 }, "", { _ => true })? } catch { TrimError { .. } => LevelsExport.Cancelled }
+        let .Ready { path: path3, .. } = loud else { assert false; return }
+        assert path3 == "${dir}\\a levels 3.mp4"
+        let loud_mix = levels_decoded(path3.clone(), 0)
+        let peak = levels_peak(loud_mix.view_of())
+        assert peak > 0.7 && peak < 0.98
+        // MKV stays MKV and plays, with the voice at its new level.
+        let k = try { export_levels(b.clone(), 0.5, 2.5, clip.Levels { game: 100, voice: 150 }, "", { _ => true })? } catch { TrimError { .. } => LevelsExport.Cancelled }
+        let .Ready { path: path4, .. } = k else { assert false; return }
+        assert path4 == "${dir}\\b levels.mkv"
+        let km = try { read_whole(path4.clone())? } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => clip.Movie {} }
+        assert km.has_separate_audio() && km.streams.len() == 4
+        let km_voice = levels_decoded(path4.clone(), 2)
+        let src_b_voice = levels_decoded(b.clone(), 2)
+        assert km_voice.len() > 10_000
+        let b_src = levels_rms(src_b_voice.view_of(), g_from, g_to)
+        let b_out = levels_rms(km_voice.view_of(), g_from, g_to)
+        assert std.f32.abs(b_out / b_src - 1.5) < 0.15
+        // Cancelling removes its part and sidecars and leaves the source as it was.
+        let before_count = entries(dir).len()
+        let calls: u64 = 0
+        let cancelled = try { export_levels(a.clone(), 0.5, 2.5, levels, "", { _ => calls += 1; calls < 3 })? } catch { TrimError { .. } => LevelsExport.Ready { path: "", bytes: 0 } }
+        assert cancelled is .Cancelled
+        assert entries(dir).len() == before_count
+        for e in entries(dir) { assert !e.name.ends_with(".part") && !e.name.ends_with(".mix") && !e.name.ends_with(".game") && !e.name.ends_with(".voice") }
+        assert try { std.sys.Fs.read(b.clone())? } catch { std.sys.IoError { .. } => [] } == before_b
+        // A file that is not there is refused in plain words.
+        let missing = try { let _ = export_levels("${dir}\\nothere.mp4", 0.0, 1.0, levels, "", { _ => true })?; Option<str>.None } catch { TrimError { why } => Option<str>.Some(why) }
+        assert missing == .Some("Could not read the clip file")
+    } }
 }
 
 test "slow motion copies the kept part without sound, leaves the original, and cancels cleanly" {

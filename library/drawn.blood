@@ -2476,6 +2476,101 @@ test "the slow motion panel shows length, pictures and no sound, and its keys pr
     }
 }
 
+test "the open clip's menu offers Sound levels only with both tracks, fits at 760 and 1120, and presses" {
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        for maxed in [false, true] {
+            let i = some_clip("a.mp4", true)
+            if maxed { i.taped = true; i.auto = "Laughter" }
+            let d = on_page(i.clone(), [i.clone()], false)
+            d.s.with_open({ mut o => o.multi_audio = true })
+            d.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0 })
+            let w = drawn_at(d, [wide, high])
+            let .Some(row) = w.rect_of(panel.child("levels")) else { assert false; return }
+            let .Some(all) = w.rect_of(panel) else { assert false; return }
+            let .Some(last) = w.rect_of(panel.child("delete")) else { assert false; return }
+            assert all.x >= 0.0 && all.x + all.w <= wide + 0.6 && all.y >= 0.0 && all.y + all.h <= high + 0.5
+            assert last.y + last.h <= high + 0.5 && last.h >= 26.0
+            let .Some(lbl) = w.rect_of(panel.child("levels").child("face").child("label")) else { assert false; return }
+            assert lbl.x >= row.x - 0.5 && lbl.x + lbl.w <= row.x + row.w + 0.5 && row.h >= 26.0
+            press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .SoundLevels
+            // Without separate game and microphone tracks there is no row.
+            let d0 = on_page(i.clone(), [i.clone()], false)
+            d0.s.menu = .Some(Menu { index: 0, x: 300.0, y: high - 40.0 })
+            let w0 = drawn_at(d0, [wide, high])
+            assert w0.rect_of(panel.child("levels")).is_none()
+            // And the list's menu does not offer it either.
+            let d2 = Drawn { s: State {
+                host: 0, settings: clip.Settings {}, all_items: [i.clone()], items: [i.clone()],
+                page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 300.0 })
+            } }
+            let w2 = drawn_at(d2, [wide, high])
+            assert w2.rect_of(panel.child("levels")).is_none()
+        }
+    }
+}
+
+test "the sound levels question has both sliders and numbers, fits at 760 and 1120, and offers Save only when changed" {
+    let panel = ui.key("window").child("question").child("place").child("panel")
+    for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
+        for (game, voice) in [(100u32, 100u32), (50u32, 200u32), (200u32, 25u32)] {
+            let ask = LevelsAsk { path: "a.mp4", from: 0.5, to: 2.5, levels: clip.Levels { game, voice }, folder: "", title: "A" }
+            let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Clips, asking_levels: .Some(ask) } }
+            let w = drawn_at(d, [wide, high])
+            let .Some(all) = w.rect_of(panel) else { assert false; return }
+            assert all.x >= -0.5 && all.x + all.w <= wide + 0.5 && all.y >= -0.5 && all.y + all.h <= high + 0.5
+            let .Some(what) = w.rect_of(panel.child("what")) else { assert false; return }
+            assert what.x >= all.x - 0.5 && what.x + what.w <= all.x + all.w + 0.5 && what.y >= all.y - 0.5 && what.y + what.h <= all.y + all.h + 0.5
+            for key in ["game", "microphone"] {
+                let .Some(row) = w.rect_of(panel.child(key)) else { assert false; return }
+                let .Some(lbl) = w.rect_of(panel.child(key).child("name").child("label")) else { assert false; return }
+                let .Some(sl) = w.rect_of(panel.child(key).child("slider")) else { assert false; return }
+                let .Some(pc) = w.rect_of(panel.child(key).child("percent").child("n")) else { assert false; return }
+                assert row.x >= all.x - 0.5 && row.x + row.w <= all.x + all.w + 0.5
+                assert row.y >= all.y - 0.5 && row.y + row.h <= all.y + all.h + 0.5
+                assert lbl.x >= row.x - 0.5 && lbl.x + lbl.w <= row.x + row.w + 0.5
+                assert sl.x >= lbl.x + lbl.w - 0.5 && sl.x + sl.w <= pc.x + 0.5
+                assert pc.x + pc.w <= row.x + row.w + 0.5
+            }
+            let .Some(cancel) = w.rect_of(panel.child("answers").child("cancel").child("hit")) else { assert false; return }
+            let changed = game != 100 || voice != 100
+            if changed {
+                let .Some(save) = w.rect_of(panel.child("answers").child("save").child("hit")) else { assert false; return }
+                assert save.x >= all.x && save.x + save.w <= all.x + all.w + 0.5 && save.x >= cancel.x + cancel.w - 0.5
+                press_at(mut d, mut w, [save.x + save.w / 2.0, save.y + save.h / 2.0])
+                assert d.said.len() == 1 && d.said[0] is .StartLevels
+                w.input_with(mut d, .Key { key: .Enter }, show_drawn, hear_drawn)
+                assert d.said[d.said.len() - 1] is .StartLevels
+            } else {
+                assert w.rect_of(panel.child("answers").child("save")).is_none()
+                w.input_with(mut d, .Key { key: .Enter }, show_drawn, hear_drawn)
+                assert d.said.len() == 0
+            }
+            press_at(mut d, mut w, [cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0])
+            assert d.said[d.said.len() - 1] is .CloseLevels
+            w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+            assert d.said[d.said.len() - 1] is .CloseLevels
+        }
+    }
+    // Each slider steps by 5 and says which side changed.
+    let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Clips, asking_levels: .Some(LevelsAsk { path: "a.mp4", from: 0.0, to: 2.0, levels: clip.Levels { game: 100, voice: 195 }, title: "A" }) } }
+    let w = drawn_at(d, [1120.0, 760.0])
+    let .Some(gs) = w.rect_of(panel.child("game").child("slider")) else { assert false; return }
+    let gy = gs.y + gs.h / 2.0
+    w.input_with(mut d, .Down { x: gs.x + gs.w / 2.0, y: gy }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Move { x: gs.x + gs.w - 4.0, y: gy }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Up { x: gs.x + gs.w - 4.0, y: gy }, show_drawn, hear_drawn)
+    assert d.said.len() >= 1 && d.said[d.said.len() - 1] is .PickLevel { game: true, value: 200 }
+    let .Some(vs) = w.rect_of(panel.child("microphone").child("slider")) else { assert false; return }
+    let vy = vs.y + vs.h / 2.0
+    let before = d.said.len()
+    w.input_with(mut d, .Down { x: vs.x + 20.0, y: vy }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Move { x: vs.x + 4.0, y: vy }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Up { x: vs.x + 4.0, y: vy }, show_drawn, hear_drawn)
+    assert d.said.len() > before && d.said[d.said.len() - 1] is .PickLevel { game: false, value: 0 }
+}
+
 test "the menu offers session changes only by session, fits the smallest window and a usual one, and presses" {
     let t0: i64 = 1_700_000_000_000_000_000
     let min: i64 = 60_000_000_000

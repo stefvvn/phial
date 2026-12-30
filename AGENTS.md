@@ -25,7 +25,9 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Clips are as loud as the game was, whatever Windows' volume is: most outputs are recorded after it, so
   `Listener` makes up for it. Try at 30 % volume too.
 - Sound and picture start together in the file, without its edit list: Windows' player ignores that
-  (`Movie.align`).
+  (`Movie.align`). Sound levels copies (`clip/levels.blood`, `export_levels` in `library/files.blood`) keep the pictures,
+  make the three sound tracks anew from the game and microphone with a soft look-ahead limiter, leave quiet sound at
+  100 %/100 % unchanged, work in pieces, and never change the original.
 - Clips are asked for with hotkeys first, and with the Stream Deck plugin, which sends no keys.
 - Settings from older versions keep working: new fields have defaults.
 - Pages do not move as things load. Have what a page shows ready before it is drawn.

@@ -60,6 +60,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if s.asking is .Some(a) { seen.title = ask_upload(a, mut v) }
         if s.asking_smaller is .Some(a) { smaller_question(a, mut v) }
         if s.asking_slow is .Some(a) { slow_question(a, mut v) }
+        if s.asking_levels is .Some(a) { levels_question(a, mut v) }
         if s.stop_asked { ask_stop(mut v) }
         if s.leave_asked { ask_sign_out(mut v) }
         // Above the strip, which is in the way of it.
@@ -154,6 +155,38 @@ priv fn slow_question(a: SlowAsk, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// Asks how loud to make the game and the microphone in the open clip's trimmed part.
+priv fn levels_question(a: LevelsAsk, mut v: ui.View<Msg>) needs { Skin } {
+    question(mut v, "Sound levels", .CloseLevels) { mut v => levels_body(a, mut v) }
+}
+
+priv fn levels_body(a: LevelsAsk, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let changed = !a.levels.unchanged()
+    v.text("what", "Make the game or the microphone louder or quieter in the trimmed part. The original stays as it is.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
+    level_row(mut v, "game", "Game", a.levels.game, true)
+    level_row(mut v, "microphone", "Microphone", a.levels.voice, false)
+    v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.space()
+        button(mut v, "cancel", "Cancel", .Glass, .CloseLevels)
+        if changed { button(mut v, "save", "Save", .Blood, .StartLevels) }
+    }
+    if changed { v.key(.Enter, ui.Mods {}, .StartLevels) }
+}
+
+priv fn level_row(mut v: ui.View<Msg>, key: str, title: str, now: u32, game: bool) needs { Skin } {
+    let t = look()
+    v.row(key, ui.Box { align: .Center, h: .Fixed(34.0), gap: 10.0 }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed(96.0), align: .Center }) { mut v =>
+            v.text("label", title, v.style(text_style(13.0, ui.FACE_REGULAR, t.text)))
+        }
+        level_bar(mut v, "slider", title, now, 200.0, { n => .PickLevel { game, value: n } })
+        v.row("percent", ui.Box { w: .Fixed(42.0), justify: .End, align: .Center }) { mut v =>
+            v.text("n", "${now}%", v.style(text_style(12.5, ui.FACE_REGULAR, t.text)))
+        }
+    }
+}
+
 priv fn slow_choice(mut v: ui.View<Msg>, a: SlowAsk, choice: clip.SlowChoice, key: str) needs { Skin } {
     let t = look()
     let on = a.choice == choice
@@ -238,7 +271,8 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let sessions = if n == 1 && listed && s.settings.by_session { s.session_actions(m.index) } else { SessionActions {} }
     let session_rows: f32 = (if sessions.split { 1.0 } else { 0.0 }) + (if sessions.join { 1.0 } else { 0.0 }) + (if sessions.undo { 1.0 } else { 0.0 })
     let slow = !listed && n == 1 && video
-    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 13.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } + session_rows + if reaction.is_some() { 2.0 } else { 0.0 } + if slow { 1.0 } else { 0.0 } }
+    let levels = slow && if s.open is .Some(o) { o.item.path == path && o.multi_audio } else { false }
+    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 13.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } + session_rows + if reaction.is_some() { 2.0 } else { 0.0 } + if slow { 1.0 } else { 0.0 } + if levels { 1.0 } else { 0.0 } }
     let starred = !s.targets().any({ p => !s.starred(p) })
     // All of it fits in the smallest window too.
     let tall = std.num.min(MENU_ROW, (v.height() - 20.0) / rows)
@@ -271,6 +305,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 if n == 1 && video { menu_row(mut v, tall, "upright", "Save upright", "\u{e123}", false, .StartUpright) }
                 if n == 1 && video { menu_row(mut v, tall, "cover", "Cover parts", "\u{ed1a}", false, .StartCover) }
                 if slow { menu_row(mut v, tall, "slow", "Slow motion…", "\u{e916}", false, .SlowMotion) }
+                if levels { menu_row(mut v, tall, "levels", "Sound levels…", "\u{e767}", false, .SoundLevels) }
                 if smaller { menu_row(mut v, tall, "smaller", "Make smaller", "\u{e73f}", false, .MakeSmaller) }
                 if n == 1 { menu_row(mut v, tall, "show", "Show in folder", "folder", false, .Reveal) }
                 if saves { menu_row(mut v, tall, "save_highlights", "Save highlights", "\u{e786}", false, .SaveHighlights) }
@@ -417,6 +452,7 @@ priv fn export_strip(dw: ExportWork, bottom: f32, mut v: ui.View<Msg>) needs { S
                         .Join => if dw.cancelling { "Cancelling join…" } else { "Joining · ${dw.percent}%" }
                         .Smaller => if dw.cancelling { "Stopping making smaller…" } else if dw.total > 1 { "Making smaller, ${dw.at} of ${dw.total} · ${dw.percent}%" } else { "Making smaller · ${dw.percent}%" }
                         .Slow => if dw.cancelling { "Cancelling slow copy…" } else { "Saving slow copy · ${dw.percent}%" }
+                        .Levels => if dw.cancelling { "Cancelling sound levels…" } else { "Saving sound levels · ${dw.percent}%" }
                         .Recap => if dw.cancelling { "Cancelling recap…" } else { "Saving recap · ${dw.percent}%" }
                         .Discord => if dw.cancelling { "Cancelling Discord export…" } else { "Preparing for Discord · ${dw.percent}%" }
                     }
