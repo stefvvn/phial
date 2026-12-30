@@ -500,7 +500,9 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.menu = .None
     if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.choosing_game || s.upload_asks() { return }
     if s.page == .Clip {
+        if s.full.on { return }
         if s.open is .Some(o) {
+            if o.upright.is_some() { return }
             for i in 0..s.items.len() { if s.items[i].path == o.item.path { s.menu = .Some(Menu { index: i, x, y }); break } }
         }
         return
@@ -1807,15 +1809,15 @@ priv fn State.start_upright(mut s: State, d: Desk, targets: Vec<str>) needs { wi
 /// Starts saving the open clip upright between the trim grips, with the sounds that are kept.
 priv fn State.save_upright(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let job = Option<(str, f64, f64, bool, bool, f32, str)>.None
+    let job = Option<(str, f64, f64, bool, bool, f32, str, [u32; 2])>.None
     if s.open is .Some(o) {
         if o.item.video {
-            if o.upright is .Some(focus) { job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, focus, o.item.heading())) }
+            if o.upright is .Some(focus) { job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, focus, o.item.heading(), o.whole)) }
         }
     }
-    let .Some((path, from, to, keep_game, keep_voice, focus, title)) = job else { return }
+    let .Some((path, from, to, keep_game, keep_voice, focus, title, seen)) = job else { return }
     d.begin_export()
-    d.add(.Upright { path, from, to, keep_game, keep_voice, focus })
+    d.add(.Upright { path, from, to, keep_game, keep_voice, focus, seen })
     s.waiting += 1
     s.exporting = .Some(ExportWork { title, kind: .Upright })
     s.with_open({ mut o => o.upright = .None })

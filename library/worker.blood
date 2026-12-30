@@ -24,7 +24,7 @@ pub enum Job {
     /// Compress/prepare a clip under Discord's file-size limit and put it in the Discord cache.
     Discord { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, limit_mb: u32 }
     /// Save the kept part of a clip as an upright 1080 by 1920 MP4 beside it.
-    Upright { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, focus: f32 }
+    Upright { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, focus: f32, seen: [u32; 2] }
 }
 
 pub enum Done {
@@ -213,10 +213,10 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
                 TrimError { why } => .DiscordError { why, stats: export_result(start, win.performance_sample(), peak, count, "Failed", 0) }
             }
         }
-        .Upright { path, from, to, keep_game, keep_voice, focus } => {
+        .Upright { path, from, to, keep_game, keep_voice, focus, seen } => {
             d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
             try {
-                match export_upright(path, from, to, keep_game, keep_voice, focus, { pct => export_step(d, pct) })? {
+                match export_upright(path, from, to, keep_game, keep_voice, focus, seen, { pct => export_step(d, pct) })? {
                     .Ready { path, bytes } => Done.Upright { path, bytes }
                     .Cancelled => Done.UprightCancelled
                 }

@@ -382,7 +382,7 @@ pub enum UprightExport {
 
 /// Saves `[from, to]` of `path` as an upright 1080 by 1920 MP4 beside it, keeping the part of the
 /// width around `focus`, and the sounds that are kept. The result is written under a temporary name
-/// and renamed when it is whole. Only that temporary file is removed when it fails or is cancelled.
+/// and renamed when it is whole. `seen` is its size as the window played it. Only that temporary file is removed when it fails or is cancelled.
 pub fn export_upright(
     path: str,
     from: f64,
@@ -390,10 +390,16 @@ pub fn export_upright(
     keep_game: bool,
     keep_voice: bool,
     focus: f32,
+    seen: [u32; 2],
     progress: |u32| -> bool,
 ) -> UprightExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
     let info = about(path)
-    if info.w == 0 || info.h == 0 { fail TrimError { why: "Could not read the size of this clip" } }
+    if info.w == 0 || info.h == 0 {
+        // A film of another program. The window knows its size from playing it.
+        if seen[0] < 32 || seen[1] < 32 { fail TrimError { why: "Could not read the size of this clip" } }
+        info.w = seen[0]
+        info.h = seen[1]
+    }
     let from_sec = std.num.max(from, 0.0)
     let to_sec = if to > from_sec { std.num.min(to, from_sec + 24.0 * 3600.0) } else { from_sec + 0.1 }
     let src_fps = if info.frame_sec > 0.001 { std.f64.round(1.0 / info.frame_sec).to_u32() } else { 60 }
@@ -449,10 +455,11 @@ priv fn upright_destination(path: str) -> str needs { std.sys.Fs } {
 
 /// A temporary name of our own that is not there yet.
 priv fn upright_temp(final: str) -> str needs { std.sys.Fs } {
-    let out = "${final}.part"
+    // Not .part: the recorder takes those for recordings to finish.
+    let out = "${final}.new"
     let n: u64 = 2
     while exists_or_true(out) {
-        out = "${final}.${n}.part"
+        out = "${final}.${n}.new"
         n += 1
     }
     out

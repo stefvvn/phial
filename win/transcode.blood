@@ -57,8 +57,8 @@ pub fn transcode(
     Api.text_free(src_bstr)
     release(r_attrs)
     let reader = rd64(scratch, 0)
-    ok(r_hr, "open clip for Discord export")?
-    if reader == 0 { fail Error { what: "open clip for Discord export", hr: 0x8000_4005u32 } }
+    ok(r_hr, "open this clip")?
+    if reader == 0 { fail Error { what: "open this clip", hr: 0x8000_4005u32 } }
     defer release(reader)
 
     // Discover actual video and audio stream indices: Windows Media Foundation's MP4 source
@@ -163,7 +163,7 @@ pub fn transcode(
     if writer == 0 {
         writer = open_sink_writer(create_writer, dst_path, false, scratch)
     }
-    if writer == 0 { fail Error { what: "create Discord MP4 writer", hr: 0x8000_4005u32 } }
+    if writer == 0 { fail Error { what: "create the new MP4", hr: 0x8000_4005u32 } }
     defer release(writer)
 
     let v_out = media_type()?
@@ -208,7 +208,7 @@ pub fn transcode(
         }
     }
 
-    ok(Call.i0(method(writer, IMFSinkWriter_BeginWriting), writer), "start writing Discord clip")?
+    ok(Call.i0(method(writer, IMFSinkWriter_BeginWriting), writer), "start writing the new clip")?
 
     // ---- 3. Seek slightly before `from` so decode begins cleanly from the preceding keyframe ----
     let start_ticks = (std.num.max(from_sec + lead_sec, 0.0) * 10_000_000.0).to_i64()
@@ -311,7 +311,7 @@ pub fn transcode(
     if !wrote_any_video {
         fail Error { what: "transcode any video frames", hr: 0x8000_4005u32 }
     }
-    ok(Call.i0(method(writer, IMFSinkWriter_Finalize), writer), "finish writing Discord clip")?
+    ok(Call.i0(method(writer, IMFSinkWriter_Finalize), writer), "finish writing the new clip")?
     let bytes = try { std.sys.Fs.stat(dst_path)?.len } catch { std.sys.IoError { .. } => 0 }
     .Done(bytes)
 }
@@ -413,7 +413,9 @@ priv fn upright_sample(sample: u64, cut: clip.Upright, named_stride: i32, scratc
 
 priv fn open_sink_writer(create_writer: u64, dst_path: str, hardware: bool, scratch: u64) -> u64 needs { Os, std.Unsafe } {
     let attrs: u64 = 0
-    if Api.mf_create_attributes(mut attrs, 1) < 0 { return 0 }
+    if Api.mf_create_attributes(mut attrs, 2) < 0 { return 0 }
+    // Otherwise Windows takes the kind of file from the end of its name, and what is not whole yet is no .mp4.
+    let _ = set_guid(attrs, MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4)
     if hardware { let _ = set_u32(attrs, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1) }
     // Note: MF_MPEG4SINK_MOOV_BEFORE_MDAT must NOT be set with MFCreateSinkWriterFromURL, because
     // the URL-created byte stream is write-only and Finalize() fails with E_ACCESSDENIED (0x80070005).
