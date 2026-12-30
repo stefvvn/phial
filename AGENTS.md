@@ -286,6 +286,18 @@ The encoder puts the pictures of every copy on an even grid of the rate it is gi
 the middle gap between pictures (`frame_duration`, `clip.usual_rate`), never the average: 58 for a film of 60 drops one
 picture in thirty.
 
+**Save picture** is in the right-click menu of the open clip, on its page only, and on `S` on its page and in full screen
+(`P` goes to the previous moment). It saves the picture on show, at the film's own size, as a PNG in the folder of that
+game's screenshots, or `save_folder` for a clip of another folder (`picture_path`, `clip.stamped_name`); a taken name gets
+a number, it is written as `.part` and renamed when whole, and the message says "Saved the picture" or why not. The time
+is not `o.at` or where a seek is headed: it is the presentation time of the last picture the player read out
+(`Player.shown`, kept with the picture in `Player.fetch`), so a seek not arrived still saves the picture on show, and
+before the first picture the ask waits (`save_picture` in `Opened`). The worker (`win.frame_at`) plays its own silent
+player from just before that tick to the frame of the same tick, then matches it against the film's decoded NV12 from
+the source reader and makes the RGBA again with the nearest chroma and the film's own matrix and range, so the colours
+match ffmpeg and the frame is the one on show, not its neighbour or the key frame before. A film of another folder is
+never changed.
+
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
   Without the second step the program has a console and no icon.

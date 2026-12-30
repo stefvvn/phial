@@ -35,7 +35,7 @@ pub fn State.wait_to_tell(mut s: State) {
 /// The keyboard's way to the same. See `clip_keys`.
 priv fn keys_for(msg: Msg) -> str {
     match msg {
-        .Play => "Space", .Mute => "M", .Full => "F", .ToggleLoop => "L", .Highlights => "H", .Speed => "[  ]", .Copy => "Ctrl C", .Delete => "Del", .Go(.Clips) | .SelectNone => "Esc"
+        .Play => "Space", .Mute => "M", .Full => "F", .ToggleLoop => "L", .Highlights => "H", .Speed => "[  ]", .Copy => "Ctrl C", .Delete => "Del", .SavePicture => "S", .Go(.Clips) | .SelectNone => "Esc"
         .StepMoment(forward) => if forward { "N" } else { "P" }
         .Turn(forward) => if forward { "Page Down" } else { "Page Up" }
         _ => ""

@@ -186,9 +186,10 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     }
     // The open clip is not opened or selected.
     let listed = s.page == .Clips
+    let picture = !listed && s.page == .Clip && n == 1 && video
     let sessions = if n == 1 && listed && s.settings.by_session { s.session_actions(m.index) } else { SessionActions {} }
     let session_rows: f32 = (if sessions.split { 1.0 } else { 0.0 }) + (if sessions.join { 1.0 } else { 0.0 }) + (if sessions.undo { 1.0 } else { 0.0 })
-    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 13.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } + session_rows + if reaction.is_some() { 2.0 } else { 0.0 } }
+    let rows: f32 = if n > 1 { (if joinable { 6.0 } else { 5.0 }) + if smaller { 1.0 } else { 0.0 } } else { (if listed { 0.0 } else { -2.0 }) + (if video { 13.0 } else { 8.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } + session_rows + if reaction.is_some() { 2.0 } else { 0.0 } + if picture { 1.0 } else { 0.0 } }
     let starred = !s.targets().any({ p => !s.starred(p) })
     // All of it fits in the smallest window too.
     let tall = std.num.min(MENU_ROW, (v.height() - 20.0) / rows)
@@ -220,6 +221,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 if n == 1 && video { menu_row(mut v, tall, "discord", "Copy for Discord", "\u{e72d}", false, .CopyDiscord) }
                 if n == 1 && video { menu_row(mut v, tall, "upright", "Save upright", "\u{e123}", false, .StartUpright) }
                 if n == 1 && video { menu_row(mut v, tall, "cover", "Cover parts", "\u{ed1a}", false, .StartCover) }
+                if picture { menu_row(mut v, tall, "picture", "Save picture", "\u{e91b}", false, .SavePicture) }
                 if smaller { menu_row(mut v, tall, "smaller", "Make smaller", "\u{e73f}", false, .MakeSmaller) }
                 if n == 1 { menu_row(mut v, tall, "show", "Show in folder", "folder", false, .Reveal) }
                 if saves { menu_row(mut v, tall, "save_highlights", "Save highlights", "\u{e786}", false, .SaveHighlights) }
@@ -898,6 +900,7 @@ pub fn clip_keys(o: Opened, mut v: ui.View<Msg>) {
     if o.item.video {
         v.key(.Space, none, .Play)
         if o.cover.is_none() { v.key(ui.KeyIn.Char { ch: 'f' }, none, .Full) }
+        if o.cover.is_none() { v.key(ui.KeyIn.Char { ch: 's' }, none, .SavePicture) }
         v.key(.Left, none, .Nudge(-1.0))
         v.key(.Right, none, .Nudge(1.0))
         v.key(ui.KeyIn.Char { ch: ',' }, none, .StepFrame(false))

@@ -34,6 +34,8 @@ pub enum Job {
     DefaultFolders { videos: str, own: str, others: Vec<str> }
     /// Make a smaller copy of each video, one after the other.
     Smaller { parts: Vec<SmallerPart>, choice: clip.SmallerChoice }
+    /// Save the picture the player showed at `tick` as a PNG in `folder`.
+    Picture { path: str, tick: f64, seen: [u32; 2], folder: str, source: str }
 }
 
 pub enum Done {
@@ -61,6 +63,8 @@ pub enum Done {
     JoinCancelled
     JoinError { why: str }
     Smaller { made: Vec<SmallerMade>, failed: Vec<SmallerFailed>, cancelled: bool }
+    Picture { path: str }
+    PictureError { why: str }
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
     ModelReady
@@ -186,7 +190,7 @@ pub fn other_work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
 }
 
 /// Does the jobs until the window closes.
-pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+pub fn work(d: Desk) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 2)
     // The game comes first.
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
@@ -204,7 +208,7 @@ pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     }
 }
 
-priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
+priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs } {
     match move job {
         .Scan(folder) => { known = scan(folder, known); add_results(mut known); .Items(known.clone()) }
         .Crashes => .Crashes(win.read_crashes(3))
@@ -307,6 +311,9 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             let folders = default_imports(videos, own, others.view_of(), { => !d.inbox.with({ mut i => i.quit }) })
             .DefaultFolders { folders }
         }
+        .Picture { path, tick, seen, folder, source } => try {
+            Done.Picture { path: save_picture(path, tick, seen, folder, source)? }
+        } catch { TrimError { why } => .PictureError { why } }
     }
 }
 

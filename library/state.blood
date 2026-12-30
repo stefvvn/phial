@@ -128,6 +128,8 @@ pub enum Msg {
     /// Ends a drag without its change, taking away a part just begun.
     CoverAbort
     CoverRemove { index: u64 }
+    /// Saves the picture the open clip's player is showing as a PNG.
+    SavePicture
     /// Saves a recording's highlights, or the open clip's, as one new clip beside it.
     SaveHighlights
     /// Opens the panel that chooses the moments of the open recording, or closes it, chooses or
@@ -375,6 +377,8 @@ pub struct Opened {
     /// While covering parts of the picture before saving a copy.
     pub cover: Option<Covers> = .None
     pub saving_highlights: bool = false
+    /// Whether a picture was asked for before the player had one to show.
+    pub save_picture: bool = false
     /// Whether it has the game and the microphone apart, and which are heard.
     pub multi_audio: bool = false
     pub keep_game: bool = true
@@ -774,6 +778,12 @@ pub fn State.is_other(s: State, path: str) -> bool {
 /// another folder is saved in Phial's own clips folder, never there.
 pub fn State.save_folder(s: State, item: Item) -> str needs { win.Os, std.Unsafe } {
     if item.other { "${s.folder()}\\${clip.file_name(item.source)}" } else { "" }
+}
+
+/// Where pictures of this clip's game go, beside the screenshots the recorder saves.
+pub fn State.picture_folder(s: State, item: Item) -> str needs { win.Os, std.Unsafe } {
+    let saved = s.save_folder(item)
+    if saved.len() > 0 { saved } else { win.folder_of(item.path.clone()) }
 }
 
 /// Whether it is in another folder that has not answered, or is not there now: what is known of it is kept.
@@ -1276,6 +1286,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                 o.cover = .Some(move c)
             }
         })
+        .SavePicture => s.request_picture(d)
         .SaveHighlights => if targets.len() == 1 { let _ = s.start_save_highlights(d, targets[0].clone()) }
         .ChooseHighlights => s.open_highlights_panel()
         .CloseHighlights => s.choosing_highlights = .None
@@ -2511,6 +2522,10 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube, l: Lens) needs { win.Os, win.F
     if s.page == .Clips && s.asked != .Some((s.seen.first, s.seen.end)) { s.want_thumbs(d) }
     s.skim(l)
     s.play_on(false)
+    if s.open is .Some(o) { if o.save_picture {
+        if o.broken { s.with_open({ mut o => o.save_picture = false }); s.say("Could not read the picture") }
+        else { s.start_picture(d) }
+    } }
 }
 
 /// Shows what the open clip has come to. `at_once` waits for its picture rather than have it on the next turn.
@@ -2707,6 +2722,8 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             }
         }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
+        .Picture(_) => { s.say("Saved the picture"); s.rescan(d); s.dirty = true }
+        .PictureError { why } => { s.say(why) }
         .HighlightsSaved { path } => { s.with_open({ mut o => if o.item.path == path { o.saving_highlights = false } }); s.say("Saved the highlights"); s.rescan(d) }
         .Discord { path, bytes, stats } => {
             s.last_export = .Some(stats)
@@ -3736,6 +3753,44 @@ priv fn State.save_cover(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     s.dirty = true
 }
 
+/// What a picture save works from now: the file, the time of the picture the player last read out,
+/// the film's own size, the folder and the game. Nothing before a picture was read out.
+priv fn State.picture_job(s: State) -> Option<(str, f64, [u32; 2], str, str)> needs { win.Os, std.Unsafe } {
+    if s.open is .Some(o) {
+        if o.item.video && !o.broken {
+            if o.player is .Some(p) {
+                if p.shown() is .Some(tick) {
+                    return .Some((o.item.path.clone(), tick, o.whole, s.picture_folder(o.item.clone()), o.item.source.clone()))
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Saves the picture on show: the time is that of the picture the player last read out, not the
+/// needle, nor where a seek that has not arrived is headed. Waits for the first picture if none was shown yet.
+priv fn State.request_picture(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
+    if s.open is .Some(o) {
+        if !o.item.video { return }
+        if o.broken { s.say("Could not read the picture"); return }
+    } else { return }
+    if s.picture_job().is_some() { s.start_picture(d) }
+    else { s.with_open({ mut o => o.save_picture = true }) }
+}
+
+priv fn State.start_picture(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+    let job = s.picture_job()
+    if job is .Some(j) {
+        let (path, tick, seen, folder, source) = j
+        d.add(.Picture { path, tick, seen, folder, source })
+        s.waiting += 1
+        s.with_open({ mut o => o.save_picture = false })
+        s.dirty = true
+    }
+}
+
 /// Starts saving the open clip upright between the trim grips, with the sounds that are kept.
 priv fn State.save_upright(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
@@ -4095,7 +4150,10 @@ test "clips of other folders are kept apart for stars and are never Phial's on d
     s.stars = was
     // What is made from one goes to Phial's own clips folder.
     s.settings.folder = "C:\\Clips"
-    provide { std.Unsafe } { provide { win.Api, win.Call } { assert s.save_folder(a) == "C:\\Clips\\Apex" && s.save_folder(own) == "" } }
+    provide { std.Unsafe } { provide { win.Api, win.Call } {
+        assert s.save_folder(a) == "C:\\Clips\\Apex" && s.save_folder(own) == ""
+        assert s.picture_folder(a) == "C:\\Clips\\Apex" && s.picture_folder(own) == "C:\\Clips\\DOOM"
+    } }
     // Until its folder has answered nothing that is known of a clip there is forgotten.
     assert s.is_unread(a.path) && !s.is_unread(own.path) && !s.is_unread(b.path)
     s.other_scans = [FolderScan { path: "D:\\Medal" }]
