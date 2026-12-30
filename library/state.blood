@@ -91,6 +91,8 @@ pub enum Msg {
     MarkFrom
     MarkTo
     Trim
+    /// Saves a recording's highlights, or the open clip's, as one new clip beside it.
+    SaveHighlights
     Copy
     /// Compresses/prepares a video clip under Discord's file-size limit and copies it to the clipboard.
     CopyDiscord
@@ -243,6 +245,7 @@ pub struct Opened {
     /// Whether the part that is kept was picked by pressing a mark.
     pub framed: bool = false
     pub trimming: bool = false
+    pub saving_highlights: bool = false
     /// Whether it has the game and the microphone apart, and which are heard.
     pub multi_audio: bool = false
     pub keep_game: bool = true
@@ -680,6 +683,26 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                 else { Option<Job>.Some(Job.Trim { path: o.item.path.clone(), from: o.from, to: o.to, keep_game: o.keep_game, keep_voice: o.keep_voice }) }
             } else { Option<Job>.None }
             if move job is .Some(j) { d.add(move j); s.waiting += 1; s.with_open({ mut o => o.trimming = true }) }
+        }
+        .SaveHighlights => {
+            if targets.len() == 1 {
+                let path = targets[0].clone()
+                let same = s.open is .Some(o) && o.item.path == path
+                let busy = if s.open is .Some(o) { same && o.saving_highlights } else { false }
+                let found = Option<Item>.None
+                for i in s.all_items { if i.path == path { found = .Some(i.clone()) } }
+                if !busy && found is .Some(item) {
+                    let length = (item.seconds * 10_000_000.0).to_i64()
+                    let ranges = if same { if s.open is .Some(o) { o.highlights.clone() } else { [] } } else if item.taped { clip.highlights(item.marks, length) } else { [] }
+                    if ranges.len() > 0 {
+                        let keep_game = if s.open is .Some(o) && same { o.keep_game } else { true }
+                        let keep_voice = if s.open is .Some(o) && same { o.keep_voice } else { true }
+                        d.add(.SaveHighlights { path: path.clone(), ranges, keep_game, keep_voice })
+                        s.waiting += 1
+                        if same { s.with_open({ mut o => o.saving_highlights = true }) }
+                    }
+                }
+            }
         }
         .Copy => if targets.len() > 0 {
             let picture = targets.len() == 1 && std.text.ascii_lower_str(targets[0]).ends_with(".png")
@@ -1472,6 +1495,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             }
         }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
+        .HighlightsSaved { path } => { s.with_open({ mut o => if o.item.path == path { o.saving_highlights = false } }); s.say("Saved the highlights"); s.rescan(d) }
         .Discord { path, bytes, stats } => {
             s.last_export = .Some(stats)
             s.discord = .None
@@ -1510,7 +1534,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             let _ = win.ask(win.ASK_RELOAD, 0, 0)
         }
         .ModelFailed(why) => { s.model_loading = false; s.say(why) }
-        .Failed(why) => { s.updating = false; s.eager = false; s.discord = .None; s.with_open({ mut o => o.trimming = false }); s.say(why) }
+        .Failed(why) => { s.updating = false; s.eager = false; s.discord = .None; s.with_open({ mut o => { o.trimming = false; o.saving_highlights = false } }); s.say(why) }
     }
 }
 

@@ -113,7 +113,8 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let video = s.items[m.index].video
     let refusal = if n == 1 { s.refusal(s.items[m.index]) } else { Option<str>.None }
     let game = if n == 1 && s.items[m.index].source != "Desktop" { true } else { false }
-    let rows: f32 = if n > 1 { 4.0 } else { (if video { 9.0 } else { 7.0 }) + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } }
+    let saves = if n == 1 && video && s.items[m.index].taped { clip.highlights(s.items[m.index].marks, (s.items[m.index].seconds * 10_000_000.0).to_i64()).len() > 0 } else { false }
+    let rows: f32 = if n > 1 { 4.0 } else { (if video { 9.0 } else { 7.0 }) + if saves { 1.0 } else { 0.0 } + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } }
     let starred = !s.targets().any({ p => !s.starred(p) })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
     let top = std.num.clamp(m.y, 0.0, std.num.max(v.height() - rows * MENU_ROW - 20.0, 0.0))
@@ -133,6 +134,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 menu_row(mut v, "copy", if n > 1 { "Copy ${n} files" } else { "Copy" }, "doc.on.doc", false, .Copy)
                 if n == 1 && video { menu_row(mut v, "discord", "Copy for Discord", "\u{e72d}", false, .CopyDiscord) }
                 if n == 1 { menu_row(mut v, "show", "Show in folder", "folder", false, .Reveal) }
+                if saves { menu_row(mut v, "save_highlights", "Save highlights", "\u{e786}", false, .SaveHighlights) }
                 if n == 1 && video { menu_row(mut v, "upload", "Upload to YouTube", UPLOAD, false, .Upload) }
                 if refusal is .Some(what) {
                     let on = !s.settings.not_games.any({ w => w == what })

@@ -9,6 +9,7 @@ pub enum Job {
     Scan { folder: str }
     View { path: str }
     Trim { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool }
+    SaveHighlights { path: str, ranges: Vec<clip.Highlight>, keep_game: bool, keep_voice: bool }
     /// Save a copy of a whole clip as Matroska beside it, for other programs.
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
@@ -34,6 +35,7 @@ pub enum Done {
     View { path: str, picture: win.Picture }
     Wave { path: str, wave: clip.Wave }
     Trimmed { path: str }
+    HighlightsSaved { path: str }
     Discord { path: str, bytes: u64, stats: ExportStats }
     DiscordCancelled { stats: ExportStats }
     DiscordError { why: str, stats: ExportStats }
@@ -156,6 +158,7 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
         }
         .Trim { path, from, to, keep_game, keep_voice } => try { Done.Trimmed(trim(path, from, to, keep_game, keep_voice)?) } catch { TrimError { why } => .Failed(why) }
+        .SaveHighlights { path, ranges, keep_game, keep_voice } => try { Done.HighlightsSaved { path: save_ranges(path, ranges, keep_game, keep_voice)? } } catch { TrimError { why } => .Failed(why) }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
         }
