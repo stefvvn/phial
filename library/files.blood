@@ -701,7 +701,8 @@ pub enum UprightExport {
 }
 
 /// Saves `[from, to]` of `path` as an upright 1080 by 1920 MP4 beside it, or in `folder` when one is given, keeping the part of the
-/// width around `focus`, and the sounds that are kept. The result is written under a temporary name
+/// width around `focus`, or the whole width in the middle with a soft dark copy around it when `mode` is `Whole`,
+/// and the sounds that are kept. The result is written under a temporary name
 /// and renamed when it is whole. `seen` is its size as the window played it. Only that temporary file is removed when it fails or is cancelled.
 pub fn export_upright(
     path: str,
@@ -710,12 +711,14 @@ pub fn export_upright(
     keep_game: bool,
     keep_voice: bool,
     focus: f32,
+    mode: clip.UprightMode,
     seen: [u32; 2],
     folder: str,
     progress: |u32| -> bool,
 ) -> UprightExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
     let info = about(path)
-    if info.w == 0 || info.h == 0 {
+    let known = info.w > 0 && info.h > 0
+    if !known {
         // A film of another program. The window knows its size from playing it.
         if seen[0] < 32 || seen[1] < 32 { fail TrimError { why: "Could not read the size of this clip" } }
         info.w = seen[0]
@@ -723,17 +726,35 @@ pub fn export_upright(
     }
     let from_sec = std.num.max(from, 0.0)
     let to_sec = if to > from_sec { std.num.min(to, from_sec + 24.0 * 3600.0) } else { from_sec + 0.1 }
-    let src_fps = clip.usual_rate(info.frame_sec)
+    let frame_sec = if known { info.frame_sec } else {
+        let found = if clip.is_mkv(path) {
+            let head = try {
+                let fd = std.sys.Fs.open(path, .Read)?
+                defer std.sys.Fs.close_quiet(move fd)
+                read_part(fd, 0, 262_144)?
+            } catch { std.sys.IoError { .. } => [] }
+            clip.mkv_picture_seconds(head.view_of()) ?? 0.0
+        } else { source_frame_sec(path, info) }
+        if found > 0.0001 { found } else { info.frame_sec }
+    }
+    let src_fps = clip.usual_rate(frame_sec)
     let fps = std.num.clamp(src_fps, 1, clip.UPRIGHT_MOST_FPS)
+    let whole_picture = mode == .Whole && clip.upright_whole_offered(info.w, info.h)
     let cut = clip.upright(info.w, info.h, focus)
-    let plan = clip.EncodePlan { width: cut.width, height: cut.height, fps, video_bps: clip.upright_video_bps(fps), audio_bps: clip.UPRIGHT_AUDIO_BPS, target_bytes: 0 }
+    let w = clip.whole_frame(info.w, info.h)
+    let shape: clip.Shape = if whole_picture { .Whole(w) } else { .Crop(cut) }
+    let plan = if whole_picture {
+        clip.EncodePlan { width: w.width, height: w.height, fps, video_bps: clip.upright_video_bps(fps), audio_bps: clip.UPRIGHT_AUDIO_BPS, target_bytes: 0 }
+    } else {
+        clip.EncodePlan { width: cut.width, height: cut.height, fps, video_bps: clip.upright_video_bps(fps), audio_bps: clip.UPRIGHT_AUDIO_BPS, target_bytes: 0 }
+    }
     let has_audio = !info.multi_audio || keep_game || keep_voice
     let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
     let base = try { base_of(path, folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
     let final = film_destination(base, "upright")
     let temp = film_temp(final)
     let res = try {
-        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(.Crop(cut)), [], 0, 99, progress)?
+        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(shape), [], 0, 99, progress)?
     } catch {
         win.Error { what, .. } => {
             remove_quiet(temp)

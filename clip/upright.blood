@@ -13,12 +13,47 @@ namespace clip
     pub top: u32
 }
 
+/// How the upright picture is made: a cut from the width, or the whole width in the middle of a
+/// soft dark copy of the same picture.
+@derive(Copy, Eq) pub enum UprightMode { Fill, Whole }
+
 /// The width of what is saved upright.
 pub const UPRIGHT_W: u32 = 1080
 /// The height of what is saved upright.
 pub const UPRIGHT_H: u32 = 1920
 /// The most frames a second that is saved upright.
 pub const UPRIGHT_MOST_FPS: u32 = 60
+
+/// The whole picture in the middle of an upright frame, with the same picture enlarged around it.
+/// All sizes and positions are even for NV12.
+@derive(Copy, Eq) pub struct WholeFrame {
+    pub width: u32
+    pub height: u32
+    /// The picture in the middle: the full width of the source, in its own shape.
+    pub picture_w: u32
+    pub picture_h: u32
+    /// Where the picture in the middle begins from the top.
+    pub top: u32
+}
+
+/// Whether a clip is wider than upright, so that there is a whole picture to choose beside the cut.
+/// An upright or taller picture already keeps its full width and has no choice.
+pub fn upright_whole_offered(w: u32, h: u32) -> bool {
+    if w == 0 || h == 0 || w.to_u64() * 16 <= h.to_u64() * 9 { return false }
+    upright(w, h, 0.5).scaled_w > UPRIGHT_W
+}
+
+/// How `w` by `h` sits as the whole picture in an upright 1080 by 1920 frame: full width in the
+/// middle, centered from top to bottom, with even sizes and positions.
+pub fn whole_frame(w: u32, h: u32) -> WholeFrame {
+    if w == 0 || h == 0 {
+        return WholeFrame { width: UPRIGHT_W, height: UPRIGHT_H, picture_w: UPRIGHT_W, picture_h: UPRIGHT_H, top: 0 }
+    }
+    let picture_h = std.num.clamp(even_ratio(h.to_u64() * UPRIGHT_W.to_u64(), w.to_u64()), 2, UPRIGHT_H)
+    let room = UPRIGHT_H - picture_h
+    let top = even_at_most(room.to_f32() / 2.0, room)
+    WholeFrame { width: UPRIGHT_W, height: UPRIGHT_H, picture_w: UPRIGHT_W, picture_h, top }
+}
 
 /// An even number nearest to `num / den`.
 priv fn even_ratio(num: u64, den: u64) -> u32 {
@@ -103,6 +138,215 @@ pub fn copy_nv12(src: [u8], stride: u64, height: u64, left: u64, top: u64, out_w
 /// The same cut of a packed NV12 picture whose luma plane is `rows` high.
 pub fn Upright.copy_nv12(u: Upright, src: [u8], stride: u64, rows: u64) -> Vec<u8> {
     copy_nv12(src, stride, rows, u.left.to_u64(), u.top.to_u64(), u.width.to_u64(), u.height.to_u64())
+}
+
+/// The small height the soft background is made from. Scaling the picture down to this and up
+/// again blurs it without anything else.
+priv const WHOLE_SOFT_H: u64 = 64
+/// How much of the luma above black the soft background keeps: 112 of 256.
+priv const WHOLE_DARK: u64 = 112
+
+/// The places along one axis to read from a small picture, and how far between them.
+priv struct Axis { pub a: Vec<u64>, pub b: Vec<u64>, pub t: Vec<u32> }
+
+priv fn axis(out_n: u64, small_n: u64, scale: f32, start: f32) -> Axis {
+    let a = Vec.with_capacity(out_n)
+    let b = Vec.with_capacity(out_n)
+    let t = Vec.with_capacity(out_n)
+    let last = small_n - 1
+    for i in 0..out_n {
+        let p = start + (i.to_f32() + 0.5) / scale - 0.5
+        let f0 = std.f32.floor(p)
+        let frac = p - f0
+        let i0 = std.num.clamp(f0.to_i64(), 0, last.to_i64()).to_u64()
+        let i1 = std.num.min(i0 + 1, last)
+        a.push(i0)
+        b.push(i1)
+        t.push(std.num.clamp((frac * 256.0 + 0.5).to_i64(), 0, 256).to_u32())
+    }
+    Axis { a, b, t }
+}
+
+priv fn box_avg(sum: u64, count: u64) -> u8 {
+    if count == 0 { 16 } else { ((sum + count / 2) / count).to_u8() }
+}
+
+/// The luma plane averaged down to `dw` by `dh`.
+priv fn soft_luma(src: [u8], stride: u64, sw: u64, sh: u64, dw: u64, dh: u64) -> Vec<u8> {
+    let out = Vec.zeroed_u8(dw * dh)
+    for by in 0..dh {
+        let y0 = by * sh / dh
+        let y1 = (by + 1) * sh / dh
+        if y1 <= y0 { y1 = y0 + 1 }
+        if y1 > sh { y1 = sh }
+        for bx in 0..dw {
+            let x0 = bx * sw / dw
+            let x1 = (bx + 1) * sw / dw
+            if x1 <= x0 { x1 = x0 + 1 }
+            if x1 > sw { x1 = sw }
+            let sum = 0u64
+            let count = 0u64
+            for y in y0..y1 {
+                let row = y * stride
+                for x in x0..x1 {
+                    sum += src[row + x].to_u64()
+                    count += 1
+                }
+            }
+            out[by * dw + bx] = box_avg(sum, count)
+        }
+    }
+    out
+}
+
+/// The colour plane averaged down to `dw` colour pairs by `dh` rows, interleaved U then V.
+priv fn soft_chroma(src: [u8], stride: u64, rows: u64, sw: u64, sh: u64, dw: u64, dh: u64) -> Vec<u8> {
+    let out = Vec.zeroed_u8(dw * 2 * dh)
+    let luma = stride * rows
+    let src_rows = sh / 2
+    let src_cols = sw / 2
+    for by in 0..dh {
+        let y0 = by * src_rows / dh
+        let y1 = (by + 1) * src_rows / dh
+        if y1 <= y0 { y1 = y0 + 1 }
+        if y1 > src_rows { y1 = src_rows }
+        for bx in 0..dw {
+            let x0 = bx * src_cols / dw
+            let x1 = (bx + 1) * src_cols / dw
+            if x1 <= x0 { x1 = x0 + 1 }
+            if x1 > src_cols { x1 = src_cols }
+            let su = 0u64
+            let sv = 0u64
+            let count = 0u64
+            for y in y0..y1 {
+                let row = luma + y * stride
+                for x in x0..x1 {
+                    su += src[row + x * 2].to_u64()
+                    sv += src[row + x * 2 + 1].to_u64()
+                    count += 1
+                }
+            }
+            out[by * dw * 2 + bx * 2] = box_avg(su, count)
+            out[by * dw * 2 + bx * 2 + 1] = box_avg(sv, count)
+        }
+    }
+    out
+}
+
+/// Paints the enlarged, blurred and darkened copy of the whole source into `out`, before the
+/// middle picture is put over it. `small` is the source averaged down to `small_w` by `small_h`.
+priv fn soft_backdrop(
+    mut out: [u8],
+    ow: u64, oh: u64,
+    small_y: [u8], small_w: u64, small_h: u64,
+    small_c: [u8],
+) {
+    let ow_f = ow.to_f32()
+    let oh_f = oh.to_f32()
+    let sw_f = small_w.to_f32()
+    let sh_f = small_h.to_f32()
+    let k = std.num.max(ow_f / sw_f, oh_f / sh_f)
+    let left = (sw_f - ow_f / k) * 0.5
+    let top = (sh_f - oh_f / k) * 0.5
+    let xa = axis(ow, small_w, k, left)
+    let ya = axis(oh, small_h, k, top)
+
+    // Luma, blurred horizontally a small row at a time and then scaled up down the frame.
+    let hrow = Vec.zeroed_u8(small_h * ow)
+    for sy in 0..small_h {
+        let base = sy * small_w
+        let to = sy * ow
+        for x in 0..ow {
+            let w = xa.t[x].to_u64()
+            let a = small_y[base + xa.a[x]].to_u64()
+            let b = small_y[base + xa.b[x]].to_u64()
+            hrow[to + x] = ((a * (256 - w) + b * w + 128) >> 8).to_u8()
+        }
+    }
+    for y in 0..oh {
+        let w = ya.t[y].to_u64()
+        let r0 = ya.a[y] * ow
+        let r1 = ya.b[y] * ow
+        let to = y * ow
+        for x in 0..ow {
+            let v = ((hrow[r0 + x].to_u64() * (256 - w) + hrow[r1 + x].to_u64() * w + 128) >> 8)
+            let d = if v > 16 { 16 + ((v - 16) * WHOLE_DARK + 128) / 256 } else { 16 }
+            out[to + x] = std.num.min(d, 235).to_u8()
+        }
+    }
+
+    // Colour, the same way, half as wide and half as high.
+    let cw = ow / 2
+    let ch = oh / 2
+    let scw = small_w / 2
+    let sch = small_h / 2
+    let xc = axis(cw, scw, k, left * 0.5)
+    let yc = axis(ch, sch, k, top * 0.5)
+    let hu = Vec.zeroed_u8(sch * cw)
+    let hv = Vec.zeroed_u8(sch * cw)
+    for sy in 0..sch {
+        let base = sy * small_w
+        let to = sy * cw
+        for x in 0..cw {
+            let w = xc.t[x].to_u64()
+            let ua = small_c[base + xc.a[x] * 2].to_u64()
+            let ub = small_c[base + xc.b[x] * 2].to_u64()
+            let va = small_c[base + xc.a[x] * 2 + 1].to_u64()
+            let vb = small_c[base + xc.b[x] * 2 + 1].to_u64()
+            hu[to + x] = ((ua * (256 - w) + ub * w + 128) >> 8).to_u8()
+            hv[to + x] = ((va * (256 - w) + vb * w + 128) >> 8).to_u8()
+        }
+    }
+    let luma = ow * oh
+    for y in 0..ch {
+        let w = yc.t[y].to_u64()
+        let r0 = yc.a[y] * cw
+        let r1 = yc.b[y] * cw
+        let to = luma + y * ow
+        for x in 0..cw {
+            let u = ((hu[r0 + x].to_u64() * (256 - w) + hu[r1 + x].to_u64() * w + 128) >> 8).to_u8()
+            let v = ((hv[r0 + x].to_u64() * (256 - w) + hv[r1 + x].to_u64() * w + 128) >> 8).to_u8()
+            out[to + x * 2] = u
+            out[to + x * 2 + 1] = v
+        }
+    }
+}
+
+/// One NV12 picture of `w`'s whole picture in the middle of its upright frame, with the same
+/// picture enlarged, blurred and darkened around it. `stride` is the bytes between rows and
+/// `rows` the luma rows of the source.
+pub fn whole_nv12(w: WholeFrame, src: [u8], stride: u64, rows: u64) -> Vec<u8> {
+    let ow = w.width.to_u64()
+    let oh = w.height.to_u64()
+    let sw = w.picture_w.to_u64()
+    let sh = w.picture_h.to_u64()
+    let out = Vec.zeroed_u8(ow * oh * 3 / 2)
+    let small_h = std.num.max(std.num.min(WHOLE_SOFT_H, sh) & 0xffff_ffff_ffff_fffe, 2)
+    let small_w = std.num.max(std.num.min(even_ratio(sw * small_h, sh).to_u64(), sw) & 0xffff_ffff_ffff_fffe, 2)
+    let small_y = soft_luma(src, stride, sw, sh, small_w, small_h)
+    let small_c = soft_chroma(src, stride, rows, sw, sh, small_w / 2, small_h / 2)
+    soft_backdrop(mut out.view_of_mut(), ow, oh, small_y.view_of(), small_w, small_h, small_c.view_of())
+
+    // The picture in the middle is copied as it is, so its colours match the source.
+    let top = w.top.to_u64()
+    let src_luma = stride * rows
+    let out_luma = ow * oh
+    for y in 0..sh {
+        let from = y * stride
+        let to = (top + y) * ow
+        let _ = std.slice.copy_bytes(mut out.slice_mut(to, to + sw), src[from..from + sw])
+    }
+    for y in 0..sh / 2 {
+        let from = src_luma + y * stride
+        let to = out_luma + (top / 2 + y) * ow
+        let _ = std.slice.copy_bytes(mut out.slice_mut(to, to + sw), src[from..from + sw])
+    }
+    out
+}
+
+/// The same whole-picture frame of a packed NV12 picture whose luma plane is `rows` high.
+pub fn WholeFrame.nv12(w: WholeFrame, src: [u8], stride: u64, rows: u64) -> Vec<u8> {
+    whole_nv12(w, src, stride, rows)
 }
 
 test "upright scales and cuts wide, ultrawide and already upright pictures" {
@@ -197,4 +441,83 @@ test "an NV12 picture is cut tightly, also with a wider stride" {
     // The first part of a wide picture is at its left edge.
     let u = upright(1920, 1080, 0.0)
     assert u.left == 0 && u.top == 0 && u.width == 1080 && u.height == 1920
+}
+
+test "the whole picture keeps its shape and sits centered at many sizes" {
+    let cases = [
+        (1920u32, 1080u32), (1280, 720), (2560, 1440), (3440, 1440), (5120, 1440), (3840, 2160),
+        (1440, 1080), (1280, 1024), (1080, 1080), (1081, 1081), (1919, 1079), (1366, 768), (853, 479),
+        (640, 360), (2560, 1080), (1600, 1200),
+    ]
+    for c in cases {
+        assert upright_whole_offered(c.0, c.1)
+        let w = whole_frame(c.0, c.1)
+        assert w.width == 1080 && w.height == 1920
+        assert w.picture_w == 1080 && w.picture_w % 2 == 0
+        assert w.picture_h % 2 == 0 && w.top % 2 == 0
+        assert w.picture_h >= 2 && w.picture_h < 1920 && w.top + w.picture_h <= 1920
+        let ideal = 1080.0f32 * c.1.to_f32() / c.0.to_f32()
+        assert std.f32.abs(w.picture_h.to_f32() - ideal) < 1.5
+        let above = w.top
+        let below = 1920 - w.top - w.picture_h
+        assert std.num.max(above, below) - std.num.min(above, below) <= 2
+    }
+    // Already upright, or taller: nothing to choose. Square, 4:3 and ultrawide: both.
+    assert !upright_whole_offered(1080, 1920) && !upright_whole_offered(1080, 2400) && !upright_whole_offered(608, 1080)
+    assert upright_whole_offered(1080, 1080) && upright_whole_offered(1081, 1081)
+    assert upright_whole_offered(1440, 1080) && upright_whole_offered(3440, 1440) && upright_whole_offered(5120, 1440)
+    assert !upright_whole_offered(0, 1080) && !upright_whole_offered(1080, 0) && !upright_whole_offered(0, 0)
+}
+
+test "the whole picture frame copies the middle and puts a soft dark copy around it" {
+    let w = WholeFrame { width: 120, height: 200, picture_w: 120, picture_h: 68, top: 66 }
+    let stride: u64 = 128
+    let rows: u64 = 70
+    let src = Vec.zeroed_u8(stride * rows * 3 / 2)
+    let luma = stride * rows
+    for y in 0..68u64 {
+        for x in 0..120u64 {
+            // Bright at the top, darker at the foot; blue-ish on the left, warm on the right.
+            let by = 40 + y * 2
+            src[y * stride + x] = (if x < 60 { by } else { by + 60 }).to_u8()
+        }
+    }
+    for y in 0..34u64 {
+        for x in 0..60u64 {
+            let left = x < 30
+            src[luma + y * stride + x * 2] = if left { 90 } else { 180 }
+            src[luma + y * stride + x * 2 + 1] = if left { 160 } else { 90 }
+        }
+    }
+    let got = w.nv12(src.view_of(), stride, rows)
+    assert got.len() == 120 * 200 * 3 / 2
+    let out_luma = 120 * 200
+    // The middle is the source exactly, colours and all.
+    for y in 0..68u64 {
+        for x in 0..120u64 {
+            assert got[(66 + y) * 120 + x] == src[y * stride + x]
+        }
+    }
+    for y in 0..34u64 {
+        for x in 0..120u64 {
+            assert got[out_luma + (33 + y) * 120 + x] == src[luma + y * stride + x]
+        }
+    }
+    // The bands are the same picture blurred and darkened: left is darker than right, and the
+    // top and foot follow the source's top and foot.
+    assert got[0] > 16 && got[0] < src[0]
+    assert got[119] > got[0] && got[119] < src[119]
+    let foot = 199 * 120
+    assert got[foot] > got[0] && got[foot] < src[67 * stride]
+    assert got[foot + 119] > got[foot] && got[foot + 119] < src[67 * stride + 119]
+    // The colour of the blurred bands is kept, and is not neutral.
+    let some_blue = got[out_luma]
+    let some_warm = got[out_luma + 50 * 2]
+    assert some_blue < some_warm
+    // The middle's shadow does not spill into its own rows, which are source-exact.
+    for y in 66..134u64 {
+        for x in 0..120u64 {
+            assert got[y * 120 + x] == src[(y - 66) * stride + x]
+        }
+    }
 }

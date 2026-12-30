@@ -109,6 +109,8 @@ pub enum Msg {
     CancelUpright
     /// Moves the upright frame's middle to this part of the picture's width.
     UprightFocus { focus: f32 }
+    /// Chooses the cut (Fill) or the whole width in the middle (Whole picture) for an upright clip.
+    UprightWhole { whole: bool }
     /// Shows the frame to cover parts of a clip and save a copy with them black.
     StartCover
     /// Saves the open clip with its covered parts painted black.
@@ -355,6 +357,8 @@ pub struct Opened {
     pub trimming: bool = false
     /// While choosing the part of the width kept upright: the focus from 0 at the left to 1 at the right.
     pub upright: Option<f32> = .None
+    /// While choosing upright: keep the whole width in the middle instead of a cut from the width.
+    pub upright_whole: bool = false
     /// While covering parts of the picture before saving a copy.
     pub cover: Option<Covers> = .None
     pub saving_highlights: bool = false
@@ -1171,11 +1175,18 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .StartUpright => s.start_upright(d, targets)
         .SaveUpright => s.save_upright(d)
-        .CancelUpright => s.with_open({ mut o => o.upright = .None })
+        .CancelUpright => s.with_open({ mut o => { o.upright = .None; o.upright_whole = false } })
         .UprightFocus { focus } => if s.open is .Some(o) {
             if o.upright.is_some() {
                 let f = std.num.clamp(focus, 0.0, 1.0)
                 s.with_open({ mut o => o.upright = .Some(f) })
+            }
+        }
+        .UprightWhole { whole } => if s.open is .Some(o) {
+            if o.upright.is_some() {
+                let (w, h) = if o.whole[0] > 0 && o.whole[1] > 0 { (o.whole[0], o.whole[1]) } else { (o.w, o.h) }
+                let ok = whole && clip.upright_whole_offered(w, h)
+                s.with_open({ mut o => o.upright_whole = ok })
             }
         }
         .StartCover => s.start_cover(d, targets)
@@ -3383,7 +3394,7 @@ priv fn State.start_upright(mut s: State, d: Desk, targets: Vec<str>) needs { wi
         s.open_item(d, found, false)
         s.opened = path.clone()
     }
-    s.with_open({ mut o => { o.cover = .None; o.upright = .Some(0.5) } })
+    s.with_open({ mut o => { o.cover = .None; o.upright = .Some(0.5); o.upright_whole = false } })
     s.dirty = true
 }
 
@@ -3456,7 +3467,7 @@ priv fn State.start_cover(mut s: State, d: Desk, targets: Vec<str>) needs { win.
         s.open_item(d, found, false)
         s.opened = path.clone()
     }
-    s.with_open({ mut o => { o.upright = .None; o.cover = .Some(Covers {}) } })
+    s.with_open({ mut o => { o.upright = .None; o.upright_whole = false; o.cover = .Some(Covers {}) } })
     s.dirty = true
 }
 
@@ -3485,18 +3496,22 @@ priv fn State.save_cover(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
 /// Starts saving the open clip upright between the trim grips, with the sounds that are kept.
 priv fn State.save_upright(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
     if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let job = Option<(str, f64, f64, bool, bool, f32, str, [u32; 2], str)>.None
+    let job = Option<(str, f64, f64, bool, bool, f32, clip.UprightMode, str, [u32; 2], str)>.None
     if s.open is .Some(o) {
         if o.item.video {
-            if o.upright is .Some(focus) { job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, focus, o.item.heading(), o.whole, s.save_folder(o.item))) }
+            if o.upright is .Some(focus) {
+                let (w, h) = if o.whole[0] > 0 && o.whole[1] > 0 { (o.whole[0], o.whole[1]) } else { (o.w, o.h) }
+                let mode = if o.upright_whole && clip.upright_whole_offered(w, h) { clip.UprightMode.Whole } else { clip.UprightMode.Fill }
+                job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, focus, mode, o.item.heading(), o.whole, s.save_folder(o.item)))
+            }
         }
     }
-    let .Some((path, from, to, keep_game, keep_voice, focus, title, seen, folder)) = job else { return }
+    let .Some((path, from, to, keep_game, keep_voice, focus, mode, title, seen, folder)) = job else { return }
     d.begin_export()
-    d.add(.Upright { path, from, to, keep_game, keep_voice, focus, seen, folder })
+    d.add(.Upright { path, from, to, keep_game, keep_voice, focus, mode, seen, folder })
     s.waiting += 1
     s.exporting = .Some(ExportWork { title, kind: .Upright })
-    s.with_open({ mut o => o.upright = .None })
+    s.with_open({ mut o => { o.upright = .None; o.upright_whole = false } })
     s.dirty = true
 }
 

@@ -17,17 +17,18 @@ pub const JOIN_MOST_SHORT: u32 = 1440
     pub top: u32
 }
 
-/// How a decoded picture is made to fit the encoder's frame: cut upright, or fitted inside with bars.
-@derive(Copy, Eq) pub enum Shape { Crop(Upright), Fit(Fit) }
+/// How a decoded picture is made to fit the encoder's frame: cut upright, fitted inside with bars,
+/// or the whole picture in the middle of an upright frame with a soft dark copy around it.
+@derive(Copy, Eq) pub enum Shape { Crop(Upright), Fit(Fit), Whole(WholeFrame) }
 
 /// The scaled size the decoder is asked for.
 pub fn Shape.scaled(s: Shape) -> (u32, u32) {
-    match s { .Crop(u) => (u.scaled_w, u.scaled_h), .Fit(f) => (f.picture_w, f.picture_h) }
+    match s { .Crop(u) => (u.scaled_w, u.scaled_h), .Fit(f) => (f.picture_w, f.picture_h), .Whole(w) => (w.picture_w, w.picture_h) }
 }
 
 /// The size of the encoder's frame.
 pub fn Shape.output(s: Shape) -> (u32, u32) {
-    match s { .Crop(u) => (u.width, u.height), .Fit(f) => (f.width, f.height) }
+    match s { .Crop(u) => (u.width, u.height), .Fit(f) => (f.width, f.height), .Whole(w) => (w.width, w.height) }
 }
 
 priv fn fit_even_ratio(num: u64, den: u64) -> u32 {

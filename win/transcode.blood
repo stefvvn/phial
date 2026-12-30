@@ -105,8 +105,9 @@ pub enum TranscodeOut {
 }
 
 /// Transcodes `[from_sec, to_sec]` of `src_path` to an H.264/AAC MP4 at `dst_path` according to `plan`.
-/// With `shape`, the reader is asked for the scaled size and each picture is either cut out upright
-/// or fitted inside the frame with black bars; without it the picture is written as it comes. `covers` are
+/// With `shape`, the reader is asked for the scaled size and each picture is cut out upright, fitted
+/// inside the frame with black bars, or put whole in the middle of an upright frame with a soft dark
+/// copy around it; without it the picture is written as it comes. `covers` are
 /// painted black on each picture before the encoder sees it, and need a `shape`.
 /// `audio_stream` is 1 (mixed), 2 (Game), 3 (Voice), or None (muted).
 /// `progress` is called with `0..=99` percent and returns `false` to cancel.
@@ -194,7 +195,7 @@ pub fn transcode(
     let out_h = plan.height
     if set_v < 0 {
         if shape is .Some(s) {
-            let what = match s { .Crop(_) => "scale this clip for upright", .Fit(_) => "scale this clip" }
+            let what = match s { .Crop(_) | .Whole(_) => "scale this clip for upright", .Fit(_) => "scale this clip" }
             fail Error { what, hr: set_v.to_u32() }
         }
         let v_plain = media_type()?
@@ -218,7 +219,7 @@ pub fn transcode(
     if shape is .Some(s) {
         let (sw, sh) = s.scaled()
         if actual_sz == 0 || out_w != sw || out_h != sh {
-            let what = match s { .Crop(_) => "scale this clip for upright", .Fit(_) => "scale this clip" }
+            let what = match s { .Crop(_) | .Whole(_) => "scale this clip for upright", .Fit(_) => "scale this clip" }
             fail Error { what, hr: 0x8000_4005u32 }
         }
         let (ow, oh) = s.output()
@@ -277,7 +278,7 @@ pub fn transcode(
     let _ = set_u64(v_out, MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1))
     let _ = set_u32(v_out, MF_MT_MPEG2_PROFILE, 100)
     if shape is .Some(s) {
-        let level = match s { .Crop(_) => H264_LEVEL_4_2, .Fit(_) => h264_level(out_w, out_h, plan.fps) }
+        let level = match s { .Crop(_) | .Whole(_) => H264_LEVEL_4_2, .Fit(_) => h264_level(out_w, out_h, plan.fps) }
         let _ = set_u32(v_out, MF_MT_MPEG2_LEVEL, level)
     }
     wr32(scratch, 8, 0)
@@ -502,6 +503,7 @@ priv fn shape_sample(sample: u64, shape: clip.Shape, covers: [clip.Cover], named
     let out = match shape {
         .Crop(u) => u.copy_nv12(src.view_of(), stride, rows)
         .Fit(f) => f.pad_nv12(src.view_of(), stride, rows)
+        .Whole(w) => w.nv12(src.view_of(), stride, rows)
     }
     if covers.len() > 0 {
         let (ow, oh) = shape.output()

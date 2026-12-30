@@ -620,6 +620,86 @@ pub fn mkv_blocks(d: [u8]) -> Vec<(u64, u64, bool, u64, u64)> {
     out
 }
 
+/// How long a video picture lasts in an MKV of another program: from DefaultDuration when it
+/// states it, or from the timecodes of the first pictures in its clusters in `d`.
+pub fn mkv_picture_seconds(d: [u8]) -> Option<f64> {
+    if mkv_frame_seconds(d) is .Some(sec) { return .Some(sec) }
+    let at = mkv_segment(d)
+    if at == 0 { return .None }
+    let video = 0u64
+    let times: Vec<i64> = []
+    let start = at
+    while at + 2 <= d.len() {
+        let .Some((id, head, size)) = ebml_at(d, at) else { break }
+        if head == 0 || at + head > d.len() { break }
+        if id == 0x1654_ae6b {
+            let end = std.num.min(at + head + size, d.len())
+            let k = at + head
+            while k < end {
+                let .Some((tid, th, ts)) = ebml_at(d, k) else { break }
+                if k + th + ts > end { break }
+                if tid == 0xae {
+                    let num = 0u64
+                    let kind = 0u64
+                    let eend = k + th + ts
+                    let ek = k + th
+                    while ek < eend {
+                        let .Some((what, h, n)) = ebml_at(d, ek) else { break }
+                        if ek + h + n > eend { break }
+                        if what == 0xd7 || what == 0x83 {
+                            let v: u64 = 0
+                            for i in 0..std.num.min(n, 8) { v = v << 8 | d[ek + h + i].to_u64() }
+                            if what == 0xd7 { num = v } else { kind = v }
+                        }
+                        ek += h + n
+                    }
+                    if kind == 1 { video = num }
+                }
+                k += th + ts
+            }
+        } else if id == 0x1f43_b675 {
+            let end = std.num.min(at + head + size, d.len())
+            let base: i64 = 0
+            let k = at + head
+            while k + 4 <= end {
+                let .Some((what, h, n)) = ebml_at(d, k) else { break }
+                if k + h + n > end { break }
+                if what == 0xe7 {
+                    let v: u64 = 0
+                    for i in 0..std.num.min(n, 8) { v = v << 8 | d[k + h + i].to_u64() }
+                    base = v.to_i64()
+                } else if what == 0xa3 && n >= 4 && video > 0 {
+                    if (d[k + h] & 0x7f).to_u64() == video {
+                        let raw = (be32(d, k + h) >> 8 & 0xffff).to_i64()
+                        let rel = if raw >= 32768 { raw - 65536 } else { raw }
+                        times.push(base + rel)
+                        if times.len() >= 16 { break }
+                    }
+                }
+                k += h + n
+            }
+        }
+        if times.len() >= 8 { break }
+        let step = head + size
+        if step == 0 { break }
+        at += step
+        if at <= start { break }
+    }
+    if times.len() >= 2 {
+        let gaps: Vec<i64> = []
+        for i in 1..times.len() {
+            let diff = times[i] - times[i - 1]
+            if diff > 0 { gaps.push(diff) }
+        }
+        if gaps.len() > 0 {
+            gaps.sort()
+            let sec = gaps[gaps.len() / 2].to_f64() / 1000.0
+            if sec > 0.0001 && sec < 1.0 { return .Some(sec) }
+        }
+    }
+    .None
+}
+
 /// `count` frames of one byte each from `at` on.
 priv fn some(at: i64, count: i64, every: i64) -> (Vec<Sample>, Vec<u8>) {
     ([Sample { at: at + i * every, size: 1 } for i in 0..count], [(i % 251).to_u8() for i in 0..count])
@@ -635,6 +715,21 @@ priv fn woven(pieces: [u8]) -> Vec<(u64, u64, bool, u64, u64)> {
     let f = mkv_head([Stream { media: .Video }], [], 1, .None)
     f.push_bytes(pieces)
     mkv_blocks(f)
+}
+
+test "an MKV without DefaultDuration tells how long its pictures last from the cluster" {
+    let head = mkv_head([Stream { media: .Video, config: b"\x00".to_vec() }], [], 0, .None)
+    let body: Vec<u8> = []
+    ebml_uint(mut body, 0xE7, 0)
+    for ms in [0u64, 33, 67, 100, 133, 167] {
+        let block: Vec<u8> = [0x81, ((ms >> 8) & 0xff).to_u8(), (ms & 0xff).to_u8(), 0x80, 0]
+        ebml_elem(mut body, 0xA3, block)
+    }
+    ebml_elem(mut head, 0x1F43_B675, body)
+    let sec = mkv_picture_seconds(head.view_of()) ?? 0.0
+    assert std.f64.abs(sec - 0.033) < 0.001
+    assert usual_rate(sec) == 30
+    assert mkv_picture_seconds([]).is_none()
 }
 
 test "an MKV of another program tells how long its pictures last" {
