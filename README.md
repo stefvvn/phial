@@ -29,6 +29,7 @@
 - **Theme preview**: under Settings > Appearance, a sample clip shows the picked theme and marker style on a card, buttons and a timeline you can play, drag and trim
 - **Audio waveform on the timeline**: dual-channel Game + Voice/Mic peak waveform inside the trim bar (stored in `moov/udta/wave`, with background decoding for older clips)
 - **Automatic game recording**: follow the League game window, live Counter-Strike matches, WoW encounters, Mythic+ and Arena, or other games from launch to close with a disk-aware space cap (`Auto` mode, protected free-space floor, and Settings headroom meter)
+- **On the disk**: a read-only view in Settings of what Phial's files take by game, how much is safe, and what the automatic clean-up would remove next
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume
 - **Not a game**: right-click a clip of a player or another program that Phial took for a game, and it is recorded as the desktop from then on. Settings lists what you picked.
 - **Clips that say what they are**: until you name one, it is headed with what happened and where, such as *Triple kill · Mirage* or *Dragon steal · Ahri*. The files keep their names.

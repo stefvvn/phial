@@ -816,6 +816,73 @@ priv fn headroom_meter(s: State, disk: DiskStats, mut v: ui.View<Msg>) needs { S
     }
 }
 
+/// Zero bytes is shown as `0 MB`, as size_name treats nothing as at least 1 KB.
+priv fn storage_size(bytes: u64) -> str { if bytes == 0 { "0 MB" } else { size_name(bytes) } }
+
+priv const STORAGE_GAMES: u64 = 8
+priv const STORAGE_NAME_W: f32 = 230.0
+priv const STORAGE_SIZE_W: f32 = 80.0
+priv const STORAGE_ROW_H: f32 = 26.0
+
+/// One game's share of what is on disk, with a thin bar in proportion to all of it.
+priv fn storage_game_row(mut v: ui.View<Msg>, key: str, name: str, bytes: u64, total: u64, bar_w: f32) needs { Skin } {
+    let t = look()
+    let label = fitted(mut v, name, 12.5, ui.FACE_REGULAR, STORAGE_NAME_W)
+    let fill = if bytes > 0 && total > 0 {
+        std.num.min(std.num.max(bar_w * bytes.to_f32() / total.to_f32(), 2.0), bar_w)
+    } else { 0.0 }
+    v.row(key, ui.Box { align: .Center, h: .Fixed(STORAGE_ROW_H), gap: 12.0, pad: ROW }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed(STORAGE_NAME_W), align: .Center }) { mut v =>
+            v.text("text", label, v.style(text_style(12.5, ui.FACE_REGULAR, t.text)))
+        }
+        v.stack("bar", ui.Box { w: .Fixed(bar_w), h: .Fixed(4.0) }) { mut v =>
+            v.rect("track", ui.Box { h: .Fill, style: v.style(groove(2.0)) })
+            if fill > 0.0 { v.rect("fill", ui.Box { w: .Fixed(fill), h: .Fill, style: v.style(ui.Style { radius: 2.0, bg: .Some(meter_auto()) }) }) }
+        }
+        v.row("size", ui.Box { w: .Fixed(STORAGE_SIZE_W), align: .Center, justify: .End }) { mut v =>
+            v.text("bytes", storage_size(bytes), v.style(text_style(12.5, ui.FACE_MEDIUM, t.text)))
+        }
+    }
+}
+
+/// What the files take on disk: the largest games, what is safe, and what may go next.
+priv fn storage_section(s: State, st: clip.Storage, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let inner = std.num.max(std.num.min(v.width() - EDGE * 2.0, 720.0) - ROW.left - ROW.right - 4.0, 200.0)
+    let bar_w = std.num.max(inner - STORAGE_NAME_W - STORAGE_SIZE_W - 24.0, 80.0)
+    let shown = std.num.min(st.games.len(), STORAGE_GAMES)
+    v.col("storage", ui.Box { gap: 2.0 }) { mut v =>
+        v.row("total", ui.Box { align: .Center, h: .Fixed(32.0), gap: 12.0, pad: ROW }) { mut v =>
+            v.text("title", "Total", v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+            v.space()
+            v.text("size", storage_size(st.total), v.style(text_style(12.5, ui.FACE_MEDIUM, t.text)))
+        }
+        for i in 0..shown {
+            let g = st.games[i]
+            storage_game_row(mut v, "game${i}", g.game.clone(), g.bytes, st.total, bar_w)
+        }
+        if st.games.len() > STORAGE_GAMES {
+            let rest: u64 = 0
+            for i in STORAGE_GAMES..st.games.len() { rest += st.games[i].bytes }
+            storage_game_row(mut v, "other", "Other games", rest, st.total, bar_w)
+        }
+        let safe = if st.stars_ok {
+            "${storage_size(st.protected)} is safe; Phial may delete ${storage_size(st.reclaimable)} on its own when it needs room."
+        } else {
+            "${storage_size(st.total)} is safe; stars could not be read, so Phial may delete nothing on its own."
+        }
+        v.row("safe", ui.Box { align: .Center, h: .Fixed(26.0), pad: ROW }) { mut v =>
+            v.text("text", fitted(mut v, safe, 12.0, ui.FACE_REGULAR, inner), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+        }
+        if s.settings.auto_record && st.going.len() > 0 {
+            let next = "At the next clean-up, ${counted(st.going.len(), "recording")} (${storage_size(st.going_bytes)}) would be deleted."
+            v.row("next", ui.Box { align: .Center, h: .Fixed(24.0), pad: ROW }) { mut v =>
+                v.text("text", fitted(mut v, next, 12.0, ui.FACE_REGULAR, inner), v.style(text_style(12.0, ui.FACE_REGULAR, warn_gold())))
+            }
+        }
+    }
+}
+
 /// Shown in Settings when WoW has been running without writing a combat log.
 priv fn wow_log_hint(mut v: ui.View<Msg>) needs { Skin } {
     let hint_bg = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), radius: 8.0, border_w: 1.0, border: .Some(look().border), bg: .Some(badge_bg()) })
@@ -877,6 +944,13 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     if c.auto_record {
                         choices(mut v, "space", "Space for these recordings", ["Auto", "50 GB", "100 GB", "250 GB", "500 GB", "No limit"], [clip.RECORD_SPACE_AUTO, 50, 100, 250, 500, 0], c.record_space, { n => .RecordSpace(n) })
                         if s.disk is .Some(disk) { headroom_meter(s, disk, mut v) }
+                    }
+                }
+                if s.scanned && s.disk.is_some() {
+                    if s.storage is .Some(st) {
+                        section(mut v, "disk", "On the disk", "What your clips, recordings and screenshots take. Nothing here deletes anything.") { mut v =>
+                            storage_section(s, st, mut v)
+                        }
                     }
                 }
                 section(mut v, "auto", "Auto clips", "Saves a clip when people laugh or yell, and of big plays. Phial listens on this computer only.") { mut v =>

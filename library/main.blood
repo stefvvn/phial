@@ -65,8 +65,10 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
     let _ = win.Api.co_initialize(0, 2)
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     let now = std.sys.Clock.wall()
+    let stars = win.load_stars()
+    let stars_ok = stars.is_some()
     let s = State {
-        host: 0, pulse, settings: win.load_settings(), cuts: load_cuts(), stars: win.load_stars() ?? [], version: installed(), mine: my_build(), today: now.ns
+        host: 0, pulse, settings: win.load_settings(), cuts: load_cuts(), stars: stars ?? [], stars_ok, version: installed(), mine: my_build(), today: now.ns
         displays: win.Api.system_metric(80).to_u32()
         screen_w: win.Api.system_metric(0).to_u32(), screen_h: win.Api.system_metric(1).to_u32()
         zone: try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => 0 }
