@@ -31,6 +31,8 @@ pub struct Settings {
     pub display: u32 = 0
     /// Where clips go; empty is `Videos\Phial`.
     pub folder: str = ""
+    /// Other folders whose videos are shown in the list, never changed or deleted by Phial.
+    pub other_folders: Vec<str> = []
     pub hotkeys: Vec<Hotkey> = first_hotkeys()
     /// The sounds when something is saved, and how loud they are, in percent.
     pub clip_sound: bool = true
@@ -172,6 +174,7 @@ pub fn Settings.read(text: str) -> Settings {
         if one.program.len() > 0 { clean.push(one) }
     }
     s.profiles = clean
+    s.other_folders = clean_folders("", s.other_folders)
     move s
 }
 
@@ -342,6 +345,16 @@ test "Astral is the default color theme and Vial style persists" {
     let again = Settings.read(std.json.encode(s))
     assert again.vial_style && again.mark_style == 2
     assert Settings.read("{\"mark_style\":99}").mark_style == 0
+}
+
+test "other folders are empty until added, cleaned, and kept when settings are saved" {
+    let old = Settings.read("{\"seconds\":60}")
+    assert old.other_folders.len() == 0
+    let s = Settings.read("{\"other_folders\":[\"\",\"D:\\\\Medal\\\\\",\"d:/medal\",\"D:\\\\Medal\\\\Apex\",\"E:\\\\Other\"]}")
+    assert s.other_folders == ["D:\\Medal\\", "E:\\Other"]
+    assert Settings.read(std.json.encode(s)) == s
+    let many = "{\"other_folders\":[\"A:\\\\1\",\"A:\\\\2\",\"A:\\\\3\",\"A:\\\\4\",\"A:\\\\5\",\"A:\\\\6\",\"A:\\\\7\",\"A:\\\\8\",\"A:\\\\9\"]}"
+    assert Settings.read(many).other_folders.len() == MOST_OTHER_FOLDERS
 }
 
 test "the crash notice starts on and older settings keep working" {

@@ -8,7 +8,7 @@ pub enum Job {
     Report { all: Vec<Outgoing>, asked: bool }
     Scan { folder: str }
     View { path: str }
-    Trim { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool }
+    Trim { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, folder: str }
     /// Save a copy of a whole clip as Matroska beside it, for other programs.
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
@@ -29,6 +29,8 @@ pub enum Done {
     Crashes { rows: Vec<win.Incident> }
     Reported { through: i64, how: clip.Delivery, asked: bool }
     Items { items: Vec<Item> }
+    /// Videos and counts from the other folders, with which ask this answers.
+    OtherItems { items: Vec<Item>, folders: Vec<FolderScan>, seq: u64 }
     Disk { stats: Option<DiskStats> }
     Thumb { path: str, picture: Option<win.Picture> }
     View { path: str, picture: win.Picture }
@@ -53,8 +55,11 @@ pub struct Inbox {
     pub wanted: Vec<str> = [], pub busy: Vec<str> = []
 }
 
-/// `wake` is for the jobs and `look` for the thumbnails.
-pub struct Desk { pub inbox: std.sync.Mutex<Inbox>, pub wake: u64, pub look: u64 }
+pub struct OtherJob { pub folders: Vec<str>, pub own: Vec<Item>, pub seq: u64 }
+pub struct OtherInbox { pub jobs: Vec<OtherJob> = [], pub quit: bool = false }
+
+/// `wake` is for the jobs, `look` for the thumbnails and `other_wake` for the other folders.
+pub struct Desk { pub inbox: std.sync.Mutex<Inbox>, pub other: std.sync.Mutex<OtherInbox>, pub wake: u64, pub look: u64, pub other_wake: u64 }
 
 /// How many thumbnails are made at a time.
 pub const PAINTERS: u64 = 4
@@ -79,8 +84,17 @@ pub fn Desk.want(d: Desk, paths: Vec<str>) needs { win.Os } {
 
 pub fn Desk.quit(d: Desk) needs { win.Os } {
     d.inbox.with { mut i => i.quit = true }
+    d.other.with { mut o => o.quit = true }
     let _ = win.Api.set_event(d.wake)
     let _ = win.Api.set_event(d.look)
+    let _ = win.Api.set_event(d.other_wake)
+}
+
+/// Asks for the other folders to be scanned in a task of their own, so a slow or missing one
+/// never holds up Phial's own clips.
+pub fn Desk.scan_others(d: Desk, move folders: Vec<str>, move own: Vec<Item>, seq: u64) needs { win.Os } {
+    d.other.with { mut o => o.jobs.push(OtherJob { folders, own, seq }) }
+    let _ = win.Api.set_event(d.other_wake)
 }
 
 pub fn Desk.cancel_discord(d: Desk) {
@@ -123,6 +137,24 @@ pub fn paint(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     }
 }
 
+/// Scans the other folders until the window closes. It has a task and a cache of its own.
+pub fn other_work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let _ = win.Api.co_initialize(0, 2)
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
+    let cache = Map.new<str, Print>()
+    loop {
+        let (jobs, quit) = d.other.with { mut o => (std.mem.take(mut o.jobs), o.quit) }
+        if quit { return }
+        if jobs.len() == 0 { let _ = win.Api.wait(d.other_wake, 60_000); continue }
+        for j in move jobs {
+            if d.other.with({ mut o => o.quit }) { return }
+            let (items, folders) = scan_others(j.folders.view_of(), j.own.view_of(), mut cache)
+            let seq = j.seq
+            d.inbox.with { mut i => i.done.push(.OtherItems { items, folders, seq }) }
+        }
+    }
+}
+
 /// Does the jobs until the window closes.
 pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 2)
@@ -155,7 +187,7 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             } catch { std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
             match move shown { .Some(picture) => .View { path, picture }, .None => .Failed("This picture cannot be opened") }
         }
-        .Trim { path, from, to, keep_game, keep_voice } => try { Done.Trimmed(trim(path, from, to, keep_game, keep_voice)?) } catch { TrimError { why } => .Failed(why) }
+        .Trim { path, from, to, keep_game, keep_voice, folder } => try { Done.Trimmed(trim_into(path, from, to, keep_game, keep_voice, folder)?) } catch { TrimError { why } => .Failed(why) }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
             win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
         }

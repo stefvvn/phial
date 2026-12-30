@@ -153,6 +153,15 @@ test "a game goes on being recorded while the user looks at another that is not"
     assert !records_followed(mut c, 7)
 }
 
+test "the settings the recorder reads keep the other folders" {
+    let c = Control { settings: clip.Settings { other_folders: ["D:\\Medal", "E:\\Outplayed"] }, target: .Display(0) }
+    let text = std.json.encode(c.settings)
+    let again = clip.Settings.read(text)
+    assert again.other_folders == c.settings.other_folders
+    // An older settings file without them has none.
+    assert clip.Settings.read("{\"seconds\":60}").other_folders.len() == 0
+}
+
 /// Tells everyone who looks that a new file is there.
 pub fn announce(s: Shared, path: str) needs { std.Unsafe } {
     // More than one task saves.

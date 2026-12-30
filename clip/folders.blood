@@ -1,0 +1,166 @@
+/// Other folders the user points Phial at, whose videos are listed beside Phial's own clips.
+namespace clip
+
+/// How many other folders can be added.
+pub const MOST_OTHER_FOLDERS: u64 = 8
+
+/// Whether a folder can be added, or why it cannot.
+@derive(Copy, Eq) pub enum FolderAdd { Accepted, Empty, TooMany, SameOther, SameClips, InsideClips, ContainsClips, InsideOther, ContainsOther }
+
+/// A path in small letters with one kind of slash and no trailing slash, for comparing folders.
+pub fn norm_path(path: str) -> str {
+    let low = std.text.ascii_lower_str(path.trim())
+    let out = ""
+    for c in low.chars() {
+        let ch: u32 = if c == '/' { 92 } else { c }
+        if ch == 92 && out.len() > 0 && out.byte(out.len() - 1) == '\\' { continue }
+        std.text.push_scalar(mut out, ch)
+    }
+    while out.len() > 1 && out.byte(out.len() - 1) == '\\' { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+/// Whether two folders are the same, whatever their case, slashes or trailing slash.
+pub fn same_folder(a: str, b: str) -> bool { norm_path(a) == norm_path(b) }
+
+/// Whether `child` is inside `parent` and not `parent` itself.
+pub fn path_inside(child: str, parent: str) -> bool {
+    let c = norm_path(child)
+    let p = norm_path(parent)
+    if p.len() == 0 || c.len() <= p.len() || !c.starts_with(p) { return false }
+    c.byte(p.len()) == '\\'
+}
+
+/// How two folders stand to each other.
+@derive(Copy, Eq) pub enum FolderRelation { Same, Inside, Contains, Apart }
+
+pub fn folder_relation(a: str, b: str) -> FolderRelation {
+    if same_folder(a, b) { return .Same }
+    if path_inside(a, b) { return .Inside }
+    if path_inside(b, a) { return .Contains }
+    .Apart
+}
+
+/// Whether `folder` can be added to `others` beside the clips folder `own`.
+pub fn folder_add(own: str, others: [str], folder: str) -> FolderAdd {
+    if folder.trim().len() == 0 { return .Empty }
+    match folder_relation(folder, own) {
+        .Same => return .SameClips
+        .Inside => return .InsideClips
+        .Contains => return .ContainsClips
+        .Apart => {}
+    }
+    for o in others {
+        match folder_relation(folder, o) {
+            .Same => return .SameOther
+            .Inside => return .InsideOther
+            .Contains => return .ContainsOther
+            .Apart => {}
+        }
+    }
+    if others.len() >= MOST_OTHER_FOLDERS { return .TooMany }
+    .Accepted
+}
+
+/// The folders to keep from `raw`: no empty, repeated, nested or more than `MOST_OTHER_FOLDERS` ones.
+pub fn clean_folders(own: str, raw: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for folder in raw {
+        if folder.trim().len() == 0 { continue }
+        if folder_add(own, out.view_of(), folder.clone()) == .Accepted { out.push(folder.clone()) }
+    }
+    out
+}
+
+/// Why a folder was refused, for the status line.
+pub fn folder_refusal(why: FolderAdd) -> str {
+    match why {
+        .Accepted => ""
+        .Empty => "Choose a folder first."
+        .TooMany => "You can add up to ${MOST_OTHER_FOLDERS} other folders."
+        .SameOther => "That folder is already in the list."
+        .SameClips => "That is your clips folder."
+        .InsideClips => "That folder is inside your clips folder."
+        .ContainsClips => "That folder contains your clips folder."
+        .InsideOther => "That folder is inside a folder you added already."
+        .ContainsOther => "That folder contains a folder you added already."
+    }
+}
+
+/// The game of a video in another folder: its first subfolder's name, else `Videos`.
+/// `relative` is the path under the added folder, with the file's own name at the end.
+pub fn other_game(relative: str) -> str {
+    let first = ""
+    for c in relative.chars() {
+        if c == '\\' || c == '/' {
+            if first.len() > 0 { return first }
+        } else { std.text.push_scalar(mut first, c) }
+    }
+    "Videos"
+}
+
+/// The indices of `others` whose byte size is the same as at least one of `own`.
+pub fn matching_sizes(own: [u64], others: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if own.len() == 0 || others.len() == 0 { return out }
+    let sizes = Map.new<u64, bool>()
+    for n in own { sizes.insert(n, true) }
+    for i in 0..others.len() { if sizes.lookup(others[i]) is .Some(_) { out.push(i) } }
+    out
+}
+
+test "paths compare without case, slash direction or a trailing slash" {
+    assert norm_path("C:/Videos/Phial/") == "c:\\videos\\phial"
+    assert norm_path("C:\\Videos\\\\Phial\\\\") == "c:\\videos\\phial"
+    assert norm_path("c:\\") == "c:" && norm_path("C:\\") == "c:"
+    assert same_folder("D:/Medal/", "d:\\medal")
+    assert !same_folder("D:\\Medal", "D:\\Medal2")
+    assert path_inside("D:\\Medal\\Apex\\clips\\a.mp4", "d:/medal/")
+    assert path_inside("D:\\Medal\\Apex", "D:\\Medal")
+    assert !path_inside("D:\\Medal", "D:\\Medal")
+    assert !path_inside("D:\\Medal2", "D:\\Medal")
+    assert folder_relation("C:\\A", "c:/a/") == .Same
+    assert folder_relation("C:\\A\\B", "C:\\A") == .Inside
+    assert folder_relation("C:\\A", "C:\\A\\B") == .Contains
+    assert folder_relation("C:\\A", "D:\\B") == .Apart
+}
+
+test "other folders accept only what is not empty, repeated or nested" {
+    let own = "C:\\Videos\\Phial"
+    let others = ["D:\\Medal", "E:\\Outplayed\\"]
+    assert folder_add(own, others, "  ") == .Empty
+    assert folder_add(own, others, "C:/Videos/Phial/") == .SameClips
+    assert folder_add(own, others, "C:\\Videos\\Phial\\Clips") == .InsideClips
+    assert folder_add(own, others, "C:\\Videos") == .ContainsClips
+    assert folder_add(own, others, "d:/medal") == .SameOther
+    assert folder_add(own, others, "D:\\Medal\\Apex") == .InsideOther
+    assert folder_add(own, others, "D:\\") == .ContainsOther
+    assert folder_add(own, others, "F:\\Videos") == .Accepted
+    assert folder_add(own, [], "F:\\Videos") == .Accepted
+    let full = ["A:\\1", "A:\\2", "A:\\3", "A:\\4", "A:\\5", "A:\\6", "A:\\7", "A:\\8"]
+    assert folder_add(own, full, "B:\\9") == .TooMany
+    assert folder_add(own, full, "A:/1/") == .SameOther
+}
+
+test "cleaning settings drops empty, repeated and nested folders and keeps at most eight" {
+    let raw = ["", "D:\\Medal\\", "d:/medal", "D:\\Medal\\Apex", "C:\\Videos\\Phial", "C:\\Videos", "E:\\Other", "E:\\Other\\Sub", "F:\\1", "F:\\2", "F:\\3", "F:\\4", "F:\\5", "F:\\6", "F:\\7"]
+    let clean = clean_folders("C:\\Videos\\Phial", raw)
+    assert clean == ["D:\\Medal\\", "E:\\Other", "F:\\1", "F:\\2", "F:\\3", "F:\\4", "F:\\5", "F:\\6"]
+    assert clean_folders("", ["", "D:\\A\\", "d:/a", "D:\\A\\B"]) == ["D:\\A\\"]
+}
+
+test "the game of another folder is its subfolder, else Videos" {
+    assert other_game("a.mp4") == "Videos" && other_game("clip.mkv") == "Videos"
+    assert other_game("Apex\\clip.mp4") == "Apex" && other_game("Apex/clip.mp4") == "Apex"
+    assert other_game("Apex\\sub\\clip.mp4") == "Apex"
+    assert other_game("Halo 3\\a.mp4") == "Halo 3"
+}
+
+test "only candidates of a matching size are compared for duplicates" {
+    assert matching_sizes([], [5, 5]) == [] && matching_sizes([5], []) == []
+    assert matching_sizes([100, 200], [5, 200, 7, 100, 200]) == [1u64, 3, 4]
+    let many: Vec<u64> = []
+    for i in 0..10_000u64 { many.push(i * 7) }
+    let hits = matching_sizes([7, 700], many.view_of())
+    assert hits == [1u64, 100]
+}

@@ -837,6 +837,92 @@ priv fn files_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// A path in the middle of which too much is replaced by an ellipsis, keeping its start and end.
+priv fn middle_fitted(mut v: ui.View<Msg>, text: str, size: f32, face: u8, w: f32) -> str {
+    let font = ui.Font.sized(size, face)
+    if v.measure_text(text, font) <= w { return text.clone() }
+    let mark = "\u{2026}"
+    let mark_w = v.measure_text(mark, font)
+    if w <= mark_w { return mark.clone() }
+    let parts: Vec<str> = []
+    for c in text.chars() { let one = ""; std.text.push_scalar(mut one, c); parts.push(one) }
+    let head = ""
+    let used = 0.0
+    let hi: u64 = 0
+    while hi < parts.len() {
+        let next = "${head}${parts[hi]}"
+        let nw = v.measure_text(next, font)
+        if nw > (w - mark_w) * 0.42 { break }
+        head = next
+        used = nw
+        hi += 1
+    }
+    let tail = ""
+    let ti = parts.len()
+    while ti > hi {
+        let cand = "${parts[ti - 1]}${tail}"
+        if used + mark_w + v.measure_text(cand, font) > w { break }
+        tail = cand
+        ti -= 1
+    }
+    "${head}${mark}${tail}"
+}
+
+priv fn folder_scan(s: State, path: str) -> Option<FolderScan> {
+    for f in s.other_scans { if clip.same_folder(f.path, path) { return .Some(f.clone()) } }
+    .None
+}
+
+priv fn folder_count_text(s: State, path: str) -> (str, bool) {
+    match folder_scan(s, path) {
+        .None => ("Counting", false)
+        .Some(f) => match f.videos {
+            .None => ("Not there", true)
+            .Some(n) => (counted(n, "video"), false)
+        }
+    }
+}
+
+priv fn other_folder_row(s: State, i: u64, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let path = s.settings.other_folders[i].clone()
+    let remove_w = button_width(mut v, "Remove")
+    let count_w = 96.0
+    let (count, missing) = folder_count_text(s, path)
+    v.row("folder_${i}", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
+        let room = std.num.max(v.width() - ROW.left - ROW.right - remove_w - count_w - 24.0, 40.0)
+        let shown = middle_fitted(mut v, path, 13.5, ui.FACE_REGULAR, room)
+        v.text("path", shown, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        v.row("count", ui.Box { w: .Fixed(count_w), align: .Center, justify: .End }) { mut v =>
+            v.text("text", count, v.style(text_style(12.5, ui.FACE_REGULAR, if missing { t.subtle } else { t.muted })))
+        }
+        button(mut v, "remove", "Remove", .Glass, .RemoveOtherFolder { index: i })
+    }
+}
+
+priv fn other_folders_rows(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    if c.other_folders.len() == 0 {
+        v.row("none", ui.Box { align: .Center, h: .Fixed(40.0), pad: ROW }) { mut v =>
+            v.text("text", "No other folders.", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+        }
+    }
+    for i in 0..c.other_folders.len() { other_folder_row(s, i, mut v) }
+    v.row("add", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
+        v.text("title", "Show another folder's videos", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        button(mut v, "add", "Add a folder", .Glass, .AddOtherFolder)
+    }
+}
+
+priv fn other_folders_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    section(mut v, "other_folders", "Other folders", "Videos from Medal, Outplayed or another folder are listed beside your own. Phial never changes or deletes them on its own.") { mut v =>
+        other_folders_rows(s, mut v)
+    }
+}
+
 /// Something that is no game.
 priv fn refused_row(i: u64, name: str, mut v: ui.View<Msg>) needs { Skin } {
     v.row_ix(i, ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
@@ -1103,6 +1189,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     choices(mut v, "discord_limit", "Discord clip size limit", ["10 MB", "50 MB", "100 MB"], [10, 50, 100], c.discord_mb, { n => .DiscordLimit(n) })
                     switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
                 }
+                other_folders_section(s, mut v)
                 // The last of its page: it is there once the drive has answered, and nothing may move for it.
                 if s.scanned && s.disk.is_some() {
                     if s.storage is .Some(st) {
