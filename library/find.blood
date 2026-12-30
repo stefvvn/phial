@@ -13,9 +13,11 @@ pub struct Narrow {
     /// One tag, or empty for all of them.
     pub tag: str = ""
     pub sort: Sort = .All
+    /// Only the recordings that would be deleted at the next clean-up.
+    pub going: bool = false
 }
 
-pub fn Narrow.any(n: Narrow) -> bool { n.words.value.trim().len() > 0 || n.game.len() > 0 || n.tag.len() > 0 || n.sort != .All }
+pub fn Narrow.any(n: Narrow) -> bool { n.words.value.trim().len() > 0 || n.game.len() > 0 || n.tag.len() > 0 || n.sort != .All || n.going }
 
 /// What one can look for in a clip: what it is headed with, the game, the map, and what happened.
 priv fn Item.text(i: Item) -> str {
@@ -127,10 +129,10 @@ pub fn Item.has_words(i: Item, look: Look, labels: [str]) -> bool {
     true
 }
 
-pub fn Narrow.keeps(n: Narrow, i: Item, starred: bool, labels: [str], look: Look) -> bool {
+pub fn Narrow.keeps(n: Narrow, i: Item, starred: bool, labels: [str], look: Look, going: bool) -> bool {
     let kind = match n.sort { .All => true, .Starred => starred, .Recordings => i.taped, .Auto => i.auto.len() > 0 }
     let tag = n.tag.len() == 0 || labels.any({ t => clip.same_tag(t, n.tag) })
-    kind && tag && (n.game.len() == 0 || i.source == n.game) && i.has_words(look, labels)
+    kind && tag && (n.game.len() == 0 || i.source == n.game) && (!n.going || going) && i.has_words(look, labels)
 }
 
 /// The games there are clips of, the one played last first, and how many clips each has.
@@ -170,14 +172,19 @@ test "clips are found by any of their words" {
 
 test "the list is narrowed by game, kind and tag together" {
     let i = sample("DOOM", "", "", true, [])
-    assert !Narrow {}.any() && Narrow {}.keeps(i, false, [], typed(""))
-    assert Narrow { sort: .Recordings, game: "DOOM" }.keeps(i, false, [], typed("")) && !Narrow { sort: .Recordings, game: "Apex" }.keeps(i, false, [], typed(""))
-    assert !Narrow { sort: .Starred }.keeps(i, false, [], typed("")) && Narrow { sort: .Starred }.keeps(i, true, [], typed("")) && !Narrow { sort: .Auto }.keeps(i, true, [], typed(""))
-    assert Narrow { tag: "Funny" }.any() && Narrow { tag: "Funny" }.keeps(i, false, ["funny"], typed(""))
-    assert !Narrow { tag: "Funny" }.keeps(i, false, ["montage"], typed(""))
-    assert Narrow { tag: "Funny", game: "DOOM", sort: .Recordings }.keeps(i, false, ["FUNNY"], typed("")) && !Narrow { tag: "Funny", game: "Apex" }.keeps(i, false, ["funny"], typed(""))
+    assert !Narrow {}.any() && Narrow {}.keeps(i, false, [], typed(""), false)
+    assert Narrow { sort: .Recordings, game: "DOOM" }.keeps(i, false, [], typed(""), false) && !Narrow { sort: .Recordings, game: "Apex" }.keeps(i, false, [], typed(""), false)
+    assert !Narrow { sort: .Starred }.keeps(i, false, [], typed(""), false) && Narrow { sort: .Starred }.keeps(i, true, [], typed(""), false) && !Narrow { sort: .Auto }.keeps(i, true, [], typed(""), false)
+    assert Narrow { tag: "Funny" }.any() && Narrow { tag: "Funny" }.keeps(i, false, ["funny"], typed(""), false)
+    assert !Narrow { tag: "Funny" }.keeps(i, false, ["montage"], typed(""), false)
+    assert Narrow { tag: "Funny", game: "DOOM", sort: .Recordings }.keeps(i, false, ["FUNNY"], typed(""), false) && !Narrow { tag: "Funny", game: "Apex" }.keeps(i, false, ["funny"], typed(""), false)
     // A tag and words both have to match.
-    assert Narrow { tag: "Funny" }.keeps(i, false, ["funny"], typed("doom")) && !Narrow { tag: "Funny" }.keeps(i, false, ["funny"], typed("baron"))
+    assert Narrow { tag: "Funny" }.keeps(i, false, ["funny"], typed("doom"), false) && !Narrow { tag: "Funny" }.keeps(i, false, ["funny"], typed("baron"), false)
+    // The next clean-up is a narrowing of its own, and still combines with the others.
+    assert Narrow { going: true }.any() && Narrow { going: true }.keeps(i, false, [], typed(""), true)
+    assert !Narrow { going: true }.keeps(i, false, [], typed(""), false)
+    assert !Narrow { going: true, sort: .Starred }.keeps(i, false, [], typed(""), true)
+    assert Narrow { going: true, game: "DOOM" }.keeps(i, false, [], typed("doom"), true) && !Narrow { going: true, game: "Apex" }.keeps(i, false, [], typed(""), true)
 }
 
 test "clips are found by the start of the words of their tags" {

@@ -178,6 +178,10 @@ pub enum Msg {
     AddTag
     CloseTags
     ToTag
+    /// Splits the clip's session here, joins it with the session before, or gives it back to the guess.
+    SessionSplit
+    SessionJoin
+    SessionUndo
     /// Opens or closes the tags to narrow the list by, and picks one.
     TagMenu
     PickTag { index: Option<u64> }
@@ -236,6 +240,8 @@ pub enum Msg {
     Games
     PickGame { index: Option<u64> }
     Everything
+    /// Goes to the list narrowed to the recordings that would be deleted at the next clean-up.
+    ShowGoing
     /// Changes to the dev build of this pull request, or to the released Phial.
     Try { pr: Option<u64> }
     Start
@@ -381,6 +387,13 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
 
 /// The tags panel for one clip or several, the field being typed in, and why the last one was refused.
 pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.TextField {}, pub said: str = "" }
+
+/// What can be done to the session the right-clicked clip is in.
+@derive(Copy, Eq) pub struct SessionActions { pub split: bool = false, pub join: bool = false, pub undo: bool = false }
+
+/// The session the clip at an index is in: its place among sessions, its range, and whether it was
+/// changed by hand or has a session before it of the same game.
+priv struct SessionPlace { pub at: u64 = 0, pub first: u64 = 0, pub end: u64 = 0, pub game: str = "", pub edited: bool = false, pub older_same: bool = false }
 
 /// The recap panel of one day: what it can hold, what the length chose, and what is left out.
 pub struct Recapping {
@@ -531,6 +544,10 @@ pub struct State {
     pub picks: Vec<clip.Pick> = []
     /// Whether `picks` could be read. When not, they are left alone.
     pub picks_ok: bool = true
+    /// What the user decided about session starts, by `clip.star_key`.
+    pub sessions: Vec<clip.SessionEdit> = []
+    /// Whether `sessions` could be read. When not, they are left alone.
+    pub sessions_ok: bool = true
     /// The clip that is getting a name, and the name so far.
     pub naming: Option<Naming> = .None
     /// The tags panel that is open, if any.
@@ -608,6 +625,8 @@ pub struct State {
     /// The sound to play then: 0 for a clip's, 1 for a screenshot's.
     pub settle_sound: Option<u64> = .None
     pub recorder: Recorder = Recorder {}
+    /// What the recording that is being made has taken so far. Not in `recorder`, which draws the window when it changes.
+    pub growing: u64 = 0
     pub saved: u64 = 0
     /// How many recordings went wrong, once that is known.
     pub trouble: Option<u64> = .None
@@ -1088,7 +1107,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.asking_smaller = .None
             s.choosing_tag = false
             s.page = page
-            if page == .Clips { s.refresh_recap_days() }
+            if page == .Clips { if s.narrow.going { s.apply_filter() } else { s.refresh_recap_days() } }
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
             if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d); s.refresh_storage(); s.reload_troubles() }
@@ -1302,6 +1321,9 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Tag { word } => s.toggle_tag(word)
         .CloseTags => s.tagging = .None
         .ToTag => {}
+        .SessionSplit => s.session_split(targets)
+        .SessionJoin => s.session_join(targets)
+        .SessionUndo => s.session_undo(targets)
         .NotGame => if targets.len() == 1 {
             let found = Option<str>.None
             for i in s.all_items { if i.path == targets[0] { found = s.refusal(i) } }
@@ -1504,7 +1526,13 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.narrow.tag = if index is .Some(i) { if i < tags.len() { tags[i].0.clone() } else { "" } } else { "" }
             s.look_again()
         }
-        .Everything => { s.narrow.words.set(""); s.narrow.game = ""; s.narrow.tag = ""; s.narrow.sort = .All; s.choosing_tag = false; s.look_again() }
+        .Everything => { s.narrow.words.set(""); s.narrow.game = ""; s.narrow.tag = ""; s.narrow.sort = .All; s.narrow.going = false; s.choosing_tag = false; s.look_again() }
+        .ShowGoing => {
+            s.narrow = Narrow { going: true }
+            s.scroll = 0.0
+            s.asked = .None
+            s.on(d, t, .Go(.Clips))
+        }
         .Try(pr) => if !s.updating {
             if s.version.len() == 0 { s.say("This copy was not installed, so it cannot change to another build"); return }
             let new = if pr is .Some(n) {
@@ -1574,7 +1602,13 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .AutoVoice => { s.settings.auto_voice = !s.settings.auto_voice; s.want_model(d) }
         .AutoEvents => s.settings.auto_events = !s.settings.auto_events
         .AutoLimit(v) => s.settings.auto_limit = v
-        .AutoSensitivity(v) => s.settings.auto_sensitivity = v
+        .AutoSensitivity(v) => {
+            if s.settings.auto_sensitivity != v && s.picks_ok && s.picks.any({ p => !p.settled }) {
+                s.picks = clip.settle_picks(s.picks)
+                let _ = win.save_picks(s.picks)
+            }
+            s.settings.auto_sensitivity = v
+        }
         .Seconds(v) => s.settings.seconds = v
         .Height(v) => { s.custom = true; s.settings.height = v }
         .Fps(v) => { s.custom = true; s.settings.fps = v }
@@ -1690,6 +1724,10 @@ priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsa
     if s.tags_ok && s.tags.any({ c => keys.any({ k => k == c.key }) }) {
         s.tags = clip.remove_keys(s.tags, keys)
         let _ = win.save_tags(s.tags)
+    }
+    if s.sessions_ok && s.sessions.any({ e => keys.any({ k => k == e.key }) }) {
+        s.sessions = clip.pass_session_edits(plays_for(s, s.all_items), s.sessions, keys)
+        let _ = win.save_sessions(s.sessions)
     }
     if next.is_none() { s.page = .Clips }
     s.selected = []
@@ -1861,47 +1899,101 @@ pub fn State.keys_of(s: State, paths: [str]) -> Vec<str> { [s.star_key_of(p) for
 /// Works out what all clips take on disk from what the list already knows. Grouping and sorting thousands
 /// takes more than a draw should, so this runs when the settings open or something in it changes under them.
 pub fn State.refresh_storage(mut s: State) {
-    if s.page != .Settings { return }
-    let files: Vec<clip.DiskFile> = []
+    if s.page != .Settings && !s.narrow.going { return }
+    let files: Vec<clip.DiskFile> = Vec.with_capacity(s.all_items.len())
+    let any_stars = s.stars.len() > 0
+    let star_keys = Map.new<str, bool>()
+    if any_stars { for k in s.stars { star_keys.insert(k.clone(), true) } }
+    let tag_keys = Map.new<str, bool>()
+    for c in s.tags { if c.tags.len() > 0 { tag_keys.insert(c.key.clone(), true) } }
+    let any_tags = tag_keys.len() > 0
     for item in s.all_items {
         if item.other { continue }
         let kind: clip.Kind = if !item.video { .Screenshot } else if item.session { .Session } else if item.taped { .Recording } else { .Clip }
-        let key = clip.star_key(item.path)
+        let starred = false
+        let tagged = false
+        if any_stars || any_tags {
+            let key = clip.star_key(item.path)
+            if any_stars { starred = star_keys.lookup(key) is .Some(_) }
+            if any_tags { tagged = tag_keys.lookup(key) is .Some(_) }
+        }
+        let as_saved = if kind == .Session { clip.as_saved(item.source, clip.stem_of(item.path)) } else { false }
         files.push(clip.DiskFile {
-            game: item.source.clone(),
-            bytes: item.bytes,
-            kind,
-            starred: s.stars.any({ k => k == key }),
-            tagged: clip.tags_for_key(s.tags, key).len() > 0,
-            as_saved: clip.as_saved(item.source, clip.stem_of(item.path)),
-            saved: item.saved,
+            game: item.source.clone(), bytes: item.bytes, kind, starred, tagged, as_saved, saved: item.saved,
         })
     }
     let drive: Option<(u64, u64)> = if s.disk is .Some(d) {
         if d.total > 0 { .Some((d.free, d.total)) } else { .None }
     } else { .None }
-    s.storage = .Some(clip.storage(files, s.stars_ok, s.tags_ok, s.settings.record_space, drive))
+    // Tidy does nothing while automatic recording is off, so nothing would go next either.
+    let space = if clip.any_auto_record(s.settings) { s.settings.record_space } else { 0 }
+    s.storage = .Some(clip.storage_while(files, s.stars_ok, s.tags_ok, space, drive, s.today, s.growing))
 }
 
-priv fn State.apply_filter(mut s: State) {
+pub fn State.apply_filter(mut s: State) {
+    if s.narrow.going { s.refresh_storage() }
     // The last clip of the game may be gone.
     if s.narrow.game.len() > 0 && !s.all_items.any({ i => i.source == s.narrow.game }) { s.narrow.game = "" }
     if s.narrow.tag.len() > 0 && !clip.all_tags(s.tags).any({ t => clip.same_tag(t.0, s.narrow.tag) }) { s.narrow.tag = "" }
-    let kept: Vec<Item> = []
+    // The going list is worked out fresh from clip.storage; a map keeps this quick with thousands.
+    let going = Map.new<u64, bool>()
+    if s.narrow.going {
+        if s.storage is .Some(st) { for i in st.going { going.insert(i, true) } }
+    }
+    let kept: Vec<Item> = Vec.with_capacity(s.all_items.len())
     let look = Look.new(s.narrow.words.value, s.zone, day_of(s.today, s.zone))
-    for i in s.all_items {
-        let labels = s.tags_for(i.path)
-        if s.narrow.keeps(i, s.starred(i.path), labels, look) { kept.push(i.clone()) }
+    let need_labels = s.narrow.tag.len() > 0 || s.narrow.words.value.trim().len() > 0
+    let need_star = s.narrow.sort == .Starred
+    let file_i: u64 = 0
+    for i in 0..s.all_items.len() {
+        let item = s.all_items[i]
+        let in_going = false
+        if !item.other { in_going = going.lookup(file_i) is .Some(_); file_i += 1 }
+        if s.narrow.going && !in_going { continue }
+        let was_starred = if need_star { s.starred(item.path) } else { false }
+        let labels: Vec<str> = if need_labels { s.tags_for(item.path) } else { [] }
+        if s.narrow.keeps(item, was_starred, labels, look, in_going) { kept.push(item.clone()) }
     }
     s.items = kept
-    s.refresh_storage()
+    if !s.narrow.going { s.refresh_storage() }
     s.group_list()
 }
 
-/// Works out the sessions of the clips that are shown.
+/// Works out the sessions of the clips that are shown. What the user decided is about all clips, so
+/// in a narrowed list two are in one session only when they are in the whole one.
 priv fn State.group_list(mut s: State) {
-    s.evenings = clip.evenings(plays_of(s.items))
+    let shown = plays_for(s, s.items)
+    s.evenings = if s.narrow.any() && s.sessions.len() > 0 {
+        clip.evenings_with(shown, clip.shown_session_edits(plays_for(s, s.all_items), s.sessions, shown))
+    } else { clip.evenings_with(shown, s.sessions) }
     s.evening_of = session_keys(s.evenings)
+}
+
+/// The session the clip at `index` is in, or nothing when it is not in the list.
+priv fn State.session_place(s: State, index: u64) -> Option<SessionPlace> {
+    if index >= s.items.len() { return .None }
+    let made: Vec<clip.Evening> = if s.evenings.len() == 0 { clip.evenings_with(plays_for(s, s.items), s.sessions) } else { [] }
+    let groups: [clip.Evening] = if s.evenings.len() > 0 { s.evenings } else { made }
+    if groups.len() == 0 { return .None }
+    let made_of: Vec<i64> = if s.evening_of.len() != s.items.len() { session_keys(groups) } else { [] }
+    let of: [i64] = if s.evening_of.len() == s.items.len() { s.evening_of } else { made_of }
+    if index >= of.len() || of[index] < 0 { return .None }
+    let at = of[index].to_u64()
+    if at >= groups.len() { return .None }
+    let g = groups[at]
+    if index < g.first || index >= g.end { return .None }
+    .Some(SessionPlace {
+        at, first: g.first, end: g.end, game: g.game.clone(), edited: g.edited
+        older_same: at + 1 < groups.len() && groups[at + 1].game == g.game
+    })
+}
+
+/// Which session changes the right-click menu offers for the clip at `index`.
+pub fn State.session_actions(s: State, index: u64) -> SessionActions {
+    // The clip a session starts at may be out of sight.
+    if s.narrow.any() { return SessionActions {} }
+    let .Some(place) = s.session_place(index) else { return SessionActions {} }
+    SessionActions { split: index + 1 < place.end, join: place.older_same, undo: place.edited }
 }
 
 /// Shows what the list is narrowed down to now, from the top.
@@ -1925,8 +2017,13 @@ priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, st
     // The recorder deletes what has no star.
     if !win.save_stars(s.stars) { s.stars = before; s.say("Could not save the star"); return }
     s.stars_ok = true
-    if s.narrow.sort == .Starred { s.apply_filter(); s.asked = .None; s.selected = [p.clone() for p in s.selected if s.items.any({ i => i.path == p })] }
-    s.refresh_storage()
+    if s.narrow.sort == .Starred || s.narrow.going {
+        s.apply_filter()
+        s.asked = .None
+        s.selected = [p.clone() for p in s.selected if s.items.any({ i => i.path == p })]
+    } else {
+        s.refresh_storage()
+    }
     s.refresh_recap_days()
 }
 
@@ -1951,11 +2048,68 @@ priv fn State.pick(mut s: State, path: str, good: bool) needs { win.Os, std.Unsa
     }
 }
 
+/// What is said when the session changes file could not be read.
+pub const SESSIONS_UNREAD: str = "Your session changes could not be read, so Phial will not change them."
+
 /// Opens the tags panel for these clips, unless the tags file could not be read.
 pub fn State.open_tags(mut s: State, paths: Vec<str>) {
     if paths.len() == 0 { return }
     if !s.tags_ok { s.say(TAGS_UNREAD); return }
     s.tagging = .Some(Tagging { paths: paths.clone() })
+}
+
+priv fn State.item_index(s: State, path: str) -> Option<u64> {
+    for i in 0..s.items.len() { if s.items[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// Writes the decisions, and keeps them only when they were saved.
+priv fn State.save_session_edits(mut s: State, next: Vec<clip.SessionEdit>, failed: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if !win.save_sessions(next) { s.say(failed); return }
+    s.sessions = next.clone()
+    s.group_list()
+}
+
+priv fn State.session_split(mut s: State, targets: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    let .Some(index) = s.item_index(path.clone()) else { return }
+    let .Some(place) = s.session_place(index) else { return }
+    if index + 1 >= place.end { return }
+    if !s.sessions_ok { s.say(SESSIONS_UNREAD); return }
+    let key = s.star_key_of(path)
+    s.save_session_edits(clip.set_session_edit(s.sessions, key, true), "Could not save the session changes")
+}
+
+priv fn State.session_join(mut s: State, targets: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    let .Some(index) = s.item_index(path) else { return }
+    let .Some(place) = s.session_place(index) else { return }
+    if !place.older_same || place.end >= s.items.len() { return }
+    if !s.sessions_ok { s.say(SESSIONS_UNREAD); return }
+    let start_path = s.items[place.end - 1].path.clone()
+    let key = s.star_key_of(start_path)
+    s.save_session_edits(clip.set_session_edit(s.sessions, key, false), "Could not save the session changes")
+}
+
+priv fn State.session_undo(mut s: State, targets: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    let .Some(index) = s.item_index(path) else { return }
+    let .Some(place) = s.session_place(index) else { return }
+    if !place.edited { return }
+    if !s.sessions_ok { s.say(SESSIONS_UNREAD); return }
+    let keys: Vec<str> = []
+    for i in place.first..place.end { keys.push(s.star_key_of(s.items[i].path.clone())) }
+    // The clip just newer can have started this session off from its own.
+    if place.first > 0 {
+        let newer = s.star_key_of(s.items[place.first - 1].path.clone())
+        if clip.session_edit_at(s.sessions, newer.clone()) is .Some(true) { keys.push(newer) }
+    }
+    let next = clip.remove_session_edits(s.sessions, keys)
+    if next.len() == s.sessions.len() { return }
+    s.save_session_edits(next, "Could not save the session changes")
 }
 
 /// What the recap needs to know of each clip in the list, without opening any file.
@@ -2074,7 +2228,7 @@ priv fn State.add_tag(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
     t.field.set("")
     t.said = ""
     s.tagging = .Some(move t)
-    if s.narrow.tag.len() > 0 { s.apply_filter() }
+    if s.narrow.tag.len() > 0 || s.narrow.going { s.apply_filter() }
 }
 
 priv fn State.toggle_tag(mut s: State, word: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
@@ -2110,7 +2264,7 @@ priv fn State.toggle_tag(mut s: State, word: str) needs { win.Os, std.Unsafe, st
     }
     t.said = ""
     s.tagging = .Some(move t)
-    if s.narrow.tag.len() > 0 { s.apply_filter() }
+    if s.narrow.tag.len() > 0 || s.narrow.going { s.apply_filter() }
 }
 
 /// Gives a file another name in its folder.
@@ -2126,9 +2280,11 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
     let was_open = if s.open is .Some(o) { o.item.path == path } else { false }
     if was_open { s.close_clip() }
     let before_tags = s.tags.clone()
+    let before_sessions = s.sessions.clone()
     let old_key = s.star_key_of(path)
     let new_key = s.star_key_of(new)
     let moved_tags = s.tags_ok && old_key != new_key && clip.tags_for_key(s.tags, old_key).len() > 0
+    let moved_sessions = s.sessions_ok && old_key != new_key && clip.session_edit_at(s.sessions, old_key).is_some()
     // The tags are under the new name before the file is, so the recorder never finds it without.
     if moved_tags {
         let copied = clip.copy_tags(s.tags, old_key, new_key)
@@ -2145,6 +2301,16 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
             return
         }
         s.picks = copied
+    }
+    if moved_sessions {
+        let copied = clip.copy_session_edits(s.sessions, old_key, new_key)
+        if !win.save_sessions(copied) {
+            if moved_tags { s.tags = before_tags; let _ = win.save_tags(s.tags) }
+            if moved_picks { s.picks = before_picks; let _ = win.save_picks(s.picks) }
+            s.say("Could not save the session changes")
+            return
+        }
+        s.sessions = copied
     }
     let starred = s.starred(path)
     // The star is there before the file is, so the recorder never finds one without the other.
@@ -2169,6 +2335,12 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
             let _ = win.save_picks(s.picks)
         }
     }
+    if moved_sessions && !done {
+        s.sessions = before_sessions
+        let _ = win.save_sessions(s.sessions)
+    } else if moved_sessions {
+        s.sessions = clip.remove_session_edits(s.sessions, [old_key.clone()])
+    }
     if starred {
         let gone = if done { old_key.clone() } else { new_key.clone() }
         let kept = if done { new_key.clone() } else { old_key.clone() }
@@ -2188,6 +2360,9 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
         for i in 0..s.thumbs.len() { if s.thumbs[i].path == path { s.thumbs[i].path = new.clone() } }
         for i in 0..s.cuts.len() { if s.cuts[i].path == path { s.cuts[i].path = new.clone(); s.cut_changed = true } }
         for i in 0..s.selected.len() { if s.selected[i] == path { s.selected[i] = new.clone() } }
+        if moved_sessions {
+            let _ = win.save_sessions(s.sessions)
+        }
         s.prune_join()
         s.apply_filter()
         // Trying again is about the file under its new name.
@@ -2327,6 +2502,7 @@ priv fn State.listen(mut s: State) needs { win.Os, std.Unsafe } {
 
 priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let r = Recorder {}
+    let growing: u64 = 0
     if win.Page.open() is .Some(p) {
         r.running = win.recorder_window() != 0
         r.failed = p.get(.State) == win.STATE_FAILED
@@ -2338,6 +2514,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         r.text = if r.failed { p.text(.Error) } else { p.text(.Source) }
         let since = p.get(.Recording).to_i64()
         if r.running && since > 0 { r.taping = .Some((std.num.max(s.now - since, 0) / clip.SECOND).to_u64()) }
+        if r.taping.is_some() { growing = p.get(.WriterBytes) }
         let trouble = p.get(.Trouble)
         let failures = p.get(.Troubles)
         let trouble_moved = s.trouble.is_some() && s.trouble != .Some(trouble)
@@ -2368,6 +2545,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
     }
     if s.recorder != r { s.dirty = true }
     s.recorder = r
+    s.growing = growing
 }
 
 /// Puts Phial's own clips and those of the other folders together, newest first, and shows them.
@@ -2461,7 +2639,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.disk = stats
             s.disk_at = s.now
             s.disk_waiting = false
-            s.refresh_storage()
+            if s.narrow.going { s.apply_filter() } else { s.refresh_storage() }
             s.dirty = true
         }
         .Thumb { path, picture } => {
@@ -2741,7 +2919,7 @@ priv fn later(i: Item) -> Option<Item> needs { win.Os, std.Unsafe } {
 priv fn State.bring(mut s: State, path: str) needs { win.Os } {
     let (w, h) = points(s.window)
     let keys: Vec<i64> = if s.settings.by_session {
-        if s.evening_of.len() == s.items.len() { s.evening_of.clone() } else { session_keys(clip.evenings(plays_of(s.items))) }
+        if s.evening_of.len() == s.items.len() { s.evening_of.clone() } else { session_keys(clip.evenings_with(plays_for(s, s.items), s.sessions)) }
     } else {
         let days: Vec<i64> = [day_of(i.saved, s.zone) for i in s.items]
         days
@@ -3678,6 +3856,24 @@ test "covered parts are drawn, moved, resized, removed and at most four" {
     assert c.boxes.len() == 4
 }
 
+priv fn session_item(name: str, minutes: i64, auto: str) -> Item {
+    Item { path: "C:\\Clips\\DOOM\\${name}.mp4", source: "DOOM", video: true, bytes: 1, saved: 1_700_000_000_000_000_000 + minutes * 60_000_000_000, seconds: 1.0, marks: [], place: "", auto: auto.clone(), focus: .None }
+}
+
+test "sessions stay as they were decided when the list is narrowed" {
+    let s = State { host: 0, scanned: true, settings: clip.Settings { by_session: true }, all_items: [session_item("a", 500, "3 kills"), session_item("b", 499, ""), session_item("c", 60, "3 kills"), session_item("d", 59, "3 kills"), session_item("e", 58, "3 kills")] }
+    // Long after one another, but joined at b; and split at d.
+    s.sessions = [clip.SessionEdit { key: "doom\\b.mp4", start: false }, clip.SessionEdit { key: "doom\\d.mp4", start: true }]
+    s.apply_filter()
+    assert s.evenings.len() == 2 && s.evenings[0].end == 4 && s.evenings[1].end == 5
+    assert s.session_actions(0) == SessionActions { split: true, join: true, undo: true }
+    // With b out of sight a and c are still one session, and nothing can be decided from half of a list.
+    s.narrow.sort = .Auto
+    s.apply_filter()
+    assert s.items.len() == 4 && s.evenings.len() == 2 && s.evenings[0].end == 3
+    assert s.session_actions(0) == SessionActions {}
+}
+
 test "clips of other folders are kept apart for stars and are never Phial's on disk" {
     let s = State { host: 0, settings: clip.Settings { other_folders: ["D:\\Medal"], record_space: 0 } }
     let own = Item { path: "C:\\Clips\\DOOM\\One.mp4", source: "DOOM", video: true, bytes: 100, saved: 10, seconds: 1.0, marks: [], place: "", auto: "", focus: .None }
@@ -3711,4 +3907,50 @@ test "clips of other folders are kept apart for stars and are never Phial's on d
     s.refresh_storage()
     let .Some(st) = s.storage else { assert false; return }
     assert st.total == own.bytes && st.games.len() == 1 && st.games[0].game == "DOOM"
+}
+
+priv fn going_item(path: str, saved: i64, bytes: u64, session: bool) -> Item {
+    Item { path: path.clone(), source: "DOOM", video: true, bytes, saved, seconds: 20.0, marks: [], place: "", auto: "", focus: .None, taped: session, session }
+}
+
+test "the going list is worked out again when a star, tag or rename makes one safe" {
+    let base: i64 = 200 * 86_400_000_000_000
+    let other = Item { other: true, path: "D:\\Medal\\DOOM\\other.mp4", source: "DOOM", video: true, bytes: 900_000_000, saved: base, seconds: 20.0, marks: [], place: "", auto: "", focus: .None, taped: true, session: true }
+    let newest = going_item("C:\\Clips\\DOOM\\DOOM 2026-12-30 10.00.03.mp4", base, 600_000_000, true)
+    let mid = going_item("C:\\Clips\\DOOM\\DOOM 2026-12-30 10.00.02.mp4", base - 3_600_000_000_000, 600_000_000, true)
+    let oldest = going_item("C:\\Clips\\DOOM\\DOOM 2026-12-30 10.00.01.mp4", base - 7_200_000_000_000, 600_000_000, true)
+    let s = State {
+        host: 0, scanned: true, today: base, page: .Clips, all_items: [other, newest.clone(), mid.clone(), oldest.clone()], items: [],
+        settings: clip.Settings { auto_record: true, record_space: 1 },
+        disk: .Some(DiskStats { free: 500_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+        narrow: Narrow { going: true },
+    }
+    s.apply_filter()
+    assert s.items.len() == 2 && s.items[0].path == mid.path && s.items[1].path == oldest.path
+    // Starring one leaves the list at once, from storage worked out again.
+    s.stars.push(clip.star_key(mid.path.clone()))
+    s.apply_filter()
+    assert s.items.len() == 1 && s.items[0].path == oldest.path
+    let .Some(st1) = s.storage else { assert false; return }
+    assert st1.going.len() == 1 && st1.going[0] == 2
+    // A tag keeps the other one, and the one that was starred is not safe once its star is gone.
+    s.stars = []
+    s.tags = [clip.TagClip { key: clip.star_key(oldest.path.clone()), tags: ["keep"] }]
+    s.apply_filter()
+    assert s.items.len() == 1 && s.items[0].path == mid.path
+    // Renaming it keeps it too, because it no longer has the name Phial saved it under.
+    for i in 0..s.all_items.len() { if s.all_items[i].path == mid.path { s.all_items[i].path = "C:\\Clips\\DOOM\\Mid best.mp4" } }
+    s.apply_filter()
+    assert s.items.len() == 0
+    // With automatic recording off tidy does nothing, so nothing would go next.
+    let off = State {
+        host: 0, scanned: true, today: base, page: .Clips, all_items: [newest, mid, oldest], items: [],
+        settings: clip.Settings { auto_record: false, record_space: 1 },
+        disk: .Some(DiskStats { free: 500_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
+        narrow: Narrow { going: true },
+    }
+    off.apply_filter()
+    assert off.items.len() == 0
+    let .Some(st2) = off.storage else { assert false; return }
+    assert st2.going.len() == 0
 }

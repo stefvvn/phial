@@ -28,6 +28,8 @@ namespace library
 
 /// The header above the list. The search is under it.
 pub const TOP: f32 = HEAD_H
+/// The line above the clips while only the next clean-up's recordings are shown.
+pub const GOING_H: f32 = 32.0
 priv const NAME_H: f32 = 40.0
 /// What is under a picture: a gap, a line of words, and the gap to the next row.
 pub const WORDS_H: f32 = 41.0
@@ -79,13 +81,30 @@ priv fn item_outcome(i: Item) -> clip.Outcome {
     .Unknown
 }
 
+/// One clip as grouping by session sees it, under its star key.
+priv fn play_of(i: Item, key: str) -> clip.Play {
+    let kind = if !i.video { clip.PlayKind.Screenshot } else if i.taped { clip.PlayKind.Recording } else { clip.PlayKind.Clip }
+    clip.Play {
+        game: i.source.clone(), saved: i.saved, seconds: i.seconds, kind, outcome: item_outcome(i)
+        match_id: if i.summary is .Some(m) { m.game_id } else { 0 }
+        key: key.clone()
+    }
+}
+
 /// The records that grouping by session reads from the shown clips.
 pub fn plays_of(items: [Item]) -> Vec<clip.Play> {
     let out: Vec<clip.Play> = []
     for i in items {
-        let kind = if !i.video { clip.PlayKind.Screenshot } else if i.taped { clip.PlayKind.Recording } else { clip.PlayKind.Clip }
-        out.push(clip.Play { game: i.source.clone(), saved: i.saved, seconds: i.seconds, kind, outcome: item_outcome(i), match_id: if i.summary is .Some(m) { m.game_id } else { 0 } })
+        let key = if i.other { clip.star_key_other(i.path) } else { clip.star_key(i.path) }
+        out.push(play_of(i, key))
     }
+    out
+}
+
+/// The records grouping by session reads from these clips, with the keys their stars use.
+pub fn plays_for(s: State, items: [Item]) -> Vec<clip.Play> {
+    let out: Vec<clip.Play> = Vec.with_capacity(items.len())
+    for i in items { out.push(play_of(i, s.star_key_of(i.path))) }
     out
 }
 
@@ -178,6 +197,19 @@ pub fn beside(items: [Item], item: Item, forward: bool, video: bool) -> Option<u
     .None
 }
 
+/// Says why these clips are shown, and offers a key to leave them.
+pub fn going_line(mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let text = "These would be deleted next. Star, tag or rename one to keep it."
+    v.row("going_line", ui.Box { h: .Fixed(GOING_H), align: .Center, gap: 10.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } }) { mut v =>
+        let key_w = v.measure_text("Show all", ui.Font.sized(11.0, ui.FACE_MEDIUM)) + 16.0
+        let room = std.num.max(v.width() - EDGE * 2.0 - key_w - 10.0, 0.0)
+        v.text("text", fitted(mut v, text, 12.5, ui.FACE_REGULAR, room), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+        v.space()
+        quiet_button(mut v, "show_all", "Show all", .Everything)
+    }
+}
+
 pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
     let t = look()
     if s.scanned && s.items.len() == 0 {
@@ -193,13 +225,13 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
     let (across, w) = columns(v.width())
     let room = v.width() - EDGE * 2.0
     let days: Vec<i64> = [day_of(i.saved, s.zone) for i in s.items]
-    let made: Vec<clip.Evening> = if s.settings.by_session && s.evenings.len() == 0 && s.items.len() > 0 { clip.evenings(plays_of(s.items)) } else { [] }
+    let made: Vec<clip.Evening> = if s.settings.by_session && s.evenings.len() == 0 && s.items.len() > 0 { clip.evenings_with(plays_for(s, s.items), s.sessions) } else { [] }
     let groups: [clip.Evening] = if s.evenings.len() > 0 { s.evenings } else { made }
     let made_of: Vec<i64> = if s.settings.by_session && s.evening_of.len() != s.items.len() { session_keys(groups) } else { [] }
     let group_of: [i64] = if s.evening_of.len() == s.items.len() { s.evening_of } else { made_of }
     let keys: [i64] = if s.settings.by_session { group_of } else { days }
     let all = lines(keys, across, w * 9.0 / 16.0 + WORDS_H)
-    let top = TOP + if s.has_find() { FIND_H } else { 0.0 }
+    let top = TOP + if s.has_find() { FIND_H } else { 0.0 } + if s.narrow.going { GOING_H } else { 0.0 }
     let seen = Seen { tall: std.num.max(v.height() - top, 1.0), top }
     // The last row can be brought above the upload's strip.
     let under: f32 = if s.uploading.is_some() { STRIP_ROOM } else { 8.0 }

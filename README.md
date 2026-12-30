@@ -44,7 +44,7 @@
 - **Theme preview**: under Settings > Appearance, a sample clip shows the picked theme and marker style on a card, buttons and a timeline you can play, drag and trim
 - **Audio waveform on the timeline**: dual-channel Game + Voice/Mic peak waveform inside the trim bar (stored in `moov/udta/wave`, with background decoding for older clips)
 - **Automatic game recording**: follow the League game window, live Counter-Strike matches, WoW encounters, Mythic+ and Arena, or other games from launch to close with a disk-aware space cap (`Auto` mode, protected free-space floor, and Settings headroom meter)
-- **On the disk**: a view in Settings > Recording of what Phial's files take by game, how much is safe, and what the automatic clean-up would remove next
+- **On the disk**: a view in Settings > Recording of what Phial's files take by game, how much is safe, what the automatic clean-up would remove next with **Show them** to narrow the list to those files and star, tag or rename one to keep it, and how fast the disk fills at the rate from the last 28 days
 - **Settings for each game**: one game can differ from the rest in automatic recording, auto clips, the microphone, how many auto clips it keeps, how far back the replay goes, resolution, FPS, bitrate and video codec, under Settings > Auto & Games
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume
 - **Push to talk**: under Settings > Audio, the microphone is recorded only while a held key is down and for a moment after, and the key still reaches the game
@@ -53,6 +53,7 @@
 - **Search, stars, and renaming** in the clip library: find clips by name, game (`cs2`, `lol`), day (`dec 24`, `yesterday`), or what happened
 - **Tags**: right-click a clip or select several to give them short tags, find them by tag or by how a tag's words start, narrow the list by a tag, and keep tagged automatic recordings out of the clean-up
 - **Group clips by session**: switch between by day and by session in the header to group one stretch of playing a game, with its clips, recordings, screenshots and match results
+- **Edit sessions**: while grouped by session, right-click a clip to start a new session there, join it with the session before of the same game, or undo the changes
 - **YouTube uploads**: direct uploads using your own Google OAuth Desktop key
 - **Fork builds & updates**: standalone installer (`Phial-Setup.exe`, unsigned) and updates from this repository
 

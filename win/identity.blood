@@ -38,7 +38,7 @@ priv fn settings_text(path: str) -> (bool, Option<str>) needs { std.sys.Fs } {
 priv fn used_before(dev: bool) -> bool needs { Os, std.Unsafe, std.sys.Fs } { left_behind(folder_of(settings_of(dev)), clips_of(dev)) }
 
 priv fn left_behind(kept: str, clips: str) -> bool needs { std.sys.Fs } {
-    for name in ["stars.json", "tags.json", "cuts.json", "picks.json"] {
+    for name in ["stars.json", "tags.json", "sessions.json", "cuts.json", "picks.json"] {
         if try { std.sys.Fs.exists("${kept}\\${name}")? } catch { std.sys.IoError { .. } => true } { return true }
     }
     try { std.sys.Fs.list(clips)?.len() > 0 } catch { std.sys.IoError { .. } => false }
@@ -85,6 +85,8 @@ priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
 priv fn stars_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\stars.json" }
 
 priv fn tags_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\tags.json" }
+
+priv fn sessions_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\sessions.json" }
 
 /// The keys of what the user gave a star (`clip.star_key`). Nothing when they are there but cannot be read.
 pub fn load_stars() -> Option<Vec<str>> needs { Os, std.Unsafe, std.sys.Fs } {
@@ -152,6 +154,31 @@ pub fn save_picks(all: [clip.Pick]) -> bool needs { Os, std.Unsafe, std.sys.Fs }
 priv fn save_picks_at(path: str, all: [clip.Pick]) -> bool needs { std.sys.Fs } {
     let bytes: Vec<u8> = []
     bytes.push_str(clip.picks_text(all))
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.write("${path}.part", bytes)?
+        std.sys.Fs.rename("${path}.part", path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// What the user decided about starts of sessions (`clip.star_key`). Nothing when the file is
+/// there but cannot be read.
+pub fn load_sessions() -> Option<Vec<clip.SessionEdit>> needs { Os, std.Unsafe, std.sys.Fs } { load_sessions_at(sessions_path()) }
+
+priv fn load_sessions_at(path: str) -> Option<Vec<clip.SessionEdit>> needs { std.sys.Fs } {
+    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => return .None }
+    if !there { return .Some([]) }
+    let .Some(text) = text_of(path) else { return .None }
+    clip.read_sessions(text)
+}
+
+/// Whole or not at all, so a crash cannot lose them. False when it did not work.
+pub fn save_sessions(all: [clip.SessionEdit]) -> bool needs { Os, std.Unsafe, std.sys.Fs } { save_sessions_at(sessions_path(), all) }
+
+priv fn save_sessions_at(path: str, all: [clip.SessionEdit]) -> bool needs { std.sys.Fs } {
+    let bytes: Vec<u8> = []
+    bytes.push_str(clip.sessions_text(all))
     try {
         std.sys.Fs.make_dir_all(folder_of(path))?
         std.sys.Fs.write("${path}.part", bytes)?
@@ -297,6 +324,30 @@ test "reaction picks are kept whole in a file, and one that cannot be read is le
         bytes.push_str("{\"picks\":[{\"key\":\"a\",\"kind\":\"music\",\"good\":true,\"at\":1}]}")
         std.sys.Fs.write(path, bytes)?
         assert load_picks_at(path).is_none()
+    }
+}
+
+test "session changes are kept whole in a file, and one that cannot be read is left alone" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_sessions")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\Phial\\sessions.json"
+        // A file that is not there yet reads as no hand changes.
+        let .Some(empty) = load_sessions_at(path) else { assert false; return }
+        assert empty.len() == 0
+        let all = [clip.SessionEdit { key: "doom\\one.mp4", start: true }, clip.SessionEdit { key: "doom\\two.mp4", start: false }]
+        assert save_sessions_at(path, all)
+        let .Some(back) = load_sessions_at(path) else { assert false; return }
+        assert back == all
+        let parts = try { std.sys.Fs.list(folder_of(path))? } catch { std.sys.IoError { .. } => [] }
+        assert parts.len() == 1 && parts[0].name == "sessions.json"
+        // A damaged file is not replaced by an empty one.
+        let broken: Vec<u8> = []
+        broken.push_str("{\"edits\":[")
+        std.sys.Fs.write(path, broken)?
+        assert load_sessions_at(path).is_none()
+        let kept = std.sys.Fs.read_text(path)?
+        assert kept == "{\"edits\":["
     }
 }
 

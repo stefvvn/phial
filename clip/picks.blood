@@ -43,6 +43,8 @@ pub fn reaction_named(name: str) -> Option<Reaction> {
 /// How many answers are shown as a line, and how many before Phial offers a lower sensitivity.
 pub const PICKS_SHOWN: u64 = 5
 pub const PICKS_TUNING: u64 = 10
+/// And how many of one kind, so one false alarm among good picks of the other kind is not "more than half".
+pub const PICKS_OF_KIND: u64 = 5
 
 /// One answer. `kind` is the reaction's name; `key` is the clip's star key, empty once it is deleted.
 @derive(std.Json, Eq)
@@ -51,6 +53,8 @@ pub struct Pick {
     pub kind: str = ""
     pub good: bool = false
     pub at: i64 = 0
+    /// Given before the sensitivity was last changed: counted, but no reason to change it again.
+    pub settled: bool = false
 }
 
 @derive(std.Json)
@@ -69,7 +73,7 @@ pub fn read_picks(text: str) -> Option<Vec<Pick>> {
     .Some(book.picks)
 }
 
-priv fn copy_pick(p: Pick) -> Pick { Pick { key: p.key.clone(), kind: p.kind.clone(), good: p.good, at: p.at } }
+priv fn copy_pick(p: Pick) -> Pick { Pick { key: p.key.clone(), kind: p.kind.clone(), good: p.good, at: p.at, settled: p.settled } }
 
 /// This clip's answer, if it has one.
 pub fn pick_for_key(all: [Pick], key: str) -> Option<Pick> {
@@ -105,7 +109,7 @@ pub fn copy_pick_key(all: [Pick], from: str, to: str) -> Vec<Pick> {
         if p.key == to && to.len() > 0 { continue }
         next.push(copy_pick(p))
     }
-    next.push(Pick { key: to.clone(), kind: old.kind, good: old.good, at: old.at })
+    next.push(Pick { key: to.clone(), kind: old.kind, good: old.good, at: old.at, settled: old.settled })
     next
 }
 
@@ -121,13 +125,23 @@ pub fn forget_pick_keys(all: [Pick], keys: [str]) -> Vec<Pick> {
     let next: Vec<Pick> = []
     for p in all {
         if p.key.len() > 0 && keys.any({ k => k == p.key }) {
-            next.push(Pick { key: "", kind: p.kind.clone(), good: p.good, at: p.at })
+            next.push(Pick { key: "", kind: p.kind.clone(), good: p.good, at: p.at, settled: p.settled })
         } else {
             next.push(copy_pick(p))
         }
     }
     next
 }
+
+/// What was said so far was about another sensitivity than the one that is chosen now.
+pub fn settle_picks(all: [Pick]) -> Vec<Pick> {
+    let next: Vec<Pick> = []
+    for p in all { next.push(Pick { settled: true, ..copy_pick(p) }) }
+    next
+}
+
+/// The answers since the sensitivity was last changed.
+pub fn fresh_picks(all: [Pick]) -> Vec<Pick> { [copy_pick(p) for p in all if !p.settled] }
 
 /// How many answers there are, good and false, for both kinds together and each on its own.
 pub struct PickTally {
@@ -177,16 +191,17 @@ pub fn picks_summary(t: PickTally) -> str {
 pub fn false_alarm_kinds(t: PickTally) -> Vec<Reaction> {
     let out: Vec<Reaction> = []
     if t.total < PICKS_TUNING { return out }
-    if t.laugh_total > 0 && t.laugh_good * 2 < t.laugh_total { out.push(.Laughter) }
-    if t.yell_total > 0 && t.yell_good * 2 < t.yell_total { out.push(.Yelling) }
+    if t.laugh_total >= PICKS_OF_KIND && t.laugh_good * 2 < t.laugh_total { out.push(.Laughter) }
+    if t.yell_total >= PICKS_OF_KIND && t.yell_good * 2 < t.yell_total { out.push(.Yelling) }
     out
 }
 
 /// The words beside the key that lowers the sensitivity, when there is such a key.
-pub fn picks_alarm(t: PickTally) -> str {
-    let kinds = false_alarm_kinds(t)
+pub fn picks_alarm(all: [Pick]) -> str {
+    let kinds = false_alarm_kinds(pick_tally(fresh_picks(all)))
     if kinds.len() == 0 { return "" }
     let which = if kinds.len() == 2 { "laughter and yelling" } else { kinds[0].name() }
+    if all.any({ p => p.settled }) { return "Since the last change more than half of your ${which} clips were false alarms." }
     "More than half of your ${which} clips were false alarms."
 }
 
@@ -258,11 +273,11 @@ test "a renamed clip keeps its answer, and a deleted one is still counted withou
 test "enough answers make the two lines, with their limits" {
     // Four answers are not yet shown.
     let four: Vec<Pick> = [judged("laughter", true, 1), judged("laughter", true, 2), judged("yelling", true, 3), judged("yelling", false, 4)]
-    assert picks_summary(pick_tally(four)) == "" && picks_alarm(pick_tally(four)) == ""
+    assert picks_summary(pick_tally(four)) == "" && picks_alarm(four) == ""
     // Five are shown, and only the kinds answered are named.
     let five = [judged("laughter", true, 1), judged("laughter", true, 2), judged("laughter", true, 3), judged("laughter", true, 4), judged("laughter", false, 5)]
     assert picks_summary(pick_tally(five)) == "Of 5 reaction clips you judged, 4 were good: 4 of 5 laughter."
-    assert picks_alarm(pick_tally(five)) == "" && false_alarm_kinds(pick_tally(five)).len() == 0
+    assert picks_alarm(five) == "" && false_alarm_kinds(pick_tally(five)).len() == 0
     // The example, word for word.
     let many: Vec<Pick> = []
     for i in 0..10u64 { many.push(judged("laughter", i < 9, i.to_i64())) }
@@ -270,26 +285,40 @@ test "enough answers make the two lines, with their limits" {
     let tally = pick_tally(many)
     assert tally.total == 23 && tally.good == 17
     assert picks_summary(tally) == "Of 23 reaction clips you judged, 17 were good: 9 of 10 laughter, 8 of 13 yelling."
-    assert picks_alarm(tally) == "" && false_alarm_kinds(tally).len() == 0
+    assert picks_alarm(many) == "" && false_alarm_kinds(tally).len() == 0
     // Ten are needed before the second line, and more than half of one kind must be false.
     let nine: Vec<Pick> = []
     for _ in 0..9u64 { nine.push(judged("laughter", false, 1)) }
-    assert picks_alarm(pick_tally(nine)) == ""
+    assert picks_alarm(nine) == ""
     let ten: Vec<Pick> = []
     for _ in 0..10u64 { ten.push(judged("laughter", false, 1)) }
-    assert picks_alarm(pick_tally(ten)) == "More than half of your laughter clips were false alarms."
+    assert picks_alarm(ten) == "More than half of your laughter clips were false alarms."
     let half: Vec<Pick> = []
     for i in 0..10u64 { half.push(judged("yelling", i >= 5, i.to_i64())) }
-    assert picks_alarm(pick_tally(half)) == ""
+    assert picks_alarm(half) == ""
     // Both kinds can be over half, which names both.
     let both: Vec<Pick> = []
     for i in 0..6u64 { both.push(judged("laughter", i < 1, i.to_i64())) }
     for i in 0..6u64 { both.push(judged("yelling", i < 2, i.to_i64())) }
-    assert picks_alarm(pick_tally(both)) == "More than half of your laughter and yelling clips were false alarms."
+    assert picks_alarm(both) == "More than half of your laughter and yelling clips were false alarms."
     // Deleted clips' answers (no key) count too.
     let deleted: Vec<Pick> = []
     for i in 0..10u64 { deleted.push(judged("yelling", i < 2, i.to_i64())) }
-    assert pick_tally(deleted).total == 10 && picks_alarm(pick_tally(deleted)).len() > 0
+    assert pick_tally(deleted).total == 10 && picks_alarm(deleted).len() > 0
+}
+
+test "one false alarm among good picks of the other kind says nothing, and a change starts the count again" {
+    let all: Vec<Pick> = []
+    for i in 0..12u64 { all.push(judged("yelling", true, i.to_i64())) }
+    for i in 0..4u64 { all.push(judged("laughter", false, i.to_i64())) }
+    assert picks_alarm(all) == ""
+    all.push(judged("laughter", false, 20))
+    assert picks_alarm(all) == "More than half of your laughter clips were false alarms."
+    let later = settle_picks(all)
+    assert picks_alarm(later) == "" && picks_summary(pick_tally(later)) == picks_summary(pick_tally(all))
+    assert read_picks(picks_text(later)) is .Some(back) && back == later
+    for i in 0..10u64 { later.push(judged("laughter", false, i.to_i64())) }
+    assert picks_alarm(later) == "Since the last change more than half of your laughter clips were false alarms."
 }
 
 test "sensitivity goes down one step and stops at the lowest" {
