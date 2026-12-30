@@ -202,13 +202,16 @@ priv fn is_note(kind: str) -> bool { kind == "note" || kind == SUMMARY || kind =
 pub fn tape_next(d: [u8]) -> Option<(u64, u64)> {
     let .Some(b) = box_at(d, 0) else { return .None }
     let (kind, head, whole) = b
-    if head != 8 || d.len() < 12 { return .None }
+    // No piece is shorter than its box and a count.
+    if head != 8 || d.len() < 12 || whole < 12 { return .None }
     if kind == "free" {
         let .Some((inside, _, size)) = box_at(d, 8) else { return .None }
-        if size + 8 != whole { return .None }
+        if size < 12 || size + 8 != whole { return .None }
         if is_note(inside) { return .Some((whole, whole)) }
         if stream_of(inside).is_none() || d.len() < 24 { return .None }
-        return if 24 + be32(d, 16).to_u64() * 12 != whole { .None } else { .Some((whole, whole + be32(d, 20).to_u64())) }
+        let n = be32(d, 16).to_u64()
+        let rest = be32(d, 20).to_u64()
+        return if 24 + n * 12 != whole || rest < hybrid_head_len(n) { .None } else { .Some((whole, whole + rest)) }
     }
     if is_note(kind) { return .Some((whole, whole)) }
     if stream_of(kind).is_none() { return .None }
@@ -216,18 +219,19 @@ pub fn tape_next(d: [u8]) -> Option<(u64, u64)> {
     if index > whole { .None } else { .Some((index, whole)) }
 }
 
-/// Takes in a piece that is at the end of the file now, or its start as far as `tape_next` says.
-pub fn Tape.take(mut t: Tape, d: [u8]) {
-    let .Some(next) = tape_next(d) else { return }
-    if d.len() < next.0 { return }
-    if std.text.from_utf8_lossy(d[4..8]) != "free" { t.take_in(d, next.0, 12, next.0, next.1); return }
+/// Takes in a piece that is at the end of the file now, or its start as far as `tape_next` says. False when it is
+/// damaged: then the recording ends before it.
+pub fn Tape.take(mut t: Tape, d: [u8]) -> bool {
+    let .Some(next) = tape_next(d) else { return false }
+    if d.len() < next.0 { return false }
+    if std.text.from_utf8_lossy(d[4..8]) != "free" { return t.take_in(d, next.0, 12, next.0, next.1) }
     let n = be32(d, 16).to_u64()
     t.take_in(d[8..next.0], next.0 - 8, 16, next.0 + hybrid_head_len(n), next.1)
 }
 
 /// Takes in the box `d` starts with, of which `index` bytes tell what it is. Of frames, what each is starts at
 /// `list`, and the first of them is `frames` behind the start of the piece, which is `whole` long.
-priv fn Tape.take_in(mut t: Tape, d: [u8], index: u64, list: u64, frames: u64, whole: u64) {
+priv fn Tape.take_in(mut t: Tape, d: [u8], index: u64, list: u64, frames: u64, whole: u64) -> bool {
     let kind = std.text.from_utf8_lossy(d[4..8])
     let n = be32(d, 8).to_u64()
     if kind == SUMMARY {
@@ -250,6 +254,7 @@ priv fn Tape.take_in(mut t: Tape, d: [u8], index: u64, list: u64, frames: u64, w
         for mn in read_notes_json(d[8..index]) { t.movie.notes.push(mn.clone()) }
     } else if kind == "note" {
         let at: u64 = 12
+        if at + n * 12 + 4 > index { return false }
         for _ in 0..n {
             if what_of(be32(d, at + 8)) is .Some(what) { t.movie.marks.push(Mark { at: be64(d, at).to_i64(), what }) }
             at += 12
@@ -261,14 +266,17 @@ priv fn Tape.take_in(mut t: Tape, d: [u8], index: u64, list: u64, frames: u64, w
             if at + 4 + name < index { t.movie.place = std.text.from_utf8_lossy(d[at + 4 + name..index]) }
         }
     } else if n > 0 {
+        if frames > whole { return false }
         let c = Chunk { start: be64(d, list).to_i64(), samples: Vec.with_capacity(n), bytes: whole - frames, offset: t.size + frames }
         let bytes: u64 = 0
         for i in 0..n { c.samples.push(Sample { at: be64(d, list + i * 12).to_i64(), size: be32(d, list + 8 + i * 12) }); bytes += be32(d, list + 8 + i * 12).to_u64() }
+        if bytes > c.bytes { return false }
         // Recordings of older versions have no silence there.
         if kind == "vide" && c.bytes >= bytes + QUIET * 6 { c.bytes = bytes; t.quiet.push(c.offset + bytes) }
         if stream_of(kind) is .Some(which) { if which < t.movie.streams.len() { t.movie.streams[which].chunks.push(move c) } }
     }
     t.size += whole
+    true
 }
 
 /// The time just after the last picture.
@@ -369,7 +377,7 @@ priv fn sample_as(hybrid: bool, session: bool, without: i64, voice_to: Option<i6
         if i == 4 { pieces.push(t.dressed(tape_note("Counter-Strike 2", "", [Mark { at: 9 * SECOND / 2, what: .Death }]))) }
         if session { pieces.push(t.dressed(tape_summary(Summary { champion: "Ahri", kills: i.to_u32() }))) }
     }
-    for p in pieces { t.take(p); file.push_bytes(p) }
+    for p in pieces { assert t.take(p); file.push_bytes(p) }
     (file, t)
 }
 
@@ -484,7 +492,7 @@ priv fn reopened(file: [u8]) -> Option<Tape> {
     loop {
         let .Some(next) = tape_next(file[t.size..std.num.min(t.size + PIECE_START, file.len())]) else { break }
         if t.size + next.1 > file.len() { break }
-        t.take(file[t.size..t.size + next.0])
+        if !t.take(file[t.size..t.size + next.0]) { break }
     }
     .Some(t)
 }
@@ -559,6 +567,47 @@ test "a hybrid recording that was cut off anywhere is finished, also twice" {
     }
 }
 
+test "a recording ends before a piece that is damaged" {
+    for hybrid in [false, true] {
+        let (whole, _) = sample_as(hybrid, true, 0, .Some(5 * SECOND))?
+        let .Some(good) = reopened(whole) else { assert false; return }
+        assert good.size == whole.len()
+        // Where the last piece with frames starts.
+        let .Some(t) = Tape.open(whole[0..std.num.min(whole.len(), 4000)]) else { assert false; return }
+        let last: u64 = 0
+        let at = t.size
+        while tape_next(whole[at..std.num.min(at + PIECE_START, whole.len())]) is .Some((_, size)) {
+            let kind = std.text.from_utf8_lossy(whole[at + if hybrid { 12 } else { 4 }..at + if hybrid { 16 } else { 8 }])
+            if stream_of(kind).is_some() { last = at }
+            at += size
+        }
+        assert last > 0
+        // Its length is gone, or one of its frames is said to be longer than all of it.
+        let spots: Vec<u64> = if hybrid { [last + 20, last + 32] } else { [last + 20] }
+        for spot in spots {
+            let file = whole.clone()
+            let bad: u8 = if hybrid && spot == last + 20 { 0 } else { 0x7f }
+            for i in 0..4u64 { file[spot + i] = bad }
+            let .Some(t) = reopened(file) else { assert false; return }
+            assert t.size == last
+            let end = t.end()
+            let m = reread(finished(file[0..last].to_vec(), t, end))?
+            assert m.streams[0].chunks.len() >= 3
+        }
+        // Notes that are too short to be any, or that claim more marks than they hold.
+        let short = b"\x00\x00\x00\x08note".to_vec()
+        let greedy = b"\x00\x00\x00\x10note\x7f\xff\xff\xff\x00\x00\x00\x00".to_vec()
+        for note in [short, greedy] {
+            let file = whole.clone()
+            if hybrid { file.push_u32_be((note.len() + 8).to_u32()); file.push_bytes(b"free") }
+            file.push_bytes(note)
+            for _ in 0..40 { file.push(0) }
+            let .Some(t) = reopened(file) else { assert false; return }
+            assert t.size == whole.len()
+        }
+    }
+}
+
 test "a recording that was cut off is finished with what there is" {
     let (whole, _) = sample_tape(false, 0, .None)?
     for lost in [0u64, 1, 700, 1500] {
@@ -567,7 +616,7 @@ test "a recording that was cut off is finished with what there is" {
         loop {
             let .Some(next) = tape_next(file[t.size..std.num.min(t.size + PIECE_START, file.len())]) else { break }
             if t.size + next.1 > file.len() { break }
-            t.take(file[t.size..t.size + next.0])
+            if !t.take(file[t.size..t.size + next.0]) { break }
         }
         let end = t.end()
         let m = reread(finished(file, t, end))?

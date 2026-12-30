@@ -93,11 +93,11 @@ fn make(name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
         count += 1
         let piece: Vec<u8> = []
         clip.hybrid_piece(part, b, 0, count, mut piece)
-        t.take(piece)
+        let _ = t.take(piece)
         file.push_bytes(piece)
         if count % 5 == 0 {
             let note = t.dressed(clip.tape_note("Probe", "", []))
-            t.take(note)
+            let _ = t.take(note)
             file.push_bytes(note)
         }
     }
@@ -111,7 +111,7 @@ fn make(name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     loop {
         let .Some(next) = clip.tape_next(cut[t.size..std.num.min(t.size + clip.PIECE_START, cut.len())]) else { break }
         if t.size + next.1 > cut.len() { break }
-        t.take(cut[t.size..t.size + next.0])
+        if !t.take(cut[t.size..t.size + next.0]) { break }
     }
     std.sys.Fs.write("${name}-mended.mp4", finished(cut, t))?
 }
