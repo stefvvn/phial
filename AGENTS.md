@@ -151,7 +151,20 @@ and the file keeps its name.
 
 ## Roadmap work
 
-The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. Hybrid MP4 fragments and Matroska clusters are isolated format code until recording, recovery and interoperability checks pass. Keep the existing MP4 writer active in the meantime. About only copies visible diagnostics locally. Keep paths, raw errors, window titles and device identifiers out of reports.
+The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is there of it so far:
+
+- **Hybrid MP4** (`file_format` in the settings, `Tape.hybrid`): the same pieces as a classic recording, but each is a
+  fragment that others can play, and what only Phial reads is in `free` boxes. At the end 16 bytes become an `mdat`
+  around all of it, in front of an ordinary index. Finishing and mending are one code for both formats. After any change
+  to it run `python tools/hybrid.py`, which needs ffmpeg and opens no window. Classic stays the default until hybrid
+  recordings were made and watched for real, on the screen and with `tools/smooth.py`.
+- **Graphics card** (`gpu_adapter`, `win/adapters.blood`): remembered by name and hardware numbers, never by its place in
+  the list. A missing one never stops the recorder: it takes the automatic one, and the settings say so. A change waits
+  until the recordings that are open are finished.
+- **MKV** (`clip/mkv.blood`): writes a finished film as Matroska. Recording straight to MKV is not there.
+- **Crashes** (`win/incidents.blood`): read from Windows' log, only of the programs in this copy's folder. Nothing is
+  sent anywhere, and there is no one to send it to yet. Keep paths, raw errors, window titles and device identifiers out
+  of reports.
 
 ## Builds to try
 

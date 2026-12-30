@@ -406,6 +406,55 @@ priv fn mend_file(part: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
     if finish(file, move t, end)? { source } else { "" }
 }
 
+test "a recording that was cut off is mended on the disk, whatever its format, and also twice" {
+    provide { std.sys.Host } {
+        for hybrid in [false, true] {
+            let r = clip.Ring { window: 60 * clip.SECOND, format: clip.Format { width: 1920, height: 1080, params: [b"\x67\x64\x00\x29sps".to_vec(), b"\x68pps".to_vec()] } }
+            for i in 0..600i64 {
+                let at = i * clip.SECOND / 60
+                r.push_video(at, i % 60 == 0, b"picture")
+                r.push_audio(at + 1, b"sound")
+                r.push_game_audio(at + 2, b"game")
+                r.push_mic_audio(at + 3, b"voice")
+            }
+            let from = 5 * clip.SECOND / 2
+            let (video, audio, game, voice) = r.covering_all(from)
+            let at = Reached { video, audio, game, voice, split: true, starts: r.starts }
+            let origin = first_start(r, at)
+            // The keyframe before it is at two seconds, and the sound may start before that.
+            assert origin <= 2 * clip.SECOND
+            if hybrid { at.origin = .Some(origin) }
+            let part = "phial-mend-${if hybrid { "hybrid" } else { "classic" }}.tmp"
+            defer { let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false } }
+            let whole = clip.tape_head(r.format, win.AAC_CONFIG, from, false, true, hybrid)
+            loop {
+                let out: Vec<u8> = []
+                if next_piece(mut r, mut at, true, .None, mut out) != .Here { break }
+                // Nothing in the file is earlier than what its times count from.
+                assert r.tape >= origin
+                whole.push_bytes(out)
+            }
+            std.sys.Fs.write(part, whole[0..whole.len() - 40].to_vec())?
+            assert mend_file(part)? == "Desktop"
+            let once = std.sys.Fs.read(part)?
+            assert mend_file(part)? == "Desktop" && std.sys.Fs.read(part)? == once
+            // The last piece was not whole, so its sound is silence.
+            let box: u64 = 0
+            let kinds: Vec<str> = []
+            while clip.box_at(once, box) is .Some((kind, head, size)) {
+                kinds.push(kind.clone())
+                if kind == "moov" {
+                    let m = clip.parse(once[box + head..box + size])?
+                    assert m.streams.len() == 4 && m.streams[0].chunks.len() == 8
+                    for s in m.streams { for c in s.chunks { if !c.silent && s.media == .Video { assert once[c.offset..c.offset + 7] == b"picture" } } }
+                }
+                box += size
+            }
+            assert box == once.len() && kinds == ["ftyp", "free", "mdat", "moov"]
+        }
+    }
+}
+
 priv fn read_part(file: std.os.Fd, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let b = std.bytes.Bytes.new()
     let _ = std.sys.Fs.read_at(file, at, n, mut b)?
