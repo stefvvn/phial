@@ -545,6 +545,26 @@ test "preset quality still offers HEVC without opening Custom" {
     assert d.said.len() == 1 && d.said[0] is .Set(.Hevc(true))
 }
 
+test "a graphics card and the file format are chosen beside the codec" {
+    let cards: Vec<win.Adapter> = [win.Adapter { key: "One|1", name: "One" }, win.Adapter { key: "Two|2", name: "Two" }]
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, adapters: cards } }
+    let w = drawn_at(d, [760.0f32, 1200.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_0").child("recording").child("box")
+    let .Some(hybrid) = w.rect_of(box.child("file").child("track").child("Hybrid MP4").child("hit")) else { assert false; return }
+    assert hybrid.x + hybrid.w <= 760.0 - EDGE
+    press_at(mut d, mut w, [hybrid.x + hybrid.w / 2.0, hybrid.y + hybrid.h / 2.0])
+    let .Some(second) = w.rect_of(box.child("gpu_choices").index(1)) else { assert false; return }
+    press_at(mut d, mut w, [second.x + 12.0, second.y + second.h / 2.0])
+    assert d.said.len() == 2 && d.said[0] is .Set(.FileFormat(1)) && d.said[1] is .Set(.Gpu(2))
+    // One that was taken out stays chosen, and there is a way back.
+    d.s.settings.gpu_adapter = "Gone|3"
+    redraw(d, mut w)
+    let .Some(back) = w.rect_of(box.child("gpu_choices").child("missing").child("use_auto").child("hit")) else { assert false; return }
+    assert back.x + back.w <= 760.0 - EDGE
+    press_at(mut d, mut w, [back.x + back.w / 2.0, back.y + back.h / 2.0])
+    assert d.said.len() == 3 && d.said[2] is .Set(.Gpu(0))
+}
+
 test "About offers a local copy of the displayed diagnostics" {
     let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 5 } }
     let w = drawn_at(d, [760.0f32, 720.0])

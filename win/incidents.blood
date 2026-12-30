@@ -1,0 +1,282 @@
+/// Crashes of Phial's own programs, read on demand from Windows' Application log.
+/// Application Error event 1000 is Windows' record of an unhandled exception in a process.
+/// Only sanitized fields of this copy's build are returned: no paths, event text or machine data.
+namespace win
+
+/// At most this many incidents are returned in one read.
+pub const MAX_INCIDENTS: u64 = 16
+/// At most this many Application Error events are looked at in one read.
+priv const MAX_SCAN: u64 = 256
+/// Handles fetched from the log at a time.
+priv const BATCH: u64 = 16
+/// Event XML is UTF-16; no Application Error event comes near this size.
+priv const MAX_XML_BYTES: u64 = 65_536
+/// EVT_QUERY_CHANNEL_PATH | EVT_QUERY_REVERSE_DIRECTION
+priv const QUERY_PATH_NEWEST: u64 = 0x201
+/// EvtRenderEventXml
+priv const RENDER_XML: u64 = 1
+
+/// One crash of this copy's build, with no user or machine data beyond the time.
+@derive(Copy, Eq) pub struct Incident {
+    /// When Windows recorded the crash, in nanoseconds since the Unix epoch (UTC).
+    pub at: i64 = 0
+    /// Which Phial program crashed.
+    pub component: clip.Component = clip.Component.Recorder
+    /// The exception code from Application Error, e.g. 0xc0000005.
+    pub exception: u32 = 0
+    /// The fault offset within the faulting module.
+    pub offset: u64 = 0
+}
+
+/// Reads up to `limit` (and at most `MAX_INCIDENTS`) of this copy's recent crashes, newest first.
+/// Looks only at Phial.exe and PhialLibrary.exe in this copy's folder, so a dev copy and an
+/// installed one never take each other's incidents. Nothing is stored, changed or sent. Empty
+/// when the event log cannot be read.
+pub fn read_incidents(limit: u64) -> Vec<Incident> needs { Os, std.Unsafe } {
+    let out: Vec<Incident> = []
+    let want = std.num.min(limit, MAX_INCIDENTS)
+    if want == 0 { return out }
+    let folder = folder_of(program_path())
+    if folder.len() == 0 { return out }
+
+    let dll = wide("wevtapi.dll")
+    // LOAD_LIBRARY_SEARCH_SYSTEM32: Windows' own library only.
+    let module = Api.load_library(dll.view_of(), 0, 0x800)
+    if module == 0 { return out }
+    defer { let _ = Api.free_library(module) }
+
+    let sym_query = std.bytes.of_str("EvtQuery\0")
+    let query_fp = Api.proc_address(module, sym_query.view_of())
+    let sym_next = std.bytes.of_str("EvtNext\0")
+    let next_fp = Api.proc_address(module, sym_next.view_of())
+    let sym_render = std.bytes.of_str("EvtRender\0")
+    let render_fp = Api.proc_address(module, sym_render.view_of())
+    let sym_close = std.bytes.of_str("EvtClose\0")
+    let close_fp = Api.proc_address(module, sym_close.view_of())
+    if query_fp == 0 || next_fp == 0 || render_fp == 0 || close_fp == 0 { return out }
+
+    let channel = zalloc(64)
+    defer Api.mem_free(channel)
+    put_wide(channel, "Application", 32)
+    let xpath = zalloc(256)
+    defer Api.mem_free(xpath)
+    put_wide(xpath, "*[System[Provider[@Name='Application Error'] and (EventID=1000)]]", 128)
+
+    let set = Call.ptr3(query_fp, 0, channel, xpath, QUERY_PATH_NEWEST)
+    if set == 0 { return out }
+    defer { let _ = Call.i0(close_fp, set) }
+
+    let events = zalloc(BATCH * 8)
+    defer Api.mem_free(events)
+    let xml = zalloc(MAX_XML_BYTES + 2)
+    defer Api.mem_free(xml)
+    let scratch = zalloc(8)
+    defer Api.mem_free(scratch)
+
+    let scanned: u64 = 0
+    let more = true
+    while more && out.len() < want && scanned < MAX_SCAN {
+        wr32(scratch, 0, 0)
+        let ok = Call.i5(next_fp, set, BATCH, events, 0, 0, scratch)
+        let got = rd32(scratch, 0).to_u64()
+        if got == 0 || got > BATCH { break }
+        for i in 0..got {
+            let event = rd64(events, i * 8)
+            if event == 0 { continue }
+            if out.len() < want && scanned < MAX_SCAN {
+                scanned += 1
+                if take_event(event, close_fp, render_fp, xml, scratch, folder) is .Some(incident) {
+                    out.push(incident)
+                }
+            } else {
+                let _ = Call.i0(close_fp, event)
+            }
+        }
+        if ok == 0 || got < BATCH { more = false }
+    }
+    out
+}
+
+priv fn take_event(event: u64, close_fp: u64, render_fp: u64, xml: u64, scratch: u64, folder: str) -> Option<Incident> needs { Os, std.Unsafe } {
+    defer { let _ = Call.i0(close_fp, event) }
+    wr32(scratch, 0, 0)
+    // EvtRender(NULL, event, EvtRenderEventXml, size, buffer, &used, &count)
+    if Call.i6(render_fp, 0, event, RENDER_XML, MAX_XML_BYTES, xml, scratch, scratch + 4) == 0 { return .None }
+    let used = rd32(scratch, 0).to_u64()
+    if used == 0 || used > MAX_XML_BYTES { return .None }
+    parse_incident(narrow_at(xml), folder)
+}
+
+/// Reads the fields of one Application Error event, keeping only sanitized values.
+priv fn parse_incident(xml: str, folder: str) -> Option<Incident> {
+    if !xml.contains("Provider Name='Application Error'") && !xml.contains("Provider Name=\"Application Error\"") { return .None }
+    let .Some(event_id) = tag_text(xml, "EventID") else { return .None }
+    if event_id != "1000" { return .None }
+
+    let .Some(time_at) = find_from(xml, "<TimeCreated ", 0) else { return .None }
+    let .Some(stamp_at) = find_from(xml, "SystemTime='", time_at) else { return .None }
+    let stamp_start = stamp_at + 12
+    let .Some(stamp_end) = find_from(xml, "'", stamp_start) else { return .None }
+    let stamp = xml[stamp_start..stamp_end].clone()
+    let when = try { std.time.parse_rfc3339(stamp)?.ns } catch { std.Malformed { .. } => return .None }
+
+    let .Some(open_data) = find_from(xml, "<EventData>", 0) else { return .None }
+    let .Some(data_end) = find_from(xml, "</EventData>", open_data) else { return .None }
+
+    let app_path = ""
+    let exception_text = ""
+    let offset_text = ""
+    let cursor = open_data + 11
+    let index: u64 = 0
+    let seen: u64 = 0
+    while cursor < data_end && seen < 32 {
+        let open = if find_from(xml, "<Data", cursor) is .Some(v) { v } else { break }
+        if open >= data_end { break }
+        let gt = if find_from(xml, ">", open + 5) is .Some(v) { v } else { break }
+        if gt >= data_end { break }
+        let tag = xml[open + 5..gt].clone()
+        let named = attr_in(tag, "Name")
+        if tag.trim().ends_with("/") {
+            cursor = gt + 1
+            index += 1
+            seen += 1
+            continue
+        }
+        let close = if find_from(xml, "</Data>", gt + 1) is .Some(v) { v } else { break }
+        if close > data_end { break }
+        let raw = xml[gt + 1..close].clone()
+        if named is .Some(name) {
+            if name == "AppPath" { app_path = unescape(raw.clone()) }
+            else if name == "ExceptionCode" { exception_text = raw.clone() }
+            else if name == "FaultingOffset" { offset_text = raw.clone() }
+        } else {
+            if index == 6 { exception_text = raw.clone() }
+            else if index == 7 { offset_text = raw.clone() }
+            else if index == 10 { app_path = unescape(raw.clone()) }
+        }
+        cursor = close + 7
+        index += 1
+        seen += 1
+    }
+
+    if app_path.len() == 0 { return .None }
+    let .Some(exc) = parse_hex(exception_text, 8) else { return .None }
+    let .Some(off) = parse_hex(offset_text, 16) else { return .None }
+    let .Some(component) = component_at(app_path, folder) else { return .None }
+    .Some(Incident { at: when, component, exception: exc.to_u32(), offset: off })
+}
+
+/// Which Phial program `path` is, if it is in `folder` (this copy's dev or installed folder).
+priv fn component_at(path: str, folder: str) -> Option<clip.Component> {
+    if path.len() == 0 || folder.len() == 0 { return .None }
+    let at = folder_of(path)
+    if at.len() == 0 || at.len() + 1 >= path.len() { return .None }
+    if std.text.ascii_lower_str(at) != std.text.ascii_lower_str(folder) { return .None }
+    let file = path[at.len() + 1..path.len()].clone()
+    let name = std.text.ascii_lower_str(file)
+    if name == "phial.exe" { return .Some(clip.Component.Recorder) }
+    if name == "phiallibrary.exe" { return .Some(clip.Component.Library) }
+    .None
+}
+
+/// A non-negative hex number (with or without `0x`), or nothing when malformed or too long.
+priv fn parse_hex(text: str, max_digits: u64) -> Option<u64> {
+    let t = text.trim()
+    let i: u64 = 0
+    if t.len() >= 2 && t.byte(0) == '0' && (t.byte(1) == 'x' || t.byte(1) == 'X') { i = 2 }
+    let digits = t.len() - i
+    if digits == 0 || digits > max_digits { return .None }
+    let out: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        let d: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() }
+            else if b >= 'a' && b <= 'f' { (b - 'a' + 10).to_u64() }
+            else if b >= 'A' && b <= 'F' { (b - 'A' + 10).to_u64() }
+            else { return .None }
+        out = out * 16 + d
+        i += 1
+    }
+    .Some(out)
+}
+
+priv fn find_from(s: str, needle: str, from: u64) -> Option<u64> {
+    if from > s.len() { return .None }
+    try { .Some(s.find_from(needle, from)?) } catch { std.NotFound {} => .None }
+}
+
+/// The text of the first simple element named `name`.
+priv fn tag_text(s: str, name: str) -> Option<str> {
+    let .Some(open) = find_from(s, "<${name}", 0) else { return .None }
+    let .Some(gt) = find_from(s, ">", open) else { return .None }
+    let .Some(close) = find_from(s, "</${name}>", gt + 1) else { return .None }
+    let text = s[gt + 1..close].trim()
+    .Some(text.clone())
+}
+
+/// The value of an attribute named `name` inside a tag's inner text.
+priv fn attr_in(tag: str, name: str) -> Option<str> {
+    let single = "${name}='"
+    if find_from(tag, single, 0) is .Some(at) {
+        let start = at + single.len()
+        let .Some(end) = find_from(tag, "'", start) else { return .None }
+        return .Some(tag[start..end].clone())
+    }
+    let double = "${name}=\""
+    if find_from(tag, double, 0) is .Some(at) {
+        let start = at + double.len()
+        let .Some(end) = find_from(tag, "\"", start) else { return .None }
+        return .Some(tag[start..end].clone())
+    }
+    .None
+}
+
+priv fn unescape(s: str) -> str {
+    let a = s.replace("&lt;", "<")
+    let b = a.replace("&gt;", ">")
+    let c = b.replace("&quot;", "\"")
+    let d = c.replace("&apos;", "'")
+    d.replace("&amp;", "&")
+}
+
+priv const CRASH_XML: str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Application Error' Guid='{a0e9b465-b939-57d7-b27d-95d8e925ff57}'/><EventID>1000</EventID><Version>0</Version><Level>2</Level><Task>100</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-12-29T09:15:34.1182397Z'/><EventRecordID>413528</EventRecordID><Correlation/><Execution ProcessID='17716' ThreadID='16936'/><Channel>Application</Channel><Computer>DESKTOP-SECRET</Computer><Security UserID='S-1-5-21-111'/></System><EventData><Data Name='AppName'>Phial.exe</Data><Data Name='AppVersion'>0.1.0.0</Data><Data Name='AppTimeStamp'>6a123456</Data><Data Name='ModuleName'>ntdll.dll</Data><Data Name='ModuleVersion'>10.0.22621.1</Data><Data Name='ModuleTimeStamp'>abcdef01</Data><Data Name='ExceptionCode'>c0000005</Data><Data Name='FaultingOffset'>0000000000017ff8</Data><Data Name='ProcessId'>0x1234</Data><Data Name='ProcessCreationTime'>0x1db123456789abcd</Data><Data Name='AppPath'>C:\\Users\\Secret &amp; Co\\AppData\\Local\\Phial\\current\\Phial.exe</Data><Data Name='ModulePath'>C:\\Windows\\SYSTEM32\\ntdll.dll</Data><Data Name='IntegratorReportId'>11111111-2222-3333-4444-555555555555</Data><Data Name='PackageFullName'></Data><Data Name='PackageRelativeAppId'></Data></EventData></Event>"
+
+test "a crash is read with only its component, code, offset and date" {
+    let folder = "C:\\Users\\Secret & Co\\AppData\\Local\\Phial\\current"
+    let one = parse_incident(CRASH_XML, folder)
+    assert one == .Some(Incident { at: 1_798_535_734_118_239_700, component: clip.Component.Recorder, exception: 0xc000_0005, offset: 0x17ff8 })
+    // A dev folder never claims an installed crash, and an installed folder never a dev one.
+    assert parse_incident(CRASH_XML, "C:\\repo\\out").is_none()
+    assert component_at("C:\\Users\\Secret & Co\\AppData\\Local\\Phial\\current\\Phial.exe", folder) == .Some(clip.Component.Recorder)
+    assert component_at("c:\\users\\secret & co\\appdata\\local\\phial\\current\\PHIALLIBRARY.EXE", folder) == .Some(clip.Component.Library)
+    assert component_at("C:\\repo\\out\\Phial.exe", "C:\\Users\\Secret & Co\\AppData\\Local\\Phial\\current").is_none()
+    assert component_at("C:\\repo\\out\\Notepad.exe", "C:\\repo\\out").is_none()
+    assert component_at("C:\\repo\\out\\Phial.exe.bak", "C:\\repo\\out").is_none()
+    assert component_at("Phial.exe", "C:\\repo\\out").is_none()
+    let self_closed = CRASH_XML.replace("<Data Name='AppVersion'>0.1.0.0</Data>", "<Data Name='AppVersion'/>")
+    assert parse_incident(self_closed, folder).is_some()
+}
+
+test "older unnamed Application Error data is read in order and damaged events are refused" {
+    let xml = "<Event><System><Provider Name='Application Error'/><EventID>1000</EventID><TimeCreated SystemTime='2026-12-29T09:15:34.1182397Z'/></System><EventData><Data>PhialLibrary.exe</Data><Data>0.1.0.0</Data><Data>ts</Data><Data>PhialLibrary.exe</Data><Data>ts</Data><Data>ts</Data><Data>80000003</Data><Data>0000000000001234</Data><Data>1234</Data><Data>start</Data><Data>D:\\repo\\out\\PhialLibrary.exe</Data><Data>D:\\repo\\out\\PhialLibrary.exe</Data><Data>id</Data><Data></Data><Data></Data></EventData></Event>"
+    let one = parse_incident(xml, "D:\\repo\\out")
+    assert one == .Some(Incident { at: 1_798_535_734_118_239_700, component: clip.Component.Library, exception: 0x8000_0003, offset: 0x1234 })
+    let folder = "C:\\Users\\Secret & Co\\AppData\\Local\\Phial\\current"
+    let wrong_id = CRASH_XML.replace("<EventID>1000</EventID>", "<EventID>1001</EventID>")
+    assert parse_incident(wrong_id, folder).is_none()
+    let wrong_provider = CRASH_XML.replace("Application Error", "Application")
+    assert parse_incident(wrong_provider, folder).is_none()
+    let bad_code = CRASH_XML.replace("c0000005", "nothex")
+    assert parse_incident(bad_code, folder).is_none()
+    let no_offset = CRASH_XML.replace("0000000000017ff8", "")
+    assert parse_incident(no_offset, folder).is_none()
+    let bad_time = CRASH_XML.replace("2026-12-29T09:15:34.1182397Z", "yesterday")
+    assert parse_incident(bad_time, folder).is_none()
+    assert parse_incident("<Event/>", folder).is_none()
+}
+
+test "incident reading is bounded and safe" {
+    provide { std.Unsafe } { provide { Api, Call } {
+        assert read_incidents(0).len() == 0
+        assert read_incidents(1).len() <= 1
+    } }
+}

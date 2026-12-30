@@ -1,0 +1,84 @@
+/// Recorder measurements only. Missing observations leave a gap in the plot.
+namespace library
+
+@derive(Copy) pub struct Reading {
+    pub fps: Option<f64> = .None, pub cpu: Option<f64> = .None
+    pub memory: Option<f64> = .None, pub writes: Option<f64> = .None
+}
+
+priv fn metric(r: Reading, index: u64) -> Option<f64> {
+    match index { 0 => r.fps, 1 => r.cpu, 2 => r.memory, _ => r.writes }
+}
+
+priv fn summary_of(history: [Reading], index: u64) -> (u64, f64, f64) {
+    let count: u64 = 0
+    let total: f64 = 0.0
+    let peak: f64 = 0.0
+    for r in history {
+        if metric(r, index) is .Some(n) {
+            count += 1
+            total += n
+            peak = std.num.max(peak, n)
+        }
+    }
+    (count, total / std.num.max(1u64, count).to_f64(), peak)
+}
+
+pub fn history_view(p: Perf, inner: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let (n, mean, peak) = summary_of(p.history, p.metric)
+    let unit = match p.metric { 0 => " FPS", 1 => "%", 2 => " MB", _ => " MB/s" }
+    let scale = std.num.max(peak, 0.01)
+    let panel = v.style(ui.Style { pad: ui.Insets.all(14.0), ..glass(12.0) })
+    let width = (inner - 30.0) / 60.0
+    v.col("history", ui.Box { gap: 10.0, style: panel }) { mut v =>
+        v.row("controls", ui.Box { align: .Center }) { mut v =>
+            chips(mut v, ["Submitted FPS", "CPU", "RAM", "Writes"], p.metric, { i => .ChartMetric(i) })
+            v.space()
+            v.text("elapsed", "${p.history.len()} / 60 samples", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+        }
+        v.row("bars", ui.Box { h: .Fixed(72.0), align: .End }) { mut v =>
+            for i in 0..p.history.len() {
+                v.col_ix(i, ui.Box { w: .Fixed(width) }) { mut v =>
+                    if metric(p.history[i], p.metric) is .Some(value) {
+                        let height = std.num.max(1.0, (value / scale).to_f32() * 72.0)
+                        v.rect("bar", ui.Box { w: .Fixed(width - 2.0), h: .Fixed(height), style: v.style(ui.Style { radius: 1.0, bg: .Some(meter_auto()) }) })
+                    }
+                }
+            }
+        }
+        let note = if n > 0 { "Recorder   /   Average ${std.text.fmt_f64_fixed(mean, 2)}${unit}   /   Peak ${std.text.fmt_f64_fixed(peak, 2)}${unit}   /   ${n} readings" } else { "No readings for this metric yet" }
+        v.text("summary", note, v.style(text_style(12.5, ui.FACE_REGULAR, t.text)))
+    }
+}
+
+test "history distinguishes an idle writer from missing samples" {
+    let series = [Reading {}, Reading { writes: .Some(0.0) }, Reading { writes: .Some(4.0) }]
+    assert summary_of(series, 3) == (2u64, 2.0f64, 4.0f64)
+    assert summary_of(series, 1) == (0u64, 0.0f64, 0.0f64)
+}
+
+/// Kept only while the library is open. Never include paths or raw failures.
+pub struct ExportStats { pub title: str, pub detail: str }
+
+pub fn export_result(start: win.SysSample, end: win.SysSample, peak: u64, count: u32, method: str, bytes: u64) -> ExportStats {
+    let ticks = std.num.max(end.at - start.at, 0)
+    let elapsed = ticks.to_f64() / clip.SECOND.to_f64()
+    let size = if bytes == 0 { "" } else { " · ${size_name(bytes)}" }
+    let title = "${method}${size} · ${std.text.fmt_f64_fixed(elapsed, 2)} s"
+    let a = start.library
+    let b = end.library
+    let cpu = if a.ok && b.ok && a.created == b.created && ticks >= clip.SECOND / 4 && end.cpus > 0 && b.cpu >= a.cpu {
+        cpu_text(100.0 * (b.cpu - a.cpu).to_f64() / ticks.to_f64() / end.cpus.to_f64())
+    } else { "unavailable" }
+    let memory = if count > 0 { "sampled peak ${size_name(std.num.max(peak, b.memory))}" } else { "no intermediate RAM samples" }
+    ExportStats { title, detail: "Whole library · CPU ${cpu} · ${memory}" }
+}
+
+test "long exports use elapsed job time and include the last working set" {
+    let a = win.SysSample { at: 1, library: win.ProcSample { ok: true, created: 1 } }
+    let b = win.SysSample { at: 1 + 12 * clip.SECOND, cpus: 4, library: win.ProcSample { ok: true, created: 1, cpu: 12_000_000, memory: 150_000_000 } }
+    let result = export_result(a, b, 100_000_000, 2, "Transcode", 12_000_000)
+    assert result.detail.contains("2.5%") && result.detail.contains("150 MB") && result.title.contains("12 MB")
+    assert export_result(a, a, 0, 0, "Failed", 0).detail.contains("unavailable")
+}

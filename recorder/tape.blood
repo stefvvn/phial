@@ -57,8 +57,21 @@ priv const TIDY: i64 = 300 * clip.SECOND
 priv const TIDY_BYTES: u64 = 500_000_000
 
 /// How far the file has got: the next block of each kind, and which start of the ring they count from. With
-/// `split` the game's and the microphone's own sound go in as well.
-priv struct Reached { video: u64, audio: u64, game: u64, voice: u64, split: bool, starts: u64 }
+/// `split` the game's and the microphone's own sound go in as well. A hybrid file counts its times from `origin`
+/// and has had `pieces` so far.
+priv struct Reached { video: u64, audio: u64, game: u64, voice: u64, split: bool, starts: u64, origin: Option<i64> = .None, pieces: u32 = 0 }
+
+/// When the first block starts that `at` still wants.
+priv fn first_start(r: clip.Ring, at: Reached) -> i64 {
+    let first = Option<(clip.Part, i64)>.None
+    sooner(r.video, .Picture, at.video, 0, mut first)
+    sooner(r.audio, .Mix, at.audio, 0, mut first)
+    if at.split {
+        sooner(r.game_audio, .Game, at.game, 0, mut first)
+        sooner(r.mic_audio, .Voice, at.voice, 0, mut first)
+    }
+    if first is .Some((_, start)) { start } else { 0 }
+}
 
 /// Whether the game's and the microphone's own sound are being made now.
 priv fn has_split(r: clip.Ring) -> bool {
@@ -80,13 +93,16 @@ priv fn film(s: Shared, reel: Reel) -> Option<i64> needs { win.Os, std.Unsafe, s
     std.sys.Fs.make_dir_all(root)?
     if reel.session { tidy(s, 0) }
     if win.room(root) < ROOM { fail SaveError { why: "The recording ended because the disk is full" } }
+    let hybrid = s.control.with { mut c => c.settings.is_hybrid() }
     let first = Option<(Reached, Vec<u8>)>.None
     while first.is_none() {
         first = s.ring.with { mut r =>
             if r.newest() < from || r.video.blocks.is_empty() { Option<(Reached, Vec<u8>)>.None } else {
                 let (video, audio, game, voice) = r.covering_all(from)
                 let split = has_split(r)
-                .Some((Reached { video, audio, game, voice, split, starts: r.starts }, clip.tape_head(r.format, win.AAC_CONFIG, from, reel.session, split)))
+                let at = Reached { video, audio, game, voice, split, starts: r.starts }
+                if hybrid { at.origin = .Some(first_start(r, at)) }
+                .Some((at, clip.tape_head(r.format, win.AAC_CONFIG, from, reel.session, split, hybrid)))
             }
         }
         if first.is_some() { break }
@@ -123,6 +139,10 @@ priv fn write_tape(s: Shared, part: str, head: Vec<u8>, move reached: Reached, f
     let file = std.sys.Fs.open(part, .ReadWriteCreateTrunc)?
     defer std.sys.Fs.close_quiet(move file)
     put(file, 0, head)?
+    s.page.set(.WriterStarted, win.now().to_u64())
+    s.page.set(.WriterBytes, t.size)
+    s.page.set(.WriterPhase, 1)
+    defer s.page.set(.WriterPhase, 0)
     let why = ""
     let next = Option<i64>.None
     // Whatever goes wrong, what is there is worth finishing.
@@ -134,6 +154,7 @@ priv fn write_tape(s: Shared, part: str, head: Vec<u8>, move reached: Reached, f
     // Without the desktop that was shown last.
     if t.session { end = std.num.min(end, t.end()) }
     let source = t.source.clone()
+    s.page.set(.WriterPhase, 2)
     let whole = finish(file, move t, end)?
     Made { source: if whole { source } else { "" }, next, why }
 }
@@ -172,6 +193,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
             if piece == .Nothing { break }
             put(file, t.size, bytes)?
             t.take(bytes)
+            s.page.set(.WriterBytes, t.size)
             // The game may need the disk too, and nobody waits for this.
             win.Api.sleep(3)
         }
@@ -188,8 +210,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
         if !same { source = now; t.movie.program = clip.told_by(path) }
         if !noted || !same || news.len() > 0 || map.len() > 0 && map != place {
             let note = clip.tape_note(source, map, news)
-            put(file, t.size, note)?
-            t.take(note)
+            add(file, mut t, note)?
             noted = true
             if map.len() > 0 { place = map }
             for m in news { marked = std.num.max(marked, m.at) }
@@ -197,8 +218,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
         if new_notes.len() > 0 {
             let piece = clip.tape_mark_notes(new_notes)
             if piece.len() > 0 {
-                put(file, t.size, piece)?
-                t.take(piece)
+                add(file, mut t, piece)?
             }
             for n in new_notes { noted_ms = std.num.max(noted_ms, n.at_ms) }
         }
@@ -209,8 +229,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
             let worth = if went is .Some(old) { new.news(old) || new != old && (to.is_some() || win.now() - wrote > COUNT) } else { true }
             if worth {
                 let piece = clip.tape_summary(new)
-                put(file, t.size, piece)?
-                t.take(piece)
+                add(file, mut t, piece)?
                 wrote = win.now()
                 went = .Some(new.clone())
             }
@@ -221,8 +240,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
             let (tw, next_w) = s.wave.with { mut w => w.take_since(wave_at, wave_before) }
             if !tw.is_empty() {
                 let piece = clip.tape_wave(tw)
-                put(file, t.size, piece)?
-                t.take(piece)
+                add(file, mut t, piece)?
                 wave_at = next_w
             }
         }
@@ -232,8 +250,7 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
             let worth = if wow_went is .Some(old) { new.news(old) || new != old && (to.is_some() || win.now() - wow_wrote > COUNT) } else { true }
             if worth {
                 let piece = clip.tape_wow_summary(new)
-                put(file, t.size, piece)?
-                t.take(piece)
+                add(file, mut t, piece)?
                 wow_wrote = win.now()
                 wow_went = .Some(new.clone())
             }
@@ -262,12 +279,15 @@ priv fn next_piece(mut r: clip.Ring, mut at: Reached, all: bool, turns: Option<V
     }
     let .Some((part, start)) = first else { return .Nothing }
     r.tape = start
-    match part {
-        .Picture => take_piece(r.video, part, mut at.video, turns, mut out)
-        .Mix => take_piece(r.audio, part, mut at.audio, turns, mut out)
-        .Game => take_piece(r.game_audio, part, mut at.game, turns, mut out)
-        .Voice => take_piece(r.mic_audio, part, mut at.voice, turns, mut out)
+    let as_hybrid = if at.origin is .Some(origin) { Option<(i64, u32)>.Some((origin, at.pieces + 1)) } else { Option<(i64, u32)>.None }
+    let piece = match part {
+        .Picture => take_piece(r.video, part, mut at.video, turns, as_hybrid, mut out)
+        .Mix => take_piece(r.audio, part, mut at.audio, turns, as_hybrid, mut out)
+        .Game => take_piece(r.game_audio, part, mut at.game, turns, as_hybrid, mut out)
+        .Voice => take_piece(r.mic_audio, part, mut at.voice, turns, as_hybrid, mut out)
     }
+    if piece == .Here { at.pieces += 1 }
+    piece
 }
 
 /// Makes `first` block `next` of `t`, if it is there and starts before the one in `first`.
@@ -278,14 +298,14 @@ priv fn sooner(t: clip.Track, part: clip.Part, next: u64, spare: u64, mut first:
     first = .Some((part, b.start))
 }
 
-priv fn take_piece(t: clip.Track, part: clip.Part, mut next: u64, turns: Option<Vec<clip.Turn>>, mut out: Vec<u8>) -> Piece {
+priv fn take_piece(t: clip.Track, part: clip.Part, mut next: u64, turns: Option<Vec<clip.Turn>>, as_hybrid: Option<(i64, u32)>, mut out: Vec<u8>) -> Piece {
     let .Some(b) = t.blocks.get(next - t.first) else { return .Nothing }
     next += 1
     if turns is .Some(all) {
         if b.samples.len() == 0 { return .Skipped }
         if !clip.all_game(all, b.start, b.samples[b.samples.len() - 1].at) { return .Skipped }
     }
-    clip.tape_piece(part, b, mut out)
+    if as_hybrid is .Some((origin, sequence)) { clip.hybrid_piece(part, b, origin, sequence, mut out) } else { clip.tape_piece(part, b, mut out) }
     .Here
 }
 
@@ -326,11 +346,21 @@ test "all sound goes into the file in order of time, the game's and the micropho
 /// Writes the index behind the frames. False when there are none.
 priv fn finish(file: std.os.Fd, move t: clip.Tape, to: i64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let size = t.size
+    let hybrid = t.hybrid
     let .Some(e) = (move t).finish(to) else { return false }
     std.sys.Fs.truncate(file, size)?
     put(file, size, e.moov)?
+    // From the next write on others only see the index, so it has to be on the disk by then.
+    if hybrid { std.sys.Fs.sync(file, .Stable)? }
     put(file, e.at, e.length)?
     true
+}
+
+/// Writes a piece without frames behind the others.
+priv fn add(file: std.os.Fd, mut t: clip.Tape, move piece: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dressed = t.dressed(move piece)
+    put(file, t.size, dressed)?
+    t.take(dressed)
 }
 
 priv fn put(file: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -349,11 +379,13 @@ priv fn mend(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
         if !f.name.starts_with(NAME) || !f.name.ends_with(ENDING) { continue }
         let part = "${root}\\${f.name}"
         // One that cannot be mended stays: it may be on a disk that is full.
-        let _ = try {
+        let repaired = try {
             let source = mend_file(part)?
             if source.len() > 0 { file_away(s, root, part, source, f.name[NAME.len()..f.name.len() - ENDING.len()])? }
-            true
+            source.len() > 0
         } catch { std.sys.IoError { .. } => false }
+        let slot: win.Slot = if repaired { .Repaired } else { .Unfinished }
+        s.page.set(slot, s.page.get(slot) + 1)
     }
 }
 
@@ -362,10 +394,10 @@ priv fn mend_file(part: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
     let file = std.sys.Fs.open(part, .ReadWrite)?
     defer std.sys.Fs.close_quiet(move file)
     let size = std.sys.Fs.size(file)?
-    let .Some(tape) = clip.Tape.open(read_part(file, 0, 4096)?) else { return "" }
+    let .Some(tape) = clip.Tape.open(read_part(file, 0, 65536)?) else { return "" }
     let t = move tape
     loop {
-        let .Some(next) = clip.tape_next(read_part(file, t.size, 12)?) else { break }
+        let .Some(next) = clip.tape_next(read_part(file, t.size, clip.PIECE_START)?) else { break }
         if t.size + next.1 > size { break }
         t.take(read_part(file, t.size, next.0)?)
     }

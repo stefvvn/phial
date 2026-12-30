@@ -3,6 +3,7 @@
 namespace library
 
 pub enum Job {
+    Crashes
     Scan { folder: str }
     View { path: str }
     Trim { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool }
@@ -22,14 +23,16 @@ pub enum Job {
 }
 
 pub enum Done {
+    Crashes { rows: Vec<win.Incident> }
     Items { items: Vec<Item> }
     Disk { stats: Option<DiskStats> }
     Thumb { path: str, picture: Option<win.Picture> }
     View { path: str, picture: win.Picture }
     Wave { path: str, wave: clip.Wave }
     Trimmed { path: str }
-    Discord { path: str, bytes: u64 }
-    DiscordCancelled
+    Discord { path: str, bytes: u64, stats: ExportStats }
+    DiscordCancelled { stats: ExportStats }
+    DiscordError { why: str, stats: ExportStats }
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
     ModelReady
@@ -138,6 +141,7 @@ pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
 priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
     match move job {
         .Scan(folder) => { known = scan(folder, known); add_results(mut known); .Items(known.clone()) }
+        .Crashes => .Crashes(win.read_incidents(3))
         .Disk(folder) => .Disk(disk_stats(folder, known))
         .View(path) => {
             let shown = try {
@@ -173,13 +177,25 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
         }
         .Discord { path, from, to, keep_game, keep_voice, limit_mb } => {
             d.inbox.with { mut i => i.discord_pct = 0; i.discord_cancel = false }
+            let start = win.performance_sample()
+            let peak = start.library.memory
+            let sampled = start.at
+            let count: u32 = 0
             try {
-                match export_discord(path, from, to, keep_game, keep_voice, limit_mb, { pct => discord_step(d, pct) })? {
-                    .Ready { path, bytes } => Done.Discord { path, bytes }
-                    .Cancelled => Done.DiscordCancelled
+                match export_discord(path, from, to, keep_game, keep_voice, limit_mb, { pct =>
+                    if win.now() - sampled >= clip.SECOND / 4 {
+                        let current = win.performance_sample()
+                        sampled = current.at
+                        peak = std.num.max(peak, current.library.memory)
+                        if current.library.memory > 0 { count += 1 }
+                    }
+                    discord_step(d, pct)
+                })? {
+                    .Ready { path, bytes, method } => Done.Discord { path, bytes, stats: export_result(start, win.performance_sample(), peak, count, method, bytes) }
+                    .Cancelled => Done.DiscordCancelled(export_result(start, win.performance_sample(), peak, count, "Cancelled", 0))
                 }
             } catch {
-                TrimError { why } => .Failed(why)
+                TrimError { why } => .DiscordError { why, stats: export_result(start, win.performance_sample(), peak, count, "Failed", 0) }
             }
         }
     }

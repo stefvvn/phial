@@ -11,6 +11,10 @@ pub struct Settings {
     /// Megabits per second at most; still pictures use far less.
     pub mbps: u32 = 15
     pub hevc: bool = false
+    /// The graphics adapter for the encoder, as `win.Adapter.key`; empty follows the default.
+    pub gpu_adapter: str = ""
+    /// How recordings from start to stop grow on the disk: `hybrid_mp4` or `mp4`. Empty is Phial's own choice.
+    pub file_format: str = ""
     pub sound: bool = true
     pub microphone: bool = false
     /// Keep the game and the microphone apart as well, so either can be left out later.
@@ -71,6 +75,9 @@ pub struct Settings {
     pub show_reactions: bool = true
     pub show_objectives: bool = true
 }
+
+/// Whether a recording can be played by others before it is finished.
+pub fn Settings.is_hybrid(s: Settings) -> bool { s.file_format == "hybrid_mp4" }
 
 /// Whether the library shows such marks.
 pub fn Settings.shows(s: Settings, what: What) -> bool {
@@ -177,6 +184,27 @@ test "quality presets preserve the selected video codec" {
         assert s.hevc && s.preset() == preset
         assert Settings.read(std.json.encode(s)).hevc
     }
+}
+
+test "the selected graphics adapter defaults to automatic and survives presets and saves" {
+    let s = Settings.read("{}")
+    assert s.gpu_adapter == ""
+    let chosen = "Test GPU|10de:2684:00001234:a1"
+    s.gpu_adapter = chosen.clone()
+    for preset in [Preset.Low, .Medium, .High, .Custom] {
+        s.use_preset(preset)
+        assert s.gpu_adapter == chosen
+    }
+    assert Settings.read(std.json.encode(s)).gpu_adapter == chosen
+    s.gpu_adapter = ""
+    assert Settings.read(std.json.encode(s)).gpu_adapter == ""
+}
+
+test "the file format is kept beside every preset, and an unknown one is the classic" {
+    assert !Settings.read("{}").is_hybrid() && !Settings.read("{\"file_format\":\"other\"}").is_hybrid()
+    let s = Settings { file_format: "hybrid_mp4" }
+    for preset in [Preset.Low, .Medium, .High, .Custom] { s.use_preset(preset); assert s.is_hybrid() }
+    assert Settings.read(std.json.encode(s)).is_hybrid()
 }
 
 test "presets are recognised and new installations start with the middle one" {

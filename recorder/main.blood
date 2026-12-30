@@ -209,6 +209,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                     // Only what changes the encoded video starts the recording again.
                     let same = new.height == c.settings.height && new.fps == c.settings.fps && new.mbps == c.settings.mbps
                         && new.hevc == c.settings.hevc && new.seconds == c.settings.seconds && new.display == c.settings.display
+                        && new.gpu_adapter == c.settings.gpu_adapter
                     if !same { c.version += 1 }
                     c.settings = new.clone()
                     c.model_check += 1

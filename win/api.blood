@@ -18,6 +18,7 @@ pub shareable extern service Api {
     fn close(handle: u64) -> i32 = "CloseHandle";
     fn create_mutex(sec: u64, owner: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
     fn last_error() -> u32 = "GetLastError";
+    fn create_dxgi_factory1(@ptr iid: [Guid], mut out: u64) -> i32 = "CreateDXGIFactory1";
     fn create_file_mapping(file: u64, sec: u64, protect: u32, hi: u32, lo: u32, @ptr name: [u16]) -> u64 = "CreateFileMappingW";
     fn open_file_mapping(access: u32, inherit: i32, @ptr name: [u16]) -> u64 = "OpenFileMappingW";
     fn map_view(mapping: u64, access: u32, hi: u32, lo: u32, bytes: u64) -> u64 = "MapViewOfFile";
@@ -170,11 +171,12 @@ pub shareable extern service Api {
     fn read_file(file: u64, @ptr mut out: [u8], n: u32, mut got: u32, overlapped: u64) -> i32 = "ReadFile";
     fn seek_file(file: u64, to: i64, mut at: i64, from: u32) -> i32 = "SetFilePointerEx";
 
-    // secrets
+    // secrets and Windows' own libraries, loaded only for what needs them
     fn random_bytes(algorithm: u64, @ptr mut out: [u8], n: u32, flags: u32) -> i32 = "BCryptGenRandom";
     // CryptProtectData and its opposite are looked up in crypt32.dll, so it is loaded only for those
     // who sign in.
     fn load_library(@ptr name: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW";
+    fn free_library(module: u64) -> i32 = "FreeLibrary";
     fn proc_address(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress";
     fn local_free(p: u64) -> u64 = "LocalFree";
 
@@ -212,6 +214,8 @@ pub shareable extern service Call {
     @indirect fn i5(fp: u64, me: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i32;
     @indirect fn i6(fp: u64, me: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i32;
     @indirect fn i8(fp: u64, me: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> i32;
+    // Like `i3`, but for a function that returns a 64-bit handle or pointer (such as `EvtQuery`).
+    @indirect fn ptr3(fp: u64, me: u64, a: u64, b: u64, c: u64) -> u64;
     @indirect fn out1(fp: u64, me: u64, mut out: u64) -> i32;
     @indirect fn out2(fp: u64, me: u64, a: u64, mut out: u64) -> i32;
     @indirect fn out3(fp: u64, me: u64, a: u64, b: u64, mut out: u64) -> i32;

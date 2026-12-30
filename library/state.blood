@@ -7,7 +7,7 @@ namespace library
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
     Quality { v: u32 }
-    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Marks, OpenAfter
+    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
     Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 },
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
@@ -123,6 +123,7 @@ pub enum Msg {
     StreamDeck
     Check
     CopyDiagnostics
+    CheckCrashes
     Update
     /// Downloads the voice model again, after that went wrong.
     FetchModel
@@ -164,6 +165,8 @@ pub enum Msg {
     ForgetKey
     /// Takes a fresh performance snapshot.
     RefreshPerformance
+    MeasurePerformance
+    ChartMetric { index: u64 }
 }
 
 /// Stands for a recording where others have a clip's length.
@@ -333,6 +336,8 @@ pub struct State {
     pub screen_w: u32 = 1920
     pub screen_h: u32 = 1080
     pub microphones: Vec<win.Microphone> = []
+    /// Local graphics adapters for the Selected GPU control, in DXGI's order.
+    pub adapters: Vec<win.Adapter> = []
     pub listened: i64 = 0
     /// What the key under the pointer says of itself.
     pub told: Hint = Hint {}
@@ -388,6 +393,8 @@ pub struct State {
     /// Keeps the open clip's player going while the window is busy.
     pub pulse: win.Pulse = win.Pulse {}
     /// Jobs the worker has not answered yet.
+    pub checking_crashes: bool = false
+    pub crashes: Option<Vec<win.Incident>> = .None
     pub waiting: u64 = 0
     /// Whether thumbnails are being made.
     pub pictures: bool = false
@@ -417,6 +424,7 @@ pub struct State {
     pub disk_stars_missing: bool = false
     /// The performance snapshot and its short on-demand sampler.
     pub perf: Perf = Perf {}
+    pub last_export: Option<ExportStats> = .None
     pub quitting: bool = false
 }
 
@@ -523,12 +531,21 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.page = page
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d) }
+            if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d) }
             if page == .Builds { s.look_for_builds(d) }
             if page == .Performance { s.start_performance(d) }
             s.keep_sample()
         }
         .RefreshPerformance => s.refresh_performance(d)
+        .ChartMetric(index) => s.perf.metric = index
+        .MeasurePerformance => {
+            if s.perf.measuring { s.interrupt_performance() }
+            else {
+                s.start_performance(d)
+                s.perf.measuring = true
+                s.perf.until = s.now + 60 * clip.SECOND
+            }
+        }
         .Toggle(index) => s.toggle(index)
         .SelectTo(index) => s.select_to(index)
         .SelectAll => { s.selected = []; for i in s.items { s.selected.push(i.path.clone()) } }
@@ -643,6 +660,11 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             let there = try { std.sys.Fs.exists(plugin)? } catch { std.sys.IoError { .. } => false }
             if there { win.open_path(plugin, ""); s.say("Stream Deck will ask to install the Phial buttons") } else { s.say("The Stream Deck plugin is missing. Reinstall Phial.") }
         }
+        .CheckCrashes => if !s.checking_crashes {
+            s.checking_crashes = true
+            d.add(.Crashes)
+            s.waiting += 1
+        }
         .CopyDiagnostics => {
             s.say(if win.copy_text(diagnostic_summary(s)) { "Diagnostics copied" } else { "Could not copy diagnostics. Try again." })
         }
@@ -735,6 +757,14 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .Fps(v) => { s.custom = true; s.settings.fps = v }
         .Mbps(v) => { s.custom = true; s.settings.mbps = v }
         .Hevc(v) => s.settings.hevc = v
+        .FileFormat(v) => s.settings.file_format = if v == 1 { "hybrid_mp4" } else { "mp4" }
+        .Gpu(v) => {
+            if v == 0 { s.settings.gpu_adapter = "" }
+            else {
+                let i = v - 1
+                if i < s.adapters.len() { s.settings.gpu_adapter = s.adapters[i].key.clone() }
+            }
+        }
         .Sound => s.settings.sound = !s.settings.sound
         .Microphone => s.settings.microphone = !s.settings.microphone
         .MicrophoneVolume(v) => { s.settings.microphone_volume = v; s.settle_soon(.None); return }
@@ -1167,6 +1197,10 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.asked = .None
             if s.page == .Settings { s.ask_disk(d) }
         }
+        .Crashes(rows) => {
+            s.checking_crashes = false
+            s.crashes = .Some(rows.clone())
+        }
         .Disk(stats) => {
             s.disk_stars_missing = if stats is .Some(disk) { disk.stars_missing } else { false }
             s.disk = stats
@@ -1206,7 +1240,8 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             }
         }
         .Trimmed(_) => { s.with_open({ mut o => o.trimming = false }); s.say("Saved the trimmed clip"); s.rescan(d) }
-        .Discord { path, bytes } => {
+        .Discord { path, bytes, stats } => {
+            s.last_export = .Some(stats)
             s.discord = .None
             if win.copy_files([path], []) {
                 s.say("Copied for Discord (${size_name(bytes)}) — paste with Ctrl+V")
@@ -1214,7 +1249,13 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                 s.say("Exported for Discord, but Windows would not let the clipboard go.")
             }
         }
-        .DiscordCancelled => {
+        .DiscordError { why, stats } => {
+            s.last_export = .Some(stats)
+            s.discord = .None
+            s.say(why)
+        }
+        .DiscordCancelled(stats) => {
+            s.last_export = .Some(stats)
             s.discord = .None
             s.say("Discord export cancelled")
         }

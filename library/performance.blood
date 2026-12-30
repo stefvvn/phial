@@ -28,9 +28,13 @@ pub struct PerfStatus {
     pub replay_seconds: u64 = 0,
     pub replay_bytes: u64 = 0,
     pub frames: u64 = 0,
+    pub epoch: u64 = 0, pub sampled: i64 = 0
+    pub pictures: u64 = 0, pub repeats: u64 = 0, pub payload: u64 = 0
     pub width: u32 = 0,
     pub height: u32 = 0,
     pub recording: i64 = 0,
+    pub writer: u64 = 0, pub written: u64 = 0, pub phase: u64 = 0,
+    pub repaired: u64 = 0, pub unfinished: u64 = 0,
     pub error: str = "",
 }
 
@@ -52,6 +56,8 @@ pub struct PerfSnapshot {
     pub cpu_detail: str = "",
     pub delivery_title: str = "",
     pub delivery_detail: str = "",
+    pub reading: Reading = Reading {},
+    pub writer_title: str = "", pub writer_detail: str = "",
     pub estimate_title: str = "",
     pub estimate_detail: str = "",
     pub failure: str = "",
@@ -72,6 +78,8 @@ pub struct PerfPoint {
 
 /// The sampler and the last snapshot. No process handles are kept between samples.
 pub struct Perf {
+    pub metric: u64 = 0, pub measuring: bool = false, pub until: i64 = 0
+    pub history: Vec<Reading> = []
     pub active: bool = false,
     pub baseline: Option<PerfPoint> = .None,
     pub snapshot: Option<PerfSnapshot> = .None,
@@ -108,10 +116,22 @@ pub fn read_performance_status() -> PerfStatus needs { win.Os, std.Unsafe } {
         r.game = p.get(.Game) != 0
         r.replay_seconds = p.get(.Seconds)
         r.replay_bytes = p.get(.Bytes)
+        r.sampled = p.get(.VideoAt).to_i64()
+        r.epoch = p.get(.VideoEpoch)
         r.frames = p.get(.Frames)
+        r.pictures = p.get(.Pictures)
+        r.payload = p.get(.Payload)
+        r.repeats = p.get(.Repeats)
+        if r.sampled != p.get(.VideoAt).to_i64() { r.sampled = 0 }
         r.width = p.get(.Width).to_u32()
         r.height = p.get(.Height).to_u32()
         r.recording = p.get(.Recording).to_i64()
+        r.phase = p.get(.WriterPhase)
+        r.writer = p.get(.WriterStarted)
+        r.written = p.get(.WriterBytes)
+        if r.writer != p.get(.WriterStarted) || r.phase != p.get(.WriterPhase) { r.phase = 0 }
+        r.repaired = p.get(.Repaired)
+        r.unfinished = p.get(.Unfinished)
         r.error = if r.failed { p.text(.Error) } else { "" }
         p.close()
     }
@@ -192,7 +212,7 @@ pub fn replay_stale(before: PerfStatus, after: PerfStatus, target_seconds: u32) 
 pub fn same_series(before: PerfStatus, sb: win.SysSample, after: PerfStatus, sa: win.SysSample, cb: PerfConfig, ca: PerfConfig, folder_before: str, folder_after: str) -> bool {
     before.available == after.available && before.running == after.running && before.failed == after.failed
         && before.state == after.state && before.source == after.source && before.game == after.game
-        && before.width == after.width && before.height == after.height && before.recording == after.recording
+        && before.epoch == after.epoch && before.width == after.width && before.height == after.height && before.recording == after.recording
         && sb.recorder.ok == sa.recorder.ok && sb.recorder.pid == sa.recorder.pid && sb.recorder.created == sa.recorder.created
         && cb == ca && folder_before == folder_after
 }
@@ -288,11 +308,31 @@ pub fn build_snapshot(base: PerfStatus, follow: Option<PerfStatus>, sb: win.SysS
 
     let fps: Option<f64> = .None
     if !pending && has_follow && sf is .Some(after) && active && base.available && base.running && base.state == win.STATE_RECORDING && current.state == win.STATE_RECORDING {
-        fps = rate_per_second(base.frames, current.frames, after.at - sb.at)
+        if current.epoch == 0 { fps = rate_per_second(base.frames, current.frames, after.at - sb.at) }
+        else if base.epoch == current.epoch && base.sampled > 0 {
+            fps = rate_per_second(base.frames, current.frames, current.sampled - base.sampled)
+        }
     }
     r.delivery_title = if pending { "Submitted FPS: measuring…" } else if fps is .Some(v) { "${std.text.fmt_f64_fixed(v, 1)} submitted FPS" } else { "Submitted FPS: unavailable" }
     r.delivery_detail = "Includes deliberate repeats · not game FPS · encoded output not reported"
 
+    if current.epoch != 0 && fps.is_some() && current.repeats >= base.repeats {
+        let span = current.sampled - base.sampled
+        if rate_per_second(base.pictures, current.pictures, span) is .Some(n) && rate_per_second(base.payload, current.payload, span) is .Some(bytes) {
+            r.delivery_detail = "${std.text.fmt_f64_fixed(n, 1)} picture packets/s · ${current.repeats - base.repeats} repeated inputs · ${std.text.fmt_f64_fixed(bytes / 125_000.0, 1)} Mbps"
+        }
+    }
+    r.writer_title = if current.phase == 2 { "Finishing recording" } else if current.phase == 1 {
+        "Writing · ${size_name(current.written)} so far"
+    } else if current.recording > 0 { "Waiting for writer status" } else { "No recording in progress" }
+    r.writer_detail = "Since startup · ${current.repaired} files repaired · ${current.unfinished} left unfinished"
+    if current.phase == 1 && base.phase == 1 && base.writer == current.writer && current.writer != 0 && sf is .Some(end) {
+        if rate_per_second(base.written, current.written, end.at - sb.at) is .Some(rate) {
+            r.reading.writes = .Some(rate / 1_000_000.0)
+            r.writer_title = "${r.writer_title} · ${std.text.fmt_f64_fixed(rate / 1_000_000.0, 2)} MB/s"
+        }
+    }
+    r.reading = Reading { fps, cpu: rec_cpu, memory: if rec_mem is .Some(n) { .Some(n.to_f64() / 1_000_000.0) } else { .None }, writes: r.reading.writes }
     let mb = video_mb(c.mbps, c.seconds)
     r.estimate_title = "${c.mbps} Mbps · ~${mb} MB for ${c.seconds} s · ~${tenths_text(gb_hour_tenths(c.mbps))} GB/h"
     r.estimate_detail = "Video before audio · encoder may request up to 1.5× target, so size can vary"
@@ -379,7 +419,7 @@ pub fn warning_text(snap: PerfSnapshot, c: PerfConfig, disk: Option<DiskStats>) 
     let low = disk_warning(disk, c)
     if low.len() > 0 { return low }
     if snap.stale.len() > 0 { return snap.stale.clone() }
-    if snap.interrupted { return "Snapshot was interrupted when the window was minimized. Refresh for a new snapshot." }
+    if snap.interrupted { return "Sampling stopped before the snapshot was ready. Refresh for a new snapshot." }
     ""
 }
 
@@ -435,6 +475,14 @@ pub fn State.watch_performance(mut s: State) needs { win.Os, std.Unsafe } {
     let .Some(base) = s.perf.baseline.clone() else { return }
     let follow = s.perf_point()
     if !same_series(base.status, base.sys, follow.status, follow.sys, base.config, follow.config, base.folder, follow.folder) {
+        if s.perf.measuring {
+            s.leave_performance()
+            let stopped = build_snapshot(follow.status, .None, follow.sys, .None, follow.config, false, follow.stamp, false, follow.at)
+            stopped.stale = "Capture changed. Start another measurement for this source."
+            s.perf.snapshot = .Some(stopped)
+            s.dirty = true
+            return
+        }
         let due = follow.at + clip.SECOND
         let snap = build_snapshot(follow.status, .None, follow.sys, .None, follow.config, true, follow.stamp, false, follow.at)
         s.perf.baseline = .Some(follow)
@@ -444,7 +492,19 @@ pub fn State.watch_performance(mut s: State) needs { win.Os, std.Unsafe } {
         s.dirty = true
         return
     }
-    let snap = build_snapshot(base.status, .Some(follow.status), base.sys, .Some(follow.sys), follow.config, false, follow.stamp, false, follow.at)
+    let snap = build_snapshot(base.status, .Some(follow.status.clone()), base.sys, .Some(follow.sys), follow.config, false, follow.stamp, false, follow.at)
+    if s.perf.measuring {
+        s.perf.history.push(snap.reading)
+        if s.perf.history.len() < 60 && follow.at < s.perf.until {
+            s.perf.due += clip.SECOND
+            if s.perf.due <= follow.at { s.perf.due = follow.at + clip.SECOND }
+            s.perf.baseline = .Some(follow)
+            s.perf.snapshot = .Some(snap)
+            s.dirty = true
+            return
+        }
+        s.perf.measuring = false
+    }
     s.perf.snapshot = .Some(snap)
     s.perf.baseline = .None
     s.perf.pending = false
@@ -455,6 +515,7 @@ pub fn State.watch_performance(mut s: State) needs { win.Os, std.Unsafe } {
 
 /// No more follow-up samples after leaving this page.
 pub fn State.leave_performance(mut s: State) {
+    s.perf.measuring = false
     s.perf.active = false
     s.perf.pending = false
     s.perf.due = 0
@@ -545,8 +606,10 @@ pub fn performance(s: State, mut v: ui.View<Msg>) needs { Skin } {
                         v.text("stamp", if snap.stamp.len() > 0 { "Taken ${snap.stamp}" } else { "No timestamp" }, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
                     }
                     v.space()
-                    button(mut v, "refresh", "Refresh", .Blood, .RefreshPerformance)
+                    button(mut v, "measure", if s.perf.measuring { "Stop" } else { "Measure 60 s" }, .Glass, .MeasurePerformance)
+                    if !s.perf.measuring { button(mut v, "refresh", "Refresh", .Blood, .RefreshPerformance) }
                 }
+                if s.perf.measuring || s.perf.history.len() > 0 { history_view(s.perf, inner, mut v) }
                 let drive = drive_lines(snap.config, s.disk, s.disk_at, s.now, s.disk_waiting, s.disk_stars_missing)
                 perf_row(mut v, "capture", inner, narrow, "Capture", snap.capture_title, snap.capture_detail)
                 // The warning slot keeps its height so a late disk reply never moves the rows below it.
@@ -568,8 +631,12 @@ pub fn performance(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 perf_row(mut v, "memory", inner, narrow, "Memory", snap.memory_title, snap.memory_detail)
                 perf_row(mut v, "processing", inner, narrow, "Processing", snap.cpu_title, snap.cpu_detail)
                 perf_row(mut v, "delivery", inner, narrow, "Delivery", snap.delivery_title, snap.delivery_detail)
+                perf_row(mut v, "writer", inner, narrow, "File writer", snap.writer_title, snap.writer_detail)
                 perf_row(mut v, "drive", inner, narrow, "Recording drive", drive.0, drive.1)
                 perf_row(mut v, "estimate", inner, narrow, "Target estimate", snap.estimate_title, snap.estimate_detail)
+                if s.last_export is .Some(e) {
+                    perf_row(mut v, "export", inner, narrow, "Last Discord export", e.title, e.detail)
+                }
                 let note = "The recorder supplies the active resolution. Codec and target FPS reflect your settings."
                 let lines = wrapped(mut v, note, 11.5, inner)
                 for i in 0..lines.len() {
@@ -715,7 +782,7 @@ test "warnings order failure, low disk, stale data and interruptions" {
     assert w3.contains("stale") && !warning_opens_recording(snap, c, .None)
     snap.stale = ""
     snap.interrupted = true
-    assert warning_text(snap, c, .None).contains("minimized")
+    assert warning_text(snap, c, .None).contains("Sampling stopped")
 }
 
 test "the sampler waits only while a follow-up is pending and stops when the page leaves" {

@@ -6,8 +6,8 @@ namespace clip
 /// Bound a cluster well below that so the writer can roll over before appending.
 priv const CLUSTER_LIMIT: u64 = 32 * 1024 * 1024
 
-pub struct MkvCluster {
-    pub start_ms: u64
+@derive(Default) pub struct MkvCluster {
+    pub start_ms: u64 = 0
     pub body: Vec<u8> = []
 }
 

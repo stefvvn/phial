@@ -635,7 +635,60 @@ priv fn quality(s: State, mut v: ui.View<Msg>) needs { Skin } {
     choices(mut v, "height", "Resolution", ["720p", "1080p", "1440p", "4K", "Same as display"], [720, 1080, 1440, 2160, 0], c.height, { n => .Height(n) })
     choices(mut v, "fps", "Frames per second", ["30", "60", "120"], [30, 60, 120], c.fps, { n => .Fps(n) })
     choices(mut v, "mbps", "Bitrate in Mbps, which sets the size", ["8", "15", "20", "30", "50", "80"], [8, 15, 20, 30, 50, 80], c.mbps, { n => .Mbps(n) })
+    gpu(s, mut v)
     choices(mut v, "codec", "Video codec", ["H.264", "HEVC (H.265)"], [0, 1], if c.hevc { 1 } else { 0 }, { n => .Hevc(n == 1) })
+    choices(mut v, "file", "File format of recordings", ["MP4", "Hybrid MP4"], [0, 1], if c.is_hybrid() { 1 } else { 0 }, { n => .FileFormat(n) })
+    v.row("file_note", ui.Box { h: .Fixed(28.0), pad: ROW }) { mut v =>
+        let why = if c.is_hybrid() { "Other players can open the recording even if the computer goes off in the middle. New: check one before you rely on it." } else { "If the computer goes off in the middle, Phial repairs the recording at its next start." }
+        v.text("why", why, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+    }
+}
+
+/// The graphics adapter for the encoder, or Automatic. The actual automatic adapter is named
+/// beside Automatic, and a missing or ambiguous saved adapter keeps its preference with a way out.
+priv fn gpu(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let pick = win.choose(s.adapters, c.gpu_adapter)
+    let labels = win.adapter_labels(s.adapters)
+    let auto = if s.adapters.len() > 0 { s.adapters[0].name.clone() } else { "" }
+    let note: str = match pick {
+        .Automatic => if auto.len() > 0 { "Automatic — ${auto}" } else { "Automatic" }
+        .Adapter(i) => labels[i].clone()
+        .Missing => "Not connected"
+        .Ambiguous => "Cannot tell which"
+    }
+    v.row("gpu", ui.Box { align: .Center, h: .Fixed(44.0), gap: 12.0, pad: ROW }) { mut v =>
+        v.text("title", "Selected GPU", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+        v.space()
+        v.text("actual", note, v.style(text_style(12.5, ui.FACE_REGULAR, if pick is .Missing || pick is .Ambiguous { warning() } else { t.muted })))
+    }
+    v.col("gpu_choices", ui.Box { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 10.0 }, gap: 2.0 }) { mut v =>
+        let auto_label = if auto.len() > 0 { "Automatic (${auto})" } else { "Automatic" }
+        v.row("auto", ui.Box {}) { mut v =>
+            radio_row(mut v, "one", auto_label, pick is .Automatic, .Set(.Gpu { v: 0 }))
+            tell(mut v, auto_label, .Set(.Gpu { v: 0 }))
+        }
+        for i in 0..s.adapters.len() {
+            let name = labels[i].clone()
+            let on = match pick { .Adapter(k) => k == i, _ => false }
+            v.row_ix(i, ui.Box {}) { mut v =>
+                radio_row(mut v, "one", name, on, .Set(.Gpu { v: i + 1 }))
+                tell(mut v, name, .Set(.Gpu { v: i + 1 }))
+            }
+        }
+        if pick is .Missing || pick is .Ambiguous {
+            let saved = win.saved_name(c.gpu_adapter)
+            v.row("missing", ui.Box { align: .Center, h: .Fixed(44.0), gap: 10.0 }) { mut v =>
+                let why = if pick is .Missing {
+                    "${if saved.len() > 0 { saved } else { "The chosen graphics card" }} is not connected, so Phial records with the automatic one."
+                } else { "Two graphics cards look the same to Phial, so it records with the automatic one." }
+                v.text("why", why, v.style(text_style(12.0, ui.FACE_REGULAR, warning())))
+                v.space()
+                button(mut v, "use_auto", "Use Automatic", .Glass, .Set(.Gpu { v: 0 }))
+            }
+        }
+    }
 }
 
 /// What clips of these settings take.

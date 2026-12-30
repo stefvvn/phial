@@ -37,10 +37,27 @@ priv fn Input.close(mut i: Input) needs { win.Os, std.Unsafe } {
     i.source.close()
 }
 
+/// Whether both settings describe the same capture: every encoder and ring choice except the GPU.
+priv fn same_capture(a: clip.Settings, b: clip.Settings) -> bool {
+    a.height == b.height && a.fps == b.fps && a.mbps == b.mbps && a.hevc == b.hevc
+        && a.seconds == b.seconds && a.display == b.display
+}
+
+/// Whether a recording is open or still finishing, so a pending GPU change must wait for its file.
+priv fn taping(s: Shared) -> bool { s.control.with { mut c => c.reels.len() > 0 } }
+
 /// Records with the current settings until they change, it is time to quit, or something fails.
 priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     let (settings, version) = s.control.with { mut c => (c.settings.clone(), c.version) }
-    let gpu = win.Gpu.open()?
+    let adapters = win.adapters()
+    let chosen: Option<win.Adapter> = if settings.gpu_adapter.len() == 0 { .None } else {
+        match win.choose(adapters, settings.gpu_adapter) {
+            .Adapter(i) => .Some(adapters[i].clone())
+            // A replay from another card is worth more than none. The library says so beside the choice, which is kept.
+            .Missing | .Ambiguous | .Automatic => .None
+        }
+    }
+    let gpu = win.Gpu.open(chosen)?
     defer gpu.close()
     s.control.with { mut c => c.gpu = .Some(gpu) }
     defer s.control.with { mut c => c.gpu = .None }
@@ -71,8 +88,12 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
     let sent: i64 = 0
     let tick: i64 = 0
     let frames: u64 = 0
+    let repeats: u64 = 0
+    let pictures: u64 = 0
+    let payload: u64 = 0
     let done: Vec<win.Packet> = []
     let scratch: Vec<u8> = []
+    let pending_gpu = false
 
     let result = try {
         loop {
@@ -89,7 +110,17 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
             if at - looked >= LOOK {
                 looked = at
                 let (again, stop, refused) = s.control.with { mut c => (c.version != version, c.quit, c.settings.not_games.clone()) }
-                if again || stop { break }
+                if stop { break }
+                if again {
+                    let (latest, latest_version) = s.control.with { mut c => (c.settings.clone(), c.version) }
+                    if same_capture(latest, settings) {
+                        version = latest_version
+                        pending_gpu = latest.gpu_adapter != settings.gpu_adapter
+                    } else { break }
+                }
+                // A GPU change waits until every recording file is finished; the old device keeps
+                // working for the recordings already open.
+                if pending_gpu && !taping(s) { break }
                 if refused != games.refused {
                     games.refused = refused
                     // Looked at again, as what is in front may be a game now, or none.
@@ -160,7 +191,14 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     input = try { .Some(Input { source: win.Source.open(gpu, want, settings.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
                 }
                 let _ = s.ring.try_with { mut r => s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes() + r.game_audio.bytes() + r.mic_audio.bytes()) }
+                // Mark the snapshot in progress. Readers skip an incomplete update.
+                s.page.set(.VideoAt, 0)
+                s.page.set(.VideoEpoch, start.to_u64())
                 s.page.set(.Frames, frames)
+                s.page.set(.Repeats, repeats)
+                s.page.set(.Pictures, pictures)
+                s.page.set(.Payload, payload)
+                s.page.set(.VideoAt, now.to_u64())
             }
 
             if std.mem.take(mut input) is .Some(open) {
@@ -206,12 +244,13 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
 
             // Before sending: this is also where the encoder says it can take another picture.
             for p in move encoder.poll()? { done.push(move p) }
-            if done.len() > 0 { keep(s, settings.hevc, mut done, mut scratch) }
+            if done.len() > 0 { keep(s, settings.hevc, mut done, mut scratch, mut pictures, mut payload) }
             if encoder.ready() {
                 let pick: Option<u64> = if drawn { .Some(encoder.next()) } else if at - sent >= REPEAT { last } else { .None }
                 if pick is .Some(ix) {
                     encoder.send(ix, at, step)?
                     frames += 1
+                    if !drawn { repeats += 1 }
                     last = .Some(ix)
                     sent = at
                     drawn = false
@@ -226,14 +265,28 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
 
 /// Puts encoded frames in the ring. While a clip is being copied out of it they wait in `done`:
 /// a moment's wait here would cost the recording a picture.
-priv fn keep(s: Shared, hevc: bool, mut done: Vec<win.Packet>, mut scratch: Vec<u8>) needs { win.Os, std.Unsafe } {
+priv fn keep(s: Shared, hevc: bool, mut done: Vec<win.Packet>, mut scratch: Vec<u8>, mut pictures: u64, mut payload: u64) needs { win.Os, std.Unsafe } {
     let _ = s.ring.try_with { mut r =>
         for p in done {
             scratch.clear()
             clip.append_frame(p.bytes, hevc, mut scratch, mut r.format.params)
-            if scratch.len() > 0 { r.push_video(p.at, p.key, scratch) }
+            if scratch.len() > 0 {
+                r.push_video(p.at, p.key, scratch)
+                pictures += 1
+                payload += scratch.len()
+            }
         }
         done.clear()
     }
     if s.page.get(.State) != win.STATE_RECORDING { s.page.set(.State, win.STATE_RECORDING) }
+}
+
+test "a graphics adapter change is separate from other capture changes" {
+    let a = clip.Settings {}
+    let b = clip.Settings { gpu_adapter: "Test GPU|10de:2684:1234:a1" }
+    assert same_capture(a, b)
+    b.fps = 30
+    assert !same_capture(a, b)
+    let c = clip.Settings { hevc: true }
+    assert !same_capture(a, c)
 }

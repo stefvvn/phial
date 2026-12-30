@@ -227,7 +227,7 @@ priv fn trim_to(path: str, dst: str, from: f64, to: f64, keep_game: bool, keep_v
 }
 
 pub enum DiscordExport {
-    Ready { path: str, bytes: u64 }
+    Ready { path: str, bytes: u64, method: str }
     Cancelled
 }
 
@@ -261,7 +261,7 @@ pub fn export_discord(
     let hard_limit = clip.discord_hard_limit(limit_mb)
 
     match choice {
-        .DirectCopy => return .Ready { path: path.clone(), bytes: stat.len }
+        .DirectCopy => return .Ready { path: path.clone(), bytes: stat.len, method: "Direct copy" }
         .TooLong(why) => fail TrimError { why }
         .LosslessTrim => {
             let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
@@ -270,7 +270,7 @@ pub fn export_discord(
             }
             if trimmed_bytes > 0 && trimmed_bytes <= hard_limit {
                 prune_discord_cache(dir, dst, 10)
-                return .Ready { path: dst, bytes: trimmed_bytes }
+                return .Ready { path: dst, bytes: trimmed_bytes, method: "Lossless trim" }
             }
             let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
             // Fall through to GPU transcode if the lossless slice turned out larger than estimated.
@@ -320,7 +320,7 @@ priv fn run_discord_transcode(
             .Done(bytes) => {
                 if bytes <= hard_limit || attempt == 1 {
                     prune_discord_cache(dir, dst, 10)
-                    return .Ready { path: dst.clone(), bytes }
+                    return .Ready { path: dst.clone(), bytes, method: if attempt == 0 { "Transcode" } else { "Transcode (2 attempts)" } }
                 }
                 p.video_bps = clip.retry_video_bps(p.video_bps, bytes, hard_limit)
             }
