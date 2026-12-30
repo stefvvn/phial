@@ -13,18 +13,14 @@ pub fn sound_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
     // Ahead of everything that is not sound, as Windows does for what plays it.
     let task: u32 = 0
     let _ = win.Api.sound_thread(win.wide("Pro Audio"), mut task)
-    let last_failed = ""
+    // What was said already of each, so a failure that lasts is said once.
+    let told = ["", "", ""]
     while !quitting(s) {
         // Clips without sound are better than no clips: try again until it works.
-        let failed: Option<win.Error> = try { listen(s)?; Option<win.Error>.None } catch { win.Error { what, hr } => .Some(win.Error { what, hr }) }
+        let failed: Option<win.Error> = try { listen(s, mut told)?; Option<win.Error>.None } catch { win.Error { what, hr } => .Some(win.Error { what, hr }) }
         if failed is .Some(e) {
-            let why = "Could not ${e.text()}"
-            if why != last_failed {
-                let game = s.control.try_with({ mut c => c.source.clone() }) ?? "Desktop"
-                try_trouble(s, .Sound, why.clone(), game)
-                last_failed = why
-            }
-        } else { last_failed = "" }
+            tell_once(s, mut told[0], .Sound, "Could not ${e.text()}", s.control.try_with({ mut c => c.source.clone() }) ?? "Desktop")
+        } else { told[0] = "" }
         rest(s, 1000)
     }
 }
@@ -91,7 +87,7 @@ pub fn Input_.shut(mut i: Input_) needs { win.Os, std.Unsafe } {
     i.listener = .None
 }
 
-priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.Error } {
+priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Unsafe } fails { win.Error } {
     let encoder = win.Aac.open()?
     defer encoder.close()
     // For the game and the microphone apart, when that is wanted.
@@ -118,8 +114,6 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
     let game_mix = win.Mix.new(start_now)
     let mic_mix = win.Mix.new(start_now)
     let checked: i64 = 0
-    let last_output = ""
-    let last_mic = ""
     let source = "Desktop"
     // One of Phial's own sounds comes before this time.
     let lively: i64 = 0
@@ -165,19 +159,9 @@ priv fn listen(s: Shared) needs { win.Os, win.Opened, std.Unsafe } fails { win.E
                 }
                 separate = want_sep && game_enc.is_some() && mic_enc.is_some()
                 output.check(sound, "")
-                if output.trouble.len() > 0 {
-                    if output.trouble != last_output {
-                        try_trouble(s, .Sound, output.trouble.clone(), source.clone())
-                        last_output = output.trouble.clone()
-                    }
-                } else { last_output = "" }
+                tell_once(s, mut told[1], .Sound, output.trouble, source)
                 microphone.check(mic, device)
-                if microphone.trouble.len() > 0 {
-                    if microphone.trouble != last_mic {
-                        try_trouble(s, .Sound, microphone.trouble.clone(), source.clone())
-                        last_mic = microphone.trouble.clone()
-                    }
-                } else { last_mic = "" }
+                tell_once(s, mut told[2], .Sound, microphone.trouble, source)
                 if own.is_none() && sound { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
             }
             let gating = push_to_talk && talk_key != 0

@@ -9,27 +9,32 @@ pub fn note_trouble(s: Shared, kind: clip.TroubleKind, why: str, game: str) need
     let _ = win.Api.set_event(s.trouble_wake)
 }
 
-/// For the video and sound tasks, which never wait for a lock.
-pub fn try_trouble(s: Shared, kind: clip.TroubleKind, why: str, game: str) needs { win.Os } {
-    let _ = s.troubles.try_with { mut q => q.push(TroubleNote { kind, why: why.clone(), game: game.clone() }) }
+/// For the video and sound tasks, which never wait for a lock. False when it was not taken, to say it again later.
+pub fn try_trouble(s: Shared, kind: clip.TroubleKind, why: str, game: str) -> bool needs { win.Os } {
+    let taken = s.troubles.try_with({ mut q => q.push(TroubleNote { kind, why: why.clone(), game: game.clone() }); true }) ?? false
     let _ = win.Api.set_event(s.trouble_wake)
+    taken
+}
+
+/// Says a failure that lasts once: `told` is what was said of it, and empty once it is over.
+pub fn tell_once(s: Shared, mut told: str, kind: clip.TroubleKind, why: str, game: str) needs { win.Os } {
+    if why == told { return }
+    if why.len() == 0 || try_trouble(s, kind, why.clone(), game) { told = why.clone() }
 }
 
 /// Writes what other tasks hand over, one by one. A failure to write is silent.
 pub fn trouble_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
-    loop {
-        let notes = s.troubles.with { mut q => std.mem.take(mut q) }
-        if notes.len() > 0 {
-            for n in notes {
-                if win.append_trouble(n.kind, n.why.clone(), n.game.clone()) {
-                    s.page.set(.Troubles, s.page.get(.Troubles) + 1)
-                }
-            }
-            continue
-        }
-        if quitting(s) { return }
-        let _ = win.Api.wait(s.trouble_wake, 1000)
+    while !quitting(s) {
+        let _ = win.Api.wait(s.trouble_wake, FOREVER)
+        keep_troubles(s)
+    }
+}
+
+/// Writes what is waiting. Also called once at the end, as a recording that is finished then may fail.
+pub fn keep_troubles(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    for n in s.troubles.with({ mut q => std.mem.take(mut q) }) {
+        if win.append_trouble(n.kind, n.why.clone(), n.game.clone()) { s.page.set(.Troubles, s.page.get(.Troubles) + 1) }
     }
 }

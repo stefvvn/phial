@@ -67,6 +67,13 @@ pub fn TroubleKind.title(k: TroubleKind) -> str {
     }
 }
 
+/// Its heading in view of why: where Phial went on with another device, nothing was lost.
+pub fn trouble_title(k: TroubleKind, why: str) -> str {
+    if k == .Capture && why.contains("with the automatic one") { return "Another graphics card is used" }
+    if k == .Sound && why.contains("uses the one Windows uses") { return "Another microphone is used" }
+    k.title()
+}
+
 /// The one thing to do about `why` of this kind, where it really helps.
 pub fn fix_for(k: TroubleKind, why: str) -> TroubleFix {
     let low = std.text.ascii_lower_str(why)
@@ -251,6 +258,9 @@ test "each kind says what failed and at most one thing to do" {
     assert TroubleKind.title(.Clip) == "A clip was not saved" && TroubleKind.title(.Screenshot) == "A screenshot was not saved"
     assert TroubleKind.title(.Recording) == "A recording was not saved" && TroubleKind.title(.Capture) == "Recording could not run"
     assert TroubleKind.title(.Disk) == "Could not write to the disk" && TroubleKind.title(.Sound) == "Sound was not recorded"
+    assert trouble_title(.Sound, "The microphone you picked is not connected, so Phial uses the one Windows uses until it is back.") == "Another microphone is used"
+    assert trouble_title(.Capture, "The chosen graphics card is not connected, so Phial records with the automatic one.") == "Another graphics card is used"
+    assert trouble_title(.Sound, "No microphone is connected") == "Sound was not recorded" && trouble_title(.Clip, "x") == "A clip was not saved"
     assert fix_for(.Clip, "Nothing has been recorded yet") == .None
     assert fix_for(.Disk, "The recording ended because the disk is full") == .FreeRoom
     assert fix_for(.Disk, "Could not write to the folder") == .AnotherFolder

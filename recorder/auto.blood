@@ -118,12 +118,7 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
         if model is .Some(net) {
             let now = win.now()
             voices.check(s, now, recorded, device)
-            if voices.mic.trouble.len() > 0 {
-                if voices.mic.trouble != voices.told_mic {
-                    try_trouble(s, .Sound, voices.mic.trouble.clone(), source.clone())
-                    voices.told_mic = voices.mic.trouble.clone()
-                }
-            } else { voices.told_mic = "" }
+            tell_once(s, mut voices.told_mic, .Sound, voices.mic.trouble, source)
             let mic = Option<Vec<f32>>.None
             if recorded { mic = .Some(heard) } else if voices.mic.listener.is_some() {
                 voices.mic.drain_to(mut voices.ear)

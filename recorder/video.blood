@@ -12,14 +12,21 @@ pub fn video_task(s: Shared) needs { win.Os, std.Unsafe } {
     let _ = win.Api.mf_startup(win.MF_VERSION, 1)
     // Before everything else, so a busy game does not make the recording stutter.
     let _ = win.Api.thread_priority(win.Api.current_thread(), 15)
+    // What was said last, when, and of the graphics card: a failure that lasts is tried again every 3 s, and is one.
+    let told = ""
+    let failed: i64 = 0
+    let told_card = ""
     while !quitting(s) {
-        let why = try { record(s)?; "" } catch { win.Error { what, hr } => win.Error { what, hr }.text() }
+        let why = try { record(s, mut told_card)?; "" } catch { win.Error { what, hr } => win.Error { what, hr }.text() }
         if why.len() > 0 {
             let text = "Could not ${why}"
             s.page.set_text(.Error, text.clone())
             s.page.set(.State, win.STATE_FAILED)
             let game = s.control.try_with({ mut c => c.source.clone() }) ?? "Desktop"
-            try_trouble(s, .Capture, text, game)
+            let now = win.now()
+            if now - failed > 60 * clip.SECOND { told = "" }
+            failed = now
+            tell_once(s, mut told, .Capture, text, game)
             rest(s, 3000)
         }
     }
@@ -41,7 +48,7 @@ priv fn Input.close(mut i: Input) needs { win.Os, std.Unsafe } {
 }
 
 /// Records with the settings in force until they change, it is time to quit, or something fails.
-priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
+priv fn record(s: Shared, mut told_card: str) needs { win.Os, std.Unsafe } fails { win.Error } {
     let (settings, version, source) = s.control.with { mut c => (c.video.clone(), c.version, c.source.clone()) }
     let adapters = win.adapters()
     let chosen: Option<win.Adapter> = if settings.gpu_adapter.len() == 0 { .None } else {
@@ -51,16 +58,17 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
             .Missing => {
                 let saved = win.saved_name(settings.gpu_adapter.clone())
                 let why = if saved.len() > 0 { "${saved} is not connected, so Phial records with the automatic one." } else { "The chosen graphics card is not connected, so Phial records with the automatic one." }
-                try_trouble(s, .Capture, why, source.clone())
+                tell_once(s, mut told_card, .Capture, why, source)
                 .None
             }
             .Ambiguous => {
-                try_trouble(s, .Capture, "Two graphics cards look the same to Phial, so it records with the automatic one.", source.clone())
+                tell_once(s, mut told_card, .Capture, "Two graphics cards look the same to Phial, so it records with the automatic one.", source)
                 .None
             }
             .Automatic => .None
         }
     }
+    if chosen.is_some() { told_card = "" }
     let gpu = win.Gpu.open(chosen)?
     defer gpu.close()
     s.control.with { mut c => c.gpu = .Some(gpu) }

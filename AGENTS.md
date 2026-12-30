@@ -287,6 +287,7 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   to save a clip, screenshot or recording, capture or sound are kept at most 20, newest first, with their time, kind,
   reason and game, but never a whole path, a window title or what the user typed. The same failure within 60 s counts up.
   Only a task that can wait writes the file, never the video or sound task (`try_with`); a failure to write is silent.
+  One that lasts is said once (`tell_once`), as the video task tries again every 3 s.
   The Performance page reads it when opened and when the recorder's `Trouble` or `Troubles` count changes, shows the last
   7 days (three at first, with Show all when more) with Clear and at most one key that helps, and Copy diagnostics lists
   only kind, time and count.

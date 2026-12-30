@@ -618,9 +618,9 @@ priv fn trouble_card(mut v: ui.View<Msg>, s: State, key: str, tr: clip.Trouble, 
     v.col(key, ui.Box { gap: 4.0, style: panel }) { mut v =>
         v.row("head", ui.Box { align: .Center, h: .Fixed(22.0), gap: 8.0 }) { mut v =>
             let title_room = std.num.max(room - when_w - count_w - 16.0, 100.0)
-            v.text("title", fitted(mut v, kind.title(), 13.0, ui.FACE_SEMIBOLD, title_room), v.style(text_style(13.0, ui.FACE_SEMIBOLD, t.text)))
+            v.text("title", fitted(mut v, clip.trouble_title(kind, tr.why), 13.0, ui.FACE_SEMIBOLD, title_room), v.style(text_style(13.0, ui.FACE_SEMIBOLD, t.text)))
             v.space()
-            v.text("count", count_text, v.style(text_style(11.5, ui.FACE_MEDIUM, t.muted)))
+            if tr.count > 1 { v.text("count", count_text, v.style(text_style(11.5, ui.FACE_MEDIUM, t.muted))) }
             v.text("when", when_text, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
         }
         if tr.game.len() > 0 {
@@ -980,10 +980,15 @@ test "what went wrong shows none, one and five at 760 and 1120, with Show all, C
         assert all.x >= EDGE - 0.5 && all.x + all.w <= size[0] - EDGE + 0.5
         let .Some(row) = w.rect_of(section.child("trouble_0")) else { assert false; return }
         assert row.x >= EDGE - 0.5 && row.x + row.w <= size[0] - EDGE + 0.5
-        for key in ["title", "count", "when"] {
+        for key in ["title", "when"] {
             let .Some(r) = w.rect_of(section.child("trouble_0").child("head").child(key)) else { assert false; return }
             assert r.x >= row.x - 0.5 && r.x + r.w <= row.x + row.w + 0.5
         }
+        // How often is only said of what happened more than once.
+        assert w.rect_of(section.child("trouble_0").child("head").child("count")).is_none()
+        one.s.troubles[0].count = 3
+        let .Some(often) = perf_scene(one, size).rect_of(section.child("trouble_0").child("head").child("count")) else { assert false; return }
+        assert often.x >= row.x && often.x + often.w <= row.x + row.w
         for key in ["game", "why", "actions"] {
             let .Some(r) = w.rect_of(section.child("trouble_0").child(key)) else { assert false; return }
             assert r.x >= row.x - 0.5 && r.x + r.w <= row.x + row.w + 0.5
