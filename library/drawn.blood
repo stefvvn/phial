@@ -968,6 +968,115 @@ test "About shows the crash report, its switches, Send and Save" {
     assert d.said.len() == 1 && d.said[0] is .Set(.CrashNotice)
 }
 
+test "a clip's tags are in its menu, a selection, the panel and the find bar" {
+    let one = some_clip("D:\\Clips\\DOOM\\One.mp4", false)
+    let two = some_clip("D:\\Clips\\DOOM\\Two.mp4", false)
+    let tags: Vec<clip.TagClip> = [
+        clip.TagClip { key: "doom\\one.mp4", tags: ["Funny", "Montage"] }
+        clip.TagClip { key: "doom\\two.mp4", tags: ["Funny"] }
+    ]
+    // The right-click menu opens the tags.
+    let d = Drawn { s: State { host: 0, scanned: true, all_items: [one.clone(), two.clone()], items: [one.clone(), two.clone()], tags: tags.clone(), tags_ok: true, settings: clip.Settings {} } }
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 80.0 })
+    let w = drawn_at(d, [1122.0, 790.0])
+    let opened = d.s.tags.clone()
+    let .Some(row) = w.rect_of(ui.key("window").child("menu").child("place").child("panel").child("tags")) else { assert false; return }
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Tags
+    // With several selected, the header offers Tags too, and Windows can press it.
+    let d2 = Drawn { s: State { host: 0, scanned: true, all_items: [one.clone(), two.clone()], items: [one.clone(), two.clone()], selected: [one.path.clone(), two.path.clone()], tags: opened, tags_ok: true, settings: clip.Settings {} } }
+    let scene = drawn_at(d2, [760.0, 600.0])
+    let seen = Seen {}
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(d2, mut sh, ui.OutlineText {}, { d, mut v => seen = draw(d.s, mut v) })
+    let .Some(hit) = scene.rect_of(ui.key("window").child("root").child("header").child("tags").child("hit")) else { assert false; return }
+    let .Some(free) = seen.free else { assert false; return }
+    assert free[3] <= hit.x + 0.5 && hit.x + hit.w <= 760.0 - EDGE + 0.5
+    press_at(mut d2, mut scene, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+    assert d2.said.len() == 1 && d2.said[0] is .Tags
+    // The panel lists the most used first, on for all, partly for some, and presses to toggle.
+    let panel = Drawn { s: State {
+        host: 0, scanned: true, all_items: [one.clone(), two.clone()], items: [one.clone(), two.clone()], tags: tags.clone(), tags_ok: true
+        tagging: .Some(Tagging { paths: [one.path.clone(), two.path.clone()] }), settings: clip.Settings {}
+    } }
+    let w = drawn_at(panel, [1122.0, 790.0])
+    let root = ui.key("window").child("question").child("place").child("panel")
+    let .Some(funny) = w.rect_of(root.child("tag_list").child("row0").child("tag_0").child("hit")) else { assert false; return }
+    let montage_stack = root.child("tag_list").child("row0").child("tag_1")
+    // Funny is on for both; Montage is partly on, so it has a shorter line.
+    assert w.rect_of(root.child("tag_list").child("row0").child("tag_0").child("lit")).is_some()
+    assert w.rect_of(montage_stack.child("lit")).is_none() && w.rect_of(montage_stack.child("part")).is_some()
+    assert w.rect_of(root.child("tag").child("text")).is_some()
+    press_at(mut panel, mut w, [funny.x + funny.w / 2.0, funny.y + funny.h / 2.0])
+    assert panel.said.len() == 1 && panel.said[0] is .Tag { word: "Funny" }
+    panel.said.clear()
+    let .Some(montage) = w.rect_of(montage_stack.child("hit")) else { assert false; return }
+    press_at(mut panel, mut w, [montage.x + montage.w / 2.0, montage.y + montage.h / 2.0])
+    assert panel.said.len() == 1 && panel.said[0] is .Tag { word: "Montage" }
+    panel.said.clear()
+    w.input_with(mut panel, .Key { key: .Enter }, show_drawn, hear_drawn)
+    assert panel.said.len() == 1 && panel.said[0] is .AddTag
+    // A refused tag says why.
+    panel.s.tagging = .Some(Tagging { paths: [one.path.clone(), two.path.clone()], said: clip.TagIssue.Long.why() })
+    let refused = drawn_at(panel, [1122.0, 790.0])
+    let .Some(why) = refused.rect_of(root.child("said").child("why")) else { assert false; return }
+    assert why.w > 0.0 && why.x + why.w <= 1122.0 - EDGE
+}
+
+test "the find bar fits a tag button and a long tag at 760, and picks one" {
+    let i = some_clip("a.mp4", false)
+    let long = "for the montage clips"
+    let tags: Vec<clip.TagClip> = [clip.TagClip { key: "a.mp4", tags: [long.clone()] }]
+    let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], tags, tags_ok: true, narrow: Narrow { tag: long.clone() }, settings: clip.Settings {} } }
+    let w = drawn_at(d, [760.0, 600.0])
+    let find = ui.key("window").child("root").child("find")
+    let .Some(search) = w.rect_of(find.child("search")) else { assert false; return }
+    let .Some(game) = w.rect_of(find.child("game")) else { assert false; return }
+    let .Some(tag) = w.rect_of(find.child("tag")) else { assert false; return }
+    let .Some(kinds) = w.rect_of(find.child("track")) else { assert false; return }
+    assert search.w > 100.0
+    assert search.x + search.w <= game.x + 0.5 && game.x + game.w <= tag.x + 0.5 && tag.x + tag.w <= kinds.x + 0.5
+    assert kinds.x + kinds.w <= 760.0 - EDGE + 0.5 && tag.x + tag.w <= 760.0 - EDGE + 0.5
+    // The list of tags is under its button and picks one.
+    d.s.choosing_tag = true
+    let w = drawn_at(d, [760.0, 600.0])
+    let menu = ui.key("window").child("tag_menu").child("place").child("panel")
+    let .Some(tag0) = w.rect_of(menu.child("list").child("tag_0").child("hit")) else { assert false; return }
+    let .Some(tag1) = w.rect_of(menu.child("list").child("tag_1").child("hit")) else { assert false; return }
+    let .Some(place) = w.rect_of(menu) else { assert false; return }
+    assert tag0.y < tag1.y && place.x >= 0.0 && place.x + place.w <= 760.0
+    press_at(mut d, mut w, [tag1.x + tag1.w / 2.0, tag1.y + tag1.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .PickTag { index: .Some(0) }
+    // With no tags at all there is no tag button.
+    d.s.tags = []
+    d.s.choosing_tag = false
+    let plain = drawn_at(d, [760.0, 600.0])
+    assert plain.rect_of(find.child("tag")).is_none()
+}
+
+test "an open clip's tags sit in its header, shortened, without moving what is below" {
+    let i = some_clip("D:\\Clips\\DOOM\\One.mp4", false)
+    let plain = on_page(i.clone(), [i.clone()], false)
+    let before = drawn_at(plain, [760.0, 790.0])
+    let stage = ui.key("window").child("root").child("clip").child("stage")
+    let .Some(was) = before.rect_of(stage) else { assert false; return }
+    let d = on_page(i.clone(), [i.clone()], false)
+    let tags: Vec<clip.TagClip> = [clip.TagClip { key: "doom\\one.mp4", tags: ["Funny", "for the montage", "clip of the night", "another", "one more"] }]
+    d.s.tags = tags
+    let w = drawn_at(d, [760.0, 790.0])
+    let header = ui.key("window").child("root").child("header")
+    let .Some(tag) = w.rect_of(header.child("tags")) else { assert false; return }
+    let .Some(now) = w.rect_of(stage) else { assert false; return }
+    assert tag.w > 0.0 && tag.x >= 0.0 && tag.x + tag.w <= 760.0 - EDGE + 0.5 && tag.y >= 0.0 && tag.y + tag.h <= HEAD_H + 0.5
+    assert now.y == was.y && now.h == was.h && now.x == was.x && now.w == was.w
+    // A clip whose tags cannot be read is left alone and says so once.
+    let s = State { host: 0, now: 10, tags_ok: false, settings: clip.Settings {} }
+    let paths: Vec<str> = ["D:\\Clips\\DOOM\\One.mp4"]
+    s.open_tags(paths)
+    assert s.tagging.is_none() && s.notice.contains("could not be read") && s.tags.len() == 0
+}
+
 test "push to talk sits under the microphone, and its rows fit with a key or without one" {
     let page = ui.key("window").child("root").child("settings_page")
     let box = page.child("settings_2").child("sound").child("box")

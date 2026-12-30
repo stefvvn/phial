@@ -68,8 +68,12 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
     let now = std.sys.Clock.wall()
     let stars = win.load_stars()
     let stars_ok = stars.is_some()
+    let tags = win.load_tags()
+    let tags_ok = tags.is_some()
     let s = State {
-        host: 0, pulse, settings: win.load_settings(), cuts: load_cuts(), stars: stars ?? [], stars_ok, version: installed(), mine: my_build(), today: now.ns
+        host: 0, pulse, settings: win.load_settings(), cuts: load_cuts(), stars: stars ?? [], stars_ok, tags: tags ?? [], tags_ok
+        notice: if tags_ok { "" } else { TAGS_UNREAD.clone() }, notice_until: if tags_ok { 0 } else { win.now() + 5 * clip.SECOND }
+        version: installed(), mine: my_build(), today: now.ns
         displays: win.Api.system_metric(80).to_u32()
         screen_w: win.Api.system_metric(0).to_u32(), screen_h: win.Api.system_metric(1).to_u32()
         zone: try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => 0 }
@@ -95,8 +99,10 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
         }, { mut s, move msg, mut cmds =>
             if msg is .ToSearch { cmds.focus(s.seen.search) }
             if msg is .ToName { cmds.focus(s.seen.name) }
+            if msg is .ToTag { cmds.focus(s.seen.tag) }
             // Its line is there once the window was drawn again.
             if msg is .Rename { cmds.after(std.time.Duration { ns: 40_000_000 }, .ToName) }
+            if msg is .Tags { cmds.after(std.time.Duration { ns: 40_000_000 }, .ToTag) }
             if msg is .ToTitle { cmds.focus(s.seen.title) }
             // The title is there once the window was drawn again.
             if msg is .Upload || msg is .Retry { cmds.after(std.time.Duration { ns: 40_000_000 }, .ToTitle) }

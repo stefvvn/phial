@@ -212,19 +212,23 @@ priv fn note(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.fetched = n; !
 /// Records Discord export progress. False when cancelled or quitting.
 priv fn discord_step(d: Desk, pct: u32) -> bool { d.inbox.with { mut i => i.discord_pct = pct; !i.quit && !i.discord_cancel } }
 
-/// Measures drive free/total space and sums eligible unstarred auto-recordings from the cached scan.
+/// Measures drive free/total space and sums eligible untagged, unstarred automatic recordings from the cached scan.
 priv fn disk_stats(folder: str, known: [Item]) -> Option<DiskStats> needs { win.Os, std.Unsafe, std.sys.Fs } {
     let sp = win.disk_space(folder)?
     let saved_stars = win.load_stars()
     let missing = saved_stars.is_none()
     let stars = saved_stars ?? []
+    let saved_tags = win.load_tags()
+    let missing_tags = saved_tags.is_none()
+    let tags = saved_tags ?? []
     let auto_bytes: u64 = 0
     for item in known {
         if !item.session || !item.video { continue }
         if !clip.as_saved(item.source, clip.stem_of(item.path)) { continue }
         let key = clip.star_key(item.path)
         if stars.any({ k => k == key }) { continue }
+        if clip.tags_for_key(tags, key).len() > 0 { continue }
         auto_bytes += item.bytes
     }
-    .Some(DiskStats { free: sp.free, total: sp.total, auto_bytes, stars_missing: missing })
+    .Some(DiskStats { free: sp.free, total: sp.total, auto_bytes, stars_missing: missing, tags_missing: missing_tags })
 }

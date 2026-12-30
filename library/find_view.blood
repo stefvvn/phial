@@ -6,7 +6,8 @@ pub fn State.has_find(s: State) -> bool { !s.scanned || s.all_items.len() > 0 }
 
 /// How tall the line with the search is.
 pub const FIND_H: f32 = 46.0
-priv const GAME_W: f32 = 168.0
+priv const GAME_W: f32 = 150.0
+priv const TAG_W: f32 = 112.0
 
 /// Under the header: which clips to show. Says where the words are typed.
 pub fn find(s: State, mut v: ui.View<Msg>) -> ui.Id needs { Skin } {
@@ -23,6 +24,19 @@ pub fn find(s: State, mut v: ui.View<Msg>) -> ui.Id needs { Skin } {
                 v.text("name", fitted(mut v, game, 13.0, ui.FACE_MEDIUM, GAME_W - 48.0), v.style(text_style(13.0, ui.FACE_MEDIUM, look().text)))
                 v.space()
                 v.text("more", "\u{e70d}", v.style(text_style(10.0, ICONS, look().muted)))
+            }
+        }
+        if clip.any_tags(s.tags) {
+            let tag = if s.narrow.tag.len() > 0 { s.narrow.tag.clone() } else { "All tags" }
+            v.stack("tag", ui.Box { w: .Fixed(TAG_W), h: .Fixed(BUTTON_H) }) { mut v =>
+                let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
+                v.button_box("hit", "Choose a tag", .Fill, .Fill, hit, .TagMenu)
+                v.row("face", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    v.decorative()
+                    v.text("name", fitted(mut v, tag, 13.0, ui.FACE_MEDIUM, TAG_W - 48.0), v.style(text_style(13.0, ui.FACE_MEDIUM, look().text)))
+                    v.space()
+                    v.text("more", "\u{e70d}", v.style(text_style(10.0, ICONS, look().muted)))
+                }
             }
         }
         let now: u64 = 0
@@ -48,15 +62,22 @@ pub fn fitted(mut v: ui.View<Msg>, text: str, size: f32, face: u8, w: f32) -> st
 }
 
 priv const GAMES_W: f32 = 280.0
+priv const TAGS_W: f32 = 260.0
+
+priv fn kinds_width(mut v: ui.View<Msg>) -> f32 {
+    let kinds = 6.0 + 2.0 * (SORTS.len() - 1).to_f32()
+    for k in SORTS { kinds += v.measure_text(k.1, ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)) + 20.0 }
+    kinds
+}
 
 /// The games to choose from, under their button.
 pub fn games(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let all = games_of(s.all_items)
-    // The button ends where the kinds begin.
-    let kinds = 6.0 + 2.0 * (SORTS.len() - 1).to_f32()
-    for k in SORTS { kinds += v.measure_text(k.1, ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)) + 20.0 }
-    let left = std.num.max(v.width() - EDGE - kinds - 10.0 - GAMES_W, 8.0)
+    // The button ends where the kinds begin, or where the tag button before them begins.
+    let kinds = kinds_width(mut v)
+    let tag_room = if clip.any_tags(s.tags) { TAG_W + 10.0 } else { 0.0 }
+    let left = std.num.max(v.width() - EDGE - kinds - 10.0 - tag_room - GAMES_W, 8.0)
     let tall = std.num.min((all.len() + 1).to_f32() * MENU_ROW, std.num.max(v.height() - HEAD_H - FIND_H - 40.0, MENU_ROW * 3.0))
     v.stack("games", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
@@ -89,6 +110,126 @@ priv fn game_row(mut v: ui.View<Msg>, k: u64, name: str, n: u64, on: bool, msg: 
             v.text("n", "${n}", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
         }
     }
+}
+
+/// The tags to choose from, under the tag button, most used first.
+pub fn tags_menu(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let all = clip.all_tags(s.tags)
+    let kinds = kinds_width(mut v)
+    let left = std.num.max(v.width() - EDGE - kinds - 10.0 - TAGS_W, 8.0)
+    let tall = std.num.min((all.len() + 1).to_f32() * MENU_ROW, std.num.max(v.height() - HEAD_H - FIND_H - 40.0, MENU_ROW * 3.0))
+    let tagged: u64 = 0
+    for c in s.tags { if c.tags.len() > 0 { tagged += 1 } }
+    v.stack("tag_menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.TagMenu)
+        v.decorative()
+        v.key(.Escape, ui.Mods {}, .TagMenu)
+        v.col("place", ui.Box { pad: ui.Insets { left, top: HEAD_H + FIND_H - 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let panel = v.style(ui.Style { pad: ui.Insets.all(5.0), ..sheet(10.0) })
+            v.col("panel", ui.Box { w: .Fixed(TAGS_W), h: .Hug, style: panel }) { mut v =>
+                edge(mut v, TAGS_W)
+                v.scroll("list", ui.Box { h: .Fixed(tall) }) { mut v =>
+                    tag_row(mut v, 0, "All tags", tagged, s.narrow.tag.len() == 0, .PickTag(.None))
+                    for i in 0..all.len() {
+                        let on = s.narrow.tag.len() > 0 && clip.same_tag(s.narrow.tag, all[i].0)
+                        tag_row(mut v, i + 1, all[i].0.clone(), all[i].1, on, .PickTag(.Some(i)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn tag_row(mut v: ui.View<Msg>, k: u64, name: str, n: u64, on: bool, msg: Msg) needs { Skin } {
+    let t = look()
+    v.stack("tag_${k}", ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
+        v.button_box("hit", name, .Fill, .Fill, hit, msg.clone())
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.stack("tick", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v => if on { v.system_symbol("icon", "checkmark", 16.0, 13.0, ui.FACE_REGULAR, ui.IconTint.Color { color: t.text }) } }
+            v.text("name", fitted(mut v, name, 13.0, ui.FACE_MEDIUM, TAGS_W - 100.0), v.style(text_style(13.0, ui.FACE_REGULAR, t.text)))
+            v.space()
+            v.text("n", "${n}", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
+    }
+}
+
+priv const TAG_PANEL_W: f32 = 376.0
+priv const TAG_CHIP_H: f32 = 26.0
+priv const TAG_CHIP_GAP: f32 = 6.0
+priv const TAG_ROW_GAP: f32 = 6.0
+priv const TAG_LIST_MOST: f32 = 168.0
+
+/// The tags of one clip or several: what exists, most used first, on, partly on or off, and a
+/// field for a new one. Says where that is typed.
+pub fn tagging(t: Tagging, s: State, mut v: ui.View<Msg>) -> ui.Id needs { Skin } {
+    let at = ui.Id.none()
+    let title = if t.paths.len() > 1 { "Tags for ${t.paths.len()} clips" } else { "Tags" }
+    question(mut v, title, .CloseTags) { mut v => at = tags_body(t, s, mut v) }
+    at
+}
+
+priv fn tags_body(t: Tagging, s: State, mut v: ui.View<Msg>) -> ui.Id needs { Skin } {
+    typing(mut v, "tag", "A tag, then Enter", t.field, .Fill, 36.0, { move c => .TypeTag(move c) })
+    let at = v.scope_id().child("tag").child("text")
+    let why = if t.said.len() > 0 { t.said.clone() } else if !s.tags_ok { TAGS_UNREAD.clone() } else { "" }
+    v.row("said", ui.Box { h: .Fixed(16.0) }) { mut v =>
+        if why.len() > 0 { v.text("why", fitted(mut v, why, 12.0, ui.FACE_REGULAR, TAG_PANEL_W), v.style(text_style(12.0, ui.FACE_REGULAR, warning()))) }
+    }
+    let tags = clip.all_tags(s.tags)
+    if tags.len() > 0 {
+        let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        let rows: Vec<Vec<u64>> = []
+        let row: Vec<u64> = []
+        let used: f32 = 0.0
+        for i in 0..tags.len() {
+            let w = v.measure_text(tags[i].0, font) + 22.0
+            if row.len() > 0 && used + TAG_CHIP_GAP + w > TAG_PANEL_W {
+                rows.push(row.clone())
+                row = []
+                used = 0.0
+            }
+            if row.len() > 0 { used += TAG_CHIP_GAP }
+            row.push(i)
+            used += w
+        }
+        if row.len() > 0 { rows.push(row) }
+        let tall = std.num.min(rows.len().to_f32() * (TAG_CHIP_H + TAG_ROW_GAP), TAG_LIST_MOST)
+        v.scroll("tag_list", ui.Box { h: .Fixed(tall), gap: TAG_ROW_GAP }) { mut v =>
+            for r in 0..rows.len() {
+                v.row("row${r}", ui.Box { w: .Hug, h: .Fixed(TAG_CHIP_H), gap: TAG_CHIP_GAP }) { mut v =>
+                    for j in 0..rows[r].len() {
+                        let i = rows[r][j]
+                        let tag = tags[i].0.clone()
+                        let state = clip.tag_state(s.tags, t.paths, tag)
+                        let on = state == .On
+                        let part = state == .Partly
+                        let w = v.measure_text(tag, font) + 22.0
+                        v.stack("tag_${i}", ui.Box { w: .Fixed(w), h: .Fixed(TAG_CHIP_H) }) { mut v =>
+                            let surface = if part { ui.Style { border: .Some(look().accent), ..key_glass(7.0) } } else if on { lit_glass(7.0) } else { key_glass(7.0) }
+                            let ink = if on || part { look().text } else { look().muted }
+                            let hit = v.style(ui.Style { font, color: .Some(ink), hover_color: .Some(rgb(0xffffff, 1.0)), ..surface })
+                            v.button_box("hit", tag.clone(), .Fill, .Fill, hit, .Tag { word: tag })
+                            if on || part {
+                                v.col(if on { "lit" } else { "part" }, ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                                    v.decorative()
+                                    v.rect("line", ui.Box { w: .Fixed(if on { 14.0 } else { 7.0 }), h: .Fixed(2.0), style: v.style(ui.Style { radius: 1.0, bg: .Some(look().accent) }) })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.space()
+        button(mut v, "done", "Done", .Glass, .CloseTags)
+    }
+    v.key(.Enter, ui.Mods {}, .AddTag)
+    at
 }
 
 /// Asks what a clip should be called. Says where that is typed.

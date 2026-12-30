@@ -237,7 +237,8 @@ pub fn match_header(s: State, item: Item, m: clip.Summary, room: f32, mut v: ui.
     let t = look()
     let shown = face(s, m, 40.0, 10.0, if m.won() { win_ink() } else { face_ring() }, mut v)
     if !shown { v.spacer("portrait", .Fixed(40.0), .Fixed(40.0)) }
-    let left = room - 50.0
+    let (tag_label, tag_room) = header_tags(mut v, s.tags_for(item.path), room)
+    let left = std.num.max(room - 50.0 - tag_room, 40.0)
     let where = setting(item, m)
     let about = "${where}${if where.len() > 0 { " · " } else { "" }}${when(item.saved, s)}, ${size_name(item.bytes)}"
     if !has_band(item, v.width(), v.height()) {
@@ -249,6 +250,7 @@ pub fn match_header(s: State, item: Item, m: clip.Summary, room: f32, mut v: ui.
         v.text("who", fitted(mut v, title, 15.0, ui.FACE_SEMIBOLD, left), v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
         v.text("about", fitted(mut v, about, 12.5, ui.FACE_REGULAR, left), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
     }
+    draw_header_tags(tag_label, mut v)
 }
 
 /// One number of the band and what it is.
@@ -298,10 +300,13 @@ pub fn wow_header(s: State, item: Item, m: clip.WowSummary, room: f32, mut v: ui
         let o = m.outcome()
         about = "${o}${if o.len() > 0 { " · " } else { "" }}${about}"
     }
+    let (tag_label, tag_room) = header_tags(mut v, s.tags_for(item.path), room)
+    let info = std.num.max(room - tag_room, 40.0)
     v.col("wow_match", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
-        v.text("who", fitted(mut v, item.heading(), 15.0, ui.FACE_SEMIBOLD, room), v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
-        v.text("about", fitted(mut v, about, 12.5, ui.FACE_REGULAR, room), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+        v.text("who", fitted(mut v, item.heading(), 15.0, ui.FACE_SEMIBOLD, info), v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+        v.text("about", fitted(mut v, about, 12.5, ui.FACE_REGULAR, info), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
     }
+    draw_header_tags(tag_label, mut v)
 }
 
 /// The WoW encounter, Mythic+ run, or Arena match summary band above the player.

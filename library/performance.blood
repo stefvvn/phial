@@ -361,7 +361,7 @@ pub fn forecast_words(seconds: f64) -> str {
 /// recordings get headroom above the protected floor only; automatic recordings also get the
 /// effective cap forecast, labelled until cleanup. The file being written is not reported by
 /// this recorder version and is noted as not counted.
-pub fn drive_lines(c: PerfConfig, disk: Option<DiskStats>, disk_at: i64, now: i64, waiting: bool, stars_missing: bool) -> (str, str) {
+pub fn drive_lines(c: PerfConfig, disk: Option<DiskStats>, disk_at: i64, now: i64, waiting: bool, stars_missing: bool, tags_missing: bool) -> (str, str) {
     let .Some(d) = disk else {
         let title = if waiting { "Measuring drive space…" } else { "Drive space unavailable" }
         let detail = if waiting { "Asking Windows for free space in the clips folder." } else { "Windows did not report free space for the clips folder." }
@@ -374,8 +374,8 @@ pub fn drive_lines(c: PerfConfig, disk: Option<DiskStats>, disk_at: i64, now: i6
     }
     let floor = clip.reserve_floor(d.total)
     let above = if d.free > floor { d.free - floor } else { 0 }
-    if c.auto_record && stars_missing {
-        return (title, "Starred clips could not be read; automatic cleanup forecast unavailable")
+    if c.auto_record && (stars_missing || tags_missing) {
+        return (title, "Starred or tagged clips could not be read; automatic cleanup forecast unavailable")
     }
     if c.auto_record {
         if c.record_space == 0 {
@@ -612,7 +612,7 @@ pub fn performance(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     if !s.perf.measuring { button(mut v, "refresh", "Refresh", .Blood, .RefreshPerformance) }
                 }
                 if s.perf.measuring || s.perf.history.len() > 0 { history_view(s.perf, inner, mut v) }
-                let drive = drive_lines(snap.config, s.disk, s.disk_at, s.now, s.disk_waiting, s.disk_stars_missing)
+                let drive = drive_lines(snap.config, s.disk, s.disk_at, s.now, s.disk_waiting, s.disk_stars_missing, s.disk_tags_missing)
                 perf_row(mut v, "capture", inner, narrow, "Capture", snap.capture_title, snap.capture_detail)
                 // The warning slot keeps its height so a late disk reply never moves the rows below it.
                 if notice.len() > 0 {
@@ -756,20 +756,22 @@ test "drive forecasts separate manual headroom from automatic cleanup" {
     let gb = 1_000_000_000u64
     let disk = DiskStats { free: 100 * gb, total: 1000 * gb, auto_bytes: 20 * gb }
     let manual = PerfConfig { mbps: 15, auto_record: false, record_space: 100 }
-    let (title, detail) = drive_lines(manual, .Some(disk), 100, 100, false, false)
+    let (title, detail) = drive_lines(manual, .Some(disk), 100, 100, false, false, false)
     assert title.contains("100.0 GB free") && title.contains("1.9 MB/s")
     assert detail.contains("above the 25.0 GB protected floor") && detail.contains("target rate") && !detail.contains("until cleanup")
     let auto = PerfConfig { mbps: 30, auto_record: true, record_space: 100 }
-    let (_, cleanup) = drive_lines(auto, .Some(disk), 100, 100, false, false)
+    let (_, cleanup) = drive_lines(auto, .Some(disk), 100, 100, false, false, false)
     assert cleanup.contains("until cleanup") && cleanup.contains("current file not counted")
     let no_cap = PerfConfig { mbps: 30, auto_record: true, record_space: 0 }
-    let (_, unlimited) = drive_lines(no_cap, .Some(disk), 100, 100, false, false)
+    let (_, unlimited) = drive_lines(no_cap, .Some(disk), 100, 100, false, false, false)
     assert unlimited.contains("No automatic cap")
-    let (_, unknown_stars) = drive_lines(auto, .Some(disk), 100, 100, false, true)
-    assert unknown_stars.contains("Starred clips could not be read")
-    let (_, stale) = drive_lines(manual, .Some(disk), 100, 100 + 20 * clip.SECOND, false, false)
+    let (_, unknown_stars) = drive_lines(auto, .Some(disk), 100, 100, false, true, false)
+    assert unknown_stars.contains("Starred or tagged clips could not be read")
+    let (_, unknown_tags) = drive_lines(auto, .Some(disk), 100, 100, false, false, true)
+    assert unknown_tags.contains("Starred or tagged clips could not be read")
+    let (_, stale) = drive_lines(manual, .Some(disk), 100, 100 + 20 * clip.SECOND, false, false, false)
     assert stale.contains("stale")
-    let (waiting, _) = drive_lines(manual, .None, 0, 100, true, false)
+    let (waiting, _) = drive_lines(manual, .None, 0, 100, true, false, false)
     assert waiting.contains("Measuring")
 }
 
