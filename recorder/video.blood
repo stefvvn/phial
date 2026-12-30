@@ -15,8 +15,11 @@ pub fn video_task(s: Shared) needs { win.Os, std.Unsafe } {
     while !quitting(s) {
         let why = try { record(s)?; "" } catch { win.Error { what, hr } => win.Error { what, hr }.text() }
         if why.len() > 0 {
-            s.page.set_text(.Error, "Could not ${why}")
+            let text = "Could not ${why}"
+            s.page.set_text(.Error, text.clone())
             s.page.set(.State, win.STATE_FAILED)
+            let game = s.control.try_with({ mut c => c.source.clone() }) ?? "Desktop"
+            try_trouble(s, .Capture, text, game)
             rest(s, 3000)
         }
     }
@@ -39,13 +42,23 @@ priv fn Input.close(mut i: Input) needs { win.Os, std.Unsafe } {
 
 /// Records with the settings in force until they change, it is time to quit, or something fails.
 priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
-    let (settings, version) = s.control.with { mut c => (c.video.clone(), c.version) }
+    let (settings, version, source) = s.control.with { mut c => (c.video.clone(), c.version, c.source.clone()) }
     let adapters = win.adapters()
     let chosen: Option<win.Adapter> = if settings.gpu_adapter.len() == 0 { .None } else {
         match win.choose(adapters, settings.gpu_adapter) {
             .Adapter(i) => .Some(adapters[i].clone())
             // A replay from another card is worth more than none. The library says so beside the choice, which is kept.
-            .Missing | .Ambiguous | .Automatic => .None
+            .Missing => {
+                let saved = win.saved_name(settings.gpu_adapter.clone())
+                let why = if saved.len() > 0 { "${saved} is not connected, so Phial records with the automatic one." } else { "The chosen graphics card is not connected, so Phial records with the automatic one." }
+                try_trouble(s, .Capture, why, source.clone())
+                .None
+            }
+            .Ambiguous => {
+                try_trouble(s, .Capture, "Two graphics cards look the same to Phial, so it records with the automatic one.", source.clone())
+                .None
+            }
+            .Automatic => .None
         }
     }
     let gpu = win.Gpu.open(chosen)?

@@ -1,0 +1,35 @@
+/// Keeps what went wrong in `troubles.json`. Other tasks only hand it over, so no capture task
+/// writes a file and the recording never waits for one.
+namespace recorder
+
+pub struct TroubleNote { pub kind: clip.TroubleKind, pub why: str, pub game: str }
+
+pub fn note_trouble(s: Shared, kind: clip.TroubleKind, why: str, game: str) needs { win.Os } {
+    s.troubles.with { mut q => q.push(TroubleNote { kind, why: why.clone(), game: game.clone() }) }
+    let _ = win.Api.set_event(s.trouble_wake)
+}
+
+/// For the video and sound tasks, which never wait for a lock.
+pub fn try_trouble(s: Shared, kind: clip.TroubleKind, why: str, game: str) needs { win.Os } {
+    let _ = s.troubles.try_with { mut q => q.push(TroubleNote { kind, why: why.clone(), game: game.clone() }) }
+    let _ = win.Api.set_event(s.trouble_wake)
+}
+
+/// Writes what other tasks hand over, one by one. A failure to write is silent.
+pub fn trouble_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let _ = win.Api.co_initialize(0, 0)
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
+    loop {
+        let notes = s.troubles.with { mut q => std.mem.take(mut q) }
+        if notes.len() > 0 {
+            for n in notes {
+                if win.append_trouble(n.kind, n.why.clone(), n.game.clone()) {
+                    s.page.set(.Troubles, s.page.get(.Troubles) + 1)
+                }
+            }
+            continue
+        }
+        if quitting(s) { return }
+        let _ = win.Api.wait(s.trouble_wake, 1000)
+    }
+}

@@ -22,6 +22,7 @@ priv struct Voices {
     /// Both together, as far as the network has not heard them.
     pcm: Vec<f32> = []
     checked: i64 = 0
+    told_mic: str = ""
 }
 
 /// Closes everything, and forgets what was not judged yet.
@@ -34,6 +35,7 @@ priv fn Voices.rest(mut v: Voices, s: Shared) needs { win.Os, std.Unsafe } {
     v.mix.clear()
     v.pcm.clear()
     v.checked = 0
+    v.told_mic = ""
 }
 
 /// Opens what is there to hear now. The microphone only when the sound task does not have it already.
@@ -75,11 +77,11 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
     let looked = Option<u64>.None
 
     while !quitting(s) {
-        let (on, voice, events, rules, recorded, device, game, check) = s.control.with { mut c =>
+        let (on, voice, events, rules, recorded, device, game, check, source) = s.control.with { mut c =>
             let k = c.settings
             let eff = c.game_settings
             c.hearing_voices = eff.auto_clip && k.auto_voice && c.game != 0 && model.is_some()
-            (eff.auto_clip, eff.auto_clip && k.auto_voice, k.auto_events, clip.Rules { limit: eff.auto_limit, longest: eff.seconds, sensitivity: k.auto_sensitivity }, eff.microphone, k.microphone_id.clone(), c.game, c.model_check)
+            (eff.auto_clip, eff.auto_clip && k.auto_voice, k.auto_events, clip.Rules { limit: eff.auto_limit, longest: eff.seconds, sensitivity: k.auto_sensitivity }, eff.microphone, k.microphone_id.clone(), c.game, c.model_check, c.source.clone())
         }
         engine.rules = rules
         engine.session(game)
@@ -116,6 +118,12 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
         if model is .Some(net) {
             let now = win.now()
             voices.check(s, now, recorded, device)
+            if voices.mic.trouble.len() > 0 {
+                if voices.mic.trouble != voices.told_mic {
+                    try_trouble(s, .Sound, voices.mic.trouble.clone(), source.clone())
+                    voices.told_mic = voices.mic.trouble.clone()
+                }
+            } else { voices.told_mic = "" }
             let mic = Option<Vec<f32>>.None
             if recorded { mic = .Some(heard) } else if voices.mic.listener.is_some() {
                 voices.mic.drain_to(mut voices.ear)
