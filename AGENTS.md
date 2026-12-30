@@ -210,7 +210,16 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   program stay only when every clip agrees, and the result is never an automatic recording. It is saved as
   `<first> joined.mp4` (or `.mkv` when every input is MKV and nothing was encoded), under a temporary name and renamed
   when whole, with the shared export strip and Cancel, a disk room check, and no source ever changed. A join whose first
-  clip is from another folder is saved in Phial's own (`save_folder`).
+  clip is from another folder is saved in Phial's own (`save_folder`). A named join writes its name `.mp4` instead; each
+  file's index is read once and opened once even when several ranges come from it, and ranges of one file that touch
+  once moved to their key frames are merged so no second is shown twice.
+- **Recap of a day** (`clip/recap.blood`, `library/recap_view.blood`, `export_join` in `library/files.blood`): a day heading
+  with at least two moments offers a quiet `Recap` key, worked out from the list when it changes and never while it is drawn.
+  The panel picks 1 minute, 2 minutes (at first), 5 minutes or everything from a recording's `clip.highlights` ranges and
+  saved clips with their kept trims, leaving out screenshots, other folders and Phial's own exports while their originals
+  are there, and counting a clip and a recording range of the same game once by times of day (starred or trimmed clips
+  win). Moments are never cut, ties are settled the same way every time, at most 50 are kept, and it saves through the
+  join export as `Recap <yyyy-mm-dd>.mp4` in `Recap` under Phial's own clips folder.
 - **MP4s of other programs** (`clip.parse`): their chunks need not start at key frames. `parse` takes them apart at every
   key frame and marks those that start without one (`Chunk.mid`); only the others are cut at or listed as key frames.
   What Phial cannot cut right (pictures in another order than shown, other sound than AAC of 1024) is refused.
