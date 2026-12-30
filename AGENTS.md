@@ -135,6 +135,14 @@ saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.
 - Windows keeps only some 30 ms of another program's sound. So the sound task collects voice chat too, and the
   auto-clip task only thinks about it.
 
+**Join into one video** in the right-click menu of two or more videos first opens a panel (`joining` in
+`library/state.blood`, `library/join_view.blood`): the videos in the order they will play, oldest saved first, each
+with its heading, game and kept length from `cuts.json` (what is kept is what joins), and together their length and
+roughly the size. Small keys move a row up or down or leave it out; **Newest first** turns the order around,
+**Start over** brings back the first order, and with fewer than two left Join is dimmed and says why. Rows keep paths,
+not places in the list, so a clip deleted, renamed or gone in a rescan leaves the panel and another is never joined in
+its place.
+
 With "Only while a key is held" on and a key chosen (`push_to_talk`, `talk_key` in the settings), the microphone is
 heard only while that key is down and for 200 ms after: `clip/talk.blood` opens over 10 ms, holds the tail and closes
 over 60 ms, and the recorder passes the microphone through it before mixing, for the waveform and for what auto clips
@@ -240,8 +248,10 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   to one run `python tools/hybrid.py`, which needs ffmpeg and opens no window. Finishing and mending are one code for all.
 - **Hybrid MP4**: the same pieces as a classic recording, but each is a fragment that others can play, and what only Phial
   reads is in `free` boxes. At the end 16 bytes become an `mdat` around all of it, in front of an ordinary index.
-- **Join clips** (`clip/join.blood`, `clip/fit.blood`, `export_join` in `library/files.blood`): selected videos join in the
-  order they were saved, with their unsaved trims from `cuts.json`, at most 50 at a time and with screenshots left out.
+- **Join clips** (`clip/join.blood`, `clip/fit.blood`, `export_join` in `library/files.blood`): the join panel
+  (`library/join_view.blood`, `joining` in `library/state.blood`) lists selected videos oldest saved first with their
+  kept trims from `cuts.json`; rows move up or down, leave out, turn around or start over, keeping paths. They join in
+  the chosen order, at most 50 at a time and with screenshots left out.
   With the same picture (codec, size and `config`) and sound layout (tracks, names, rate, channels and `config`), chunks
   are copied from their own files without encoding; if only the number of sound tracks differs, the mixed track alone is
   kept. Otherwise each part is encoded through `win/transcode.blood` to one H.264 size (the largest, in its own shape at
