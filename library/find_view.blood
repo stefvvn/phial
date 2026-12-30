@@ -208,7 +208,7 @@ priv fn tags_body(t: Tagging, s: State, mut v: ui.View<Msg>) -> ui.Id needs { Sk
                         let part = state == .Partly
                         let w = v.measure_text(tag, font) + 22.0
                         v.stack("tag_${i}", ui.Box { w: .Fixed(w), h: .Fixed(TAG_CHIP_H) }) { mut v =>
-                            let surface = if part { ui.Style { border: .Some(look().accent), ..key_glass(7.0) } } else if on { lit_glass(7.0) } else { key_glass(7.0) }
+                            let surface = if on { lit_glass(7.0) } else { key_glass(7.0) }
                             let ink = if on || part { look().text } else { look().muted }
                             let hit = v.style(ui.Style { font, color: .Some(ink), hover_color: .Some(rgb(0xffffff, 1.0)), ..surface })
                             v.button_box("hit", tag.clone(), .Fill, .Fill, hit, .Tag { word: tag })

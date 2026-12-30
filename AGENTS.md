@@ -161,7 +161,7 @@ gives a clip is its file's name. Without one the window heads it with what is kn
 and the file keeps its name.
 
 Tags are in `tags.json` beside the settings, by the same folder and file name (`clip/tags.blood`, `win/identity.blood`),
-so they survive renaming a clip, deleting it and moving all clips. A missing `tags.json` reads as no tags; one that
+so they survive renaming a clip and moving all clips, and go with a clip that is deleted. A missing `tags.json` reads as no tags; one that
 cannot be read is kept as it is, said once, and never overwritten with an empty one. A tag is trimmed, has single
 spaces, 1 to 24 characters, no comma, is compared without ASCII case and shown as first typed; a clip has at most 8
 and Phial at most 40 in all. The right-click menu of a clip and of a selection offer "Tags…", which shows the tags
