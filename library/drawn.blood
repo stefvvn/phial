@@ -1396,6 +1396,9 @@ test "the upright choice offers Fill and Whole picture only where there are side
         let .Some(fill) = w.rect_of(track.child("Fill").child("hit")) else { assert false; return }
         let .Some(whole) = w.rect_of(track.child("Whole picture").child("hit")) else { assert false; return }
         assert fill.x >= a.x - 0.5 && whole.x + whole.w <= a.x + a.w + 0.5 && whole.x > fill.x
+        // Neither is under the key beside them.
+        let .Some(cancel) = w.rect_of(actions.child("cancel")) else { assert false; return }
+        assert whole.x + whole.w <= cancel.x
         // The first press chooses Fill, and the second chooses Whole picture.
         press_at(mut d, mut w, [fill.x + fill.w / 2.0, fill.y + fill.h / 2.0])
         assert d.said.len() == 1 && d.said[0] is .UprightWhole { whole: false }

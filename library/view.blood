@@ -715,9 +715,9 @@ priv fn upright_actions(o: Opened, room_w: f32, mut v: ui.View<Msg>) needs { Ski
     let (src_w, src_h) = upright_dims(o)
     let can_whole = clip.upright_whole_offered(src_w, src_h)
     let whole = o.upright_whole && can_whole
-    let hint = if whole { "Whole width in the middle, soft dark around it." }
+    let hint = if whole { "The same picture, dark and soft, fills the rest." }
         else if can_whole { "Drag the frame to the part to keep. 1080 × 1920." }
-        else { "Already upright: the middle rows are kept." }
+        else { "Already upright. Saved as 1080 × 1920." }
     v.row("upright_actions", ui.Box { h: .Fixed(BUTTON_H), align: .Center, gap: 8.0 }) { mut v =>
         let mode_w = if can_whole { 6.0 + 2.0 + v.measure_text("Fill", ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 20.0 + v.measure_text("Whole picture", ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 20.0 + 8.0 } else { 0.0 }
         let room = std.num.max(room_w - button_width(mut v, "Cancel") - button_width(mut v, "Save upright") - mode_w - 32.0, 0.0)
@@ -726,7 +726,7 @@ priv fn upright_actions(o: Opened, room_w: f32, mut v: ui.View<Msg>) needs { Ski
         }
         v.space()
         if can_whole {
-            v.row("mode", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.row("mode", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
                 chips(mut v, ["Fill", "Whole picture"], if whole { 1 } else { 0 }, { i => .UprightWhole { whole: i == 1 } })
             }
         }

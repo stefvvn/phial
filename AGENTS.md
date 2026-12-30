@@ -262,7 +262,7 @@ like an upright clip. The original is never changed and rectangles are not kept 
 
 "Save upright" has two ways: "Fill" cuts a 1080 × 1920 frame from the width, with its focus dragged as before, and
 "Whole picture" keeps the full width in the middle of the 1080 × 1920 frame and puts the same picture above and below
-it, enlarged to fill, blurred by scaling it down to 64 pixels high and up again, and darkened (`whole_frame` and
+it, enlarged to fill, blurred by scaling it down to 64 pixels high, softening that and scaling it up again, and darkened (`whole_frame` and
 `whole_nv12` in `clip/upright.blood`). The choice is shown only when the picture is wider than 9:16 and has sides to
 cut; upright or taller pictures have no choice. The window opens on Fill, the preview of Whole picture shows the 9:16
 canvas with the picture in its place and dark bands around it (not the soft blur), and only Fill drags its frame.
