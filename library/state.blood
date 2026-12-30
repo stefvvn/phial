@@ -978,9 +978,8 @@ pub fn State.smaller_items(s: State) -> Vec<Item> {
 
 pub fn State.smaller_count(s: State) -> u64 { s.smaller_items().len() }
 
-pub fn State.smaller_asks(s: State) -> bool { s.asking_smaller.is_some() }
-
-pub fn State.slow_asks(s: State) -> bool { s.asking_slow.is_some() }
+/// Whether a copy is asked about, smaller or slower: the keys of what is behind the question are off.
+pub fn State.smaller_asks(s: State) -> bool { s.asking_smaller.is_some() || s.asking_slow.is_some() }
 
 pub fn State.joining_asks(s: State) -> bool { s.joining.is_some() }
 
@@ -1122,7 +1121,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.choosing_highlights_asks() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() || s.slow_asks() { return }
+    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.choosing_highlights_asks() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() { return }
     if s.page == .Clip {
         if s.full.on { return }
         if s.open is .Some(o) {

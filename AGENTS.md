@@ -270,14 +270,14 @@ Fill keeps the sizes, cut and bitrate it had, and the middle of Whole picture is
 colours do not change (`Shape.Whole` in `win/transcode.blood`, `export_upright` in `library/files.blood`).
 
 "Slow motion…" in the right-click menu of the open clip asks "Half speed" or "Quarter speed" and shows the length of
-the copy, how many pictures a second it will show (and says when it will stutter) and where its key frame starts,
+the copy, how many pictures a second it will show (and says when it will stutter) and how long before the trim it starts,
 without sound. The copy is of the kept trim and starts at its key frame, as a saved trim does. The frames are not
 encoded again: only their times in the MP4 or MKV are stretched (`clip/slow.blood`, `export_slow` in
 `library/files.blood`), so H.264 and HEVC, MP4 and MKV, B-frames and uneven frame rates keep their pictures. Marks,
 notes and an auto clip's moment move with them; the waveform is left out. The copy is `<name> slow` beside the clip
 (numbered when taken) or in `save_folder` for another folder, written as `.part` first in the worker with the export
 strip and Cancel, and the original is never changed. B-frames of another program's MP4 are kept with their showing
-offset and cut after their whole picture group (`clip/mp4.blood`); a slowed copy or trim keeps them too.
+offset; a cut drops only what is stored after the last picture that shows (`clip/mp4.blood`), and joining encodes them.
 
 "Make smaller" in the right-click menu of one or several videos asks "Half the size", "A quarter", or "1080p" when
 one is over 1080p, with what all the copies will take together from the bytes the list knows. `clip/smaller.blood`

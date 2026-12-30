@@ -1410,7 +1410,8 @@ pub fn export_join(
     let base = try { join_base(parts[0].path, folder, name.clone())? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
     let named = name.len() > 0
     // Without encoding again when every part has the same picture and a compatible sound layout.
-    if clip.join_sound(wholes.view_of()) is .Some(_) {
+    // Pictures stored out of order overlap where two parts meet, so those are encoded.
+    if !wholes.any({ w => w.has_shifts() }) && clip.join_sound(wholes.view_of()) is .Some(_) {
         let all_mkv = true
         for p in parts { if !clip.is_mkv(p.path) { all_mkv = false } }
         let mkv = all_mkv && !named

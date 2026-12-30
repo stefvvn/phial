@@ -2440,7 +2440,7 @@ test "the slow motion panel shows length, pictures and no sound, and its keys pr
     let panel = ui.key("window").child("question").child("place").child("panel")
     for (wide, high) in [(760.0f32, 560.0f32), (1120.0, 760.0)] {
         for (choice, fps) in [(clip.SlowChoice.Half, 30u32), (clip.SlowChoice.Quarter, 30u32), (clip.SlowChoice.Half, 60u32)] {
-            let ask = SlowAsk { path: "a.mp4", from: 3.0, to: 5.0, key_from: 2.0, fps, choice, folder: "", title: "A" }
+            let ask = SlowAsk { path: "a.mp4", from: 3.4, to: 5.0, key_from: 2.0, fps, choice, folder: "", title: "A" }
             let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Clips, asking_slow: .Some(ask) } }
             let w = drawn_at(d, [wide, high])
             let .Some(all) = w.rect_of(panel) else { assert false; return }

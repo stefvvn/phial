@@ -102,6 +102,9 @@ priv fn to_ticks(v: i64, rate: i64) -> i64 {
     if v >= 0 { (v * TICKS + rate / 2) / rate } else { -(((-v) * TICKS + rate / 2) / rate) }
 }
 
+/// Whether pictures are stored in another order than they are shown.
+pub fn Movie.has_shifts(m: Movie) -> bool { m.streams.any({ s => s.chunks.any({ c => c.samples.any({ f => f.offset != 0 }) }) }) }
+
 /// Whether this movie's length and tracks fit in the 32-bit time fields of an MP4.
 pub fn Movie.fits_times(m: Movie) -> bool {
     let length = scale(m.to - m.from, VIDEO_RATE)
@@ -924,23 +927,19 @@ pub fn Movie.cut(move m: Movie, from: i64, to: i64) -> Movie {
     for s in move m.streams {
         let stream = s
         let chunks = std.mem.take(mut stream.chunks)
-        // B-frames are cut after their whole picture group: dropping a picture that one of them
-        // still needs would leave a hole the decoder cannot fill.
+        // With B-frames a later picture is stored before the ones that need it. Only what is stored after the last
+        // picture that shows can go, in whichever chunk it is: a hole before that the decoder cannot fill.
         let has_offsets = false
         for c in chunks { for f in c.samples { if f.offset != 0 { has_offsets = true } } }
         // Sound from where the picture's first keyframe is, not only from where the clip starts.
         let begin = if out.streams.len() > 0 { if out.streams[0].chunks.len() > 0 { std.num.min(from, out.streams[0].chunks[0].start) } else { from } } else { from }
         let first: u64 = 0
         for i in 1..chunks.len() { if chunks[i].start <= begin && !chunks[i].mid { first = i } }
-        let group = false
-        for i in first..chunks.len() {
+        let last = chunks.len()
+        if has_offsets { while last > first && !chunks[last - 1].samples.any({ f => f.at < to }) { last -= 1 } }
+        for i in first..last {
             let c = chunks[i].clone()
-            if has_offsets {
-                if !c.mid || i == first { group = c.start < to }
-                if !group { continue }
-                stream.chunks.push(move c)
-                continue
-            }
+            if has_offsets && i + 1 < last { stream.chunks.push(move c); continue }
             // Later chunks and frames never show; dropping them is what frees the space.
             while c.samples.len() > 0 && c.samples[c.samples.len() - 1].at >= to {
                 c.bytes -= c.samples[c.samples.len() - 1].size.to_u64()

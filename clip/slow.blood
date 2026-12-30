@@ -162,9 +162,15 @@ test "a stretched movie keeps B-frame shifts and uneven frame lengths" {
     assert got[1].offset > 0 && got[2].offset < 0 && got[0].at == 0
     // Showing times are 0, 12, 4 and 8 frames after the stretch, as before it.
     assert got[1].at == 12 * frame && got[2].at == 4 * frame && got[3].at == 8 * frame
-    // Cutting into a B-frame group keeps the whole group, so no picture loses what it needs.
-    let cut = part.clone().cut(0, 2 * frame)
-    assert cut.streams[0].chunks.len() == 1 && cut.streams[0].chunks[0].samples.len() == 4
+    // Cut at 6: the picture of 12 stays, because the one of 4 needs it, and the one of 8 goes.
+    let cut = part.clone().cut(0, 6 * frame)
+    assert cut.streams[0].chunks[0].samples.len() == 3 && cut.streams[0].chunks[0].samples[2].at == 4 * frame
+    // The same with each picture in a chunk of its own, as other programs write them.
+    let apart = part.clone()
+    apart.streams[0].chunks = [Chunk { start: f.at, bytes: 10, samples: [f], mid: f.at > 0 } for f in part.streams[0].chunks[0].samples]
+    let cut2 = apart.cut(0, 6 * frame)
+    assert [c.samples[0].at for c in cut2.streams[0].chunks] == [0, 12 * frame, 4 * frame]
+    assert part.has_shifts() && !slow_test_movie().has_shifts()
 }
 
 test "a three hour recording at a quarter fits in 32-bit times and does not drift" {

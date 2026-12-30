@@ -143,12 +143,8 @@ priv fn slow_question(a: SlowAsk, mut v: ui.View<Msg>) needs { Skin } {
         let length_text = if length < 60.0 { "${tenths(length)} s" } else { clock(length) }
         v.text("length", "Length ${length_text}", v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
         v.text("fps", clip.slow_said(a.fps, a.choice), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
-        let start = if a.key_from + 0.05 < a.from {
-            "Starts at the key frame ${clock(a.key_from)}, as Save trim does."
-        } else {
-            "Starts at the key frame ${clock(a.key_from)}."
-        }
-        v.text("start", start, v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+        // Nothing is encoded, so it can only begin at a key frame.
+        if a.key_from + 0.05 < a.from { v.text("start", "Starts ${tenths(a.from - a.key_from)} s before your trim.", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted))) }
         v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.space()
             button(mut v, "cancel", "Cancel", .Glass, .CloseSlow)
@@ -274,7 +270,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
                 if n == 1 && video { menu_row(mut v, tall, "discord", "Copy for Discord", "\u{e72d}", false, .CopyDiscord) }
                 if n == 1 && video { menu_row(mut v, tall, "upright", "Save upright", "\u{e123}", false, .StartUpright) }
                 if n == 1 && video { menu_row(mut v, tall, "cover", "Cover parts", "\u{ed1a}", false, .StartCover) }
-                if slow { menu_row(mut v, tall, "slow", "Slow motion…", "\u{e8ef}", false, .SlowMotion) }
+                if slow { menu_row(mut v, tall, "slow", "Slow motion…", "\u{e916}", false, .SlowMotion) }
                 if smaller { menu_row(mut v, tall, "smaller", "Make smaller", "\u{e73f}", false, .MakeSmaller) }
                 if n == 1 { menu_row(mut v, tall, "show", "Show in folder", "folder", false, .Reveal) }
                 if saves { menu_row(mut v, tall, "save_highlights", "Save highlights", "\u{e786}", false, .SaveHighlights) }
