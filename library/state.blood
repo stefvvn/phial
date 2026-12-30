@@ -647,6 +647,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Grouping { by_session } => {
             if s.settings.by_session != by_session {
                 s.settings.by_session = by_session
+                s.scroll = 0.0
                 s.save_settings()
             }
         }

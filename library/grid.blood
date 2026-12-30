@@ -82,15 +82,17 @@ priv fn item_outcome(i: Item) -> clip.Outcome {
 pub fn plays_of(items: [Item]) -> Vec<clip.Play> {
     let out: Vec<clip.Play> = []
     for i in items {
-        let kind = if !i.video { clip.Kind.Screenshot } else if i.taped { clip.Kind.Recording } else { clip.Kind.Clip }
-        out.push(clip.Play { game: i.source.clone(), saved: i.saved, seconds: i.seconds, kind, outcome: item_outcome(i) })
+        let kind = if !i.video { clip.PlayKind.Screenshot } else if i.taped { clip.PlayKind.Recording } else { clip.PlayKind.Clip }
+        out.push(clip.Play { game: i.source.clone(), saved: i.saved, seconds: i.seconds, kind, outcome: item_outcome(i), match_id: if i.summary is .Some(m) { m.game_id } else { 0 } })
     }
     out
 }
 
 /// `Today, 12:00 AM to 1:00 PM · 3 recordings, 12 clips · 2 wins, 1 loss`, without what is zero or unknown.
 pub fn evening_detail(g: clip.Evening, zone: i64, today: i64) -> str {
-    let said = "${day_name(day_of(g.started, zone), today)}, ${time_name(g.started, zone)} to ${time_name(g.ended, zone)}"
+    let (from, to) = (time_name(g.started, zone), time_name(g.ended, zone))
+    let said = "${day_name(day_of(g.started, zone), today)}, ${from}"
+    if from != to { said = "${said} to ${to}" }
     let counts: Vec<str> = []
     if g.recordings > 0 { counts.push(counted(g.recordings, "recording")) }
     if g.clips > 0 { counts.push(counted(g.clips, "clip")) }
@@ -444,6 +446,8 @@ test "a session's line says when it was and what it holds, without zeroes" {
     g.wins = 0
     g.losses = 2
     assert evening_detail(g, 0, 0) == "Today, 12:00 AM to 1:00 PM · 1 clip, 2 screenshots · 2 losses"
+    // A single clip is at one time.
+    assert evening_detail(clip.Evening { game: "DOOM", clips: 1 }, 0, 0) == "Today, 12:00 AM · 1 clip"
 }
 
 test "the bar's grip and the list agree" {

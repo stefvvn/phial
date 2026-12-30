@@ -311,7 +311,7 @@ priv fn grouping_width(mut v: ui.View<Msg>) -> f32 {
     v.measure_text("By day", font) + v.measure_text("By session", font) + 20.0 * 2.0 + 8.0 + APART
 }
 
-/// Between playing and the list's grouping: by day, or by session.
+/// How the list is grouped: by day, or by session.
 priv fn grouping_switch(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let on: u64 = if s.settings.by_session { 1 } else { 0 }
     v.row("grouping", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
@@ -345,10 +345,12 @@ priv fn headline(s: State, from: f32, end: f32, mut v: ui.View<Msg>) -> [f32; 4]
         let used = if status.len() > 0 { v.measure_text(status, font) } else { 0.0 }
         if status.len() > 0 { v.text("status", status, ink) }
         offer_all(mut v, start.view_of())
-        grouping_switch(s, mut v)
         v.space()
+        // On the right, where what the recorder says does not push it about.
+        grouping_switch(s, mut v)
         offer_all(mut v, tail.view_of())
-        return [0.0, from + used, from + used + start_w + switch_w + APART, last]
+        let free = last - switch_w
+        return if r.running { [0.0, free, 0.0, 0.0] } else { [0.0, from + used, from + used + start_w + APART, free] }
     }
     icon_button(mut v, "back", "Back to all clips", "arrow.left", .Go(.Clips))
     let at = from + BUTTON_H + APART

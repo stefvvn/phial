@@ -578,6 +578,31 @@ test "the list's switch sends whether it is by session" {
         let .Grouping { by_session } = d.said[0] else { assert false; return }
         assert by_session == expected
     }
+    // It stays where it is whatever the recorder says, and Windows does not take a press on it for the header's.
+    let at = Option<f32>.None
+    for (running, text) in [(true, "Starting"), (true, "A game with quite a long name"), (true, "")] {
+        for w in [760.0f32, 1280.0] {
+            let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings {}, recorder: Recorder { running, text: text.clone() } } }
+            let scene = drawn_at(d, [w, 600.0])
+            let seen = Seen {}
+            scene.invalidate()
+            let sh = ui.Window.headless(.Dark)
+            let _ = scene.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => seen = draw(d.s, mut v) })
+            let .Some(g) = scene.rect_of(ui.key("window").child("root").child("header").child("grouping")) else { assert false; return }
+            let .Some(free) = seen.free else { assert false; return }
+            assert free[1] <= g.x + 0.5 && (free[3] <= g.x + 0.5 || free[2] >= g.x + g.w - 0.5)
+            if w == 1280.0 { if at is .Some(x) { assert std.f32.abs(x - g.x) < 0.1 } else { at = .Some(g.x) } }
+        }
+    }
+    // The same while it is off, with Start beside what it says.
+    let off = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings {} } }
+    let scene = drawn_at(off, [1280.0, 600.0])
+    let seen = Seen {}
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(off, mut sh, ui.OutlineText {}, { d, mut v => seen = draw(d.s, mut v) })
+    let .Some(there) = scene.rect_of(ui.key("window").child("root").child("header").child("grouping")) else { assert false; return }
+    assert seen.free is .Some(free) && free[1] <= there.x + 0.5 && free[3] <= there.x + 0.5 && free[3] > free[2]
     // While the recorder runs and offers Record too, the switch still fits beside the window's keys.
     let d = Drawn { s: State { host: 0, scanned: true, all_items: [i.clone()], items: [i.clone()], settings: clip.Settings {}, recorder: Recorder { running: true, text: "2:00" } } }
     let w = drawn_at(d, [760.0, 600.0])
