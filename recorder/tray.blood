@@ -48,7 +48,7 @@ pub fn create_window() -> u64 needs { win.Os, std.Unsafe, Proc } {
     win.Api.create_window(0x80, class.view_of(), win.wide("Phial").view_of(), 0, 0, 0, 0, 0, 0, 0, instance, 0)
 }
 
-@derive(Copy) pub struct Tray { hwnd: u64, data: u64, good: u64, bad: u64, busy: u64, vial_good: u64, vial_bad: u64, vial_busy: u64, elder: [u64; 3], cloud: [u64; 3], games: [[u64; 3]; 3] }
+@derive(Copy) pub struct Tray { hwnd: u64, data: u64, good: u64, bad: u64, busy: u64, vial_good: u64, vial_bad: u64, vial_busy: u64, elder: [u64; 3], cloud: [u64; 3], games: [[u64; 3]; 4] }
 
 /// What the icon shows: ready for clips, not working, or making a recording.
 @derive(Copy, Eq) pub enum Face { Ready, Failed, Recording }
@@ -68,6 +68,7 @@ pub fn Tray.new(hwnd: u64) -> Tray needs { win.Os, std.Unsafe } {
             [icon(SEANCE_READY), icon(SEANCE_FAILED), icon(SEANCE_BUSY)]
             [icon(FLASHPOINT_READY), icon(FLASHPOINT_FAILED), icon(FLASHPOINT_BUSY)]
             [icon(RIMEBOUND_READY), icon(RIMEBOUND_FAILED), icon(RIMEBOUND_BUSY)]
+            [icon(LIBERTY_READY), icon(LIBERTY_FAILED), icon(LIBERTY_BUSY)]
         ]
         vial_good: icon(VIAL_ICON), vial_bad: icon(VIAL_ICON_ERROR), vial_busy: icon(VIAL_ICON_RECORDING)
     }

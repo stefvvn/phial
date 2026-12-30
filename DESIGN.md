@@ -1,6 +1,6 @@
 # Phial Design Language
 
-Phial is a lightweight Windows clip recorder built around a single physical metaphor: **a faceted obsidian-and-sapphire glass phial holding luminous starlight elixir** (with live switching to **Elderbloom**, **Cloud**, **Séance**, **Flashpoint**, **Rimebound** and classic crimson **Vial**).
+Phial is a lightweight Windows clip recorder built around a single physical metaphor: **a faceted obsidian-and-sapphire glass phial holding luminous starlight elixir** (with live switching to **Elderbloom**, **Cloud**, **Séance**, **Flashpoint**, **Rimebound**, **Liberty** and classic crimson **Vial**).
 
 Every surface, control, and accent should feel carved from dark celestial glass with burnished antique-gold rims—restrained, legible, and completely still when untouched.
 
@@ -44,6 +44,10 @@ Every surface, control, and accent should feel carved from dark celestial glass 
 - Elderbloom uses pine glass (`#05110e`, `#102921`), brass rims (`#d8b879`) and green sap (`#7ecf69`). Gold pollen rises among fern fronds during playback.
 - Cloud uses cool glass (`#0a101e`, `#212b42`), silver rims (`#d4dfef`) and white milk (`#d4e3fa`). Use dark ink on milk, including the played waveform, and light ink on unplayed glass. Keep the milk free of lilac.
 - Both follow Astral's playback clock and use its chimes. Each has its own header, window and tray bottle. Only the current theme needs timeline images.
+
+### Liberty
+
+Use black and charcoal surfaces, fine neutral borders and square keys with a 2 px radius. Selected tabs use bold amber lettering. Primary actions use dark lettering on solid amber (#ffb022). Keep the waveform white and the voice track amber. The street map stays still as the playhead reveals it. Use the same map in the Appearance sample and keep the controls free of texture and glow.
 
 ### Séance, Flashpoint and Rimebound
 

@@ -6,6 +6,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 from game_elixirs import ART, ectoplasm, pixels, seance, flashpoint, rimebound
+from liberty import stencil, streets
 from mist import FRAMES, H, W, dust, noise, x, y
 
 
@@ -114,13 +115,19 @@ if __name__ == '__main__':
             flask = Image.open(ART / (name.lower()+'.png')).convert('RGBA')
             yield name, render, flask.crop(flask.getbbox())
 
-    for name, render, flask in designs():
-        frames = [render(i*2*np.pi/FRAMES) for i in range(FRAMES)]
-        assert np.array_equal(frames[0], render(2*np.pi))
-        library += asset(name+'_MIST', Image.fromarray(np.vstack(frames)), 'JPEG')
-        # Buttons are too small for a skyline: they hold only the smoke.
-        liquid = pixels(ectoplasm(0)) if name == 'SEANCE' else frames[0]
-        library += asset(name+'_FILL', Image.fromarray(np.vstack((liquid, liquid[::-1]))).resize((512, 256)), 'JPEG')
+    def with_icons():
+        for name, render, flask in designs():
+            frames = [render(i*2*np.pi/FRAMES) for i in range(FRAMES)]
+            assert np.array_equal(frames[0], render(2*np.pi))
+            loop = asset(name+'_MIST', Image.fromarray(np.vstack(frames)), 'JPEG')
+            # Buttons are too small for a skyline: they hold only the smoke.
+            liquid = pixels(ectoplasm(0)) if name == 'SEANCE' else frames[0]
+            fill = Image.fromarray(np.vstack((liquid, liquid[::-1]))).resize((512, 256))
+            yield name, flask, loop + asset(name+'_FILL', fill, 'JPEG')
+        yield 'LIBERTY', stencil(), asset('LIBERTY_FILL', streets())
+
+    for name, flask, textures in with_icons():
+        library += textures
         for height in (36, 54, 72):
             library += asset(f'{name}_CREST_{height}', ImageOps.pad(flask, (round(height*14/36), height)))
         icon = ImageOps.pad(flask, (64, 64))

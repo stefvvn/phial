@@ -592,7 +592,7 @@ pub struct State {
     pub mist: Vec<ui.ImageId> = []
     pub host: u64
     /// The bottle in the header, indexed by Settings.theme().
-    pub crests: [ui.ImageId; 7] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
+    pub crests: [ui.ImageId; 8] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
     /// One of the screen's pixels, or two of a fine one's, in points.
     pub hair: f32 = 1.0
     /// Whether the window fills the screen.
@@ -760,9 +760,9 @@ pub struct State {
     pub elder_small: u64 = 0
     pub cloud_big: u64 = 0
     pub cloud_small: u64 = 0
-    /// Of Séance, Flashpoint and Rimebound.
-    pub games_big: [u64; 3] = [0, 0, 0]
-    pub games_small: [u64; 3] = [0, 0, 0]
+    /// Of Séance, Flashpoint, Rimebound and Liberty.
+    pub games_big: [u64; 4] = [0, 0, 0, 0]
+    pub games_small: [u64; 4] = [0, 0, 0, 0]
     pub vial_big: u64 = 0
     pub vial_small: u64 = 0
     pub fetched: u64 = 0
@@ -1730,8 +1730,8 @@ pub fn State.load_window_icons(mut s: State) needs { win.Os } {
     s.elder_small = win.icon_from_png(ELDER_SMALL, small)
     s.cloud_big = win.icon_from_png(CLOUD_BIG, big)
     s.cloud_small = win.icon_from_png(CLOUD_SMALL, small)
-    s.games_big = [win.icon_from_png(SEANCE_BIG, big), win.icon_from_png(FLASHPOINT_BIG, big), win.icon_from_png(RIMEBOUND_BIG, big)]
-    s.games_small = [win.icon_from_png(SEANCE_SMALL, small), win.icon_from_png(FLASHPOINT_SMALL, small), win.icon_from_png(RIMEBOUND_SMALL, small)]
+    s.games_big = [win.icon_from_png(SEANCE_BIG, big), win.icon_from_png(FLASHPOINT_BIG, big), win.icon_from_png(RIMEBOUND_BIG, big), win.icon_from_png(LIBERTY_BIG, big)]
+    s.games_small = [win.icon_from_png(SEANCE_SMALL, small), win.icon_from_png(FLASHPOINT_SMALL, small), win.icon_from_png(RIMEBOUND_SMALL, small), win.icon_from_png(LIBERTY_SMALL, small)]
     s.vial_big = win.icon_from_png(VIAL_WIN_BIG, big)
     s.vial_small = win.icon_from_png(VIAL_WIN_SMALL, small)
 }
@@ -1923,9 +1923,9 @@ priv fn State.forget_gone(mut s: State, gone: [str]) needs { win.Os, std.Unsafe,
     s.join_drop(gone)
 }
 
-/// Has the timeline's pictures for the theme, before anything is drawn with them. Classic Vial has none.
+/// Has the timeline's pictures for the theme, before anything is drawn with them. Vial and Liberty use static tiles.
 pub fn State.ready_mist(mut s: State) needs { ui.WindowHost } {
-    if s.host != 0 && !s.settings.vial_style && s.mist.is_empty() { s.mist = load_mist(s.host, s.settings.theme()) }
+    if s.host != 0 && !s.settings.vial_style && s.settings.theme() != 7 && s.mist.is_empty() { s.mist = load_mist(s.host, s.settings.theme()) }
 }
 
 pub fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
