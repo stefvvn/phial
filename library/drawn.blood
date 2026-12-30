@@ -1377,6 +1377,80 @@ test "dragging the upright frame sends the right focus and stops at both ends" {
     assert lefts.len() >= 1 && lefts[0] == 0.0
 }
 
+test "the upright choice offers Fill and Whole picture only where there are sides to keep" {
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let i = some_clip("a.mp4", false)
+        let d = on_page(i.clone(), [i], false)
+        change(mut d, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(0.5) })
+        let w = drawn_at(d, size)
+        let actions = ui.key("window").child("root").child("clip").child("upright_actions")
+        let .Some(a) = w.rect_of(actions) else { assert false; return }
+        assert a.x >= -0.5 && a.x + a.w <= size[0] + 0.5
+        assert a.x >= size[0] - EDGE - a.w - 1.0 && a.x + a.w <= size[0] - EDGE + 0.6
+        assert in_order(w, actions, ["hint", "mode", "cancel", "save"], a.x + a.w + 0.6) == 4
+        let track = actions.child("mode").child("track")
+        let .Some(fill) = w.rect_of(track.child("Fill").child("hit")) else { assert false; return }
+        let .Some(whole) = w.rect_of(track.child("Whole picture").child("hit")) else { assert false; return }
+        assert fill.x >= a.x - 0.5 && whole.x + whole.w <= a.x + a.w + 0.5 && whole.x > fill.x
+        // The first press chooses Fill, and the second chooses Whole picture.
+        press_at(mut d, mut w, [fill.x + fill.w / 2.0, fill.y + fill.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .UprightWhole { whole: false }
+        press_at(mut d, mut w, [whole.x + whole.w / 2.0, whole.y + whole.h / 2.0])
+        assert d.said.len() == 2 && d.said[1] is .UprightWhole { whole: true }
+        // A clip already upright, or taller, has no choice and no key for one.
+        for (cw, ch) in [(1080u32, 1920u32), (1080, 2400)] {
+            let i2 = some_clip("b.mp4", false)
+            let d2 = on_page(i2.clone(), [i2], false)
+            change(mut d2, { mut o => o.w = cw; o.h = ch; o.whole = [cw, ch]; o.upright = .Some(0.5) })
+            let w2 = drawn_at(d2, size)
+            let actions2 = ui.key("window").child("root").child("clip").child("upright_actions")
+            let .Some(a2) = w2.rect_of(actions2) else { assert false; return }
+            assert in_order(w2, actions2, ["hint", "cancel", "save"], a2.x + a2.w + 0.6) == 3
+            assert w2.rect_of(actions2.child("mode")).is_none()
+        }
+    }
+}
+
+test "the whole picture preview puts the picture in the middle with dark bands around it" {
+    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+        let i = some_clip("a.mp4", false)
+        let d = on_page(i.clone(), [i], false)
+        change(mut d, { mut o => o.w = 1920; o.h = 1080; o.whole = [1920, 1080]; o.upright = .Some(0.5); o.upright_whole = true; o.image = ui.ImageId { raw: 7 } })
+        let w = drawn_at(d, size)
+        let stage = ui.key("window").child("root").child("clip").child("stage")
+        let .Some(s) = w.rect_of(stage) else { assert false; return }
+        let canvas = stage.child("still").child("whole_canvas")
+        let .Some(c) = w.rect_of(canvas) else { assert false; return }
+        let .Some(top) = w.rect_of(canvas.child("top")) else { assert false; return }
+        let .Some(pic) = w.rect_of(canvas.child("picture")) else { assert false; return }
+        let .Some(bottom) = w.rect_of(canvas.child("bottom")) else { assert false; return }
+        let .Some(frame) = w.rect_of(stage.child("upright_layer").child("whole_frame")) else { assert false; return }
+        // The upright canvas is in the stage, the frame is around it, and there is no drag frame.
+        assert c.x >= s.x - 0.5 && c.x + c.w <= s.x + s.w + 0.5 && c.y >= s.y - 0.5 && c.y + c.h <= s.y + s.h + 0.5
+        assert std.f32.abs(c.w / c.h - 9.0 / 16.0) < 0.02
+        assert std.f32.abs(frame.x - c.x) < 1.0 && std.f32.abs(frame.y - c.y) < 1.0 && std.f32.abs(frame.w - c.w) < 1.0 && std.f32.abs(frame.h - c.h) < 1.0
+        assert w.rect_of(stage.child("upright_layer").child("upright_pic")).is_none()
+        // The picture keeps its shape at the middle, with dark bands above and below.
+        assert std.f32.abs(pic.w - c.w) < 0.6 && std.f32.abs(pic.w / pic.h - 1920.0 / 1080.0) < 0.02
+        assert top.y >= c.y - 0.5 && top.h > 0.0 && std.f32.abs(top.y + top.h - pic.y) < 0.6
+        assert pic.y + pic.h <= bottom.y + 0.6 && bottom.h > 0.0 && std.f32.abs(bottom.y + bottom.h - (c.y + c.h)) < 0.6
+        assert std.f32.abs(top.h - bottom.h) < 1.5
+        assert pic.y >= s.y && pic.y + pic.h <= s.y + s.h
+        // Dragging in the whole picture sends no focus, since nothing is cut from its width.
+        let mid = [pic.x + pic.w / 2.0, pic.y + pic.h / 2.0]
+        w.input_with(mut d, .Move { x: mid[0], y: mid[1] }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Down { x: mid[0], y: mid[1] }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Move { x: pic.x + 0.9 * pic.w, y: mid[1] }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Up { x: pic.x + 0.9 * pic.w, y: mid[1] }, show_drawn, hear_drawn)
+        for m in d.said { assert !(m is .UprightFocus) }
+        // Back on Fill, the drag frame and the ordinary picture come back.
+        change(mut d, { mut o => o.upright_whole = false })
+        let w2 = drawn_at(d, size)
+        assert w2.rect_of(stage.child("upright_layer").child("upright_pic")).is_some()
+        assert w2.rect_of(stage.child("still").child("whole_canvas")).is_none()
+    }
+}
+
 test "Save upright, Cancel and Escape send their messages" {
     let i = some_clip("a.mp4", false)
     let d = on_page(i.clone(), [i], false)

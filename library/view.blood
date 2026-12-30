@@ -593,7 +593,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                 timeline(o, room_w, EDGE, s.mist, mut v)
             }
         }
-        if o.upright is .Some(_) { upright_actions(room_w, mut v) } else if o.cover is .Some(c) { cover_actions(c, room_w, mut v) } else { controls(s, o, fit, room_w, mut v) }
+        if o.upright is .Some(_) { upright_actions(o, room_w, mut v) } else if o.cover is .Some(c) { cover_actions(c, room_w, mut v) } else { controls(s, o, fit, room_w, mut v) }
     }
     // They belong to the name or title while one is typed, and to what is asked.
     if s.naming.is_some() || s.upload_asks() || s.smaller_asks() || s.joining_asks() { return }
@@ -603,19 +603,50 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     clip_keys(o, mut v)
 }
 
-/// The open clip's picture, or its small one until that is there.
+priv fn upright_dims(o: Opened) -> (u32, u32) {
+    if o.whole[0] > 0 && o.whole[1] > 0 { (o.whole[0], o.whole[1]) } else { (o.w, o.h) }
+}
+
+/// The open clip's picture, or its small one until that is there. While the whole picture is chosen
+/// upright, it shows the upright canvas with the picture in the middle and dark bands around it.
 pub fn still(s: State, o: Opened, room_w: f32, room_h: f32, mut v: ui.View<Msg>) {
     let image = if o.image.is_none() { s.art(o.item.path) } else { o.image }
     if image.is_none() { return }
+    let (src_w, src_h) = upright_dims(o)
+    if o.upright.is_some() && o.upright_whole && clip.upright_whole_offered(src_w, src_h) {
+        let layout = clip.whole_frame(src_w, src_h)
+        let (cw, ch) = contain(layout.width, layout.height, room_w, room_h)
+        let top = ch * layout.top.to_f32() / layout.height.to_f32()
+        let mh = ch * layout.picture_h.to_f32() / layout.height.to_f32()
+        let bottom = std.num.max(ch - top - mh, 0.0)
+        let dark = v.style(ui.Style { bg: .Some(rgb(0x000000, 0.72)) })
+        v.col("still", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("whole_canvas", ui.Box { w: .Fixed(cw), h: .Fixed(ch) }) { mut v =>
+                v.rect("top", ui.Box { w: .Fixed(cw), h: .Fixed(top), style: dark })
+                v.image("picture", ui.Size { w: cw, h: mh }, image)
+                v.rect("bottom", ui.Box { w: .Fixed(cw), h: .Fixed(bottom), style: dark })
+            }
+        }
+        return
+    }
     let (w, h) = contain(o.w, o.h, room_w, room_h)
     v.col("still", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("picture", ui.Size { w, h }, image) }
 }
 
 /// The frame over the picture that chooses the part kept when saving upright. What is left and right
-/// of it is dimmed, and it follows the pointer across the picture.
+/// of it is dimmed, and it follows the pointer across the picture. For the whole picture the frame
+/// is the upright canvas itself, and it does not follow the pointer.
 priv fn upright_layer(o: Opened, room_w: f32, room_h: f32, focus: f32, mut v: ui.View<Msg>) needs { Skin } {
+    let (src_w, src_h) = upright_dims(o)
+    if o.upright_whole && clip.upright_whole_offered(src_w, src_h) {
+        let (cw, ch) = contain(clip.UPRIGHT_W, clip.UPRIGHT_H, room_w, room_h)
+        let edge_style = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 2.0, border: .Some(look().accent) })
+        v.col("upright_layer", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.rect("whole_frame", ui.Box { w: .Fixed(cw), h: .Fixed(ch), style: edge_style })
+        }
+        return
+    }
     let (pw, ph) = contain(o.w, o.h, room_w, room_h)
-    let (src_w, src_h) = if o.whole[0] > 0 && o.whole[1] > 0 { (o.whole[0], o.whole[1]) } else { (o.w, o.h) }
     let u = clip.upright(src_w, src_h, focus)
     let (fx, fw) = u.frame()
     let frame_x = std.num.clamp(fx * pw, 0.0, std.num.max(pw, 0.0))
@@ -648,15 +679,26 @@ priv fn upright_layer(o: Opened, room_w: f32, room_h: f32, focus: f32, mut v: ui
 }
 
 /// The keys under the picture while its upright frame is chosen: they take the place of the usual ones.
-priv fn upright_actions(room_w: f32, mut v: ui.View<Msg>) needs { Skin } {
+priv fn upright_actions(o: Opened, room_w: f32, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
-    let hint = "Drag the frame to the part to keep. For Shorts and TikTok, 1080 × 1920."
+    let (src_w, src_h) = upright_dims(o)
+    let can_whole = clip.upright_whole_offered(src_w, src_h)
+    let whole = o.upright_whole && can_whole
+    let hint = if whole { "Whole width in the middle, soft dark around it." }
+        else if can_whole { "Drag the frame to the part to keep. 1080 × 1920." }
+        else { "Already upright: the middle rows are kept." }
     v.row("upright_actions", ui.Box { h: .Fixed(BUTTON_H), align: .Center, gap: 8.0 }) { mut v =>
-        let room = std.num.max(room_w - button_width(mut v, "Cancel") - button_width(mut v, "Save upright") - 16.0, 0.0)
+        let mode_w = if can_whole { 6.0 + 2.0 + v.measure_text("Fill", ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 20.0 + v.measure_text("Whole picture", ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 20.0 + 8.0 } else { 0.0 }
+        let room = std.num.max(room_w - button_width(mut v, "Cancel") - button_width(mut v, "Save upright") - mode_w - 32.0, 0.0)
         if room > 40.0 {
             v.text("hint", fitted(mut v, hint, 13.0, ui.FACE_REGULAR, room), v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
         }
         v.space()
+        if can_whole {
+            v.row("mode", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                chips(mut v, ["Fill", "Whole picture"], if whole { 1 } else { 0 }, { i => .UprightWhole { whole: i == 1 } })
+            }
+        }
         button(mut v, "cancel", "Cancel", .Glass, .CancelUpright)
         button(mut v, "save", "Save upright", .Blood, .SaveUpright)
     }
