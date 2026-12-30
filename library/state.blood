@@ -117,6 +117,16 @@ pub enum Msg {
     ToSearch
     Name
     Unname
+    /// Opens the tags of the clip or clips, presses one, types a new one, or closes them.
+    Tags
+    Tag { word: str }
+    TypeTag { change: ui.FieldChange }
+    AddTag
+    CloseTags
+    ToTag
+    /// Opens or closes the tags to narrow the list by, and picks one.
+    TagMenu
+    PickTag { index: Option<u64> }
     /// Says that what a clip is of is no game, or that it is one after all.
     NotGame
     /// Takes this one off the list of what is no game.
@@ -285,6 +295,9 @@ pub struct Menu { pub index: u64, pub x: f32, pub y: f32 }
 
 pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
 
+/// The tags panel for one clip or several, the field being typed in, and why the last one was refused.
+pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.TextField {}, pub said: str = "" }
+
 /// What waits for a key: a hotkey in the list, or the push-to-talk key.
 @derive(Copy, Eq) pub enum KeyTarget { Hotkey { index: u64 }, Talk }
 
@@ -307,6 +320,7 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
     pub total: u64 = 0
     pub auto_bytes: u64 = 0
     pub stars_missing: bool = false
+    pub tags_missing: bool = false
 }
 
 @derive(Copy, Eq) pub enum ExportKind { Discord, Upright }
@@ -350,12 +364,20 @@ pub struct State {
     pub narrow: Narrow = Narrow {}
     /// Whether the list of games is open.
     pub choosing_game: bool = false
+    /// Whether the list of tags to narrow by is open.
+    pub choosing_tag: bool = false
     /// The keys of what has a star.
     pub stars: Vec<str> = []
     /// Whether `stars` could be read. When not, nothing is reclaimable.
     pub stars_ok: bool = true
+    /// What has which tags, by `clip.star_key`.
+    pub tags: Vec<clip.TagClip> = []
+    /// Whether `tags` could be read. When not, they are left alone and nothing is reclaimable.
+    pub tags_ok: bool = true
     /// The clip that is getting a name, and the name so far.
     pub naming: Option<Naming> = .None
+    /// The tags panel that is open, if any.
+    pub tagging: Option<Tagging> = .None
     pub scanned: bool = false
     /// How far down the list of clips is.
     pub scroll: f32 = 0.0
@@ -491,6 +513,7 @@ pub struct State {
     pub disk_at: i64 = 0
     pub disk_waiting: bool = false
     pub disk_stars_missing: bool = false
+    pub disk_tags_missing: bool = false
     /// The performance snapshot and its short on-demand sampler.
     pub perf: Perf = Perf {}
     pub last_export: Option<ExportStats> = .None
@@ -632,7 +655,7 @@ pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
     let was_open = s.menu.is_some()
     s.menu = .None
-    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.choosing_game || s.upload_asks() { return }
+    if was_open || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.choosing_game || s.choosing_tag || s.upload_asks() { return }
     if s.page == .Clip {
         if s.full.on { return }
         if s.open is .Some(o) {
@@ -693,6 +716,8 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             if page == .Clips && last.len() > 0 && last != s.opened { s.bring(last) }
             s.selected = []
             s.adding_profile = false
+            s.tagging = .None
+            s.choosing_tag = false
             s.page = page
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
@@ -807,6 +832,17 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Unname => s.naming = .None
         .ToName | .ToSearch => {}
         .Name => if std.mem.take(mut s.naming) is .Some(n) { s.rename(d, n.path, n.name.value) }
+        .Tags => s.open_tags(targets)
+        .TypeTag(change) => if std.mem.take(mut s.tagging) is .Some(open) {
+            let t = move open
+            let _ = t.field.apply_change(change)
+            t.said = ""
+            s.tagging = .Some(move t)
+        }
+        .AddTag => s.add_tag()
+        .Tag { word } => s.toggle_tag(word)
+        .CloseTags => s.tagging = .None
+        .ToTag => {}
         .NotGame => if targets.len() == 1 {
             let found = Option<str>.None
             for i in s.all_items { if i.path == targets[0] { found = s.refusal(i) } }
@@ -971,14 +1007,23 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                 s.save_settings()
             }
         }
-        .Games => s.choosing_game = !s.choosing_game
+        .Games => { s.choosing_game = !s.choosing_game; s.choosing_tag = false }
         .PickGame(index) => {
             let games = games_of(s.all_items)
             s.choosing_game = false
+            s.choosing_tag = false
             s.narrow.game = if index is .Some(i) { if i < games.len() { games[i].0.clone() } else { "" } } else { "" }
             s.look_again()
         }
-        .Everything => { s.narrow.words.set(""); s.narrow.game = ""; s.narrow.sort = .All; s.look_again() }
+        .TagMenu => { s.choosing_tag = !s.choosing_tag; s.choosing_game = false }
+        .PickTag(index) => {
+            let tags = clip.all_tags(s.tags)
+            s.choosing_tag = false
+            s.choosing_game = false
+            s.narrow.tag = if index is .Some(i) { if i < tags.len() { tags[i].0.clone() } else { "" } } else { "" }
+            s.look_again()
+        }
+        .Everything => { s.narrow.words.set(""); s.narrow.game = ""; s.narrow.tag = ""; s.narrow.sort = .All; s.choosing_tag = false; s.look_again() }
         .Try(pr) => if !s.updating {
             if s.version.len() == 0 { s.say("This copy was not installed, so it cannot change to another build"); return }
             let new = if pr is .Some(n) {
@@ -1132,6 +1177,10 @@ priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsa
     save_cuts(s.cuts)
     let keys: Vec<str> = [s.star_key_of(p) for p in doomed]
     if s.stars.any({ k => keys.any({ g => g == k }) }) { s.stars = [k.clone() for k in s.stars if !keys.any({ g => g == k })]; let _ = win.save_stars(s.stars) }
+    if s.tags_ok && s.tags.any({ c => keys.any({ k => k == c.key }) }) {
+        s.tags = clip.remove_keys(s.tags, keys)
+        let _ = win.save_tags(s.tags)
+    }
     if next.is_none() { s.page = .Clips }
     s.selected = []
     let gone = if doomed.len() == 1 { "Moved to the recycle bin" } else { "Moved ${doomed.len()} files to the recycle bin" }
@@ -1296,6 +1345,12 @@ pub fn State.starred(s: State, path: str) -> bool {
     s.stars.any({ k => k == key })
 }
 
+/// The tags of a clip, under the same key stars use.
+pub fn State.tags_for(s: State, path: str) -> Vec<str> { clip.tags_for_key(s.tags, s.star_key_of(path)) }
+
+/// What stars and tags of these are kept under. `clip.star_key` leaves such a key as it is.
+pub fn State.keys_of(s: State, paths: [str]) -> Vec<str> { [s.star_key_of(p) for p in paths] }
+
 /// Works out what all clips take on disk from what the list already knows. Grouping and sorting thousands
 /// takes more than a draw should, so this runs when the settings open or something in it changes under them.
 pub fn State.refresh_storage(mut s: State) {
@@ -1310,6 +1365,7 @@ pub fn State.refresh_storage(mut s: State) {
             bytes: item.bytes,
             kind,
             starred: s.stars.any({ k => k == key }),
+            tagged: clip.tags_for_key(s.tags, key).len() > 0,
             as_saved: clip.as_saved(item.source, clip.stem_of(item.path)),
             saved: item.saved,
         })
@@ -1317,15 +1373,19 @@ pub fn State.refresh_storage(mut s: State) {
     let drive: Option<(u64, u64)> = if s.disk is .Some(d) {
         if d.total > 0 { .Some((d.free, d.total)) } else { .None }
     } else { .None }
-    s.storage = .Some(clip.storage(files, s.stars_ok, s.settings.record_space, drive))
+    s.storage = .Some(clip.storage(files, s.stars_ok, s.tags_ok, s.settings.record_space, drive))
 }
 
 priv fn State.apply_filter(mut s: State) {
     // The last clip of the game may be gone.
     if s.narrow.game.len() > 0 && !s.all_items.any({ i => i.source == s.narrow.game }) { s.narrow.game = "" }
+    if s.narrow.tag.len() > 0 && !clip.all_tags(s.tags).any({ t => clip.same_tag(t.0, s.narrow.tag) }) { s.narrow.tag = "" }
     let kept: Vec<Item> = []
     let look = Look.new(s.narrow.words.value, s.zone, day_of(s.today, s.zone))
-    for i in s.all_items { if s.narrow.keeps(i, s.starred(i.path), look) { kept.push(i.clone()) } }
+    for i in s.all_items {
+        let labels = s.tags_for(i.path)
+        if s.narrow.keeps(i, s.starred(i.path), labels, look) { kept.push(i.clone()) }
+    }
     s.items = kept
     s.refresh_storage()
     s.group_list()
@@ -1362,6 +1422,89 @@ priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, st
     s.refresh_storage()
 }
 
+/// What is said when the tags file could not be read.
+pub const TAGS_UNREAD: str = "Your tags could not be read, so Phial will not change them."
+
+/// Opens the tags panel for these clips, unless the tags file could not be read.
+pub fn State.open_tags(mut s: State, paths: Vec<str>) {
+    if paths.len() == 0 { return }
+    if !s.tags_ok { s.say(TAGS_UNREAD); return }
+    s.tagging = .Some(Tagging { paths: paths.clone() })
+}
+
+priv fn State.add_tag(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let .Some(open) = std.mem.take(mut s.tagging) else { return }
+    let t = move open
+    if !s.tags_ok {
+        t.said = TAGS_UNREAD.clone()
+        s.tagging = .Some(move t)
+        return
+    }
+    let before = s.tags.clone()
+    let next: Option<Vec<clip.TagClip>> = .None
+    let why = ""
+    try { next = .Some(clip.add_tag(s.tags, s.keys_of(t.paths), t.field.value)?) } catch {
+        clip.TagIssue.Empty => why = clip.TagIssue.Empty.why()
+        clip.TagIssue.Long => why = clip.TagIssue.Long.why()
+        clip.TagIssue.Comma => why = clip.TagIssue.Comma.why()
+        clip.TagIssue.ClipFull => why = clip.TagIssue.ClipFull.why()
+        clip.TagIssue.AllFull => why = clip.TagIssue.AllFull.why()
+    }
+    if why.len() > 0 {
+        t.said = why
+        s.tagging = .Some(move t)
+        return
+    }
+    let .Some(added) = move next else { s.tagging = .Some(move t); return }
+    s.tags = move added
+    if !win.save_tags(s.tags) {
+        s.tags = before
+        t.said = "Could not save the tags."
+        s.tagging = .Some(move t)
+        return
+    }
+    t.field.set("")
+    t.said = ""
+    s.tagging = .Some(move t)
+    if s.narrow.tag.len() > 0 { s.apply_filter() }
+}
+
+priv fn State.toggle_tag(mut s: State, word: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let .Some(open) = std.mem.take(mut s.tagging) else { return }
+    let t = move open
+    if !s.tags_ok {
+        t.said = TAGS_UNREAD.clone()
+        s.tagging = .Some(move t)
+        return
+    }
+    let before = s.tags.clone()
+    let next: Option<Vec<clip.TagClip>> = .None
+    let why = ""
+    try { next = .Some(clip.toggle_tag(s.tags, s.keys_of(t.paths), word)?) } catch {
+        clip.TagIssue.Empty => why = clip.TagIssue.Empty.why()
+        clip.TagIssue.Long => why = clip.TagIssue.Long.why()
+        clip.TagIssue.Comma => why = clip.TagIssue.Comma.why()
+        clip.TagIssue.ClipFull => why = clip.TagIssue.ClipFull.why()
+        clip.TagIssue.AllFull => why = clip.TagIssue.AllFull.why()
+    }
+    if why.len() > 0 {
+        t.said = why
+        s.tagging = .Some(move t)
+        return
+    }
+    let .Some(changed) = move next else { s.tagging = .Some(move t); return }
+    s.tags = move changed
+    if !win.save_tags(s.tags) {
+        s.tags = before
+        t.said = "Could not save the tags."
+        s.tagging = .Some(move t)
+        return
+    }
+    t.said = ""
+    s.tagging = .Some(move t)
+    if s.narrow.tag.len() > 0 { s.apply_filter() }
+}
+
 /// Gives a file another name in its folder.
 priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     if wanted.trim().len() == 0 { return }
@@ -1374,14 +1517,30 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
     // The player holds the file open.
     let was_open = if s.open is .Some(o) { o.item.path == path } else { false }
     if was_open { s.close_clip() }
-    let other = s.is_other(path)
+    let before_tags = s.tags.clone()
+    let old_key = s.star_key_of(path)
+    let new_key = s.star_key_of(new)
+    let moved_tags = s.tags_ok && old_key != new_key && clip.tags_for_key(s.tags, old_key).len() > 0
+    // The tags are under the new name before the file is, so the recorder never finds it without.
+    if moved_tags {
+        let copied = clip.copy_tags(s.tags, old_key, new_key)
+        if !win.save_tags(copied) { s.say("Could not save the tags"); return }
+        s.tags = copied
+    }
     let starred = s.starred(path)
-    let old_key = if other { clip.star_key_other(path) } else { clip.star_key(path) }
-    let new_key = if other { clip.star_key_other(new) } else { clip.star_key(new) }
     // The star is there before the file is, so the recorder never finds one without the other.
     if starred { s.stars.push(new_key.clone()); let _ = win.save_stars(s.stars) }
     let done = try { std.sys.Fs.rename(path, new)?; true } catch { std.sys.IoError { .. } => false }
     let now = if done { new.clone() } else { path.clone() }
+    if moved_tags {
+        if done {
+            s.tags = clip.remove_keys(s.tags, [old_key.clone()])
+            let _ = win.save_tags(s.tags)
+        } else {
+            s.tags = before_tags
+            let _ = win.save_tags(s.tags)
+        }
+    }
     if starred {
         let gone = if done { old_key.clone() } else { new_key.clone() }
         let kept = if done { new_key.clone() } else { old_key.clone() }
@@ -1638,6 +1797,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         }
         .Disk(stats) => {
             s.disk_stars_missing = if stats is .Some(disk) { disk.stars_missing } else { false }
+            s.disk_tags_missing = if stats is .Some(disk) { disk.tags_missing } else { false }
             s.disk = stats
             s.disk_at = s.now
             s.disk_waiting = false
@@ -1913,6 +2073,8 @@ pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui
 priv fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.filtering = false
     s.choosing_game = false
+    s.choosing_tag = false
+    s.tagging = .None
     s.keep_cuts()
     if std.mem.take(mut s.open) is .Some(o) {
         s.pulse.release()
@@ -2347,8 +2509,14 @@ test "clips of other folders are kept apart for stars and are never Phial's on d
     // A star on one named alike does not put one on the other.
     let was = s.stars.clone()
     s.stars = [clip.star_key_other(a.path)]
+    // Nor does a tag.
+    s.tags = try { clip.add_tag([], s.keys_of([a.path.clone()]), "Funny")? } catch { _ => [] }
+    assert s.tags_for(a.path) == ["Funny"] && s.tags_for(b.path).len() == 0 && s.tags_for(own.path).len() == 0
     assert s.starred(a.path) && !s.starred(b.path) && !s.starred(own.path)
     s.stars = was
+    // What is made from one goes to Phial's own clips folder.
+    s.settings.folder = "C:\\Clips"
+    provide { std.Unsafe } { provide { win.Api, win.Call } { assert s.save_folder(a) == "C:\\Clips\\Apex" && s.save_folder(own) == "" } }
     // Until its folder has answered nothing that is known of a clip there is forgotten.
     assert s.is_unread(a.path) && !s.is_unread(own.path) && !s.is_unread(b.path)
     s.other_scans = [FolderScan { path: "D:\\Medal" }]

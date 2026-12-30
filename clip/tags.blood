@@ -1,0 +1,401 @@
+/// Words the user gives clips to find them by: what a tag may be, how tags are kept beside the
+/// settings, and how they change when clips are renamed or deleted.
+namespace clip
+
+/// What is wrong with a tag as it was typed.
+@derive(Copy, Eq)
+pub enum TagError { Empty, Long, Comma }
+
+/// What stops a tag from being added to the clips asked for.
+@derive(Copy, Eq)
+pub enum TagIssue { Empty, Long, Comma, ClipFull, AllFull }
+
+/// A tag's most characters, how many one clip may have, and how many Phial keeps in all.
+pub const TAG_MOST: u64 = 24
+pub const TAG_PER_CLIP: u64 = 8
+pub const TAGS_ALL: u64 = 40
+
+pub fn TagIssue.why(i: TagIssue) -> str {
+    match i {
+        .Empty => "A tag cannot be empty."
+        .Long => "A tag can have at most 24 characters."
+        .Comma => "A tag cannot contain commas."
+        .ClipFull => "A clip can have at most 8 tags."
+        .AllFull => "Phial keeps at most 40 different tags."
+    }
+}
+
+/// Trimmed and with inner spaces made single, as it is stored. `fails` says why it was refused.
+pub fn clean_tag(raw: str) -> str fails { TagError } {
+    let out = ""
+    let gap = false
+    let count: u64 = 0
+    for c in raw.chars() {
+        let space = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12
+        if space {
+            if out.len() > 0 { gap = true }
+            continue
+        }
+        if c == ',' { fail .Comma }
+        if gap {
+            std.text.push_scalar(mut out, ' ')
+            count += 1
+            gap = false
+        }
+        std.text.push_scalar(mut out, c)
+        count += 1
+    }
+    if count == 0 { fail .Empty }
+    if count > TAG_MOST { fail .Long }
+    out
+}
+
+/// Tags are compared without regard to ASCII case. What is not ASCII stays as it is.
+pub fn same_tag(a: str, b: str) -> bool { std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b) }
+
+/// One clip's tags, under the key `star_key` gives its file.
+@derive(std.Json, Eq)
+pub struct TagClip { pub key: str = "", pub tags: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct TagBook { clips: Vec<TagClip> = [] }
+
+pub fn tags_text(all: [TagClip]) -> str {
+    std.json.encode(TagBook { clips: [TagClip { key: c.key.clone(), tags: [t.clone() for t in c.tags] } for c in all] })
+}
+
+/// Nothing when it cannot be read: then nobody knows what has a tag.
+pub fn read_tags(text: str) -> Option<Vec<TagClip>> {
+    try { .Some(std.json.decode<TagBook>(text)?.clips) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The tags of a clip given its key, or none.
+pub fn tags_for_key(all: [TagClip], key: str) -> Vec<str> {
+    for c in all { if c.key == key { return [t.clone() for t in c.tags] } }
+    []
+}
+
+/// The tags of a clip at `path`, under the same key stars use.
+pub fn tags_for(all: [TagClip], path: str) -> Vec<str> { tags_for_key(all, star_key(path)) }
+
+/// Whether any clip has a tag at all.
+pub fn any_tags(all: [TagClip]) -> bool { all.any({ c => c.tags.len() > 0 }) }
+
+/// Every tag there is, most used first and then by name, each as it was first typed, and how many
+/// clips have it.
+pub fn all_tags(all: [TagClip]) -> Vec<(str, u64)> {
+    let names: Vec<str> = []
+    let lows: Vec<str> = []
+    let counts: Vec<u64> = []
+    for c in all {
+        let seen: Vec<str> = []
+        for tag in c.tags {
+            let low = std.text.ascii_lower_str(tag)
+            if seen.any({ s => s == low }) { continue }
+            seen.push(low.clone())
+            let at = Option<u64>.None
+            for i in 0..lows.len() { if lows[i] == low { at = .Some(i) } }
+            if at is .Some(i) {
+                counts[i] += 1
+            } else {
+                lows.push(low)
+                names.push(tag.clone())
+                counts.push(1)
+            }
+        }
+    }
+    let out: Vec<(str, u64)> = []
+    for i in 0..names.len() { out.push((names[i].clone(), counts[i])) }
+    out.sort_by({ a, b =>
+        if a.1 > b.1 { .Less }
+        else if a.1 < b.1 { .Greater }
+        else {
+            let (x, y) = (std.text.ascii_lower_str(a.0), std.text.ascii_lower_str(b.0))
+            if x < y { .Less } else if x > y { .Greater } else { .Equal }
+        }
+    })
+    out
+}
+
+/// How `word` is written already, or nothing when it is new.
+pub fn known_tag(all: [TagClip], word: str) -> Option<str> {
+    for c in all {
+        for tag in c.tags {
+            if same_tag(tag, word) { return .Some(tag.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn has_tag(tags: [str], word: str) -> bool { tags.any({ t => same_tag(t, word) }) }
+
+priv fn keys_of(paths: [str]) -> Vec<str> {
+    let keys: Vec<str> = []
+    for p in paths {
+        let key = star_key(p)
+        if !keys.any({ k => k == key }) { keys.push(key) }
+    }
+    keys
+}
+
+/// Adds `raw` to all the clips at `paths`, with the spelling it was first typed with. When a
+/// clip already has it, or has it already altogether, nothing changes. Fails before changing
+/// anything when adding it is not allowed.
+pub fn add_tag(all: [TagClip], paths: [str], raw: str) -> Vec<TagClip> fails { TagIssue } {
+    let word = try { clean_tag(raw)? } catch {
+        TagError.Empty => fail .Empty
+        TagError.Long => fail .Long
+        TagError.Comma => fail .Comma
+    }
+    let keys = keys_of(paths)
+    if keys.len() == 0 { return [clone_clip(c) for c in all] }
+    let tag = known_tag(all, word) ?? word.clone()
+    let existing = known_tag(all, word).is_some()
+    for key in keys {
+        let have = tags_for_key(all, key)
+        if has_tag(have, tag) { continue }
+        if have.len() >= TAG_PER_CLIP { fail .ClipFull }
+    }
+    if !existing && all_tags(all).len() >= TAGS_ALL { fail .AllFull }
+    let next: Vec<TagClip> = []
+    let done: Vec<str> = []
+    for c in all {
+        let tags = [t.clone() for t in c.tags]
+        if keys.any({ k => k == c.key }) {
+            done.push(c.key.clone())
+            if !has_tag(tags, tag) { tags.push(tag.clone()) }
+            next.push(TagClip { key: c.key.clone(), tags: tags })
+        } else {
+            next.push(TagClip { key: c.key.clone(), tags: tags })
+        }
+    }
+    for key in keys {
+        if !done.any({ k => k == key }) { next.push(TagClip { key: key.clone(), tags: [tag.clone()] }) }
+    }
+    next
+}
+
+/// Gives `raw` to all `paths` when they do not all have it, and takes it from all when they do.
+pub fn toggle_tag(all: [TagClip], paths: [str], raw: str) -> Vec<TagClip> fails { TagIssue } {
+    let word = try { clean_tag(raw)? } catch {
+        TagError.Empty => fail .Empty
+        TagError.Long => fail .Long
+        TagError.Comma => fail .Comma
+    }
+    let keys = keys_of(paths)
+    if keys.len() == 0 { return [clone_clip(c) for c in all] }
+    let tag = known_tag(all, word) ?? word.clone()
+    let all_have = true
+    for key in keys { if !has_tag(tags_for_key(all, key), tag) { all_have = false } }
+    if all_have { return drop_tag(all, keys, tag) }
+    add_tag(all, paths, tag)?
+}
+
+/// Takes one tag from the clips under these keys, keeping whatever else they have.
+priv fn drop_tag(all: [TagClip], keys: [str], tag: str) -> Vec<TagClip> {
+    let next: Vec<TagClip> = []
+    for c in all {
+        if keys.any({ k => k == c.key }) {
+            let left = [t.clone() for t in c.tags if !same_tag(t, tag)]
+            if left.len() > 0 { next.push(TagClip { key: c.key.clone(), tags: left }) }
+        } else {
+            next.push(clone_clip(c))
+        }
+    }
+    next
+}
+
+/// Removes these tags from every clip that has them.
+pub fn remove_tag(all: [TagClip], raw: str) -> Vec<TagClip> {
+    let word = try { clean_tag(raw)? } catch {
+        TagError.Empty => return [clone_clip(c) for c in all]
+        TagError.Long => return [clone_clip(c) for c in all]
+        TagError.Comma => return [clone_clip(c) for c in all]
+    }
+    let tag = known_tag(all, word) ?? word
+    let next: Vec<TagClip> = []
+    for c in all {
+        let left = [t.clone() for t in c.tags if !same_tag(t, tag)]
+        if left.len() > 0 { next.push(TagClip { key: c.key.clone(), tags: left }) }
+    }
+    next
+}
+
+priv fn clone_clip(c: TagClip) -> TagClip { TagClip { key: c.key.clone(), tags: [t.clone() for t in c.tags] } }
+
+/// Without the clips under these keys. A clip that had no tags is not there in the first place.
+pub fn remove_keys(all: [TagClip], keys: [str]) -> Vec<TagClip> {
+    let next: Vec<TagClip> = []
+    for c in all {
+        if !keys.any({ k => k == c.key }) { next.push(clone_clip(c)) }
+    }
+    next
+}
+
+/// Without the clips at these paths. What is left of their tags goes with them.
+pub fn remove_paths(all: [TagClip], paths: [str]) -> Vec<TagClip> { remove_keys(all, keys_of(paths)) }
+
+/// Gives the clip at `to` the tags of the clip at `from`, leaving the old one there for a moment,
+/// so that a rename has the tags under the new name before the file gets it.
+pub fn copy_tags(all: [TagClip], from: str, to: str) -> Vec<TagClip> {
+    let (old_key, new_key) = (star_key(from), star_key(to))
+    if old_key == new_key { return [clone_clip(c) for c in all] }
+    let tags = tags_for_key(all, old_key)
+    if tags.len() == 0 { return [clone_clip(c) for c in all] }
+    let next: Vec<TagClip> = []
+    let replaced = false
+    for c in all {
+        if c.key == new_key {
+            next.push(TagClip { key: new_key.clone(), tags: [t.clone() for t in tags] })
+            replaced = true
+        } else {
+            next.push(clone_clip(c))
+        }
+    }
+    if !replaced { next.push(TagClip { key: new_key, tags: tags }) }
+    next
+}
+
+/// The whole rename of a clip that is already done on disk: the tags move to its new key.
+pub fn rename_clip(all: [TagClip], from: str, to: str) -> Vec<TagClip> {
+    let moved = copy_tags(all, from, to)
+    if star_key(from) == star_key(to) { return moved }
+    remove_keys(moved, [star_key(from)])
+}
+
+/// Where a tag stands on the clips at `paths`.
+@derive(Copy, Eq) pub enum TagState { Off, Partly, On }
+
+pub fn tag_state(all: [TagClip], paths: [str], raw: str) -> TagState {
+    if paths.len() == 0 { return .Off }
+    let word = try { clean_tag(raw)? } catch {
+        TagError.Empty => return .Off
+        TagError.Long => return .Off
+        TagError.Comma => return .Off
+    }
+    let tag = known_tag(all, word) ?? word
+    let have: u64 = 0
+    for p in paths { if has_tag(tags_for(all, p), tag) { have += 1 } }
+    if have == 0 { .Off } else if have == paths.len() { .On } else { .Partly }
+}
+
+/// How tags are shown in a small line: `funny · montage`, or the first few and how many more.
+pub fn tag_summary(tags: [str], most: u64) -> str {
+    let out = ""
+    let shown = std.num.min(tags.len(), most)
+    for i in 0..shown {
+        if i > 0 { out = "${out} · " }
+        out = "${out}${tags[i]}"
+    }
+    if tags.len() > shown { out = "${out} +${tags.len() - shown}" }
+    out
+}
+
+test "a tag is trimmed, single-spaced, counted in characters and has no comma" {
+    assert (try { clean_tag("  funny  clip\tnight  ")? } catch { TagError.Empty | TagError.Long | TagError.Comma => "" }) == "funny clip night"
+    assert (try { clean_tag("Привет мир")? } catch { TagError.Empty | TagError.Long | TagError.Comma => "" }) == "Привет мир"
+    // Twenty-four Cyrillic letters are seventy-two bytes, and still fit.
+    let cyrillic = "абвгдежзийклмнопрстуфхцч"
+    assert (try { clean_tag(cyrillic)? } catch { TagError.Empty | TagError.Long | TagError.Comma => "" }) == cyrillic
+    assert (try { let _ = clean_tag("${cyrillic}ч")?; false } catch { TagError.Long => true, TagError.Empty | TagError.Comma => false })
+    for bad in ["", "   \t ", "one, two", "a,b"] {
+        let refused = try { let _ = clean_tag(bad)?; false } catch { TagError.Empty | TagError.Comma | TagError.Long => true }
+        assert refused
+    }
+    assert (try { let _ = clean_tag("one,two")?; false } catch { TagError.Comma => true, TagError.Empty | TagError.Long => false })
+    assert (try { let _ = clean_tag("   ")?; false } catch { TagError.Empty => true, TagError.Comma | TagError.Long => false })
+    // ASXL case is not case; what is not ASCII is left alone.
+    assert same_tag("Funny", "fUNNY") && !same_tag("Привет", "привет")
+}
+
+test "tags are kept by the folder and file name, and a missing or broken file is told" {
+    let all = [TagClip { key: "doom\\one.mp4", tags: ["Funny", "for the montage"] }]
+    let again = read_tags(tags_text(all))
+    assert again is .Some(kept) && kept.len() == 1 && kept[0].key == "doom\\one.mp4" && kept[0].tags == ["Funny", "for the montage"]
+    assert read_tags("{\"clips\":[\"a").is_none()
+    // Moving all clips elsewhere leaves the last folder and file name as they were.
+    assert tags_for(all, "D:\\Clips\\DOOM\\One.mp4") == ["Funny", "for the montage"]
+    assert tags_for(all, "E:\\Games\\DOOM\\One.mp4") == ["Funny", "for the montage"]
+    assert tags_for(all, "E:\\Games\\Hades\\One.mp4").len() == 0
+}
+
+test "tags are listed most used first, as first typed" {
+    let all = [
+        TagClip { key: "a\\1.mp4", tags: ["Funny", "Montage", "epic"] }
+        TagClip { key: "a\\2.mp4", tags: ["funny", "Montage"] }
+        TagClip { key: "a\\3.mp4", tags: ["Funny"] }
+    ]
+    let tags = all_tags(all)
+    assert tags == [("Funny", 3u64), ("Montage", 2u64), ("epic", 1u64)]
+    assert any_tags(all) && !any_tags([TagClip { key: "a\\1.mp4" }])
+}
+
+test "a new tag keeps its first spelling, and one clip may have eight" {
+    let got = try { add_tag([], ["D:\\Clips\\DOOM\\One.mp4"], "  Funny   clip ")? } catch { TagIssue.Empty | TagIssue.Long | TagIssue.Comma | TagIssue.ClipFull | TagIssue.AllFull => [] }
+    assert got.len() == 1 && got[0].key == "doom\\one.mp4" && got[0].tags == ["Funny clip"]
+    let two = try { add_tag(got, ["E:\\Clips\\DOOM\\Two.mp4"], "funny CLIP")? } catch { TagIssue.Empty | TagIssue.Long | TagIssue.Comma | TagIssue.ClipFull | TagIssue.AllFull => [] }
+    assert all_tags(two) == [("Funny clip", 2u64)]
+    // Eight fit; the ninth is refused and changes nothing.
+    let path = "D:\\Clips\\DOOM\\One.mp4"
+    let full = try {
+        let b = add_tag(two, [path.clone()], "two")?
+        let b = add_tag(b, [path.clone()], "three")?
+        let b = add_tag(b, [path.clone()], "four")?
+        let b = add_tag(b, [path.clone()], "five")?
+        let b = add_tag(b, [path.clone()], "six")?
+        let b = add_tag(b, [path.clone()], "seven")?
+        add_tag(b, [path.clone()], "eight")?
+    } catch { TagIssue.Empty | TagIssue.Long | TagIssue.Comma | TagIssue.ClipFull | TagIssue.AllFull => [] }
+    assert tags_for(full, path).len() == 8
+    let refused = try { let _ = add_tag(full, [path.clone()], "nine")?; false } catch { TagIssue.ClipFull => true, TagIssue.Empty | TagIssue.Long | TagIssue.Comma | TagIssue.AllFull => false }
+    assert refused && tags_for(full, path).len() == 8
+    // Another clip may still have another tag.
+    let other = try { add_tag(full, ["E:\\Clips\\DOOM\\Two.mp4"], "nine")? } catch { TagIssue.Empty | TagIssue.Long | TagIssue.Comma | TagIssue.ClipFull | TagIssue.AllFull => [] }
+    assert tags_for(other, "E:\\Clips\\DOOM\\Two.mp4").any({ t => t == "nine" })
+}
+
+test "at most forty different tags are kept, and a refused tag changes nothing" {
+    let all: Vec<TagClip> = []
+    for i in 0..40u64 { all.push(TagClip { key: "a\\${i}.mp4", tags: ["tag${i}"] }) }
+    assert all_tags(all).len() == 40
+    assert (try { let _ = add_tag(all, ["a\\40.mp4"], "extra")?; false } catch { TagIssue.AllFull => true, TagIssue.Empty | TagIssue.Long | TagIssue.Comma | TagIssue.ClipFull => false })
+    // One already there can be given to another clip.
+    let more = try { add_tag(all, ["a\\0.mp4"], "TAG1")? } catch { TagIssue.Empty | TagIssue.Long | TagIssue.Comma | TagIssue.ClipFull | TagIssue.AllFull => [] }
+    assert tags_for(more, "a\\0.mp4") == ["tag0", "tag1"]
+}
+
+test "toggling gives a partial tag to all and takes one all have from all" {
+    let all = [
+        TagClip { key: "doom\\one.mp4", tags: ["Funny", "keep"] }
+        TagClip { key: "doom\\two.mp4", tags: [] }
+    ]
+    assert tag_state(all, ["D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\Two.mp4"], "funny") == .Partly
+    assert tag_state(all, ["D:\\Clips\\DOOM\\One.mp4"], "Funny") == .On
+    assert tag_state(all, ["D:\\Clips\\DOOM\\Two.mp4"], "Funny") == .Off
+    let both = try { toggle_tag(all, ["D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\Two.mp4"], "FUNNY")? } catch { TagIssue.Empty | TagIssue.Long | TagIssue.Comma | TagIssue.ClipFull | TagIssue.AllFull => [] }
+    assert tag_state(both, ["D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\Two.mp4"], "funny") == .On
+    assert tags_for(both, "D:\\Clips\\DOOM\\One.mp4") == ["Funny", "keep"] && tags_for(both, "D:\\Clips\\DOOM\\Two.mp4") == ["Funny"]
+    let none = try { toggle_tag(both, ["D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\Two.mp4"], "funny")? } catch { TagIssue.Empty | TagIssue.Long | TagIssue.Comma | TagIssue.ClipFull | TagIssue.AllFull => [] }
+    assert none.len() == 1 && tags_for(none, "D:\\Clips\\DOOM\\One.mp4") == ["keep"] && tags_for(none, "D:\\Clips\\DOOM\\Two.mp4").len() == 0
+}
+
+test "tags survive a rename and go with a deleted clip" {
+    let all = [TagClip { key: "doom\\one.mp4", tags: ["funny", "clip"] }, TagClip { key: "doom\\two.mp4", tags: ["funny"] }]
+    // Before the file is renamed the new name already has them, so the recorder never sees it without.
+    let copied = copy_tags(all, "D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\Baron steal.mp4")
+    assert tags_for(copied, "D:\\Clips\\DOOM\\Baron steal.mp4") == ["funny", "clip"] && tags_for(copied, "D:\\Clips\\DOOM\\One.mp4") == ["funny", "clip"]
+    let moved = remove_paths(copied, ["D:\\Clips\\DOOM\\One.mp4"])
+    assert tags_for(moved, "D:\\Clips\\DOOM\\Baron steal.mp4") == ["funny", "clip"] && tags_for(moved, "D:\\Clips\\DOOM\\One.mp4").len() == 0
+    assert rename_clip(all, "D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\Baron steal.mp4") == moved
+    // Moving all clips keeps them; a case-only rename does not lose them.
+    assert rename_clip(all, "D:\\Clips\\DOOM\\One.mp4", "E:\\Elsewhere\\DOOM\\One.mp4") == all
+    assert tags_for(rename_clip(all, "D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\ONE.mp4"), "D:\\Clips\\DOOM\\ONE.mp4") == ["funny", "clip"]
+    let gone = remove_paths(all, ["D:\\Clips\\DOOM\\Two.mp4"])
+    assert gone.len() == 1 && gone[0].key == "doom\\one.mp4"
+    assert all_tags(gone) == [("clip", 1u64), ("funny", 1u64)]
+}
+
+test "a line of tags is shortened when there are too many" {
+    assert tag_summary([], 3) == "" && tag_summary(["funny"], 3) == "funny"
+    assert tag_summary(["a", "b", "c", "d", "e"], 3) == "a · b · c +2"
+}

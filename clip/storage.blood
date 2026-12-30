@@ -11,6 +11,7 @@ pub struct DiskFile {
     pub bytes: u64
     pub kind: Kind
     pub starred: bool
+    pub tagged: bool = false
     /// Whether the file still has the name Phial saved it under.
     pub as_saved: bool
     /// When it was saved, in nanoseconds since 1970.
@@ -38,24 +39,25 @@ pub struct DiskFile {
     pub total: u64 = 0
     /// Everything Phial never deletes on its own.
     pub protected: u64 = 0
-    /// Automatic recordings with no star and the name they were saved under.
+    /// Automatic recordings with no star or tag and the name they were saved under.
     pub reclaimable: u64 = 0
     /// Indices of the files in `files` that would go next, oldest first.
     pub going: Vec<u64> = []
     pub going_bytes: u64 = 0
     pub stars_ok: bool = true
+    pub tags_ok: bool = true
 }
 
-/// What recorder/tidy.blood may delete: an automatic recording with no star, still named as saved,
-/// and only while the stars could be read. Everything else is protected.
-pub fn can_clean(f: DiskFile, stars_ok: bool) -> bool {
-    stars_ok && f.owned && f.kind == .Session && !f.starred && f.as_saved
+/// What recorder/tidy.blood may delete: an automatic recording with no star or tag, still named as
+/// saved, and only while the stars and tags could be read. Everything else is protected.
+pub fn can_clean(f: DiskFile, stars_ok: bool, tags_ok: bool) -> bool {
+    stars_ok && tags_ok && f.owned && f.kind == .Session && !f.starred && !f.tagged && f.as_saved
 }
 
 /// Works out what `files` take, by game and in all, and which would go next for `user_gb`.
 /// `drive` is free and total bytes, or None when the drive could not be asked.
-pub fn storage(files: [DiskFile], stars_ok: bool, user_gb: u32, drive: Option<(u64, u64)>) -> Storage {
-    let out = Storage { stars_ok }
+pub fn storage(files: [DiskFile], stars_ok: bool, tags_ok: bool, user_gb: u32, drive: Option<(u64, u64)>) -> Storage {
+    let out = Storage { stars_ok, tags_ok }
     let at = Map.new<str, u64>()
     for f in files {
         if !f.owned { continue }
@@ -87,15 +89,15 @@ pub fn storage(files: [DiskFile], stars_ok: bool, user_gb: u32, drive: Option<(u
     let eligible: Vec<Stored> = []
     let place: Vec<u64> = []
     for i in 0..files.len() {
-        if can_clean(files[i], stars_ok) {
+        if can_clean(files[i], stars_ok, tags_ok) {
             eligible.push(Stored { saved: files[i].saved, bytes: files[i].bytes })
             place.push(i)
             out.reclaimable += files[i].bytes
         }
     }
     out.protected = out.total - out.reclaimable
-    // No limit, unread stars, or nothing eligible: nothing goes.
-    if user_gb == 0 || !stars_ok || eligible.len() == 0 { return out }
+    // No limit, unread stars or tags, or nothing eligible: nothing goes.
+    if user_gb == 0 || !stars_ok || !tags_ok || eligible.len() == 0 { return out }
     let most = if drive is .Some((free, total)) {
         effective_record_cap(user_gb, free, total, out.reclaimable)
     } else {
@@ -113,7 +115,7 @@ priv fn file(game: str, bytes: u64, kind: Kind, starred: bool, as_saved: bool, s
 }
 
 test "nothing on the disk is an empty sum" {
-    let s = storage([], true, 100, .Some((500_000_000_000, 1_000_000_000_000)))
+    let s = storage([], true, true, 100, .Some((500_000_000_000, 1_000_000_000_000)))
     assert s.games.len() == 0 && s.total == 0 && s.protected == 0 && s.reclaimable == 0 && s.going.len() == 0 && s.going_bytes == 0
 }
 
@@ -124,7 +126,7 @@ test "one game adds up its files and their kinds" {
         file("DOOM", 3_000_000_000, .Session, false, true, 30),
         file("DOOM", 400_000, .Screenshot, false, false, 40),
     ]
-    let s = storage(all, true, 100, .Some((500_000_000_000, 1_000_000_000_000)))
+    let s = storage(all, true, true, 100, .Some((500_000_000_000, 1_000_000_000_000)))
     assert s.games.len() == 1
     let g = s.games[0]
     assert g.game == "DOOM" && g.bytes == 6_000_400_000 && g.count == 4
@@ -140,7 +142,7 @@ test "games sort by bytes, and equal ones by name" {
         file("Mid", 50_000_000, .Clip, false, false, 30),
         file("Alpha", 25_000_000, .Clip, false, false, 40),
     ]
-    let s = storage(all, true, 0, .None)
+    let s = storage(all, true, true, 0, .None)
     assert s.games.len() == 3
     assert s.games[0].game == "Alpha" && s.games[0].bytes == 125_000_000 && s.games[0].count == 2
     assert s.games[1].game == "Zelda" && s.games[1].bytes == 100_000_000
@@ -154,7 +156,7 @@ test "starred and renamed automatic recordings are protected" {
         file("DOOM", 4_000_000_000, .Session, false, false, 30),
         file("DOOM", 5_000_000_000, .Recording, false, true, 40),
     ]
-    let s = storage(all, true, 100, .Some((500_000_000_000, 1_000_000_000_000)))
+    let s = storage(all, true, true, 100, .Some((500_000_000_000, 1_000_000_000_000)))
     assert s.total == 14_000_000_000 && s.reclaimable == 2_000_000_000 && s.protected == 12_000_000_000
     // Under the limit, even the one that may go stays.
     assert s.going.len() == 0
@@ -165,10 +167,10 @@ test "files of another folder are never Phial's and never reclaimable" {
         DiskFile { game: "DOOM", bytes: 2_000_000_000, kind: .Session, starred: false, as_saved: true, saved: 10, owned: false },
         file("DOOM", 1_000_000_000, .Session, false, true, 20),
     ]
-    let s = storage(all, true, 1, .Some((500_000_000_000, 1_000_000_000_000)))
+    let s = storage(all, true, true, 1, .Some((500_000_000_000, 1_000_000_000_000)))
     assert s.total == 1_000_000_000 && s.reclaimable == 1_000_000_000 && s.protected == 0
     assert s.games.len() == 1 && s.games[0].bytes == 1_000_000_000
-    let only_other = storage([DiskFile { game: "DOOM", bytes: 500, kind: .Session, starred: false, as_saved: true, saved: 1, owned: false }], true, 0, .None)
+    let only_other = storage([DiskFile { game: "DOOM", bytes: 500, kind: .Session, starred: false, as_saved: true, saved: 1, owned: false }], true, true, 0, .None)
     assert only_other.total == 0 && only_other.games.len() == 0 && only_other.reclaimable == 0 && only_other.protected == 0
 }
 
@@ -177,9 +179,39 @@ test "when stars cannot be read nothing is reclaimable" {
         file("DOOM", 2_000_000_000, .Session, false, true, 10),
         file("DOOM", 3_000_000_000, .Session, false, true, 20),
     ]
-    let s = storage(all, false, 1, .Some((500_000_000_000, 1_000_000_000_000)))
+    let s = storage(all, false, true, 1, .Some((500_000_000_000, 1_000_000_000_000)))
     assert s.total == 5_000_000_000 && s.reclaimable == 0 && s.protected == 5_000_000_000
-    assert s.going.len() == 0 && s.going_bytes == 0 && !s.stars_ok
+    assert s.going.len() == 0 && s.going_bytes == 0 && !s.stars_ok && s.tags_ok
+}
+
+test "when tags cannot be read nothing is reclaimable" {
+    let all = [
+        file("DOOM", 2_000_000_000, .Session, false, true, 10),
+        file("DOOM", 3_000_000_000, .Session, false, true, 20),
+    ]
+    let s = storage(all, true, false, 1, .Some((500_000_000_000, 1_000_000_000_000)))
+    assert s.total == 5_000_000_000 && s.reclaimable == 0 && s.protected == 5_000_000_000
+    assert s.going.len() == 0 && s.going_bytes == 0 && s.stars_ok && !s.tags_ok
+}
+
+test "a tagged automatic recording is treated like a starred one" {
+    let all = [
+        DiskFile { tagged: true, ..file("DOOM", 2_000_000_000, .Session, false, true, 10) },
+        file("DOOM", 3_000_000_000, .Session, false, true, 20),
+        file("DOOM", 1_000_000_000, .Session, false, true, 25),
+        DiskFile { tagged: true, ..file("DOOM", 4_000_000_000, .Session, false, true, 30) },
+    ]
+    let s = storage(all, true, true, 1, .Some((500_000_000_000, 1_000_000_000_000)))
+    assert s.total == 10_000_000_000 && s.reclaimable == 4_000_000_000 && s.protected == 6_000_000_000
+    // The oldest tagged one is never among those that would go; the older plain one is.
+    assert s.going == [1u64] && s.going_bytes == 3_000_000_000
+    // A tag keeps an automatic recording even when it is the oldest.
+    let old_tagged = [
+        DiskFile { tagged: true, ..file("DOOM", 9_000_000_000, .Session, false, true, 1) },
+        file("DOOM", 1_000_000_000, .Session, false, true, 2),
+    ]
+    let under = storage(old_tagged, true, true, 100, .Some((500_000_000_000, 1_000_000_000_000)))
+    assert under.going.len() == 0 && under.reclaimable == 1_000_000_000 && under.protected == 9_000_000_000
 }
 
 test "the next clean-up is what too_much says, and none with no limit" {
@@ -193,7 +225,7 @@ test "the next clean-up is what too_much says, and none with no limit" {
     ]
     let (free, total) = (500_000_000_000u64, 1_000_000_000_000u64)
     // Under 1 GB: 1.8 GB of eligible sessions are over it, so the oldest go.
-    let over = storage(all, true, 1, .Some((free, total)))
+    let over = storage(all, true, true, 1, .Some((free, total)))
     let eligible = [
         Stored { saved: 30, bytes: 700_000_000 },
         Stored { saved: 10, bytes: 600_000_000 },
@@ -207,10 +239,10 @@ test "the next clean-up is what too_much says, and none with no limit" {
     assert expected == [1u64, 2] && over.going == expected_places
     assert over.going_bytes == 1_100_000_000
     // Under a larger limit the same files stay.
-    let under = storage(all, true, 10, .Some((free, total)))
+    let under = storage(all, true, true, 10, .Some((free, total)))
     assert under.going.len() == 0 && under.going_bytes == 0
     // No limit means nothing goes, however full the disk is.
-    let none = storage(all, true, 0, .Some((free, total)))
+    let none = storage(all, true, true, 0, .Some((free, total)))
     assert none.going.len() == 0 && none.reclaimable == 1_800_000_000
 }
 
@@ -220,7 +252,7 @@ test "ten thousand files group into their games" {
         let game = if i % 2 == 0 { "DOOM" } else { "Hades" }
         all.push(file(game, 1_000, .Clip, false, false, i.to_i64()))
     }
-    let s = storage(all, true, 0, .None)
+    let s = storage(all, true, true, 0, .None)
     assert s.total == 10_000_000 && s.games.len() == 2
     assert s.games[0].game == "DOOM" && s.games[0].count == 5_000 && s.games[1].game == "Hades" && s.games[1].count == 5_000
 }

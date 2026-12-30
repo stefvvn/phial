@@ -34,7 +34,8 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Deleting asks first and goes to the recycle bin. The one exception is `recorder/tidy.blood`, which keeps the
   recordings Phial makes on its own within the room the user set. It runs when `auto_record` or any game's profile
   wants automatic recording, and it may only delete those automatic ones (`sess` in the file), with the name they were
-  saved under and no star, and nothing when the stars cannot be read. A profile never makes anything else deletable.
+  saved under and no star or tag, and nothing when the stars or tags cannot be read. A profile never makes anything
+  else deletable.
 - A recording the user did not start shows the game only: what is on the desktop meanwhile stays out of the file.
 - The window has no title bar of Windows: `library/top.blood` tells Windows where the header can be dragged and where
   the keys are. A new button in the header must be in that sum (`headline`, `selection`), or a press on it drags.
@@ -171,6 +172,16 @@ another folder has no invented events, matches or results: its game is its first
 star is kept under its whole path (`star_key_other`), so another folder's file of the same name never shares it.
 Trimming one saves into its game folder in Phial's own clips folder, never the other folder; `clip/storage.blood`,
 `refresh_storage` and `recorder/tidy.blood` never count or clean its files.
+
+Tags are in `tags.json` beside the settings, by the same folder and file name (`clip/tags.blood`, `win/identity.blood`),
+so they survive renaming a clip and moving all clips, and go with a clip that is deleted. A missing `tags.json` reads as no tags; one that
+cannot be read is kept as it is, said once, and never overwritten with an empty one. A tag is trimmed, has single
+spaces, 1 to 24 characters, no comma, is compared without ASCII case and shown as first typed; a clip has at most 8
+and Phial at most 40 in all. The right-click menu of a clip and of a selection offer "Tags…", which shows the tags
+that exist, most used first, as on, partly on or off, and takes a new one typed in its field. The list can be narrowed
+by one tag when there is any, search finds tags by how their words start, and an open clip shows its tags small in its
+header. A tagged automatic recording is safe like a starred one, and `recorder/tidy.blood` deletes nothing when the
+stars or the tags cannot be read.
 
 - `blood check --all-errors`, `blood test clip` (also `win`, `recorder`, `library`, `streamdeck`)
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
