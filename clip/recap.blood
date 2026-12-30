@@ -1,0 +1,620 @@
+/// A recap of a day: which moments there are, which are left out because a recording already
+/// holds them, and which ones fit a chosen length. Pure code: it opens no files and writes nothing.
+namespace clip
+
+/// The most moments a recap may join, as many as one join takes.
+pub const RECAP_MOST: u64 = 50
+
+/// One file the list already knows, as a recap sees it.
+pub struct RecapSource {
+    pub path: str = ""
+    /// The game's name, or the folder it is in.
+    pub source: str = ""
+    pub video: bool = true
+    /// When the file was finished, in nanoseconds since 1970.
+    pub saved: i64 = 0
+    /// How long the file is, in seconds.
+    pub seconds: f64 = 0.0
+    pub marks: Vec<Mark> = []
+    /// Whether Phial made it as a recording from start to stop.
+    pub taped: bool = false
+    /// Whether it is a video in another folder the user added.
+    pub other: bool = false
+    /// What the list heads a saved clip with.
+    pub heading: str = ""
+    pub starred: bool = false
+    /// The trim the user kept in the clip, in seconds, if any.
+    pub trim: Option<(f64, f64)> = .None
+}
+
+/// One moment that could go into a day's recap, in the file's own time and on the clock.
+@derive(Eq) pub struct RecapMoment {
+    pub path: str = ""
+    pub source: str = ""
+    /// Where in the file it is, in 100 ns units, as the join takes it.
+    pub from: i64 = 0
+    pub to: i64 = 0
+    /// Its place on the clock in nanoseconds since 1970.
+    pub at: i64 = 0
+    /// The time its picture covers, in nanoseconds since 1970, for seeing a double.
+    pub start: i64 = 0
+    pub end: i64 = 0
+    /// Why it is a moment, or what the clip is headed with.
+    pub why: str = ""
+    /// What it is worth on the scale of the best moments.
+    pub worth: u32 = 0
+    /// A starred clip or one of the user's own marks comes first.
+    pub pinned: bool = false
+    pub starred: bool = false
+    /// Whether the user trimmed the clip by hand.
+    pub trimmed: bool = false
+    pub taped: bool = false
+    /// Whether its saved time can be trusted to say when its picture was.
+    pub trusted: bool = true
+    pub day: i64 = 0
+}
+
+/// The most a recap may be over its chosen length, in parts of one.
+pub const RECAP_OVER: u32 = 115
+/// The lengths offered, in seconds. 0 is everything.
+pub const RECAP_LENGTHS: [u32; 3] = [60, 120, 300]
+
+/// Days since 1970, local time. The same day the list's headings group by.
+pub fn day_of(ns: i64, zone: i64) -> i64 {
+    let s = ns / 1_000_000_000 + zone
+    if s >= 0 { s / 86_400 } else { -((-s + 86_399) / 86_400) }
+}
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// `Today`, `Yesterday` or `December 30`, as the list heads a day.
+pub fn day_name(day: i64, today: i64) -> str {
+    if day == today { return "Today" }
+    if day == today - 1 { return "Yesterday" }
+    let d = std.time.at_offset(std.time.Timestamp { ns: day * 86_400_000_000_000 }, 0).date
+    "${MONTHS[d.month.to_u64() - 1]} ${d.day.to_u64()}"
+}
+
+/// `2026-12-30`, the local day as it is written in a file's name.
+pub fn date_name(day: i64) -> str {
+    let d = std.time.at_offset(std.time.Timestamp { ns: day * 86_400_000_000_000 }, 0).date
+    "${d.year}-${pad2(d.month.to_u64())}-${pad2(d.day.to_u64())}"
+}
+
+/// `Recap of today`, or `Recap of <day name>` as the list heads that day.
+pub fn recap_title(day: i64, today: i64) -> str {
+    if day == today { return "Recap of today" }
+    "Recap of ${day_name(day, today)}"
+}
+
+priv fn pad2(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+priv fn digit(b: u8) -> i64 { if b >= '0' && b <= '9' { b.to_i64() - 48 } else { -1 } }
+
+/// Days since 1970 of a civil date.
+priv fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y2 = if m <= 2 { y - 1 } else { y }
+    let era = (if y2 >= 0 { y2 } else { y2 - 399 }) / 400
+    let yoe = y2 - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// The local seconds of Phial's time stamp in a file's name, or None when its name has none.
+priv fn stamp_of(source: str, stem: str) -> Option<i64> {
+    let at = source.len() + 1
+    if stem.len() < at + 19 || !stem.starts_with("${source} ") { return .None }
+    let b = stem
+    if b.byte(at + 4) != '-' || b.byte(at + 7) != '-' || b.byte(at + 10) != ' ' || b.byte(at + 13) != '.' || b.byte(at + 16) != '.' { return .None }
+    let y = digit(b.byte(at)) * 1000 + digit(b.byte(at + 1)) * 100 + digit(b.byte(at + 2)) * 10 + digit(b.byte(at + 3))
+    let mo = digit(b.byte(at + 5)) * 10 + digit(b.byte(at + 6))
+    let da = digit(b.byte(at + 8)) * 10 + digit(b.byte(at + 9))
+    let h = digit(b.byte(at + 11)) * 10 + digit(b.byte(at + 12))
+    let mi = digit(b.byte(at + 14)) * 10 + digit(b.byte(at + 15))
+    let s = digit(b.byte(at + 17)) * 10 + digit(b.byte(at + 18))
+    if y < 0 || mo < 1 || mo > 12 || da < 1 || da > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59 { return .None }
+    .Some(days_from_civil(y, mo, da) * 86_400 + h * 3600 + mi * 60 + s)
+}
+
+/// Whether a file's name and modified time say truly when its picture was. A copied file gets a
+/// new modified time, and a renamed one loses the stamp in its name, so when in doubt this says no.
+priv fn trusted_time(s: RecapSource, zone: i64) -> bool {
+    let stem = stem_of(s.path)
+    if !as_saved(s.source, stem) { return false }
+    let .Some(stamp) = stamp_of(s.source, stem) else { return false }
+    let local = s.saved / 1_000_000_000 + zone
+    let expected = if s.taped { stamp + (s.seconds + 0.5).to_i64() } else { stamp }
+    let diff = local - expected
+    let away = if diff < 0 { -diff } else { diff }
+    away <= 15
+}
+
+priv fn find_last(s: str, needle: str) -> Option<u64> {
+    if needle.len() == 0 || needle.len() > s.len() { return .None }
+    let found = Option<u64>.None
+    let i: u64 = 0
+    while i + needle.len() <= s.len() {
+        let same = true
+        for k in 0..needle.len() { if s.byte(i + k) != needle.byte(k) { same = false; break } }
+        if same { found = .Some(i) }
+        i += 1
+    }
+    found
+}
+
+/// All digits of `s` non-empty, and not empty.
+priv fn digits_only(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() { let b = s.byte(i); if b < '0' || b > '9' { return false } }
+    true
+}
+
+/// The base before a word suffix such as ` joined` or ` joined 2`.
+priv fn word_export(stem: str, suffix: str) -> Option<str> {
+    let .Some(at) = find_last(stem, suffix) else { return .None }
+    if at == 0 { return .None }
+    let rest = stem[at + suffix.len()..stem.len()]
+    if rest.len() == 0 { return .Some(stem[0..at].clone()) }
+    if rest.byte(0) == ' ' && digits_only(rest[1..rest.len()]) { return .Some(stem[0..at].clone()) }
+    .None
+}
+
+/// The base before ` (upright)` or ` (upright 2)`.
+priv fn paren_export(stem: str, word: str) -> Option<str> {
+    let needle = " (${word}"
+    let .Some(at) = find_last(stem, needle) else { return .None }
+    if at == 0 { return .None }
+    let rest = stem[at + needle.len()..stem.len()]
+    if rest == ")" { return .Some(stem[0..at].clone()) }
+    if rest.len() >= 2 && rest.byte(0) == ' ' && rest.byte(rest.len() - 1) == ')' {
+        let n = rest[1..rest.len() - 1]
+        if digits_only(n) { return .Some(stem[0..at].clone()) }
+    }
+    .None
+}
+
+/// The original's stem when this file is one of Phial's own exports.
+pub fn export_base(stem: str) -> Option<str> {
+    for suffix in [" joined", " highlights", " trim"] {
+        if word_export(stem, suffix) is .Some(base) { return .Some(base) }
+    }
+    for word in ["upright", "covered"] {
+        if paren_export(stem, word) is .Some(base) { return .Some(base) }
+    }
+    .None
+}
+
+priv fn dir_of(path: str) -> str {
+    let at: i64 = -1
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '\\' || b == '/' { at = i.to_i64() }
+    }
+    if at < 0 { "" } else { path[0..at.to_u64()].clone() }
+}
+
+priv fn in_recap_folder(path: str) -> bool {
+    let low = std.text.ascii_lower_str(path)
+    low.contains("\\recap\\") || low.contains("/recap/")
+}
+
+/// Whether an item is left out of every recap: a screenshot, another folder's clip, a recap, or
+/// one of Phial's exports while the file it came from is still there.
+pub fn left_out(item: RecapSource, files: [RecapSource]) -> bool {
+    if !item.video || item.other { return true }
+    if in_recap_folder(item.path) { return true }
+    let stem = stem_of(item.path)
+    let .Some(base) = export_base(stem) else { return false }
+    let low_base = std.text.ascii_lower_str(base)
+    let dir = std.text.ascii_lower_str(dir_of(item.path))
+    for f in files {
+        if f.path == item.path { continue }
+        if std.text.ascii_lower_str(stem_of(f.path)) != low_base { continue }
+        if f.source == item.source || std.text.ascii_lower_str(dir_of(f.path)) == dir { return true }
+    }
+    false
+}
+
+/// How many moments a file gives before doubles with a recording are settled.
+pub fn raw_count(s: RecapSource) -> u64 {
+    if s.seconds <= 0.0 { return 0 }
+    let length = (s.seconds * SECOND.to_f64() + 0.5).to_i64()
+    if s.taped { rated(s.marks, length).len() } else { 1 }
+}
+
+priv fn slice_changed(s: RecapSource, from: i64, to: i64) -> bool {
+    let length = (s.seconds * SECOND.to_f64() + 0.5).to_i64()
+    from > 0 || to < length
+}
+
+/// All moments of `files` that happened on `day`, before any length is chosen, in the order they
+/// happened. A clip already in a recording's chosen range is kept once.
+pub fn day_moments(files: [RecapSource], zone: i64, day: i64) -> Vec<RecapMoment> {
+    let out: Vec<RecapMoment> = []
+    for s in files {
+        if left_out(s, files) { continue }
+        if day_of(s.saved, zone) != day { continue }
+        if s.seconds <= 0.0 { continue }
+        let length = (s.seconds * SECOND.to_f64() + 0.5).to_i64()
+        if length <= 0 { continue }
+        let trusted = trusted_time(s, zone)
+        if s.taped {
+            let ranges = rated(s.marks, length)
+            let start_file = s.saved - length * 100
+            for h in ranges {
+                if h.to <= h.from { continue }
+                let start = start_file + h.from * 100
+                let end = start_file + h.to * 100
+                let pinned = s.starred || h.why == "Your mark"
+                out.push(RecapMoment {
+                    path: s.path.clone(), source: s.source.clone(), from: h.from, to: h.to, at: start
+                    start, end, why: h.why.clone(), worth: h.worth, pinned, starred: s.starred
+                    trimmed: false, taped: true, trusted, day
+                })
+            }
+        } else {
+            let from = 0i64
+            let to = length
+            let trimmed = false
+            if s.trim is .Some((a, b)) {
+                let fa = (a * SECOND.to_f64() + 0.5).to_i64()
+                let tb = (b * SECOND.to_f64() + 0.5).to_i64()
+                if fa >= 0 && tb > fa {
+                    let f = std.num.min(fa, length)
+                    let t = std.num.min(tb, length)
+                    if t > f { from = f; to = t; trimmed = slice_changed(s, from, to) }
+                }
+            }
+            let start_file = s.saved - length * 100
+            let start = start_file + from * 100
+            let end = start_file + to * 100
+            let own = s.marks.any({ m => m.what == .Own })
+            let pinned = s.starred || own
+            let why = if s.heading.len() > 0 { s.heading.clone() } else { s.source.clone() }
+            out.push(RecapMoment {
+                path: s.path.clone(), source: s.source.clone(), from, to, at: s.saved
+                start, end, why, worth: best_worth(s.marks, length), pinned, starred: s.starred
+                trimmed, taped: false, trusted, day
+            })
+        }
+    }
+
+    // A clip more than half inside a chosen range of a recording of the same game is the same
+    // moment. The recording wins, unless the clip is starred or trimmed by the user. When either
+    // file's time cannot be trusted, both stay.
+    let dropped = [false for _ in out]
+    let tapes: Vec<u64> = []
+    for i in 0..out.len() { if out[i].taped { tapes.push(i) } }
+    if tapes.len() > 0 {
+        for i in 0..out.len() {
+            let a = out[i]
+            if a.taped || dropped[i] { continue }
+            let clen = a.end - a.start
+            if clen <= 0 { continue }
+            let game = std.text.ascii_lower_str(a.source)
+            for t in 0..tapes.len() {
+                let j = tapes[t]
+                let b = out[j]
+                if dropped[j] || dropped[i] { continue }
+                if std.text.ascii_lower_str(b.source) != game { continue }
+                if !a.trusted || !b.trusted { continue }
+                let lo = std.num.max(a.start, b.start)
+                let hi = std.num.min(a.end, b.end)
+                if hi <= lo { continue }
+                if (hi - lo) * 2 > clen {
+                    if a.starred || a.trimmed {
+                        dropped[j] = true
+                    } else {
+                        dropped[i] = true
+                        break
+                    }
+                }
+            }
+        }
+    }
+    let kept: Vec<RecapMoment> = []
+    for i in 0..out.len() { if !dropped[i] { kept.push(out[i].clone()) } }
+    chronological(move kept)
+}
+
+/// Days that have at least two moments, newest first. Cheap because a day with fewer than two
+/// candidates is settled without looking further.
+pub fn days_with_recap(files: [RecapSource], zone: i64) -> Vec<i64> {
+    let days: Vec<i64> = []
+    let counts: Vec<u64> = []
+    let has_tape: Vec<bool> = []
+    for s in files {
+        if left_out(s, files) { continue }
+        let n = raw_count(s)
+        if n == 0 { continue }
+        let d = day_of(s.saved, zone)
+        let at = Option<u64>.None
+        for i in 0..days.len() { if days[i] == d { at = .Some(i) } }
+        if at is .Some(i) {
+            counts[i] += n
+            if s.taped { has_tape[i] = true }
+        } else {
+            days.push(d)
+            counts.push(n)
+            has_tape.push(s.taped)
+        }
+    }
+    let out: Vec<i64> = []
+    for i in 0..days.len() {
+        if counts[i] < 2 { continue }
+        // Only a recording can hide a clip as a double, so a day of clips is settled already.
+        if !has_tape[i] || day_moments(files, zone, days[i]).len() >= 2 { out.push(days[i]) }
+    }
+    let sorted = out.clone()
+    sorted.sort_by_key({ d => 0 - d })
+    sorted
+}
+
+priv fn str_less(a: str, b: str) -> bool {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a.byte(i) != b.byte(i) { return a.byte(i) < b.byte(i) }
+    }
+    a.len() < b.len()
+}
+
+/// In the order they happened, with ties settled by their places in their files.
+pub fn chronological(move list: Vec<RecapMoment>) -> Vec<RecapMoment> {
+    list.sort_by({ a, b =>
+        if a.at != b.at { if a.at < b.at { .Less } else { .Greater } }
+        else if a.path != b.path { if str_less(a.path, b.path) { .Less } else { .Greater } }
+        else if a.from != b.from { if a.from < b.from { .Less } else { .Greater } }
+        else if a.to != b.to { if a.to < b.to { .Less } else { .Greater } }
+        else if a.why != b.why { if str_less(a.why, b.why) { .Less } else { .Greater } }
+        else { .Equal }
+    })
+    list
+}
+
+/// The key a moment is left out by, in the panel and while saving.
+pub fn moment_key(m: RecapMoment) -> str { "${m.path}|${m.from}|${m.to}" }
+
+priv fn rank_before(a: RecapMoment, b: RecapMoment) -> Ordering {
+    if a.pinned != b.pinned { return if a.pinned { .Less } else { .Greater } }
+    if a.worth != b.worth { return if a.worth > b.worth { .Less } else { .Greater } }
+    if a.at != b.at { return if a.at < b.at { .Less } else { .Greater } }
+    if a.path != b.path { return if str_less(a.path, b.path) { .Less } else { .Greater } }
+    if a.from != b.from { return if a.from < b.from { .Less } else { .Greater } }
+    if a.to != b.to { return if a.to < b.to { .Less } else { .Greater } }
+    .Equal
+}
+
+/// What goes into a recap of the chosen length, in the order it happened. 0 is 1 minute, 1 is
+/// 2 minutes, 2 is 5 minutes and 3 is everything. Starred clips and the user's own marks come
+/// first, then what is worth more. A moment is never cut: the taking stops before it would go
+/// over the length by more than 15 %, and at most `RECAP_MOST` are taken.
+pub fn recap_choose(moments: [RecapMoment], choice: u32) -> Vec<RecapMoment> {
+    let ranked: Vec<RecapMoment> = []
+    for m in moments { ranked.push(m.clone()) }
+    ranked.sort_by({ a, b => rank_before(a, b) })
+    let all = choice >= 3
+    let budget = if all { 0i64 } else { RECAP_LENGTHS[std.num.min(choice.to_u64(), 2)].to_i64() * SECOND }
+    let limit = budget * RECAP_OVER.to_i64() / 100
+    let total: i64 = 0
+    let out: Vec<RecapMoment> = []
+    for m in ranked {
+        if out.len() >= RECAP_MOST { break }
+        let length = m.to - m.from
+        if !all && total + length > limit { break }
+        out.push(m.clone())
+        total += length
+    }
+    chronological(move out)
+}
+
+// ---- Tests -------------------------------------------------------------------------------------
+
+priv const HOUR_NS: i64 = 3_600_000_000_000
+priv const DAY_NS: i64 = 86_400_000_000_000
+/// A local day in 2026 that is the same in every zone, for tests with zone 0.
+priv const DAY: i64 = 20_644
+
+priv fn clip_source(path: str, game: str, day: i64, at_seconds: i64, length: f64) -> RecapSource {
+    let saved = day * DAY_NS + at_seconds * 1_000_000_000
+    RecapSource { path: path.clone(), source: game.clone(), video: true, saved, seconds: length, heading: game.clone() }
+}
+
+priv fn tape_source(path: str, game: str, day: i64, stamp_seconds: i64, length: i64, marks: [Mark]) -> RecapSource {
+    // The name carries the start, and `saved` the end, as Phial's recordings do.
+    let stamp_day = day_of(day * DAY_NS + stamp_seconds * 1_000_000_000, 0)
+    let secs = stamp_seconds % 86_400
+    let h = secs / 3600
+    let mi = secs % 3600 / 60
+    let s = secs % 60
+    let stem = "${game} ${date_name(stamp_day)} ${pad2(h.to_u64())}.${pad2(mi.to_u64())}.${pad2(s.to_u64())}"
+    let saved = day * DAY_NS + (stamp_seconds + length) * 1_000_000_000
+    RecapSource { path: "${game}\\${stem}.mp4", source: game.clone(), video: true, saved, seconds: length.to_f64(), marks: [m for m in marks], taped: true, heading: game.clone() }
+}
+
+priv fn synth_clip(path: str, game: str, saved: i64, length: f64, heading: str) -> RecapSource {
+    RecapSource { path: path.clone(), source: game.clone(), video: true, saved, seconds: length, heading: heading.clone() }
+}
+
+test "a day is the local calendar day and is named like the list" {
+    assert day_of(0, 0) == 0 && day_of(0, -3600) == -1
+    assert day_of(DAY_NS - 1, 0) == 0 && day_of(DAY_NS, 0) == 1
+    assert day_name(20_000, 20_000) == "Today" && day_name(19_999, 20_000) == "Yesterday"
+    assert date_name(20_644) == "2026-07-10"
+    assert recap_title(20_000, 20_000) == "Recap of today" && recap_title(19_999, 20_000) == "Recap of Yesterday"
+    // The same instant is a different local day east and west of Greenwich.
+    let late = 20_000 * DAY_NS + 23 * HOUR_NS
+    assert day_of(late, 0) != day_of(late, 3600) && day_of(late, 3600) == 20_001
+}
+
+test "screenshots, other folders, exports with their original and Recap files are left out" {
+    let original = clip_source("C:\\Clips\\DOOM\\a.mp4", "DOOM", DAY, 100, 20.0)
+    let joined = clip_source("C:\\Clips\\DOOM\\a joined.mp4", "DOOM", DAY, 200, 20.0)
+    let trimmed = clip_source("C:\\Clips\\DOOM\\a trim 2.mp4", "DOOM", DAY, 250, 20.0)
+    let upright = clip_source("C:\\Clips\\DOOM\\a (upright).mp4", "DOOM", DAY, 300, 20.0)
+    let lone = clip_source("C:\\Clips\\DOOM\\b joined.mp4", "DOOM", DAY, 400, 20.0)
+    let recap = clip_source("C:\\Clips\\Recap\\Recap 2026-07-10.mp4", "Recap", DAY, 500, 20.0)
+    let other = RecapSource { path: "D:\\Other\\DOOM\\o.mp4", source: "DOOM", video: true, saved: original.saved, seconds: 20.0, other: true }
+    let shot = RecapSource { path: "C:\\Clips\\DOOM\\s.png", source: "DOOM", video: false, saved: original.saved, seconds: 0.0 }
+    let files = [original.clone(), joined.clone(), trimmed.clone(), upright.clone(), lone.clone(), recap.clone(), other.clone(), shot.clone()]
+    assert left_out(joined, files) && left_out(trimmed, files) && left_out(upright, files)
+    assert left_out(recap, files) && left_out(other, files) && left_out(shot, files)
+    // Without its original, an export is the only thing left of that moment.
+    assert !left_out(lone, files)
+    assert export_base("a joined 2") == .Some("a") && export_base("a (covered 3)") == .Some("a")
+    let moms = day_moments(files, 0, DAY)
+    assert moms.len() == 2 && moms.any({ m => m.path.ends_with("a.mp4") }) && moms.any({ m => m.path.ends_with("b joined.mp4") })
+}
+
+test "a recording gives its best ranges with their worth, and a clip its kept trim" {
+    let marks = [Mark { at: 30 * SECOND, what: .Baron }, Mark { at: 80 * SECOND, what: .Kill }]
+    let rec = tape_source("", "DOOM", DAY, 10 * 3600, 120, marks)
+    rec.path = "DOOM\\DOOM 2026-07-10 10.00.00.mp4"
+    let clip = synth_clip("DOOM\\DOOM 2026-07-10 10.00.30.mp4", "DOOM", rec.saved - 10_000_000_000, 20.0, "My clip")
+    clip.trim = .Some((2.0, 8.0))
+    let moms = day_moments([rec, clip], 0, DAY)
+    // The clip's kept trim lies after the recording's chosen ranges here, so both stay.
+    assert moms.len() == 3
+    let baron = moms.any({ m => m.why == "Baron" && m.worth == 600 && m.taped })
+    let clip_m = moms.any({ m => m.why == "My clip" && m.from == 2 * SECOND && m.to == 8 * SECOND && m.trimmed })
+    assert baron && clip_m
+    let only_clip = synth_clip("DOOM\\a.mp4", "DOOM", DAY * DAY_NS + 100, 20.0, "Heading")
+    only_clip.trim = .Some((1.0, 4.0))
+    let one = day_moments([only_clip], 0, DAY)
+    assert one.len() == 1 && one[0].why == "Heading" && one[0].from == SECOND && one[0].to == 4 * SECOND
+}
+
+test "a clip more than half inside a recording range is kept once, and star or trim keeps the clip" {
+    // Recording from 10:00:00 for 100 s, with a kill at 50 s: range 40..55 s.
+    let rec = tape_source("DOOM\\DOOM 2026-07-10 10.00.00.mp4", "DOOM", DAY, 10 * 3600, 100, [Mark { at: 50 * SECOND, what: .Kill }])
+    // A 20 s clip saved at 10:00:52 covers 32..52: 12 s of its 20 s is in 40..55, more than half.
+    let inside = synth_clip("DOOM\\DOOM 2026-07-10 10.00.52.mp4", "DOOM", rec.saved - 48 * 1_000_000_000, 20.0, "Clip")
+    let first = day_moments([rec.clone(), inside.clone()], 0, DAY)
+    assert first.len() == 1 && first[0].taped && first[0].why == "Kill"
+    // The same clip starred wins instead.
+    let starred = inside.clone()
+    starred.starred = true
+    let second = day_moments([rec.clone(), starred], 0, DAY)
+    assert second.len() == 1 && !second[0].taped && second[0].why == "Clip"
+    // Trimmed by the user wins too.
+    let trimmed = inside.clone()
+    trimmed.trim = .Some((0.0, 19.0))
+    let third = day_moments([rec.clone(), trimmed], 0, DAY)
+    assert third.len() == 1 && !third[0].taped && third[0].trimmed
+    // At only half the clip inside, both stay: clip saved at 10:00:50 covers 30..50, 10 s of 20 inside 40..55.
+    let half = synth_clip("DOOM\\DOOM 2026-07-10 10.00.50.mp4", "DOOM", rec.saved - 50 * 1_000_000_000, 20.0, "Half")
+    assert day_moments([rec.clone(), half], 0, DAY).len() == 2
+    // Another game's clip in the same second is not a double.
+    let other = synth_clip("Halo\\Halo 2026-07-10 10.00.52.mp4", "Halo", inside.saved, 20.0, "Halo clip")
+    assert day_moments([rec.clone(), inside, other], 0, DAY).len() == 2
+}
+
+test "a renamed or copied file with an uncertain saved time keeps both" {
+    let rec = tape_source("DOOM\\DOOM 2026-07-10 10.00.00.mp4", "DOOM", DAY, 10 * 3600, 100, [Mark { at: 50 * SECOND, what: .Kill }])
+    // A clip whose name has no stamp was renamed (or copied): its saved time may not be when it was.
+    let renamed = synth_clip("DOOM\\Baron steal.mp4", "DOOM", rec.saved - 48 * 1_000_000_000, 20.0, "Baron steal")
+    let both = day_moments([rec.clone(), renamed], 0, DAY)
+    assert both.len() == 2
+    // A stamped clip whose modified time is hours off was copied.
+    let copied = synth_clip("DOOM\\DOOM 2026-07-10 10.00.52.mp4", "DOOM", rec.saved + 3 * HOUR_NS, 20.0, "Copied")
+    assert day_moments([rec.clone(), copied], 0, DAY).len() == 2
+    // A stamped recording whose end is far from its start plus length is unsure too.
+    let lying = rec.clone()
+    lying.saved = rec.saved + 5 * HOUR_NS
+    lying.path = "DOOM\\DOOM 2026-07-10 10.00.00.mp4"
+    let clip_there = synth_clip("DOOM\\DOOM 2026-07-10 15.00.52.mp4", "DOOM", lying.saved - 48 * 1_000_000_000, 20.0, "Clip")
+    assert day_moments([lying, clip_there], 0, DAY).len() == 2
+}
+
+test "choosing a length takes pinned moments then worth, stops before 15 percent over, and keeps time order" {
+    let base = DAY * DAY_NS
+    let all: Vec<RecapMoment> = []
+    // Twelve 15 s moments from 10:00, each worth its index * 10, with a deterministic order.
+    for i in 0..12i64 {
+        let s = synth_clip("DOOM\\a${i}.mp4", "DOOM", base + (36000 + i * 30) * 1_000_000_000, 15.0, "M${i}")
+        let m = day_moments([s], 0, DAY)[0].clone()
+        m.worth = (i * 10).to_u32()
+        all.push(m)
+    }
+    // One starred clip worth nothing comes in before all of them.
+    let star_src = synth_clip("DOOM\\star.mp4", "DOOM", base + 30_000 * 1_000_000_000, 15.0, "Star")
+    star_src.starred = true
+    let star = day_moments([star_src], 0, DAY)[0].clone()
+    all.push(star)
+    // 1 minute = 60 s, allowed 69 s: star plus the three best of the rest fit (4 * 15 = 60; 5 * 15 = 75 > 69).
+    let one = clip.recap_choose(all.clone(), 0)
+    assert one.len() == 4
+    assert one.any({ m => m.why == "Star" }) && one.any({ m => m.worth == 110 }) && one.any({ m => m.worth == 100 })
+    assert !one.any({ m => m.worth == 80 })
+    // In the order they happened: the star was at 08:20, the others from 10:00.
+    for i in 1..one.len() { assert one[i - 1].at <= one[i].at }
+    // 2 minutes: 9 * 15 = 135 <= 138, so nine fit, with all the best.
+    let two = clip.recap_choose(all.clone(), 1)
+    assert two.len() == 9
+    // 5 minutes and everything: all thirteen.
+    assert clip.recap_choose(all.clone(), 2).len() == 13 && clip.recap_choose(all.clone(), 3).len() == 13
+    // A single moment longer than the 15 % overrun is never cut.
+    let huge = synth_clip("DOOM\\long.mp4", "DOOM", base + 100_000 * 1_000_000_000, 500.0, "Long")
+    assert clip.recap_choose(day_moments([huge], 0, DAY), 0).len() == 0
+    // Ties are settled the same way every time.
+    let tied = clip.recap_choose(all.clone(), 1)
+    for i in 0..tied.len() {
+        let again = clip.recap_choose(all.clone(), 1)
+        assert tied[i].path == again[i].path && tied[i].from == again[i].from
+    }
+}
+
+test "more than fifty moments are cut from the least worthy" {
+    let base = DAY * DAY_NS
+    let all: Vec<RecapMoment> = []
+    for i in 0..60i64 {
+        let s = synth_clip("DOOM\\a${i}.mp4", "DOOM", base + (36000 + i) * 1_000_000_000, 1.0, "M${i}")
+        let m = day_moments([s], 0, DAY)[0].clone()
+        m.worth = i.to_u32()
+        all.push(m)
+    }
+    let picked = clip.recap_choose(all, 3)
+    assert picked.len() == 50
+    // The ten lowest worth are gone.
+    assert !picked.any({ m => m.worth < 10 }) && picked.any({ m => m.worth == 59 })
+}
+
+test "ties choose the same moments every time, whatever order they come in" {
+    let at = DAY * DAY_NS + 40_000 * 1_000_000_000
+    let inputs: Vec<RecapSource> = [
+        synth_clip("DOOM\\c.mp4", "DOOM", at, 20.0, "C")
+        synth_clip("DOOM\\a.mp4", "DOOM", at, 20.0, "A")
+        synth_clip("DOOM\\d.mp4", "DOOM", at, 20.0, "D")
+        synth_clip("DOOM\\b.mp4", "DOOM", at, 20.0, "B")
+    ]
+    let forward = day_moments(inputs.view_of(), 0, DAY)
+    let backward = day_moments([inputs[3].clone(), inputs[2].clone(), inputs[1].clone(), inputs[0].clone()], 0, DAY)
+    let a = clip.recap_choose(forward.view_of(), 0)
+    let b = clip.recap_choose(backward.view_of(), 0)
+    assert a.len() == 3
+    // 60 s of 69 allowed: three of the four 20 s moments, chosen by name when all else ties.
+    assert a[0].path.ends_with("a.mp4") && a[1].path.ends_with("b.mp4") && a[2].path.ends_with("c.mp4")
+    for i in 0..3 { assert a[i].path == b[i].path }
+}
+
+test "ten thousand clips settle their days without opening or scanning them" {
+    let files: Vec<RecapSource> = Vec.with_capacity(10_000)
+    for i in 0..10_000u64 {
+        files.push(synth_clip("C:\\Clips\\DOOM\\a${i}.mp4", "DOOM", DAY * DAY_NS + (40_000 + i.to_i64()) * 1_000_000_000, 20.0, "Clip"))
+    }
+    assert days_with_recap(files.view_of(), 0) == [DAY]
+}
+
+test "only days with at least two moments are offered a recap" {
+    let a = clip_source("C:\\Clips\\DOOM\\a.mp4", "DOOM", DAY, 100, 20.0)
+    let b = clip_source("C:\\Clips\\DOOM\\b.mp4", "DOOM", DAY, 200, 20.0)
+    let lone = clip_source("C:\\Clips\\DOOM\\c.mp4", "DOOM", DAY + 1, 100, 20.0)
+    let shot = RecapSource { path: "C:\\Clips\\DOOM\\s.png", source: "DOOM", video: false, saved: a.saved, seconds: 0.0 }
+    let days = days_with_recap([a.clone(), b.clone(), lone, shot], 0)
+    assert days == [DAY]
+    // A recording and a clip it already holds make one moment, not two.
+    let rec = tape_source("DOOM\\DOOM 2026-07-10 10.00.00.mp4", "DOOM", DAY, 10 * 3600, 100, [Mark { at: 50 * SECOND, what: .Kill }])
+    let inside = synth_clip("DOOM\\DOOM 2026-07-10 10.00.52.mp4", "DOOM", rec.saved - 48 * 1_000_000_000, 20.0, "Clip")
+    assert days_with_recap([rec, inside], 0).len() == 0
+}

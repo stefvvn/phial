@@ -5,6 +5,10 @@ namespace clip
 /// A stretch of a recording worth watching, in the recording's clock (100 ns), and why.
 @derive(Eq) pub struct Highlight { pub from: i64, pub to: i64, pub why: str }
 
+/// A stretch of a recording together with what it is worth, on the scale the best moments
+/// are chosen by. The user's own marks are worth most, then objectives and streaks.
+@derive(Eq) pub struct RatedHighlight { pub from: i64, pub to: i64, pub why: str, pub worth: u32 }
+
 /// How much is watched, more or less, before only the user's own marks are added.
 pub const HIGHLIGHT_BUDGET: i64 = 90 * SECOND
 priv const BEFORE: i64 = 10 * SECOND
@@ -52,6 +56,13 @@ priv fn add_streak(mut events: Vec<Event>, n: u32, first: i64, last: i64) {
 
 /// The best moments of `marks` in a recording `length` (100 ns) long, in the order they happen.
 pub fn highlights(marks: [Mark], length: i64) -> Vec<Highlight> {
+    let out: Vec<Highlight> = []
+    for r in rated(marks, length) { out.push(Highlight { from: r.from, to: r.to, why: r.why.clone() }) }
+    out
+}
+
+/// The best moments as `highlights` gives them, each with its worth. Ties are settled by time.
+pub fn rated(marks: [Mark], length: i64) -> Vec<RatedHighlight> {
     if length <= 0 || marks.len() == 0 { return [] }
     let sorted: Vec<Mark> = []
     for m in marks { sorted.push(m) }
@@ -124,7 +135,15 @@ pub fn highlights(marks: [Mark], length: i64) -> Vec<Highlight> {
         if time_of(chosen) >= free { break }
         add_range(mut chosen, e, length)
     }
-    [Highlight { from: r.from, to: r.to, why: r.why.clone() } for r in chosen]
+    [RatedHighlight { from: r.from, to: r.to, why: r.why.clone(), worth: r.worth } for r in chosen]
+}
+
+/// The worth of the best moment among `marks`, or 0 when there is none. Uses the same scale as
+/// the best moments themselves, for a saved clip whose heading is its reason.
+pub fn best_worth(marks: [Mark], length: i64) -> u32 {
+    let best: u32 = 0
+    for r in rated(marks, length) { if r.worth > best { best = r.worth } }
+    best
 }
 
 /// Adds what surrounds an event to `ranges`, which are in order and apart. What it overlaps or nearly touches
