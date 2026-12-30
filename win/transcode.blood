@@ -13,7 +13,7 @@ priv const H264_LEVEL_4_2: u32 = 42
 
 /// What Windows' source reader says of a film: the picture's size, its frame rate, how long it
 /// plays and whether it has sound. Used for films of other programs that Phial cannot parse.
-pub struct VideoInfo { pub w: u32, pub h: u32, pub fps: u32, pub seconds: f64, pub has_audio: bool }
+pub struct VideoInfo { pub w: u32, pub h: u32, pub fps: u32, pub seconds: f64, pub has_audio: bool, pub matrix: u32 = 0, pub range: u32 = 0 }
 
 /// Asks Media Foundation's source reader for the picture size, frame rate, length and presence
 /// of sound in `path`. None when Windows cannot open or read a video stream there.
@@ -38,6 +38,8 @@ pub fn video_info(path: str) -> Option<VideoInfo> needs { Os, std.Unsafe } {
     let h = 0u32
     let fps = 0u32
     let has_audio = false
+    let matrix = 0u32
+    let range = 0u32
     for idx in 0..16u64 {
         wr64(scratch, 88, 0)
         if Call.i3(method(reader, IMFSourceReader_GetNativeMediaType), reader, idx, 0, scratch + 88) < 0 { break }
@@ -60,6 +62,10 @@ pub fn video_info(path: str) -> Option<VideoInfo> needs { Os, std.Unsafe } {
                     let den = rate & 0xffff_ffff
                     if num > 0 && den > 0 { fps = std.num.clamp(std.f64.round(num.to_f64() / den.to_f64()).to_u32(), 1, 240) }
                 }
+                wr32(scratch, 112, 0)
+                if Call.guid_1(method(nat, IMFAttributes_GetUINT32), nat, [MF_MT_YUV_MATRIX], scratch + 112) >= 0 { matrix = rd32(scratch, 112) }
+                wr32(scratch, 116, 0)
+                if Call.guid_1(method(nat, IMFAttributes_GetUINT32), nat, [MF_MT_VIDEO_NOMINAL_RANGE], scratch + 116) >= 0 { range = rd32(scratch, 116) }
             } else if maj == MFMediaType_Audio {
                 has_audio = true
             }
@@ -82,7 +88,7 @@ pub fn video_info(path: str) -> Option<VideoInfo> needs { Os, std.Unsafe } {
             if ticks > 0 { seconds = ticks.to_f64() / 10_000_000.0 }
         }
     }
-    .Some(VideoInfo { w, h, fps, seconds, has_audio })
+    .Some(VideoInfo { w, h, fps, seconds, has_audio, matrix, range })
 }
 
 /// The lowest plain H.264 level that holds `w` by `h` at `fps` frames.
