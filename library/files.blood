@@ -231,18 +231,22 @@ pub fn trim(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool) ->
     }
 }
 
-priv fn trim_file(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool) -> str needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
-    let source = std.sys.Fs.open(path, .Read)?
-    defer std.sys.Fs.close_quiet(move source)
-    let whole = clip.parse(read_moov(source)?)?
-    let m = whole.cut((from * 10_000_000.0).to_i64(), (to * 10_000_000.0).to_i64()).with_audio(keep_game, keep_voice)
-    if m.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
+/// Saves several highlights of a recording as one clip beside it, keeping only the game, the
+/// microphone or both. An MKV stays one, and it never overwrites another file.
+pub fn save_ranges(path: str, ranges: [clip.Highlight], keep_game: bool, keep_voice: bool) -> str needs { std.sys.Fs } fails { TrimError } {
+    try { save_ranges_file(path, ranges, keep_game, keep_voice)? } catch {
+        clip.BadMovie { why } => fail TrimError { why: "This file cannot be saved: ${why}" }
+        std.sys.IoError { .. } => fail TrimError { why: "Could not write the highlights" }
+    }
+}
 
+/// Gives a new file beside `path` its `.part` first, and renames it only when it is whole.
+priv fn save_beside(source: std.os.Fd, path: str, m: clip.Movie, what: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let base = path[0..path.len() - 4].clone()
     let ending = if clip.is_mkv(path) { ".mkv" } else { ".mp4" }
-    let new = "${base} trim${ending}"
+    let new = "${base} ${what}${ending}"
     let n: u64 = 2
-    while std.sys.Fs.exists(new)? { new = "${base} trim ${n}${ending}"; n += 1 }
+    while std.sys.Fs.exists(new)? { new = "${base} ${what} ${n}${ending}"; n += 1 }
     let part = "${new}.part"
     let done = try { write_film(source, m, part, clip.is_mkv(path))?; true } catch { std.sys.IoError { .. } => false }
     if !done {
@@ -251,6 +255,26 @@ priv fn trim_file(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bo
     }
     std.sys.Fs.rename(part, new)?
     new
+}
+
+priv fn trim_file(path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool) -> str needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
+    let source = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move source)
+    let whole = clip.parse(read_moov(source)?)?
+    let m = whole.cut((from * 10_000_000.0).to_i64(), (to * 10_000_000.0).to_i64()).with_audio(keep_game, keep_voice)
+    if m.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
+    save_beside(source, path, m, "trim")?
+}
+
+priv fn save_ranges_file(path: str, ranges: [clip.Highlight], keep_game: bool, keep_voice: bool) -> str needs { std.sys.Fs } fails { clip.BadMovie, std.sys.IoError } {
+    let source = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move source)
+    let whole = clip.parse(read_moov(source)?)?
+    let times: Vec<(i64, i64)> = []
+    for r in ranges { times.push((r.from, r.to)) }
+    let joined = clip.join_ranges(whole, times).with_audio(keep_game, keep_voice)
+    if joined.streams.len() == 0 || joined.streams[0].chunks.len() == 0 { fail clip.BadMovie { why: "nothing is left" } }
+    save_beside(source, path, joined, "highlights")?
 }
 
 /// Losslessly trims `path` directly to `dst` (used by Discord export's fast path).
@@ -684,5 +708,40 @@ test "an upright file keeps what is known and is listed like a clip" {
         let .Some(c) = clip.box_at(bytes, a.2 + b.2) else { assert false; return }
         assert a.0 == "ftyp" && b.0 == "moov" && c.0 == "mdat" && c.2 == 8 + payload.len()
         assert bytes[a.2 + b.2 + 8..a.2 + b.2 + 8 + payload.len()] == payload
+    }
+}
+
+test "highlights are saved beside a clip as one new file, and never overwrite another" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_highlights")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path().clone()
+        let ok = try {
+            std.sys.Fs.make_dir_all("${root}\\DOOM")?
+            film_on_disk("${root}\\DOOM\\a.mp4", false)?
+            film_on_disk("${root}\\DOOM\\b.MKV", true)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok
+        let before = try { std.sys.Fs.read("${root}\\DOOM\\a.mp4")? } catch { std.sys.IoError { .. } => [] }
+        let ranges = [
+            clip.Highlight { from: 13 * clip.SECOND / 10, to: 19 * clip.SECOND / 10, why: "Kill" }
+            clip.Highlight { from: 33 * clip.SECOND / 10, to: 39 * clip.SECOND / 10, why: "Kill" }
+        ]
+        let first = try { save_ranges("${root}\\DOOM\\a.mp4", ranges.clone(), true, true)? } catch { TrimError { .. } => "" }
+        let second = try { save_ranges("${root}\\DOOM\\a.mp4", ranges.clone(), true, false)? } catch { TrimError { .. } => "" }
+        let mkv = try { save_ranges("${root}\\DOOM\\b.MKV", ranges, false, false)? } catch { TrimError { .. } => "" }
+        assert first.ends_with("a highlights.mp4") && second.ends_with("a highlights 2.mp4") && mkv.ends_with("b highlights.mkv")
+        let out1 = about(first)
+        let out2 = about(second)
+        let out3 = about(mkv)
+        assert out1.w == 320 && out1.h == 180 && out1.multi_audio
+        let seen = Item { path: first.clone(), source: "DOOM", video: true, bytes: 0, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+        measure(mut seen)
+        assert out1.lead == 0.8 && std.f64.abs(seen.seconds - 2.0) < 0.02
+        assert !out2.multi_audio && out3.w == 320 && !out3.multi_audio
+        let after = try { std.sys.Fs.read("${root}\\DOOM\\a.mp4")? } catch { std.sys.IoError { .. } => [] }
+        assert before == after
+        for e in entries("${root}\\DOOM") { assert !e.name.ends_with(".part") }
     }
 }

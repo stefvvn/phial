@@ -184,8 +184,14 @@ pub fn live_discord_estimate(s: State, o: Opened) -> clip.DiscordEstimate {
     clip.discord_estimate(dur, total, o.w, o.h, src_fps, o.hevc, trimmed, is_remixed(o), o.item.bytes, s.discord_limit(), has_audio)
 }
 
+/// Copy for Discord. While the highlights are played it is Save highlights: that key is never wider, so the others stay
+/// where they are, and Copy for Discord is still in the clip's menu.
 priv fn discord_key(s: State, o: Opened, compact: bool, mut v: ui.View<Msg>) needs { Skin } {
-    if o.item.video { discord_vessel_button(mut v, "discord", live_discord_estimate(s, o), s.exporting.is_some(), compact, .CopyDiscord) }
+    if o.item.taped && o.highlighting && o.highlights.len() > 0 {
+        let w = std.num.min(button_width(mut v, "Save highlights"), discord_most(mut v, s.discord_limit(), compact))
+        wide_button(mut v, "save_highlights", if o.saving_highlights { "Saving" } else { "Save highlights" }, .Glass, w, .SaveHighlights)
+        tell(mut v, "Save them as one new clip", .SaveHighlights)
+    } else if o.item.video { discord_vessel_button(mut v, "discord", live_discord_estimate(s, o), s.exporting.is_some(), compact, .CopyDiscord) }
 }
 
 priv fn file_actions(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) needs { Skin } {

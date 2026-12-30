@@ -1129,3 +1129,63 @@ test "the menu offers Save upright only for videos" {
     let w2 = drawn_at(d2, [1280.0, 800.0])
     assert w2.rect_of(panel.child("upright")).is_none()
 }
+
+test "Save highlights is offered for a recording with highlights, fits at every width, and sends its message" {
+    // In the clip's menu it is there only for a recording that has highlights.
+    let plain = some_clip("a.mp4", true)
+    let d0 = Drawn { s: State { host: 0, settings: clip.Settings {}, items: [plain.clone()], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0 }) } }
+    let w0 = drawn_at(d0, [760.0f32, 540.0])
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    assert w0.rect_of(panel.child("save_highlights")).is_none()
+    let recorded = some_clip("b.mp4", true)
+    recorded.taped = true
+    let d = Drawn { s: State { host: 0, settings: clip.Settings {}, items: [recorded.clone()], page: .Clips, menu: .Some(Menu { index: 0, x: 300.0, y: 780.0 }) } }
+    let w = drawn_at(d, [760.0f32, 540.0])
+    let .Some(row) = w.rect_of(panel.child("save_highlights")) else { assert false; return }
+    let .Some(all) = w.rect_of(panel) else { assert false; return }
+    assert all.y >= 0.0 && all.y + all.h <= 540.0
+    press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SaveHighlights
+
+    // Under the clip it takes the place of Copy for Discord while Highlights is on, trimmed or not.
+    for wide in [760.0f32, 1122.0, 1900.0] { for cut in [false, true] {
+        let item = some_clip("c.mp4", true)
+        item.taped = true
+        item.seconds = 20.0
+        let d = on_page(item.clone(), [item], false)
+        if cut { change(mut d, { mut o => o.from = 1.0; o.to = 18.0 }) }
+        let page = ui.key("window").child("root").child("clip")
+        let off = drawn_at(d, [wide, 790.0])
+        let keys = if off.rect_of(page.child("actions_stack")).is_some() { page.child("actions_stack").child("actions") } else { page.child("actions").child("side") }
+        assert off.rect_of(keys.child("save_highlights")).is_none() && off.rect_of(keys.child("discord")).is_some()
+        change(mut d, { mut o => o.highlighting = true })
+        let on = drawn_at(d, [wide, 790.0])
+        let two = on.rect_of(page.child("actions_stack")).is_some()
+        let row_id = if two { page.child("actions_stack").child("actions") } else { page.child("actions").child("side") }
+        let .Some(r) = on.rect_of(row_id.child("save_highlights")) else { assert false; return }
+        assert r.x >= 0.0 && r.x + r.w <= wide - EDGE + 0.6 && r.y >= 0.0 && r.y + r.h <= 790.0
+        assert on.rect_of(row_id.child("discord")).is_none()
+        // Nothing to the right of it moves.
+        for k in ["copy", "show", "delete"] {
+            if off.rect_of(keys.child(k)) is .Some(a) { let .Some(b) = on.rect_of(row_id.child(k)) else { assert false; return }; assert std.f32.abs(a.x - b.x) < 0.6 }
+        }
+        if two { assert r.w <= wide }
+        else {
+            let .Some(s) = on.rect_of(row_id) else { assert false; return }
+            let .Some(f) = on.rect_of(page.child("actions").child("fill")) else { assert false; return }
+            assert s.x >= f.x + f.w && s.x + s.w <= wide - EDGE + 0.6
+            assert r.x >= s.x - 0.6
+        }
+        press_at(mut d, mut on, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+        assert d.said.any({ m => m is .SaveHighlights })
+    } }
+    // A recording without highlights never offers it, even with Highlights on and trimmed.
+    let quiet = some_clip("d.mp4", false)
+    quiet.taped = true
+    let d = on_page(quiet.clone(), [quiet], false)
+    change(mut d, { mut o => o.from = 1.0; o.to = 18.0; o.highlighting = true })
+    let w = drawn_at(d, [1900.0f32, 790.0])
+    let page = ui.key("window").child("root").child("clip")
+    let row_id = if w.rect_of(page.child("actions_stack")).is_some() { page.child("actions_stack").child("actions") } else { page.child("actions").child("side") }
+    assert w.rect_of(row_id.child("save_highlights")).is_none()
+}
