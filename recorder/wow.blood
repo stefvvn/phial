@@ -90,6 +90,7 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                 let at = now
                 if t.bytes.len() > 0 {
                     saw_log_write = true
+                    s.page.set(.HeardWow, clip.heard_slot(win.day_seconds()))
                     let prev_phase = game.phase
                     let text = std.text.from_utf8_lossy(t.bytes.view_of())
                     let (news, highs) = game.hear(text, at)

@@ -96,6 +96,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     let _ = win.Api.co_initialize(0, 2)
     stay_awake()
     let page = try { win.Page.create()? } catch { win.Error { .. } => return 1 }
+    page.set(.HeardTimes, win.HEARD_TIMES)
     let settings = win.load_settings()
     set_autostart(settings.autostart)
     let resolved = clip.effective_named(settings, "", "")

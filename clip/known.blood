@@ -1,0 +1,200 @@
+/// What Phial knows of the games it understands: what is marked, what a recording follows and
+/// what each needs. The times the recorder last heard from them are kept on its shared page.
+namespace clip
+
+/// One game Phial knows, or every other game.
+@derive(Eq) pub struct Known {
+    /// The key its settings and rows use: `lol`, `cs2`, `wow` or `other`.
+    pub key: str
+    pub name: str
+    /// One short phrase for the row.
+    pub brief: str
+    /// What is marked on the timeline, in words.
+    pub marked: str
+    /// The kinds of marks its own integration can make, as bits of `What.number()`. Own marks and
+    /// reactions are in `other`.
+    pub kinds: u32
+    /// What an automatic recording follows.
+    pub follows: str
+    /// What the integration needs, without a leading "Needs " or full stop.
+    pub needs: str
+    /// Whether the recorder hears from this game and keeps a last-heard time for it.
+    pub hears: bool
+}
+
+/// One bit for each kind of mark in `list`.
+priv fn kinds_of(list: [What]) -> u32 {
+    let bits: u32 = 0
+    for what in list { bits |= 1u32 << what.number() }
+    bits
+}
+
+/// The games Phial understands, then all the others.
+pub fn known() -> [Known; 4] {
+    [
+        Known {
+            key: "lol"
+            name: "League of Legends"
+            brief: "Kills, deaths, objectives, win or loss"
+            marked: "Marks kills, assists, deaths, dragons, Barons, other objectives, towers, inhibitors, win or loss."
+            kinds: kinds_of([.Kill, .Assist, .Death, .Dragon, .Baron, .Objective, .Tower, .Inhibitor, .Victory, .Defeat])
+            follows: "the whole time the game runs"
+            needs: "nothing"
+            hears: true
+        }
+        Known {
+            key: "cs2"
+            name: "Counter-Strike 2"
+            brief: "Kills, headshots, assists, deaths"
+            marked: "Marks kills, headshots, assists and deaths."
+            kinds: kinds_of([.Kill, .Headshot, .Assist, .Death])
+            follows: "each live match"
+            needs: "a small file in its cfg folder from Phial; restart the game to load it"
+            hears: true
+        }
+        Known {
+            key: "wow"
+            name: "World of Warcraft"
+            brief: "Bosses, Mythic+, Arena, deaths, PvP kills"
+            marked: "Marks deaths, PvP kills, boss kills and wipes, Mythic+ and Arena results, with named signs."
+            kinds: kinds_of([.Kill, .Death, .Victory, .Defeat])
+            follows: "logged encounters, Mythic+ runs and Arena matches"
+            needs: "a combat log: type /combatlog in the game or set it in its options"
+            hears: true
+        }
+        Known {
+            key: "other"
+            name: "Every other game"
+            brief: "No kills; your marks and reactions"
+            marked: "No kills are known for other games; your own marks and reactions show."
+            kinds: kinds_of([.Own, .Laugh, .Shout])
+            follows: "any game's whole run, and any game can be recorded or clipped"
+            needs: "nothing; auto clips save laughter and reactions when those are switched on"
+            hears: false
+        }
+    ]
+}
+
+/// The three games the recorder hears from, besides the kinds every clip can have.
+pub fn hears_from(k: Known) -> bool { k.hears }
+
+/// What the row says at the right.
+pub fn known_state(k: Known, marks_on: bool, wow_missing: bool) -> str {
+    if !k.hears { return "Clips and recordings" }
+    if !marks_on { return "Marks off" }
+    if k.key == "wow" && wow_missing { return "Not heard while it ran" }
+    "Marks on"
+}
+
+/// Seconds since local midnight, with 1 added so that midnight is not `NO_HEARD`.
+pub fn heard_slot(seconds: u64) -> u64 { seconds % 86_400 + 1 }
+
+/// `8:41 PM` for the seconds since midnight, `0` to `86399`.
+pub fn clock_of_day(seconds: u64) -> str {
+    let s = seconds % 86_400
+    let h = s / 3600
+    let m = s % 3600 / 60
+    "${if h % 12 == 0 { 12 } else { h % 12 }}:${if m < 10 { "0" } else { "" }}${m} ${if h < 12 { "AM" } else { "PM" }}"
+}
+
+/// The last-heard line. `None` when there is no new recorder to tell, `Some(0)` when nothing
+/// was heard yet, or the slot value from `heard_slot`.
+pub fn heard_text(slot: Option<u64>) -> str {
+    if slot is .Some(v) {
+        if v == 0 { return "Nothing heard yet" }
+        "Last heard from it today, ${clock_of_day(v - 1)}"
+    } else { "" }
+}
+
+/// The short lines under an open row.
+pub fn known_lines(k: Known, marks_on: bool, heard: Option<u64>) -> Vec<str> {
+    let lines: Vec<str> = []
+    lines.push(k.marked.clone())
+    lines.push("A recording follows ${k.follows}.")
+    lines.push("Needs ${k.needs}. Marks are ${if marks_on { "on" } else { "off" }}.")
+    if k.hears {
+        let at = heard_text(heard)
+        if at.len() > 0 { lines.push(at) }
+    }
+    lines
+}
+
+priv fn fixture_cs(kills: i64, assists: i64, deaths: i64, health: i64, headshots: i64) -> str {
+    "{\"provider\":{\"steamid\":\"1\"},\"map\":{\"name\":\"de_mirage\",\"phase\":\"live\"},\"player\":{\"steamid\":\"1\",\"activity\":\"playing\",\"match_stats\":{\"kills\":${kills},\"assists\":${assists},\"deaths\":${deaths}},\"state\":{\"health\":${health},\"round_killhs\":${headshots}}}}"
+}
+
+priv fn fixture_lol_payload(time: f64, events: str) -> str {
+    "{\"activePlayer\":{\"riotId\":\"Faker#KR1\",\"riotIdGameName\":\"Faker\",\"summonerName\":\"Faker\"},\"gameData\":{\"gameMode\":\"CLASSIC\",\"gameTime\":${time},\"mapName\":\"Map11\"},\"events\":{\"Events\":[${events}]}}"
+}
+
+test "the table holds every kind of mark the code can produce" {
+    let table = known()
+    assert table.len() == 4
+    assert table[0].name == "League of Legends" && table[1].name == "Counter-Strike 2"
+    assert table[2].name == "World of Warcraft" && table[3].name == "Every other game"
+    assert table[0].hears && table[1].hears && table[2].hears && !table[3].hears
+
+    // Every kind the file format knows is in the table.
+    let all: u32 = 0
+    for k in table { all |= k.kinds }
+    let n: u32 = 0
+    while what_of(n) is .Some(_) {
+        assert (all >> n) & 1 == 1
+        n += 1
+    }
+    assert n == 14
+
+    // Counter-Strike really makes kills, headshots, assists and deaths.
+    let cs = Match {}
+    let _ = cs.hear(fixture_cs(7, 1, 4, 100, 0), 1)
+    let cs_bits: u32 = 0
+    for m in cs.hear(fixture_cs(10, 2, 4, 80, 1), 2) { cs_bits |= 1u32 << m.what.number() }
+    for m in cs.hear(fixture_cs(10, 2, 4, 0, 1), 3) { cs_bits |= 1u32 << m.what.number() }
+    assert cs_bits == table[1].kinds
+
+    // League really makes its kills, objectives and results.
+    let lol = LolMatch {}
+    let _ = lol.hear(fixture_lol_payload(100.0, ""), 100 * SECOND)
+    let events = "{\"EventID\":1,\"EventName\":\"ChampionKill\",\"EventTime\":190.0,\"KillerName\":\"Faker\",\"VictimName\":\"A\",\"Assisters\":[]},{\"EventID\":2,\"EventName\":\"ChampionKill\",\"EventTime\":191.0,\"KillerName\":\"Ally\",\"VictimName\":\"B\",\"Assisters\":[\"Faker\"]},{\"EventID\":3,\"EventName\":\"ChampionKill\",\"EventTime\":192.0,\"KillerName\":\"Enemy\",\"VictimName\":\"Faker\",\"Assisters\":[]},{\"EventID\":4,\"EventName\":\"DragonKill\",\"EventTime\":193.0,\"KillerName\":\"Faker\",\"DragonType\":\"Fire\"},{\"EventID\":5,\"EventName\":\"BaronKill\",\"EventTime\":194.0,\"KillerName\":\"Faker\"},{\"EventID\":6,\"EventName\":\"HeraldKill\",\"EventTime\":195.0,\"KillerName\":\"Faker\"},{\"EventID\":7,\"EventName\":\"TurretKilled\",\"EventTime\":196.0,\"KillerName\":\"Minion\"},{\"EventID\":8,\"EventName\":\"InhibKilled\",\"EventTime\":197.0,\"KillerName\":\"Faker\"},{\"EventID\":9,\"EventName\":\"GameEnd\",\"EventTime\":198.0,\"Result\":\"Win\"},{\"EventID\":10,\"EventName\":\"GameEnd\",\"EventTime\":199.0,\"Result\":\"Lose\"}"
+    let lol_bits: u32 = 0
+    let (news, _) = lol.hear(fixture_lol_payload(200.0, events), 200 * SECOND)
+    for m in news { lol_bits |= 1u32 << m.what.number() }
+    assert lol_bits == table[0].kinds
+
+    // World of Warcraft really makes deaths, PvP kills and encounter results.
+    let wow = WowMatch {}
+    let log = "12/25/2026 19:00:00.000-5  PARTY_KILL,Player-1100-0000AAAA,\"Me\",0x511,0x0,Player-1100-0000BBBB,\"Foe1\",0x548,0x0\n12/25/2026 19:00:01.000-5  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Player-1100-0000AAAA,\"Me\",0x511,0x0,0\n12/25/2026 19:00:02.000-5  ENCOUNTER_END,1,\"Boss\",15,20,1\n12/25/2026 19:00:03.000-5  ENCOUNTER_END,1,\"Boss\",15,20,0\n"
+    let (news, _) = wow.hear(log, 50 * SECOND)
+    let wow_bits: u32 = 0
+    for m in news { wow_bits |= 1u32 << m.what.number() }
+    assert wow_bits == table[2].kinds
+}
+
+test "what the rows say and the times they keep" {
+    let table = known()
+    let lol = table[0]
+    let cs = table[1]
+    let wow = table[2]
+    let other = table[3]
+    assert known_state(lol, true, false) == "Marks on" && known_state(lol, false, false) == "Marks off"
+    assert known_state(cs, true, true) == "Marks on" && known_state(cs, false, true) == "Marks off"
+    assert known_state(wow, true, false) == "Marks on" && known_state(wow, true, true) == "Not heard while it ran"
+    assert known_state(wow, false, true) == "Marks off" && known_state(other, true, false) == "Clips and recordings"
+
+    assert heard_slot(0) == 1 && heard_slot(86_400) == 1 && heard_slot(20 * 3600 + 41 * 60) == 20 * 3600 + 41 * 60 + 1
+    assert clock_of_day(0) == "12:00 AM" && clock_of_day(13 * 3600 + 5 * 60) == "1:05 PM"
+    assert clock_of_day(20 * 3600 + 41 * 60) == "8:41 PM" && clock_of_day(12 * 3600) == "12:00 PM"
+    assert heard_text(.None) == "" && heard_text(.Some(0)) == "Nothing heard yet"
+    assert heard_text(.Some(heard_slot(20 * 3600 + 41 * 60))) == "Last heard from it today, 8:41 PM"
+
+    let lines = known_lines(lol, true, .Some(0))
+    assert lines.len() == 4 && lines[0].contains("dragons") && lines[1].contains("whole time the game runs")
+    assert lines[2].contains("Marks are on") && lines[3] == "Nothing heard yet"
+    assert known_lines(cs, false, .None).len() == 3 && known_lines(cs, false, .None)[2].contains("Marks are off")
+    let wow_lines = known_lines(wow, true, .Some(heard_slot(20 * 3600 + 41 * 60)))
+    assert wow_lines.len() == 4 && wow_lines[3] == "Last heard from it today, 8:41 PM"
+    let other_lines = known_lines(other, true, .Some(0))
+    assert other_lines.len() == 3 && other.marked.contains("No kills") && other.follows.contains("any game can be recorded")
+    assert other.needs.contains("laughter") && other.needs.contains("reactions") && other.needs.contains("switched on")
+    assert other_lines[2].contains("Marks are on")
+}

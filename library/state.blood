@@ -91,6 +91,8 @@ pub enum Msg {
     Highlights
     /// Switches the active Settings category tab (0..=5).
     SettingsTab { tab: u32 }
+    /// Opens or closes the lines under one of the known games.
+    Known { index: u64 }
     /// Something on the preview of a theme was touched.
     Sample { touch: Touch }
     /// A cap of the bar was pressed, and its place is this far from there. Then it is dragged.
@@ -397,6 +399,16 @@ pub const RECAP_LIST_H: f32 = 240.0
     pub wow_log_missing: bool = false
     /// How many clips were asked for since the recorder started.
     pub asked: u64 = 0
+    /// When each game was last heard from in this run, or None when no new recorder keeps it.
+    pub heard_cs: Option<u64> = .None
+    pub heard_lol: Option<u64> = .None
+    pub heard_wow: Option<u64> = .None
+}
+
+/// The last-heard times to show. Nothing when no recorder runs or an older one keeps no times.
+pub fn heard_slots(running: bool, kept: u64, cs: u64, lol: u64, wow: u64) -> (Option<u64>, Option<u64>, Option<u64>) {
+    if !running || !win.heard_kept(kept) { (Option<u64>.None, Option<u64>.None, Option<u64>.None) }
+    else { (.Some(cs), .Some(lol), .Some(wow)) }
 }
 
 /// Drive space and eligible auto-recording usage, fetched on the worker thread.
@@ -506,6 +518,8 @@ pub struct State {
     pub settings: clip.Settings
     /// Active category tab in Settings: 0 Recording, 1 Auto & Games, 2 Audio, 3 Integrations, 4 Appearance, 5 About.
     pub settings_tab: u32 = 0
+    /// Which game's lines are open under "What Phial knows of your games".
+    pub known_open: Option<u64> = .None
     /// Keep Custom selected after a manual edit, even if the values match a preset.
     pub custom: bool = false
     /// The volume that `Mute` goes back to.
@@ -1013,6 +1027,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
         .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.settings_tab = std.num.min(tab, 5); s.keep_sample() }
+        .Known { index } => s.known_open = if s.known_open == .Some(index) { .None } else { .Some(index) }
         .Trim => {
             let job = if s.open is .Some(o) {
                 if o.trimming { Option<Job>.None }
@@ -2157,6 +2172,10 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         s.trouble = .Some(trouble)
         r.wow_log_missing = r.running && (p.get(.WowLog) & win.WOW_LOG_MISSING) != 0
         r.asked = p.get(.Asked)
+        let (cs, lol, wow) = heard_slots(r.running, p.get(.HeardTimes), p.get(.HeardCs), p.get(.HeardLol), p.get(.HeardWow))
+        r.heard_cs = cs
+        r.heard_lol = lol
+        r.heard_wow = wow
         let saved = p.get(.Saved)
         p.close()
         if saved != s.saved { s.saved = saved; s.rescan(d) }
@@ -3171,6 +3190,21 @@ test "a request or a saved clip tells the welcome page the recorder heard it" {
     assert welcome_signal(0, 0, 1, 0)
     assert welcome_signal(5, 2, 5, 3)
     assert !welcome_signal(5, 2, 5, 2)
+}
+
+test "an older recorder or none leaves the last-heard line out, and a new one keeps nothing heard at zero" {
+    let none = heard_slots(false, win.HEARD_TIMES, 10, 20, 30)
+    assert none == (Option<u64>.None, Option<u64>.None, Option<u64>.None)
+    let old = heard_slots(true, 0, 10, 20, 30)
+    assert old == (Option<u64>.None, Option<u64>.None, Option<u64>.None)
+    let fresh = heard_slots(true, win.HEARD_TIMES, 0, 0, 0)
+    assert fresh == (Option<u64>.Some(0), Option<u64>.Some(0), Option<u64>.Some(0))
+    let (fc, fl, fw) = fresh
+    assert fc == .Some(0) && fl == .Some(0) && fw == .Some(0)
+    let heard = heard_slots(true, win.HEARD_TIMES, 1, 2, 3)
+    assert heard == (Option<u64>.Some(1), Option<u64>.Some(2), Option<u64>.Some(3))
+    let (oc, ol, ow) = old
+    assert clip.heard_text(fl) == "Nothing heard yet" && clip.heard_text(ol) == "" && oc.is_none() && ow.is_none()
 }
 
 priv fn profile_item(move path: str, move source: str, move program: str) -> Item {
