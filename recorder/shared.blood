@@ -30,6 +30,9 @@ pub struct AutoFeed {
 
 pub struct Control {
     pub settings: clip.Settings
+    /// The settings in force for the game in the picture, with its profile laid over the general
+    /// ones. Resolved when the game or the settings change, never for each frame.
+    pub video: clip.Settings = clip.Settings {}
     /// Counts settings changes, so the recording starts again with the new ones.
     pub version: u64 = 0
     pub quit: bool = false
@@ -84,6 +87,8 @@ pub struct Control {
     pub hearing_voices: bool = false
     /// Goes up when the settings are read again, as `voice.bin` may be there then.
     pub model_check: u64 = 0
+    /// Clips asked for or being written. The ring waits for them before it starts again.
+    pub saving: u32 = 0
 }
 
 pub struct Shared {
@@ -108,9 +113,30 @@ pub struct Shared {
     pub auto_wake: u64
 }
 
-/// Resolves the four game settings from the settings now, for the game the recorder knows.
+/// Whether both settings describe the same capture: every encoder and ring choice except the GPU.
+pub fn same_capture(a: clip.Settings, b: clip.Settings) -> bool {
+    a.height == b.height && a.fps == b.fps && a.mbps == b.mbps && a.hevc == b.hevc
+        && a.seconds == b.seconds && a.display == b.display
+}
+
+/// What the video task does about the settings in force compared with those in use.
+@derive(Copy, Eq) pub enum RingChange { Nothing, Wait, Restart }
+
+/// Starts the ring again only when the resolved values really differ, and never while a recording
+/// is open or a clip is being saved. A change that does not fit waits for its turn.
+pub fn ring_change(in_use: clip.Settings, resolved: clip.Settings, recording: bool, saving: bool) -> RingChange {
+    if same_capture(in_use, resolved) && in_use.gpu_adapter == resolved.gpu_adapter { return .Nothing }
+    if recording || saving { return .Wait }
+    .Restart
+}
+
+/// Resolves the game settings from the settings now, for the game the recorder knows, and lays the
+/// game's own values over the general ones for the video task.
 pub fn resolve_game(mut c: Control) {
     c.game_settings = clip.effective_named(c.settings, c.profile_key, c.profile_name)
+    let next = clip.video_settings(c.settings, c.profile_key, c.profile_name)
+    if !same_capture(c.video, next) { c.version += 1 }
+    c.video = next
 }
 
 /// The game closed: what is recorded now is the desktop, which goes by the global settings.
@@ -160,6 +186,117 @@ test "the settings the recorder reads keep the other folders" {
     assert again.other_folders == c.settings.other_folders
     // An older settings file without them has none.
     assert clip.Settings.read("{\"seconds\":60}").other_folders.len() == 0
+}
+
+test "the ring starts again only if resolved values differ, and never while recording or saving" {
+    let base = clip.Settings { seconds: 120, height: 1080, fps: 60, mbps: 15, hevc: false, display: 0, gpu_adapter: "" }
+    for recording in [false, true] { for saving in [false, true] {
+        assert ring_change(base, base, recording, saving) == .Nothing
+        let unrelated = base.clone()
+        unrelated.auto_limit = 10
+        unrelated.microphone = true
+        unrelated.file_format = "mkv"
+        assert ring_change(base, unrelated, recording, saving) == .Nothing
+    } }
+    let changes: Vec<clip.Settings> = []
+    let c = base.clone(); c.seconds = 60; changes.push(c)
+    let c = base.clone(); c.height = 720; changes.push(c)
+    let c = base.clone(); c.fps = 30; changes.push(c)
+    let c = base.clone(); c.mbps = 8; changes.push(c)
+    let c = base.clone(); c.hevc = true; changes.push(c)
+    let c = base.clone(); c.display = 1; changes.push(c)
+    let c = base.clone(); c.gpu_adapter = "Test GPU|10de:2684:1234:a1"; changes.push(c)
+    for resolved in changes {
+        assert ring_change(base, resolved, false, false) == .Restart
+        assert ring_change(base, resolved, false, true) == .Wait
+        assert ring_change(base, resolved, true, false) == .Wait
+        assert ring_change(base, resolved, true, true) == .Wait
+    }
+}
+
+priv fn enter_game(mut c: Control, pid: u32, key: str, name: str) {
+    c.game = pid
+    c.profile_pid = pid
+    c.profile_key = key.clone()
+    c.profile_name = name.clone()
+    resolve_game(mut c)
+}
+
+test "a game's profile stays through alt-tab, follows a second game, and the general values come back on closing" {
+    let s = clip.Settings { seconds: 120, height: 1080, fps: 60, mbps: 15, hevc: false }
+    s.profiles = [
+        clip.Profile { program: "doom", name: "DOOM", seconds: .Some(60), height: .Some(720), fps: .Some(30), mbps: .Some(8), hevc: .Some(true) }
+        clip.Profile { program: "hades", name: "Hades", seconds: .Some(300), fps: .Some(120) }
+    ]
+    let c = Control { settings: s.clone(), target: .Display(0), video: clip.video_settings(s.clone(), "", "") }
+    assert c.video.seconds == 120 && c.video.fps == 60 && c.version == 0
+    // Game starts: its values are resolved once and differ from those in use.
+    enter_game(mut c, 10, "doom", "DOOM")
+    assert c.video.seconds == 60 && c.video.height == 720 && c.video.fps == 30 && c.video.mbps == 8 && c.video.hevc
+    assert c.version == 1 && ring_change(s, c.video.clone(), false, false) == .Restart
+    let doom = c.video.clone()
+    // Alt-tab to the desktop while its process runs: its profile stays.
+    c.game = 0
+    assert c.video.seconds == 60 && c.version == 1 && ring_change(doom, c.video.clone(), false, false) == .Nothing
+    // Back to it: resolved again is the same, so nothing starts again.
+    enter_game(mut c, 10, "doom", "DOOM")
+    assert c.video.seconds == 60 && c.version == 1 && ring_change(doom, c.video.clone(), false, false) == .Nothing
+    // A second game takes the profile; its own differs from the one in use.
+    enter_game(mut c, 20, "hades", "Hades")
+    assert c.video.seconds == 300 && c.video.height == 1080 && c.video.fps == 120 && c.video.mbps == 15 && !c.video.hevc
+    assert c.version == 2 && ring_change(doom, c.video.clone(), false, false) == .Restart
+    let hades = c.video.clone()
+    // Closing it returns the general values the same way, and waits if a recording is open.
+    drop_profile(mut c)
+    assert c.video.seconds == 120 && c.video.height == 1080 && c.video.fps == 60 && !c.video.hevc
+    assert c.version == 3 && ring_change(hades, c.video.clone(), false, false) == .Restart
+    assert ring_change(hades, c.video.clone(), true, false) == .Wait
+    // Closing the first too changes nothing more once the general values are back.
+    drop_profile(mut c)
+    assert c.version == 3
+    // Its own values return when it comes back, and a change waits until a clip being saved is finished.
+    enter_game(mut c, 10, "doom", "DOOM")
+    assert c.video.seconds == 60 && c.version == 4 && ring_change(doom, c.video.clone(), false, false) == .Nothing
+    assert ring_change(hades, c.video.clone(), false, true) == .Wait
+    drop_profile(mut c)
+    assert c.video.seconds == 120 && c.version == 5
+}
+
+test "settings changed while a game runs only change the values it inherits" {
+    let s = clip.Settings { seconds: 120, height: 1080, fps: 60, mbps: 15, hevc: false }
+    s.profiles = [clip.Profile { program: "doom", name: "DOOM", seconds: .Some(60), height: .Some(720), fps: .Some(30) }]
+    let c = Control { settings: s.clone(), target: .Display(0), video: clip.video_settings(s.clone(), "", "") }
+    enter_game(mut c, 10, "doom", "DOOM")
+    assert c.video.seconds == 60 && c.video.height == 720 && c.video.fps == 30 && c.video.mbps == 15 && !c.video.hevc
+    assert c.version == 1
+    let in_use = c.video.clone()
+    // The game's own values keep it from starting again for the general ones they replace.
+    let changed = c.settings.clone()
+    changed.seconds = 300
+    changed.height = 2160
+    changed.fps = 120
+    c.settings = changed.clone()
+    resolve_game(mut c)
+    assert c.video.seconds == 60 && c.video.height == 720 && c.video.fps == 30 && c.version == 1
+    assert ring_change(in_use, c.video.clone(), false, false) == .Nothing
+    // What it inherits changes with the settings, and a recording open makes it wait.
+    changed.mbps = 50
+    changed.hevc = true
+    c.settings = changed.clone()
+    resolve_game(mut c)
+    assert c.video.seconds == 60 && c.video.height == 720 && c.video.fps == 30 && c.video.mbps == 50 && c.video.hevc
+    assert c.version == 2 && ring_change(in_use, c.video.clone(), true, false) == .Wait
+    assert ring_change(in_use, c.video.clone(), false, true) == .Wait
+    assert ring_change(in_use, c.video.clone(), false, false) == .Restart
+    // Giving up one override brings the general value in.
+    c.settings.profiles[0].seconds = .None
+    resolve_game(mut c)
+    assert c.video.seconds == 300 && c.version == 3
+    // What the user said is no game wins and keeps the general values.
+    c.settings.not_games = ["doom.exe"]
+    resolve_game(mut c)
+    assert c.video.seconds == 300 && c.video.height == 2160 && c.video.fps == 120 && c.video.mbps == 50 && c.video.hevc
+    assert c.version == 4
 }
 
 /// Tells everyone who looks that a new file is there.

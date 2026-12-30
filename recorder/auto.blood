@@ -79,7 +79,7 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
             let k = c.settings
             let eff = c.game_settings
             c.hearing_voices = eff.auto_clip && k.auto_voice && c.game != 0 && model.is_some()
-            (eff.auto_clip, eff.auto_clip && k.auto_voice, k.auto_events, clip.Rules { limit: eff.auto_limit, longest: k.seconds, sensitivity: k.auto_sensitivity }, eff.microphone, k.microphone_id.clone(), c.game, c.model_check)
+            (eff.auto_clip, eff.auto_clip && k.auto_voice, k.auto_events, clip.Rules { limit: eff.auto_limit, longest: eff.seconds, sensitivity: k.auto_sensitivity }, eff.microphone, k.microphone_id.clone(), c.game, c.model_check)
         }
         engine.rules = rules
         engine.session(game)
@@ -133,10 +133,13 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
         } else { voices.rest(s) }
 
         if engine.poll(win.now()) is .Some(a) {
+            s.control.with { mut c => c.saving += 1 }
             s.ring.with { mut r => r.keep(a.from) }
-            s.control.with { mut c => c.requests.push(.AutoClip {
-                id: a.id, from: a.from, to: a.to, focus_from: a.focus_from, focus_to: a.focus_to, reason: a.reason.clone(), replace: a.replace, session_game: game
-            }) }
+            s.control.with { mut c =>
+                c.requests.push(.AutoClip {
+                    id: a.id, from: a.from, to: a.to, focus_from: a.focus_from, focus_to: a.focus_to, reason: a.reason.clone(), replace: a.replace, session_game: game
+                })
+            }
             let _ = win.Api.set_event(s.wake)
         }
 

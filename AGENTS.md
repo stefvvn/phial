@@ -142,15 +142,22 @@ Silence that is filled in is beside the pictures of its time (`places` in `clip/
 file: Windows' player takes the film to be over when it goes there. Older recordings have it there, so the window goes
 on when the player says so too soon (`resume_at` in `library/state.blood`).
 
-One game can differ from the rest in `auto_record`, `auto_clip`, `microphone` and `auto_limit`: a sparse profile in
-`profiles` of the settings (`clip/profiles.blood`, `GameSettings`/`effective`/`effective_named`). A game is keyed by
-its program's file name in small letters without `.exe` (`game_key`, `clip_game` in `clip/profiles.blood`), with WoW
-clients, League of Legends and Counter-Strike recognised by their own rules, and `not_games` winning over any profile.
-The recorder resolves the four values once when the game or the settings change into `Control.game_settings`
-(`recorder/shared.blood`), never per frame; before a game is known, listeners such as Counter-Strike's run when
-`clip.wants_game_listener` is true for any profile. The video task keeps the resolved game while its process runs even
-on the desktop, so alt-tabbing does not start a replay or recording again, and `records_followed` goes by the settings
-of the game being recorded when the user looks at another one.
+One game can differ from the rest in `auto_record`, `auto_clip`, `microphone`, `auto_limit`, the replay length
+`seconds`, resolution `height`, `fps`, bit rate `mbps` and codec `hevc`: a sparse profile in `profiles` of the
+settings (`clip/profiles.blood`, `GameSettings`/`effective`/`effective_named`/`video_settings`). Missing is as
+everywhere, and damaged values are clamped or dropped (`clean_profile`). A game is keyed by its program's file name in
+small letters without `.exe` (`game_key`, `clip_game` in `clip/profiles.blood`), with WoW clients, League of Legends
+and Counter-Strike recognised by their own rules, and `not_games` winning over any profile. The recorder resolves the
+values once when the game or the settings change into `Control.game_settings` and lays them over the settings in
+`Control.video` (`recorder/shared.blood`), never per frame and with `try_with`; before a game is known, listeners such
+as Counter-Strike's run when `clip.wants_game_listener` is true for any profile. The video task keeps the resolved game
+while its process runs even on the desktop, so alt-tabbing does not start a replay or recording again, and
+`records_followed` goes by the settings of the game being recorded when the user looks at another one. The ring starts
+again only when the resolved values really differ from those in use (`same_capture`/`ring_change`), and never while a
+recording is open or a clip is being saved (`Control.saving`): the change waits for its turn, and a clip afterwards
+holds only what the ring holds since then. The tray menu, `longest` for auto clips, the shared page's `ReplaySeconds`
+and the library's performance and diagnostics use the replay length in force. On the game's page the new rows sit in
+a group "Quality", each has a way back to Default, and the clip size estimate uses the values in force.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
