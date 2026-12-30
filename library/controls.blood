@@ -33,6 +33,8 @@ priv fn is_remixed(o: Opened) -> bool { o.multi_audio && (!o.keep_game || !o.kee
 /// How long the highlights of a recording are in all, in seconds.
 pub fn highlights_time(o: Opened) -> f64 { clip.total_time(o.highlights).to_f64() / 10_000_000.0 }
 
+priv const MOMENTS: str = "\u{e762}"
+
 /// Whether the recording has moments to choose from, watched, or saved.
 pub fn can_choose_highlights(o: Opened) -> bool { o.item.taped && o.highlight_candidates.len() > 0 }
 
@@ -102,7 +104,7 @@ priv fn file_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
 priv fn side_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
     let files = file_width(s, o, fit, mut v)
     let trim = trim_width(o, fit == .Wide || fit == .Long, mut v)
-    let choose = if can_choose_highlights(o) { button_width(mut v, "Choose") + KEY_GAP } else { 0.0 }
+    let choose = if can_choose_highlights(o) { (if fit == .Wide || fit == .Two { button_width(mut v, "Moments") } else { BUTTON_H }) + KEY_GAP } else { 0.0 }
     choose + if fit == .Wide { files + KEY_GAP + trim } else { std.num.max(files, trim + KEY_GAP + discord_most(mut v, s.discord_limit(), true)) }
 }
 
@@ -216,7 +218,7 @@ pub fn controls(s: State, o: Opened, fit: Fit, room: f32, mut v: ui.View<Msg>) n
             }
             v.row("actions", ui.Box { gap: KEY_GAP, align: .Center }) { mut v =>
                 if can_choose_highlights(o) {
-                    button(mut v, "choose", "Choose", .Glass, .ChooseHighlights)
+                    button(mut v, "choose", "Moments", .Glass, .ChooseHighlights)
                     tell(mut v, "Choose which moments to watch or save", .ChooseHighlights)
                 }
                 if cut { trim_controls(o, false, mut v) }
@@ -236,8 +238,9 @@ pub fn controls(s: State, o: Opened, fit: Fit, room: f32, mut v: ui.View<Msg>) n
         let w = side_width(s, o, fit, mut v)
         v.row("side", ui.Box { w: .Fixed(w), gap: KEY_GAP, align: .Center, justify: .End }) { mut v =>
             if can_choose_highlights(o) {
-                button(mut v, "choose", "Choose", .Glass, .ChooseHighlights)
-                tell(mut v, "Choose which moments to watch or save", .ChooseHighlights)
+                // Words only where they take none from the keys beside it.
+                if fit == .Wide { button(mut v, "choose", "Moments", .Glass, .ChooseHighlights); tell(mut v, "Choose which moments to watch or save", .ChooseHighlights) }
+                else { glyph_button(mut v, "choose", "Choose which moments to watch or save", MOMENTS, .ChooseHighlights) }
             }
             if cut && fit != .Wide { discord_key(s, o, true, mut v) }
             if cut { trim_controls(o, fit == .Wide || fit == .Long, mut v) }

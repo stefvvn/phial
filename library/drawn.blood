@@ -1692,7 +1692,7 @@ test "the choose panel lists every moment, scrolls and its keys press at 760 and
     for i in 0..40i64 { item.marks.push(clip.Mark { at: (30 + i * 30) * clip.SECOND, what: .Kill }) }
     let cands = clip.candidates(item.marks.view_of(), (item.seconds * 10_000_000.0).to_i64())
     assert cands.len() == 40
-    // The Choose key is on a recording with moments, and opens the panel.
+    // The Moments key is on a recording with moments, and opens the panel.
     let plain = on_page(item.clone(), [item.clone()], false)
     let we = drawn_at(plain, [760.0f32, 560.0])
     let page = ui.key("window").child("root").child("clip")

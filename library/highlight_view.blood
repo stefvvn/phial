@@ -11,7 +11,7 @@ pub fn highlights_choice(o: Opened, p: HighlightPanel, mut v: ui.View<Msg>) need
 
 priv fn pick_body(o: Opened, p: HighlightPanel, w: f32, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
-    let row_w = w - 60.0
+    let row_w = w - 44.0
     let n = o.highlight_candidates.len()
     if n == 0 {
         v.row("empty", ui.Box { h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
@@ -33,7 +33,8 @@ priv fn pick_body(o: Opened, p: HighlightPanel, w: f32, mut v: ui.View<Msg>) nee
         } })
     }
     let chosen = clip.chosen_ranges(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
-    let count = chosen.len()
+    // Two that touch are one stretch, but two rows.
+    let count = clip.chosen_count(o.highlight_picked)
     let total = clip.total_time(chosen).to_f64() / 10_000_000.0
     let line = "${count} of ${n} chosen · ${clock(total)}"
     v.text("summary", fitted(mut v, line, 12.5, ui.FACE_REGULAR, w - 44.0), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
@@ -58,17 +59,20 @@ priv fn pick_row(o: Opened, i: u64, room: f32, mut v: ui.View<Msg>) needs { Skin
     let gap = 10.0
     let check_w = 20.0
     let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
-    let time_w = v.measure_text("1:23:45", font) + 12.0
+    let time_w = v.measure_text("1:23:45", font) + 16.0
     let length_w = v.measure_text("1:23:45", font) + 4.0
-    let rest_w = std.num.max(room - 16.0 - time_w - gap, 80.0)
+    let rest_w = std.num.max(room - time_w - gap, 80.0)
     let why_w = std.num.max(rest_w - 16.0 - length_w - check_w - gap * 2.0, 30.0)
     let time = clock(c.from.to_f64() / 10_000_000.0)
     let length = clock((c.to - c.from).to_f64() / 10_000_000.0)
-    v.row_at("moment", c.from.to_u64(), ui.Box { h: .Fixed(PICK_ROW_H), align: .Center, gap, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+    v.row_at("moment", c.from.to_u64(), ui.Box { h: .Fixed(PICK_ROW_H), align: .Center, gap }) { mut v =>
         v.stack("time", ui.Box { w: .Fixed(time_w), h: .Fill, align: .Center }) { mut v =>
             let time_hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
             v.button_box("hit", "Go to ${time}", .Fill, .Fill, time_hit, .PickHighlightTime { from: c.from })
-            v.text("text", time, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+            v.row("face", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.decorative()
+                v.text("text", time, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+            }
         }
         v.stack("pick", ui.Box { w: .Fixed(rest_w), h: .Fill }) { mut v =>
             let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })

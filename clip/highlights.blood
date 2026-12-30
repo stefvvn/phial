@@ -74,7 +74,8 @@ pub fn candidates(marks: [Mark], length: i64) -> Vec<HighlightCandidate> {
     let out: Vec<HighlightCandidate> = []
     for r in chosen { out.push(HighlightCandidate { from: r.from, to: r.to, why: r.why.clone(), worth: r.worth, phial: true }) }
     if rest.len() == 0 { return out }
-    // What did not fit is added in the gaps between what did, so a subset never overlaps.
+    // What did not fit is added in the gaps between what did, so a subset never overlaps. A piece that is left of one
+    // counts only with the moment itself in it: the seconds after a kill that is in another row are no kill.
     let left: Vec<Range> = []
     for e in rest { add_range(mut left, e, length) }
     for l in left {
@@ -84,25 +85,49 @@ pub fn candidates(marks: [Mark], length: i64) -> Vec<HighlightCandidate> {
         for o in chosen {
             if o.to <= from { continue }
             if o.from >= to { break }
-            if o.from > from {
-                out.push(HighlightCandidate { from, to: std.num.min(o.from, to), why: l.why.clone(), worth: l.worth, phial: false })
-            }
+            if o.from > from { add_piece(mut out, rest, from, std.num.min(o.from, to)) }
             from = std.num.max(from, o.to)
             if from >= to { done = true; break }
         }
-        if !done && from < to {
-            out.push(HighlightCandidate { from, to, why: l.why.clone(), worth: l.worth, phial: false })
-        }
+        if !done { add_piece(mut out, rest, from, to) }
     }
     out.sort_by_key({ c => c.from })
     out
 }
 
-/// The ranges of the candidates that are chosen, in the order they happen.
+/// The piece from `from` to `to` as a moment to choose, named after the best of `events` that is whole in it.
+priv fn add_piece(mut out: Vec<HighlightCandidate>, events: [Event], from: i64, to: i64) {
+    if to - from < MERGE_GAP { return }
+    let best: Option<u64> = .None
+    for i in 0..events.len() {
+        if events[i].first < from || events[i].last > to { continue }
+        if best is .Some(b) && events[b].worth >= events[i].worth { continue }
+        best = .Some(i)
+    }
+    if best is .Some(b) { out.push(HighlightCandidate { from, to, why: events[b].why.clone(), worth: events[b].worth, phial: false }) }
+}
+
+/// How many are chosen.
+pub fn chosen_count(picked: [bool]) -> u64 {
+    let n: u64 = 0
+    for p in picked { if p { n += 1 } }
+    n
+}
+
+/// The ranges of the candidates that are chosen, in the order they happen. Two that touch are one, as in
+/// `add_range`: cut apart, the second would begin at the key frame before it and show some of the first again.
 pub fn chosen_ranges(cands: [HighlightCandidate], picked: [bool]) -> Vec<Highlight> {
     let out: Vec<Highlight> = []
+    let worth: u32 = 0
     for i in 0..cands.len() {
         if i < picked.len() && picked[i] {
+            if out.len() > 0 && cands[i].from - out[out.len() - 1].to < MERGE_GAP {
+                let k = out.len() - 1
+                out[k].to = cands[i].to
+                if cands[i].worth > worth { worth = cands[i].worth; out[k].why = cands[i].why.clone() }
+                continue
+            }
+            worth = cands[i].worth
             out.push(Highlight { from: cands[i].from, to: cands[i].to, why: cands[i].why.clone() })
         }
     }
@@ -432,9 +457,20 @@ test "what did not fit the budget is still a candidate, apart from what did" {
     let all: Vec<bool> = []
     for _ in c { all.push(true) }
     let every = chosen_ranges(c.view_of(), all.view_of())
-    assert every.len() == 8
-    for i in 1..every.len() { assert every[i - 1].to <= every[i].from }
+    // The first two barons and the kill between them touch, so they are one stretch, named after the best of them.
+    assert chosen_count(all) == 8 && every.len() == 6
+    assert every[0].from == 10 * SECOND && every[0].to == 51 * SECOND && every[0].why == "Baron"
+    for i in 1..every.len() { assert every[i].from - every[i - 1].to >= MERGE_GAP }
     assert total_time(every) == 11 * SECOND + 6 * 15 * SECOND + 15 * SECOND
+}
+
+test "the seconds left of a moment that is in another row are no moment" {
+    // The kill at 24 s is in the stretch of the first baron. After that only its last four seconds are left.
+    let marks: Vec<Mark> = []
+    for s in [20i64, 60, 90, 120, 150, 180] { marks.push(Mark { at: s * SECOND, what: .Baron }) }
+    marks.push(Mark { at: 24 * SECOND, what: .Kill })
+    let c = candidates(marks, 300 * SECOND)
+    assert c.len() == 6 && !c.any({ x => x.why == "Kill" })
 }
 
 test "a moment the user changed keeps its choice when marks come later" {

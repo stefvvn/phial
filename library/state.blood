@@ -1187,7 +1187,9 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .ToggleGame => s.toggle_track(true)
         .ToggleVoice => s.toggle_track(false)
         .MatchDetails => s.with_open({ mut o => o.details = !o.details })
-        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .Highlights | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
+        // With none chosen there is nothing to play, but something to choose.
+        .Highlights => if s.sample.is_some() { s.play_sample(msg) } else if s.open is .Some(o) && o.highlights.len() == 0 { s.open_highlights_panel() } else { s.playback(msg) }
+        .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
         .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.settings_tab = std.num.min(tab, 5); s.keep_sample() }
@@ -2850,9 +2852,13 @@ priv fn State.recompute_open_highlights(mut s: State) {
 pub fn State.refresh_open_item(mut s: State, item: Item) -> bool {
     let changed = false
     s.with_open { mut o =>
-        if o.item.path == item.path && (o.item.marks != item.marks || o.item.seconds != item.seconds || o.item.taped != item.taped) {
+        // The list does not know how long every file is. The player does.
+        let seconds = if item.seconds > 0.0 { item.seconds } else { o.item.seconds }
+        if o.item.path == item.path && (o.item.marks != item.marks || o.item.seconds != seconds || o.item.taped != item.taped) {
             o.item.marks = item.marks.clone()
-            o.item.seconds = item.seconds
+            // What was whole stays whole.
+            if std.f64.abs(o.to - o.item.seconds) < 0.05 { o.to = seconds }
+            o.item.seconds = seconds
             o.item.taped = item.taped
             changed = true
         }
@@ -4201,7 +4207,11 @@ test "the choose panel picks, resets, and keeps a change when marks come later" 
     gs.pick_highlight(88 * clip.SECOND)
     let longer = growing.clone()
     longer.seconds = 120.0
-    assert gs.refresh_open_item(longer)
+    assert gs.refresh_open_item(longer.clone())
+    if gs.open is .Some(o) { assert o.to == 120.0 }
+    // A list that does not know the length changes nothing.
+    longer.seconds = 0.0
+    assert !gs.refresh_open_item(longer)
     if gs.open is .Some(o) {
         assert o.highlight_candidates.len() == 2 && o.highlight_candidates[1].from == 88 * clip.SECOND && o.highlight_candidates[1].to == 103 * clip.SECOND
         assert o.highlight_picked[1] == false && o.highlights.len() == 1 && o.highlights[0].why == "Baron"
