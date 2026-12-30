@@ -287,6 +287,54 @@ pub fn mkv_seconds(d: [u8]) -> f64 {
     0.0
 }
 
+/// The picture's size in an MKV of another program, from the first video track's PixelWidth
+/// and PixelHeight, or None when it does not say.
+pub fn mkv_size(d: [u8]) -> Option<(u32, u32)> {
+    let at = mkv_segment(d)
+    if at == 0 { return .None }
+    for _ in 0..16 {
+        let .Some((id, head, size)) = ebml_at(d, at) else { return .None }
+        if at + head + size > d.len() { return .None }
+        if id == 0x1654_ae6b {
+            let end = at + head + size
+            let k = at + head
+            while k < end {
+                let .Some((tid, th, ts)) = ebml_at(d, k) else { break }
+                if k + th + ts > end { break }
+                if tid == 0xae {
+                    let eend = k + th + ts
+                    let ek = k + th
+                    let w = 0u32
+                    let h = 0u32
+                    while ek < eend {
+                        let .Some((fid, fh, fs)) = ebml_at(d, ek) else { break }
+                        if ek + fh + fs > eend { break }
+                        if fid == 0xe0 {
+                            let vend = ek + fh + fs
+                            let vk = ek + fh
+                            while vk < vend {
+                                let .Some((vid, vh, vs)) = ebml_at(d, vk) else { break }
+                                if vk + vh + vs > vend || vs > 8 { break }
+                                let val: u64 = 0
+                                for i in 0..vs { val = val << 8 | d[vk + vh + i].to_u64() }
+                                if vid == 0xb0 { w = val.to_u32() }
+                                if vid == 0xba { h = val.to_u32() }
+                                vk += vh + vs
+                            }
+                        }
+                        ek += fh + fs
+                    }
+                    if w > 0 && h > 0 { return .Some((w, h)) }
+                }
+                k += th + ts
+            }
+            return .None
+        }
+        at += head + size
+    }
+    .None
+}
+
 /// How many seconds a picture of the video track lasts in an MKV of another program, from the
 /// video track's DefaultDuration in nanoseconds, or None when it does not say.
 pub fn mkv_frame_seconds(d: [u8]) -> Option<f64> {
@@ -666,6 +714,7 @@ test "the head is as long before a file is whole as after, and says what it is" 
     assert whole[a.silent..a.silent + 6].to_vec() == silence(1)
     let .Some(b) = mkv_about(grows) else { assert false; return }
     assert b.index == 0 && mkv_seconds(whole) == 90.5 && mkv_seconds(grows) == 0.0
+    assert mkv_size(whole.view_of()) == .Some((1920, 1080)) && mkv_size(grows.view_of()) == .Some((1920, 1080)) && mkv_size(b"x").is_none()
     // Every element is whole, and they end where the head does.
     for d in [grows, whole.clone()] {
         let at = mkv_segment(d)

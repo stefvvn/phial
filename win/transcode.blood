@@ -6,8 +6,84 @@ priv const SR_ANY_STREAM: u64 = 0xffff_fffe
 priv const SR_ALL_STREAMS_DC: u64 = 0xffff_fffe
 priv const SR_EOF_DC: u32 = 2
 priv const GUID_NULL: Guid = Guid { lo: 0, hi: 0 }
+/// `MF_PD_DURATION`: how long the source plays, in 100 ns units.
+priv const MF_PD_DURATION: Guid = Guid { lo: 0x477a_bb8e_6c99_0d33u64, hi: 0x8ad8_fc96_5d0d_9885u64 }
 /// H.264 level 4.2, which holds 1080 by 1920 at 60 frames.
 priv const H264_LEVEL_4_2: u32 = 42
+
+/// What Windows' source reader says of a film: the picture's size, its frame rate, how long it
+/// plays and whether it has sound. Used for films of other programs that Phial cannot parse.
+pub struct VideoInfo { pub w: u32, pub h: u32, pub fps: u32, pub seconds: f64, pub has_audio: bool }
+
+/// Asks Media Foundation's source reader for the picture size, frame rate, length and presence
+/// of sound in `path`. None when Windows cannot open or read a video stream there.
+pub fn video_info(path: str) -> Option<VideoInfo> needs { Os, std.Unsafe } {
+    let _ = Api.mf_startup(MF_VERSION, 1)
+    let module = Api.load_library(wide("mfreadwrite.dll").view_of(), 0, 0x800)
+    if module == 0 { return .None }
+    let sym = std.bytes.of_str("MFCreateSourceReaderFromURL\0")
+    let create_reader = Api.proc_address(module, sym.view_of())
+    if create_reader == 0 { return .None }
+    let scratch = zalloc(256)
+    defer Api.mem_free(scratch)
+    let bstr = Api.text_new(wide(path).view_of())
+    if bstr == 0 { return .None }
+    let hr = Call.i2(create_reader, bstr, 0, scratch)
+    Api.text_free(bstr)
+    let reader = rd64(scratch, 0)
+    if hr < 0 || reader == 0 { return .None }
+    defer release(reader)
+
+    let w = 0u32
+    let h = 0u32
+    let fps = 0u32
+    let has_audio = false
+    for idx in 0..16u64 {
+        wr64(scratch, 88, 0)
+        if Call.i3(method(reader, IMFSourceReader_GetNativeMediaType), reader, idx, 0, scratch + 88) < 0 { break }
+        let nat = rd64(scratch, 88)
+        if nat == 0 { break }
+        wr64(scratch, 96, 0)
+        wr64(scratch, 104, 0)
+        let ghr = Call.guid_1(method(nat, IMFAttributes_GetGUID), nat, [MF_MT_MAJOR_TYPE], scratch + 96)
+        if ghr >= 0 {
+            let maj = Guid { lo: rd64(scratch, 96), hi: rd64(scratch, 104) }
+            if maj == MFMediaType_Video && w == 0 {
+                let sz: u64 = 0
+                if Call.guid_out(method(nat, IMFAttributes_GetUINT64), nat, [MF_MT_FRAME_SIZE], mut sz) >= 0 && sz != 0 {
+                    w = (sz >> 32).to_u32()
+                    h = (sz & 0xffff_ffff).to_u32()
+                }
+                let rate: u64 = 0
+                if Call.guid_out(method(nat, IMFAttributes_GetUINT64), nat, [MF_MT_FRAME_RATE], mut rate) >= 0 && rate != 0 {
+                    let num = rate >> 32
+                    let den = rate & 0xffff_ffff
+                    if num > 0 && den > 0 { fps = std.num.clamp(std.f64.round(num.to_f64() / den.to_f64()).to_u32(), 1, 240) }
+                }
+            } else if maj == MFMediaType_Audio {
+                has_audio = true
+            }
+        }
+        release(nat)
+    }
+    if w == 0 || h == 0 { return .None }
+
+    let seconds = 0.0
+    wr64(scratch, 200, MF_PD_DURATION.lo)
+    wr64(scratch, 208, MF_PD_DURATION.hi)
+    wr64(scratch, 216, 0)
+    wr64(scratch, 224, 0)
+    wr64(scratch, 232, 0)
+    let dhr = Call.i3(method(reader, IMFSourceReader_GetPresentationAttribute), reader, 0xffff_ffff, scratch + 200, scratch + 216)
+    if dhr >= 0 {
+        let vt = rd32(scratch, 216) & 0xffff
+        if vt == 20 || vt == 21 {
+            let ticks = rd64(scratch, 224).to_i64()
+            if ticks > 0 { seconds = ticks.to_f64() / 10_000_000.0 }
+        }
+    }
+    .Some(VideoInfo { w, h, fps, seconds, has_audio })
+}
 
 /// The lowest plain H.264 level that holds `w` by `h` at `fps` frames.
 priv fn h264_level(w: u32, h: u32, fps: u32) -> u32 {
@@ -276,12 +352,13 @@ pub fn transcode(
         let ts = rd64(scratch, 32).to_i64()
         let sample = rd64(scratch, 40)
 
-        if flags & SR_EOF_DC != 0 {
-            if stream_ix == v_idx { video_done = true } else if a_reader_idx == .Some(stream_ix) { audio_done = true }
-            release(sample)
+        let eof = flags & SR_EOF_DC != 0
+        if sample == 0 {
+            if eof {
+                if stream_ix == v_idx { video_done = true } else if a_reader_idx == .Some(stream_ix) { audio_done = true }
+            }
             continue
         }
-        if sample == 0 { continue }
 
         if stream_ix == v_idx {
             if ts >= end_ticks {
@@ -332,6 +409,9 @@ pub fn transcode(
                 let _ = Call.i2(method(writer, IMFSinkWriter_WriteSample), writer, asink, sample)
                 last_a_out = out_ts
             }
+        }
+        if eof {
+            if stream_ix == v_idx { video_done = true } else if a_reader_idx == .Some(stream_ix) { audio_done = true }
         }
         release(sample)
     }
