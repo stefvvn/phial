@@ -5,6 +5,8 @@ pub const EDGE: f32 = 24.0
 priv const GAP: f32 = 16.0
 /// The face of Windows' own icons, which `main` sets.
 pub const ICONS: u8 = 16
+priv const DOWN: str = "\u{e70d}"
+priv const UP: str = "\u{e70e}"
 
 pub fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(color) } }
 
@@ -1086,7 +1088,7 @@ priv fn picks_stats(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let tally = clip.pick_tally(s.picks)
     let said = clip.picks_summary(tally)
     if said.len() == 0 { return }
-    let inner = std.num.max(std.num.min(v.width() - EDGE * 2.0, 720.0) - ROW.left - ROW.right - 4.0, 200.0)
+    let inner = rows_w(mut v)
     v.col("picks", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 4.0 } }) { mut v =>
         v.col("picks_summary", ui.Box { gap: 2.0, pad: ROW }) { mut v =>
             let lines = wrapped(mut v, said, 12.5, inner)
@@ -1150,34 +1152,85 @@ priv fn spelled(seconds: u32) -> str { if seconds % 60 == 0 { counted(seconds.to
 /// `30 s`, `2 min`
 pub fn short(seconds: u32) -> str { if seconds % 60 == 0 { "${seconds / 60} min" } else { "${seconds} s" } }
 
-/// One hotkey: its keys, what it does, and a way to be rid of it.
-priv fn hotkey_row(s: State, k: u64, mut v: ui.View<Msg>) needs { Skin } {
+/// What a hotkey does, in words.
+priv fn hotkey_said(does: u32) -> str {
+    match does {
+        RECORD => "Start or stop a recording"
+        MARK => "Mark the moment"
+        0 => "Take a screenshot"
+        60 => "Save the last minute"
+        _ => "Save the last ${short(does)}"
+    }
+}
+
+/// One hotkey: its keys and what it does. Change puts the choices, and a way to be rid of it, in place of the words.
+priv fn hotkey_row(s: State, k: u64, keys_w: f32, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let h = s.settings.hotkeys[k]
     let choosing = s.choosing == .Some(.Hotkey { index: k })
-    let labels: Vec<str> = ["Record", "Marker", "Screenshot"]
-    let values: Vec<u32> = [RECORD, MARK, 0]
-    for n in [10u32, 30, 60, 120, 300, 600] { if n <= s.settings.seconds { labels.push(short(n)); values.push(n) } }
     // Longer than Phial holds: it saves all there is.
     let does = if h.record { RECORD } else if h.mark { MARK } else { std.num.min(h.seconds, s.settings.seconds) }
-    if !values.any({ n => n == does }) { labels.push(short(does)); values.push(does) }
     let taken = !choosing && s.recorder.taken >> k & 1 == 1
+    let open = s.is_open(.Hotkey { index: k })
     v.row_ix(k, ui.Box { align: .Center, h: .Fixed(if taken { 66.0 } else { 48.0 }), gap: 10.0, pad: ROW }) { mut v =>
-        // Beside the keys there is no room for more than the choices.
-        v.col("what", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+        // Beside open choices there is no room for more than the keys.
+        v.col("what", ui.Box { w: if open { .Hug } else { .Fixed(keys_w) }, gap: 3.0 }) { mut v =>
             keycap(mut v, if choosing { "Press the keys" } else { h.name() }, choosing, .ChooseKey(k))
             if taken { v.text("taken", "In use elsewhere", v.style(text_style(12.0, ui.FACE_REGULAR, warning()))) }
         }
-        v.space()
-        chips(mut v, labels, place_of(values, does), { i => .Set(.KeyDoes { index: k, seconds: values[i] }) })
-        icon_button(mut v, "gone", "Remove this hotkey", "xmark", .Set(.KeyGone(k)))
+        if open {
+            let labels: Vec<str> = ["Record", "Marker", "Screenshot"]
+            let values: Vec<u32> = [RECORD, MARK, 0]
+            for n in [10u32, 30, 60, 120, 300, 600] { if n <= s.settings.seconds { labels.push(short(n)); values.push(n) } }
+            if !values.any({ n => n == does }) { labels.push(short(does)); values.push(does) }
+            v.space()
+            chips(mut v, labels, place_of(values, does), { i => .Set(.KeyDoes { index: k, seconds: values[i] }) })
+            icon_button(mut v, "gone", "Remove this hotkey", "xmark", .Set(.KeyGone(k)))
+        } else {
+            v.text("does", hotkey_said(does), v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+            v.space()
+            button(mut v, "change", "Change", .Glass, .Unfold { what: .Hotkey { index: k } })
+        }
     }
 }
+
+/// The hotkeys, with what they do one below another.
+priv fn hotkey_rows(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
+    let keys_w: f32 = v.measure_text("Press the keys", font) + 24.0
+    for h in s.settings.hotkeys { keys_w = std.num.max(keys_w, v.measure_text(h.name(), font) + 24.0) }
+    for k in 0..s.settings.hotkeys.len() { hotkey_row(s, k, keys_w + 8.0, mut v) }
+}
+
+/// How wide the rows of a section are.
+priv fn rows_w(mut v: ui.View<Msg>) -> f32 { std.num.max(std.num.min(v.width() - EDGE * 2.0, 720.0) - ROW.left - ROW.right - 4.0, 200.0) }
+
+/// A line that opens what is under it. Until then it says how that is set, so nothing is hidden, only out of the way.
+pub fn fold_row(s: State, what: Fold, key: str, title: str, said: str, warns: bool, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let room = std.num.max(rows_w(mut v) - v.measure_text(title, ui.Font.sized(13.5, ui.FACE_REGULAR)) - 52.0, 60.0)
+    v.stack(key, ui.Box { h: .Fixed(44.0) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 10.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
+        v.button_box("hit", "${title}: ${said}", .Fill, .Fill, hit, .Unfold { what })
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 12.0, pad: ROW }) { mut v =>
+            v.decorative()
+            v.text("title", title, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
+            v.space()
+            v.text("said", fitted(mut v, said, 12.5, ui.FACE_REGULAR, room), v.style(text_style(12.5, ui.FACE_REGULAR, if warns { warning() } else { t.muted })))
+            v.text("arrow", if s.is_open(what) { UP } else { DOWN }, v.style(text_style(10.0, ICONS, t.muted)))
+        }
+    }
+}
+
+/// `1440p`, `4K`
+priv fn height_said(height: u32) -> str { if height == 0 { "Same as display" } else if height == 2160 { "4K" } else { "${height}p" } }
+
+priv fn dotted(parts: [str]) -> str { std.text.join([p.clone() for p in parts], " · ") }
 
 /// The file formats in the order they are offered.
 pub const FORMATS: [clip.Container; 3] = [.Hybrid, .Classic, .Mkv]
 
-/// Three qualities to pick from, and everything they are made of for those who want it.
+/// Three qualities to pick from.
 priv fn quality(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let c = s.settings
@@ -1187,6 +1240,21 @@ priv fn quality(s: State, mut v: ui.View<Msg>) needs { Skin } {
         v.space()
         chips(mut v, ["Low", "Standard", "High", "Custom"], now.to_u64(), { i => .Set(.Quality(i.to_u32())) })
     }
+}
+
+/// `1080p · 60 fps · 15 Mbps · H.264 · Hybrid MP4`
+priv fn video_said(c: clip.Settings) -> str {
+    dotted([height_said(c.height), "${c.fps} fps", "${c.mbps} Mbps", if c.hevc { "HEVC" } else { "H.264" }, match c.container() { .Hybrid => "Hybrid MP4", .Classic => "MP4", .Mkv => "MKV" }])
+}
+
+/// Everything a quality is made of, for those who want it, and how it is encoded and kept.
+priv fn video(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let c = s.settings
+    let pick = win.choose(s.adapters, c.gpu_adapter)
+    let lost = pick is .Missing || pick is .Ambiguous
+    fold_row(s, .Video, "video", "Video details", if lost { "The graphics card you chose is not in use" } else { video_said(c) }, lost, mut v)
+    if !s.is_open(.Video) { return }
     choices(mut v, "height", "Resolution", ["720p", "1080p", "1440p", "4K", "Same as display"], [720, 1080, 1440, 2160, 0], c.height, { n => .Height(n) })
     choices(mut v, "fps", "Frames per second", ["30", "60", "120"], [30, 60, 120], c.fps, { n => .Fps(n) })
     choices(mut v, "mbps", "Bitrate in Mbps, which sets the size", ["8", "15", "20", "30", "50", "80"], [8, 15, 20, 30, 50, 80], c.mbps, { n => .Mbps(n) })
@@ -1223,6 +1291,8 @@ priv fn gpu(s: State, mut v: ui.View<Msg>) needs { Skin } {
         v.space()
         v.text("actual", note, v.style(text_style(12.5, ui.FACE_REGULAR, if pick is .Missing || pick is .Ambiguous { warning() } else { t.muted })))
     }
+    // With one card there is nothing to choose.
+    if s.adapters.len() < 2 && pick is .Automatic { return }
     v.col("gpu_choices", ui.Box { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 10.0 }, gap: 2.0 }) { mut v =>
         let auto_label = if auto.len() > 0 { "Automatic (${auto})" } else { "Automatic" }
         v.row("auto", ui.Box {}) { mut v =>
@@ -1273,16 +1343,16 @@ priv fn microphones(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let chosen = s.settings.microphone_id
     let at = Option<u64>.None
     for i in 0..s.microphones.len() { if s.microphones[i].id == chosen { at = .Some(i) } }
+    let gone = chosen.len() > 0 && at.is_none()
+    let said = if s.microphones.len() == 0 { "None is connected" } else if gone { "The one you picked is not connected" } else if at is .Some(i) { s.microphones[i].name.clone() } else { "The one Windows uses" }
+    fold_row(s, .Microphone, "microphone", "Microphone to record", said, gone || s.microphones.len() == 0, mut v)
+    if !s.is_open(.Microphone) { return }
     v.col("microphones", ui.Box { pad: ui.Insets { left: 16.0, top: 2.0, right: 16.0, bottom: 10.0 }, gap: 2.0 }) { mut v =>
-        if s.microphones.len() == 0 {
-            v.text("none", "No microphone is connected", v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
-        } else {
-            radio_row(mut v, "default", "The one Windows uses", chosen.len() == 0, .PickMicrophone(.None))
-            for i in 0..s.microphones.len() {
-                v.row_ix(i, ui.Box {}) { mut v => radio_row(mut v, "one", s.microphones[i].name, at == .Some(i), .PickMicrophone(.Some(i))) }
-            }
+        radio_row(mut v, "default", "The one Windows uses", chosen.len() == 0, .PickMicrophone(.None))
+        for i in 0..s.microphones.len() {
+            v.row_ix(i, ui.Box {}) { mut v => radio_row(mut v, "one", s.microphones[i].name, at == .Some(i), .PickMicrophone(.Some(i))) }
         }
-        if chosen.len() > 0 && at.is_none() { v.text("gone", "The microphone you picked is not connected, so Phial uses the one Windows uses until it is back.", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))) }
+        if gone { v.text("gone", "Phial uses the one Windows uses until yours is back.", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))) }
     }
 }
 
@@ -1642,21 +1712,38 @@ priv fn profile_sizes(c: clip.Settings, screen_w: u32, screen_h: u32, mut v: ui.
     }
 }
 
-/// One game's settings of its own: its name, a key to remove them, and what differs.
+/// What a game does differently, or that nothing does yet.
+priv fn profile_said(p: clip.Profile) -> str {
+    let parts: Vec<str> = []
+    if p.auto_record is .Some(on) { parts.push(if on { "Recorded" } else { "Not recorded" }) }
+    if p.auto_clip is .Some(on) { parts.push(if on { "Auto clips" } else { "No auto clips" }) }
+    if p.microphone is .Some(on) { parts.push(if on { "Microphone on" } else { "Microphone off" }) }
+    if p.auto_clip != .Some(false) { if p.auto_limit is .Some(n) { parts.push(if n == 0 { "Any number of auto clips" } else { "At most ${counted(n.to_u64(), "auto clip")}" }) } }
+    if p.seconds is .Some(n) { parts.push("${short(n)} back") }
+    if p.height is .Some(n) { parts.push(height_said(n)) }
+    if p.fps is .Some(n) { parts.push("${n} fps") }
+    if p.mbps is .Some(n) { parts.push("${n} Mbps") }
+    if p.hevc is .Some(on) { parts.push(if on { "HEVC" } else { "H.264" }) }
+    if parts.len() == 0 { "Nothing differs yet" } else { dotted(parts) }
+}
+
+test "a shut line says how what is under it is set" {
+    assert video_said(clip.Settings { height: 0, fps: 120, mbps: 50, hevc: true }).starts_with("Same as display · 120 fps · 50 Mbps · HEVC · ")
+    assert profile_said(clip.Profile { program: "doom", name: "DOOM" }) == "Nothing differs yet"
+    assert profile_said(clip.Profile { program: "doom", name: "DOOM", auto_record: .Some(false), auto_limit: .Some(1), seconds: .Some(300), height: .Some(2160) }) == "Not recorded · At most 1 auto clip · 5 min back · 4K"
+    assert profile_said(clip.Profile { program: "doom", name: "DOOM", auto_clip: .Some(false), auto_limit: .Some(10) }) == "No auto clips"
+    assert hotkey_said(0) == "Take a screenshot" && hotkey_said(60) == "Save the last minute" && hotkey_said(30) == "Save the last 30 s"
+}
+
+/// One game's settings of its own: a line with its name and what differs, and under it everything that can.
 priv fn profile_block(s: State, index: u64, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let p = s.settings.profiles[index].clone()
     let limit = if p.auto_limit is .Some(n) { n } else { clip.PROFILE_INHERIT }
     let in_force = clip.video_settings(s.settings, p.program, p.name)
     v.col("profile_${index}", ui.Box { gap: 0.0 }) { mut v =>
-        v.row("head", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
-            v.col("what", ui.Box { gap: 2.0 }) { mut v =>
-                v.text("name", fitted(mut v, p.name, 13.5, ui.FACE_MEDIUM, 360.0), v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
-                if std.text.ascii_lower_str(p.name) != p.program { v.text("program", fitted(mut v, p.program, 11.5, ui.FACE_REGULAR, 360.0), v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle))) }
-            }
-            v.space()
-            icon_button(mut v, "gone", "Remove the settings for ${p.name}", "xmark", .ProfileGone { index })
-        }
+        fold_row(s, .Profile { index }, "head", fitted(mut v, p.name, 13.5, ui.FACE_REGULAR, 260.0), profile_said(p), false, mut v)
+        if !s.is_open(.Profile { index }) { return }
         choices(mut v, "auto_record", "Record automatically", ["Default", "On", "Off"], [0u32, 1, 2], profile_choice(p.auto_record), { n => .ProfileFlag { index, field: 0, choice: n } })
         choices(mut v, "auto_clip", "Save highlights automatically", ["Default", "On", "Off"], [0u32, 1, 2], profile_choice(p.auto_clip), { n => .ProfileFlag { index, field: 1, choice: n } })
         choices(mut v, "microphone", "Record your microphone", ["Default", "On", "Off"], [0u32, 1, 2], profile_choice(p.microphone), { n => .ProfileFlag { index, field: 2, choice: n } })
@@ -1673,6 +1760,11 @@ priv fn profile_block(s: State, index: u64, mut v: ui.View<Msg>) needs { Skin } 
             choices(mut v, "codec", "Video codec", ["Default", "H.264", "HEVC (H.265)"], [clip.PROFILE_INHERIT, 0, 1], codec, { n => .ProfileCodec { index, value: n } })
             profile_sizes(in_force, s.screen_w, s.screen_h, mut v)
         }
+        v.row("last", ui.Box { align: .Center, h: .Fixed(52.0), gap: 8.0, pad: ROW }) { mut v =>
+            v.text("program", fitted(mut v, "For ${p.program}.exe", 12.0, ui.FACE_REGULAR, 360.0), v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+            v.space()
+            button(mut v, "gone", "Remove these settings", .Glass, .ProfileGone { index })
+        }
     }
 }
 
@@ -1684,7 +1776,6 @@ priv fn profiles_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
         }
     }
     for i in 0..c.profiles.len() {
-        if i > 0 { v.row("apart_${i}", ui.Box { h: .Fixed(18.0) }) { mut v => v.space() } }
         profile_block(s, i, mut v)
     }
     v.row("add", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
@@ -1749,7 +1840,7 @@ priv fn headroom_meter(s: State, disk: DiskStats, mut v: ui.View<Msg>) needs { S
     let desired = clip.user_record_cap(c.record_space, disk.total)
     let eff = clip.effective_record_cap(c.record_space, disk.free, disk.total, disk.auto_bytes)
     let clamped = c.record_space != 0 && eff < desired
-    let inner = std.num.max(std.num.min(v.width() - EDGE * 2.0, 720.0) - ROW.left - ROW.right - 4.0, 200.0)
+    let inner = rows_w(mut v)
     let total_f = disk.total.to_f32()
     let used_other = if disk.total > disk.free + disk.auto_bytes { disk.total - disk.free - disk.auto_bytes } else { 0 }
     let raw_headroom = if eff > disk.auto_bytes { eff - disk.auto_bytes } else { 0 }
@@ -1766,11 +1857,6 @@ priv fn headroom_meter(s: State, disk: DiskStats, mut v: ui.View<Msg>) needs { S
         "Effective cap: ${size_name(eff)} (keeps ${size_name(floor)} free)"
     }
     let right_color = if clamped { warn_gold() } else { t.muted }
-    let note_right = if c.record_space == 0 {
-        "No limit set; keep an eye on free disk space."
-    } else {
-        "Oldest untagged, unstarred sessions prune automatically before hitting the floor."
-    }
     let seg_clip = v.style(ui.Style { radius: 4.0, clip_children: true })
     v.col("headroom", ui.Box { pad: ui.Insets { left: ROW.left, top: 4.0, right: ROW.right, bottom: 10.0 }, gap: 7.0 }) { mut v =>
         v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
@@ -1790,8 +1876,6 @@ priv fn headroom_meter(s: State, disk: DiskStats, mut v: ui.View<Msg>) needs { S
         }
         v.row("bottom", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
             v.text("free", "${size_name(disk.free)} currently free", v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
-            v.space()
-            v.text("hint", note_right, v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
         }
     }
 }
@@ -1841,7 +1925,7 @@ priv fn storage_game_row(mut v: ui.View<Msg>, key: str, name: str, bytes: u64, t
 /// What the files take on disk: the largest games, what is safe, and what may go next.
 priv fn storage_section(s: State, st: clip.Storage, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
-    let inner = std.num.max(std.num.min(v.width() - EDGE * 2.0, 720.0) - ROW.left - ROW.right - 4.0, 200.0)
+    let inner = rows_w(mut v)
     let bar_w = std.num.max(inner - STORAGE_NAME_W - STORAGE_SIZE_W - 24.0, 80.0)
     let shown = std.num.min(st.games.len(), STORAGE_GAMES)
     v.col("storage", ui.Box { gap: 2.0 }) { mut v =>
@@ -1945,7 +2029,7 @@ priv fn known_row(s: State, index: u64, k: clip.Known, inner: f32, mut v: ui.Vie
 }
 
 priv fn known_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
-    let inner = std.num.max(std.num.min(v.width() - EDGE * 2.0, 720.0) - ROW.left - ROW.right - 4.0, 200.0)
+    let inner = rows_w(mut v)
     section(mut v, "known", "What Phial knows of your games", "") { mut v =>
         let all = clip.known()
         for i in 0..all.len() { known_row(s, i, all[i], inner, mut v) }
@@ -1955,20 +2039,20 @@ priv fn known_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
 priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let c = s.settings
-    let tab: u32 = if s.connect { 3 } else { std.num.min(s.settings_tab, 5) }
+    let tab: u32 = if s.connect { TAB_CONNECT } else { std.num.min(s.settings_tab, TAB_ABOUT) }
     let side = std.num.max((v.width() - 720.0) / 2.0, EDGE)
     let under: f32 = if s.uploading.is_some() { 40.0 + STRIP_ROOM } else { 40.0 }
     let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: under } })
     let tab_pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 2.0, right: side, bottom: 12.0 } })
     v.col("settings_page", ui.Box { h: .Fill }) { mut v =>
         v.row("tabs", ui.Box { align: .Center, style: tab_pad }) { mut v =>
-            chips(mut v, ["Recording", "Auto & Games", "Audio", "Integrations", "Appearance", "About"], tab.to_u64(), { i => .SettingsTab(i.to_u32()) })
+            chips(mut v, ["Recording", "Automatic", "Games", "Audio", "Files", "Integrations", "Appearance", "About"], tab.to_u64(), { i => .SettingsTab(i.to_u32()) })
         }
         v.scroll("settings_${tab}", ui.Box { h: .Fill, gap: 24.0, style: pad }) { mut v =>
             let about = if s.mine is .Some(m) { "Phial, ${build_name(m.pr)}" } else if s.version.len() > 0 { "Phial ${s.version}" } else { "Phial, a development copy" }
-            if tab == 0 {
-                section(mut v, "keys", "Hotkeys", "They work whatever window is in front, also with Ctrl or Shift held down in a game. Click the keys to change them.") { mut v =>
-                    for k in 0..c.hotkeys.len() { hotkey_row(s, k, mut v) }
+            if tab == TAB_RECORDING {
+                section(mut v, "keys", "Hotkeys", "They work whatever window is in front, also with Ctrl or Shift held down in a game. Click the keys to press others.") { mut v =>
+                    hotkey_rows(s, mut v)
                     // The recorder asks Windows for at most 16.
                     if c.hotkeys.len() < 16 { v.row("add", ui.Box { align: .Center, h: .Fixed(48.0), pad: ROW }) { mut v => button(mut v, "add", "Add a hotkey", .Glass, .AddKey) } }
                 }
@@ -1980,12 +2064,13 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                         choices(mut v, "display", "Desktop to record", ["Follow me", "1", "2", "3", "4"][0..n], [0u32, 1, 2, 3, 4][0..n], c.display, { n => .Display(n) })
                     }
                     size_row(s, mut v)
+                    video(s, mut v)
                     performance_link(mut v)
                 }
-                section(mut v, "files", "Files", "") { mut v =>
+            } else if tab == TAB_FILES {
+                section(mut v, "files", "Your clips", "") { mut v =>
                     files_row(s, mut v)
                     choices(mut v, "discord_limit", "Discord clip size limit", ["10 MB", "50 MB", "100 MB"], [10, 50, 100], c.discord_mb, { n => .DiscordLimit(n) })
-                    switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
                 }
                 other_folders_section(s, mut v)
                 // The last of its page: it is there once the drive has answered, and nothing may move for it.
@@ -1996,7 +2081,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                         }
                     }
                 }
-            } else if tab == 1 {
+            } else if tab == TAB_AUTOMATIC {
                 let eff_note = if c.record_space == 0 {
                     "Phial never deletes them, so keep an eye on the disk."
                 } else if c.record_space == clip.RECORD_SPACE_AUTO {
@@ -2029,31 +2114,36 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     }
                     if s.picks_ok { picks_stats(s, mut v) }
                 }
+            } else if tab == TAB_GAMES {
                 section(mut v, "games", "Games", "") { mut v =>
                     switch(mut v, "marks", "Mark kills, deaths and objectives", c.marks, .Set(.Marks))
                     switch(mut v, "after", "Open Phial after a game you clipped", c.open_after, .Set(.OpenAfter))
                 }
+                section(mut v, "profiles", "Settings for one game", "What a game does differently from the rest. Default is what your other settings say. Where the quality differs, the replay starts again when the game does.") { mut v => profiles_section(s, mut v) }
                 known_section(s, mut v)
-                section(mut v, "profiles", "Settings for one game", "What a game does differently from the rest. Default is what your other settings say. When the quality differs, the replay starts again as the game starts and as it closes. You can also right-click a clip of the game.") { mut v => profiles_section(s, mut v) }
                 if c.not_games.len() > 0 {
                     section(mut v, "not_games", "Not games", "Phial does not record these as games. Right-click a clip to add what it is of.") { mut v =>
                         for i in 0..c.not_games.len() { refused_row(i, c.not_games[i], mut v) }
                     }
                 }
-            } else if tab == 2 {
-                section(mut v, "sound", "Sound", "") { mut v =>
+            } else if tab == TAB_AUDIO {
+                section(mut v, "sound", "What is recorded", "") { mut v =>
                     switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
                     switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone))
-                    if clip.any_microphone(c) {
+                }
+                if clip.any_microphone(c) {
+                    section(mut v, "voice", "Microphone", "") { mut v =>
+                        microphones(s, mut v)
                         microphone_volume(mut v, c.microphone_volume)
                         switch(mut v, "sep_audio", "Keep the microphone on a track of its own", c.separate_audio, .Set(.SeparateAudio))
-                        microphones(s, mut v)
                         push_to_talk(s, mut v)
                     }
-                    sound_row(mut v, "clip", "Sound for clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
-                    sound_row(mut v, "screenshot", "Sound for screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
                 }
-            } else if tab == 3 {
+                section(mut v, "chimes", "Phial's own sounds", "They are never in your clips.") { mut v =>
+                    sound_row(mut v, "clip", "Clips, recordings and markers", c.clip_sound, c.clip_volume, .Set(.ClipSound), { n => .ClipVolume(n) })
+                    sound_row(mut v, "screenshot", "Screenshots", c.screenshot_sound, c.screenshot_volume, .Set(.ScreenshotSound), { n => .ScreenshotVolume(n) })
+                }
+            } else if tab == TAB_CONNECT {
                 if s.connect {
                     youtube_section(s, mut v)
                     section(mut v, "deck", "Stream Deck", "Buttons for the last 10 seconds, 30 seconds, minute and 2 minutes, for a screenshot, to mark a moment, and to record, which glows blue while Phial records. They work whatever window is in front.") { mut v =>
@@ -2065,7 +2155,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     }
                     youtube_section(s, mut v)
                 }
-            } else if tab == 4 {
+            } else if tab == TAB_LOOK {
                 section(mut v, "look", "Appearance", "") { mut v =>
                     choices(mut v, "theme", "Color theme", ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound"], [0, 1, 2, 3, 4, 5, 6], c.theme(), { n => .Theme(n) })
                     choices(mut v, "marks_style", "Timeline markers", ["Constellation", "Notches", "Ribbons", "Skyline"], [0, 1, 2, 3], c.mark_style, { n => .MarkStyle(n) })
@@ -2074,8 +2164,9 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     section(mut v, "preview", "Preview", "Play it, drag along it and press anything. None of it changes your clips or settings.") { mut v => preview(s, p, side, v.width() - side * 2.0, mut v) }
                 }
             } else {
-                section(mut v, "about", "Updates", "") { mut v =>
+                section(mut v, "about", "Phial", "") { mut v =>
                     about_row(s, about, mut v)
+                    switch(mut v, "autostart", "Start with Windows", c.autostart, .Set(.Autostart))
                     welcome_about_row(mut v)
                     if s.mine.is_none() { switch(mut v, "builds", "Offer builds that are not released yet", c.builds, .Set(.Builds)) }
                 }

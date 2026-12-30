@@ -165,7 +165,7 @@ over 60 ms, and the recorder passes the microphone through it before mixing, for
 hear. The sound task reads the one key with `GetAsyncKeyState` as often as it comes by anyway, so no key is taken from
 the game. A press counts from the look before it (`Talk.glance`), as the sound since then is still to come.
 
-Settings > Auto & Games has "What Phial knows of your games": one row each for League of Legends, Counter-Strike 2,
+Settings > Games has "What Phial knows of your games": one row each for League of Legends, Counter-Strike 2,
 World of Warcraft and every other game, with what is marked, what a recording follows and what it needs in the pure
 table `clip/known.blood`. A row opens to short lines and the time the recorder last heard from that game in this run
 (`HeardCs`, `HeardLol`, `HeardWow`, after `Troubles` on the shared page; `HeardTimes` says the recorder keeps them, so an
@@ -233,7 +233,7 @@ Right-click an auto clip saved for laughter or yelling to say **Good pick** or *
 check mark, and choosing it again takes it back. The answers are in `picks.json` beside the settings
 (`clip/picks.blood`, `win/identity.blood`), by the clip's star key with the kind of reaction, the answer and the time,
 never sound, words or other paths. A renamed clip keeps its pick; a deleted clip stays in the count without its key.
-Settings > Auto & Games > Auto clips shows the tally from 5 answers, such as "Of 23 reaction clips you judged, 17 were
+Settings > Automatic > Auto clips shows the tally from 5 answers, such as "Of 23 reaction clips you judged, 17 were
 good: 9 of 10 laughter, 8 of 13 yelling.", and from 10 answers offers a key that lowers `auto_sensitivity` one step
 when more than half of one kind (of at least 5) were false alarms since it was last changed (`settled`); nothing changes until it is pressed. Lower sensitivity makes both
 laughter and yelling rarer (`voice_thresholds` and `raised_thresholds` in `clip/auto.blood`). Picks stay local; Copy
@@ -248,7 +248,12 @@ once when the file cannot be read. Deleting a clip in Phial hands its decision t
 (`pass_session_edits`). One about a clip that went another way does nothing and stays: its folder may only be away.
 A narrowed list keeps the sessions of the whole one (`shown_session_edits`) and offers none of the three.
 
-Settings > Recording > On the disk says what Phial's files take, what is safe, what the next clean-up would delete,
+The pages of Settings are the `TAB_` numbers in `library/state.blood`. Each fits a window without scrolling as long as nothing on
+it is opened: what is seldom changed is under one line (`fold_row` in `library/view.blood`, `Fold`, `unfolded`) that says how
+it is set now, so a setting is out of the way but never hidden. A new setting that few change goes under such a line, and
+into the words that line says. What is wrong, such as a graphics card that is gone, is said in the shut line too.
+
+Settings > Files > On the disk says what Phial's files take, what is safe, what the next clean-up would delete,
 and how fast they are kept. `going` and `growth` in `clip/storage.blood` are pure: `going` uses the same
 eligibility, cap and order as `recorder/tidy.blood`, and `growth` counts what was kept in the last 28 days a week,
 or over the history there is when it is shorter. Automatic recordings that a limit cleans up count only up to that

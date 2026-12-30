@@ -164,42 +164,44 @@ pub fn crash_notice(s: State, lift: f32, mut v: ui.View<Msg>) needs { Skin } {
 }
 
 pub fn diagnostics_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
-    section(mut v, "diagnostics", "Diagnostics", "A crash report is what is shown above and nothing else: no clips, no names of files or windows. It goes to the maker of Phial through Sentry, in the EU, which does not keep your network address.") { mut v =>
+    section(mut v, "diagnostics", "Diagnostics", "A crash report is what you can read here and nothing else: no clips, no names of files or windows. It goes to the maker of Phial through Sentry, in the EU, which does not keep your network address.") { mut v =>
         diagnostic_rows(s, mut v)
     }
 }
 
-priv fn diagnostic_rows(s: State, mut v: ui.View<Msg>) needs { Skin } {
-    let lines = diagnostic_lines(s)
-    for i in 0..lines.len() {
-        v.row_ix(i, ui.Box { h: .Fixed(24.0), align: .Center, pad: ROW }) { mut v =>
-            v.text("line", lines[i], v.style(text_style(13.0, ui.FACE_REGULAR, look().text)))
+priv fn plain_lines(key: str, lines: [str], mut v: ui.View<Msg>) needs { Skin } {
+    v.col(key, ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+        for i in 0..lines.len() {
+            v.row_ix(i, ui.Box { h: .Fixed(22.0), align: .Center, pad: ROW }) { mut v =>
+                v.text("line", lines[i], v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
+            }
         }
     }
+}
+
+priv fn diagnostic_rows(s: State, mut v: ui.View<Msg>) needs { Skin } {
     switch(mut v, "crash_notice", "Tell me when Phial has crashed", s.settings.crash_notice, .Set(.CrashNotice))
     switch(mut v, "crash_reports", "Send crash reports automatically", s.sends_reports(), .Set(.CrashReports))
     let report = crash_report(s)
     if report.len() > 0 {
-        let rows = report.lines()
-        v.col("report", ui.Box { gap: 0.0 }) { mut v =>
-            for i in 0..rows.len() {
-                v.row_ix(i, ui.Box { h: .Fixed(22.0), align: .Center, pad: ROW }) { mut v =>
-                    v.text("line", rows[i], v.style(text_style(12.0, ui.FACE_REGULAR, look().muted)))
+        fold_row(s, .Report, "report_line", "The last crash", if s.is_open(.Report) { "" } else { "Read or send the report" }, false, mut v)
+        if s.is_open(.Report) {
+            plain_lines("report", report.lines(), mut v)
+            if report_incident(s) is .Some(r) {
+                v.row("report_actions", ui.Box { h: .Fixed(46.0), gap: 10.0, align: .Center, pad: ROW }) { mut v =>
+                    let w = widest(mut v, ["Send report", "Sending…", "Sent"])
+                    let label = if s.report_sending { "Sending…" } else if s.report_sent == r.at { "Sent" } else { "Send report" }
+                    wide_button(mut v, "send_report", label, .Glass, w, .SendReport)
+                    button(mut v, "save_report", "Save report", .Glass, .SaveReport)
                 }
             }
         }
     }
+    fold_row(s, .Details, "details_line", "Details for a bug report", if s.is_open(.Details) { "" } else { "What Copy diagnostics starts with" }, false, mut v)
+    if s.is_open(.Details) { plain_lines("details", diagnostic_lines(s), mut v) }
     v.row("actions", ui.Box { h: .Fixed(46.0), gap: 10.0, align: .Center, pad: ROW }) { mut v =>
         button(mut v, "crashes", if s.checking_crashes { "Checking…" } else { "Look for crashes" }, .Glass, .CheckCrashes)
         button(mut v, "copy", "Copy diagnostics", .Glass, .CopyDiagnostics)
-    }
-    if report_incident(s) is .Some(r) {
-        v.row("report_actions", ui.Box { h: .Fixed(46.0), gap: 10.0, align: .Center, pad: ROW }) { mut v =>
-            let w = widest(mut v, ["Send report", "Sending…", "Sent"])
-            let label = if s.report_sending { "Sending…" } else if s.report_sent == r.at { "Sent" } else { "Send report" }
-            wide_button(mut v, "send_report", label, .Glass, w, .SendReport)
-            button(mut v, "save_report", "Save report", .Glass, .SaveReport)
-        }
     }
 }
 

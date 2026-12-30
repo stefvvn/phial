@@ -3,6 +3,19 @@ namespace library
 
 @derive(Copy, Eq) pub enum Page { Clips, Clip, Settings, Builds, Performance, Welcome }
 
+/// The pages of Settings, in the order of their names at the top.
+pub const TAB_RECORDING: u32 = 0
+pub const TAB_AUTOMATIC: u32 = 1
+pub const TAB_GAMES: u32 = 2
+pub const TAB_AUDIO: u32 = 3
+pub const TAB_FILES: u32 = 4
+pub const TAB_CONNECT: u32 = 5
+pub const TAB_LOOK: u32 = 6
+pub const TAB_ABOUT: u32 = 7
+
+/// What Settings keeps folded under one line until it is asked for.
+@derive(Copy, Eq) pub enum Fold { Hotkey { index: u64 }, Video, Microphone, Profile { index: u64 }, Details, Report }
+
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
     /// Low, medium, high, or 3 to choose everything.
@@ -91,6 +104,8 @@ pub enum Msg {
     Highlights
     /// Switches the active Settings category tab (0..=5).
     SettingsTab { tab: u32 }
+    /// Opens or shuts one of the lines in Settings that say how something is set.
+    Unfold { what: Fold }
     /// Opens or closes the lines under one of the known games.
     Known { index: u64 }
     /// Something on the preview of a theme was touched.
@@ -656,6 +671,8 @@ pub struct State {
     pub settings: clip.Settings
     /// Active category tab in Settings: 0 Recording, 1 Auto & Games, 2 Audio, 3 Integrations, 4 Appearance, 5 About.
     pub settings_tab: u32 = 0
+    /// What is open on the page of Settings that is shown.
+    pub unfolded: Vec<Fold> = []
     /// Which game's lines are open under "What Phial knows of your games".
     pub known_open: Option<u64> = .None
     /// Keep Custom selected after a manual edit, even if the values match a preset.
@@ -1284,6 +1301,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             if page == .Clips && last.len() > 0 && last != s.opened { s.bring(last) }
             s.selected = []
             s.adding_profile = false
+            s.unfolded = []
             s.tagging = .None
             s.recapping = .None
             s.joining = .None
@@ -1313,8 +1331,10 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             }
         }
         .FixTrouble { what } => {
-            s.settings_tab = if what == .Microphone { 2 } else { 0 }
+            s.settings_tab = match what { .Microphone => TAB_AUDIO, .FreeRoom | .AnotherFolder => TAB_FILES, .GraphicsCard | .None => TAB_RECORDING }
             s.on(d, t, .Go(.Settings))
+            if what == .GraphicsCard { s.unfold(.Video) }
+            if what == .Microphone { s.unfold(.Microphone) }
         }
         .MeasurePerformance => {
             if s.perf.measuring { s.interrupt_performance() }
@@ -1351,7 +1371,8 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
-        .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.settings_tab = std.num.min(tab, 5); s.keep_sample() }
+        .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.unfolded = []; s.settings_tab = std.num.min(tab, TAB_ABOUT); s.keep_sample() }
+        .Unfold { what } => s.toggle_fold(what)
         .Known { index } => s.known_open = if s.known_open == .Some(index) { .None } else { .Some(index) }
         .Trim => {
             let job = if s.open is .Some(o) {
@@ -1509,6 +1530,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                     s.save_settings()
                 }
                 s.adding_profile = false
+                s.unfold_profile(key)
             }
         }
         .ProfileGone(index) => if index < s.settings.profiles.len() {
@@ -1517,6 +1539,8 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             for i in 0..s.settings.profiles.len() { if i != index { left.push(s.settings.profiles[i].clone()) } }
             s.settings.profiles = left
             s.adding_profile = false
+            // The games after it have moved up.
+            s.unfolded = [f for f in s.unfolded if !(f is .Profile { .. })]
             s.save_settings()
             s.say("Removed the settings for ${gone}. No clips were changed.")
         }
@@ -1530,8 +1554,9 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
                     s.settings.profiles.push(clip.Profile { program: program.clone(), name: name.clone() })
                     s.save_settings()
                 }
-                s.settings_tab = 1
+                s.settings_tab = TAB_GAMES
                 s.on(d, t, .Go(.Settings))
+                s.unfold_profile(program)
             } else {
                 s.say("Phial cannot tell which program this clip is of, so it cannot give this game settings of its own.")
             }
@@ -1574,6 +1599,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             let seconds: u32 = 30
             for n in [30u32, 60, 120, 10] { if !s.settings.hotkeys.any({ h => h.seconds == n && h.saves() }) { seconds = n; break } }
             s.settings.hotkeys.push(clip.Hotkey { seconds })
+            if s.page == .Settings { s.unfold(.Hotkey { index: s.settings.hotkeys.len() - 1 }) }
             s.start_choosing(.Hotkey { index: s.settings.hotkeys.len() - 1 })
         }
         .PickMicrophone(index) => {
@@ -1620,8 +1646,9 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .ViewCrashReport => {
             s.ack_crash()
-            s.settings_tab = 5
+            s.settings_tab = TAB_ABOUT
             s.on(d, t, .Go(.Settings))
+            s.unfold(.Report)
         }
         .DismissCrash => s.ack_crash()
         .SaveReport => s.save_report()
@@ -1726,6 +1753,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .Quality(v) => {
             s.custom = v > 2
             s.settings.use_preset(match v { 0 => .Low, 1 => .Medium, 2 => .High, _ => .Custom })
+            if s.custom { s.unfold(.Video) }
         }
         .WelcomeQuality(v) => {
             s.custom = false
@@ -1797,6 +1825,8 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
             h.mark = seconds == MARK
             if h.saves() { h.seconds = seconds }
             s.settings.hotkeys[index] = h
+            // It was opened to choose this.
+            s.shut_hotkeys()
         }
         .ProfileFlag { index, field, choice } => if index < s.settings.profiles.len() {
             let p = s.settings.profiles[index].clone()
@@ -1913,7 +1943,40 @@ priv fn State.with_cover(mut s: State, f: |mut Covers| -> ()) {
     })
 }
 
+pub fn State.is_open(s: State, what: Fold) -> bool { s.unfolded.any({ f => f == what }) }
+
+priv fn State.shut_hotkeys(mut s: State) { s.unfolded = [f for f in s.unfolded if !(f is .Hotkey { .. })] }
+
+/// Opens a line of Settings. Only one hotkey is open at a time: the choices are in place of its words.
+fn State.unfold(mut s: State, what: Fold) {
+    if what is .Hotkey { .. } { s.shut_hotkeys() }
+    if !s.is_open(what) { s.unfolded.push(what) }
+}
+
+fn State.toggle_fold(mut s: State, what: Fold) {
+    if s.is_open(what) { s.unfolded = [f for f in s.unfolded if f != what] } else { s.unfold(what) }
+}
+
+priv fn State.unfold_profile(mut s: State, program: str) {
+    for i in 0..s.settings.profiles.len() { if clip.game_key(s.settings.profiles[i].program) == program { s.unfold(.Profile { index: i }) } }
+}
+
+test "a line of Settings opens and shuts, and one hotkey at a time" {
+    let s = State { host: 0, settings: clip.Settings { profiles: [clip.Profile { program: "doom", name: "DOOM" }, clip.Profile { program: "hades", name: "Hades" }] } }
+    s.toggle_fold(.Video)
+    s.toggle_fold(.Hotkey { index: 0 })
+    s.toggle_fold(.Hotkey { index: 2 })
+    assert s.is_open(.Video) && !s.is_open(.Hotkey { index: 0 }) && s.is_open(.Hotkey { index: 2 })
+    s.toggle_fold(.Video)
+    s.shut_hotkeys()
+    assert s.unfolded.len() == 0
+    s.unfold_profile("hades")
+    s.unfold_profile("hades")
+    assert s.unfolded == [Fold.Profile { index: 1 }]
+}
+
 priv fn State.drop_hotkey(mut s: State, index: u64) {
+    s.shut_hotkeys()
     let left: Vec<clip.Hotkey> = []
     for i in 0..s.settings.hotkeys.len() { if i != index { left.push(s.settings.hotkeys[i]) } }
     s.settings.hotkeys = left

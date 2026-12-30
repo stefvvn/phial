@@ -129,9 +129,9 @@ test "a game's settings fit the narrowest window, and each press says what it ch
     hades.source = "Hades"
     hades.program = "hades.exe"
     hades.path = "Hades\\h.mp4"
-    let d = Drawn { s: State { host: 0, settings: s, page: .Settings, settings_tab: 1, all_items: [hades, doom] } }
+    let d = Drawn { s: State { host: 0, settings: s, page: .Settings, settings_tab: TAB_GAMES, unfolded: [.Profile { index: 0 }], all_items: [hades, doom] } }
     let w = drawn_at(d, [760.0, 1600.0])
-    let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("profiles").child("box")
+    let box = ui.key("window").child("root").child("settings_page").child("settings_2").child("profiles").child("box")
     let .Some(all) = w.rect_of(box) else { assert false; return }
     assert all.x >= 0.0 && all.x + all.w <= 760.0 && all.y >= 0.0 && all.y + all.h <= 1600.0
     let rows = [box.child("profile_0").child("head"), box.child("profile_0").child("auto_record"), box.child("profile_0").child("auto_clip"), box.child("profile_0").child("microphone"), box.child("profile_0").child("auto_limit"), box.child("profile_0").child("quality").child("head"), box.child("profile_0").child("quality").child("seconds"), box.child("profile_0").child("quality").child("height"), box.child("profile_0").child("quality").child("fps"), box.child("profile_0").child("quality").child("mbps"), box.child("profile_0").child("quality").child("codec"), box.child("profile_0").child("quality").child("size"), box.child("add")]
@@ -167,7 +167,7 @@ test "a game's settings fit the narrowest window, and each press says what it ch
     assert second == Change.ProfileFlag { index: 0, field: 1, choice: 1 }
     assert third == Change.ProfileFlag { index: 0, field: 2, choice: 2 }
     assert fourth == Change.ProfileLimit { index: 0, value: 5 }
-    let .Some(gone) = w.rect_of(one.child("head").child("gone")) else { assert false; return }
+    let .Some(gone) = w.rect_of(one.child("last").child("gone")) else { assert false; return }
     press_at(mut d, mut w, [gone.x + gone.w / 2.0, gone.y + gone.h / 2.0])
     assert d.said.len() == 5 && d.said[4] is .ProfileGone { index: 0 }
     // The list to add a game from is in the window too, and adds the one pressed.
@@ -184,10 +184,10 @@ test "a game's quality rows fit at 760 and 1120, send their own or inherited, an
     for wide in [760.0f32, 1120.0] {
         let s = clip.Settings { hotkeys: [] }
         s.profiles = [clip.Profile { program: "doom", name: "DOOM", seconds: .Some(60), height: .Some(720), fps: .Some(30), mbps: .Some(8), hevc: .Some(true) }]
-        let d = Drawn { s: State { host: 0, settings: s, page: .Settings, settings_tab: 1 } }
+        let d = Drawn { s: State { host: 0, settings: s, page: .Settings, settings_tab: TAB_GAMES, unfolded: [.Profile { index: 0 }] } }
         let h: f32 = 1400.0
         let w = drawn_at(d, [wide, h])
-        let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("profiles").child("box")
+        let box = ui.key("window").child("root").child("settings_page").child("settings_2").child("profiles").child("box")
         let one = box.child("profile_0")
         let q = one.child("quality")
         for row in [one.child("head"), q.child("head"), q.child("seconds"), q.child("height"), q.child("fps"), q.child("mbps"), q.child("codec"), q.child("size"), box.child("add")] {
@@ -718,10 +718,10 @@ test "the page of a match is headed with what kind it was, as the band says who 
 }
 
 test "all seven themes fit and can be picked in Appearance at minimum width" {
-    let track = ui.key("window").child("root").child("settings_page").child("settings_4").child("look").child("box").child("theme").child("track")
+    let track = ui.key("window").child("root").child("settings_page").child("settings_6").child("look").child("box").child("theme").child("track")
     let labels = ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound"]
     for i in 0..7 {
-        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 4 } }
+        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_LOOK } }
         d.s.settings.set_theme(((i + 6) % 7).to_u32())
         let w = drawn_at(d, [760.0, 600.0])
         let .Some(r) = w.rect_of(track.child(labels[i]).child("hit")) else { assert false; return }
@@ -734,10 +734,10 @@ test "all seven themes fit and can be picked in Appearance at minimum width" {
 }
 
 test "the preview of a theme fits, and what is pressed on it is said of the sample" {
-    let page = ui.key("window").child("root").child("settings_page").child("settings_4").child("preview")
+    let page = ui.key("window").child("root").child("settings_page").child("settings_6").child("preview")
     let sample = page.child("box").child("sample")
     for theme in 0u32..clip.THEMES { for size in [[760.0f32, 900.0], [1280.0, 900.0]] {
-        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 4, sample: .Some(new_sample()) } }
+        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_LOOK, sample: .Some(new_sample()) } }
         d.s.settings.set_theme(theme)
         let w = drawn_at(d, size)
         let .Some(pane) = w.rect_of(page.child("box")) else { assert false; return }
@@ -779,12 +779,12 @@ test "on the disk shows the largest games and nothing in it can be pressed" {
     for size in [[760.0f32, 2000.0], [1280.0, 2000.0]] {
         let d = Drawn { s: State {
             host: 0, settings: clip.Settings { auto_record: true, record_space: 1 }, all_items: items.clone(), items: [items[0].clone()]
-            page: .Settings, scanned: true,
+            page: .Settings, settings_tab: TAB_FILES, scanned: true,
             disk: .Some(DiskStats { free: 500_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
         } }
         d.s.refresh_storage()
         let w = drawn_at(d, size)
-        let storage = ui.key("window").child("root").child("settings_page").child("settings_0").child("disk").child("box").child("storage")
+        let storage = ui.key("window").child("root").child("settings_page").child("settings_4").child("disk").child("box").child("storage")
         let .Some(box_) = w.rect_of(storage) else { assert false; return }
         assert box_.x >= 0.0 && box_.x + box_.w <= size[0] && box_.y >= 0.0 && box_.y + box_.h <= size[1]
         let rows: Vec<ui.Rect> = []
@@ -832,14 +832,14 @@ test "what Phial knows of your games fits at 760 and 1120, and each row opens it
     let keys = ["lol", "cs2", "wow", "other"]
     for size in [[760.0f32, 1200.0], [1120.0, 1200.0]] {
         let d = Drawn { s: State {
-            host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, settings_tab: 1
+            host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, settings_tab: TAB_GAMES
             recorder: Recorder { running: true, heard_cs: .Some(0), heard_lol: .Some(1_800_000_000_000_000_000), heard_wow: .Some(0) }
         } }
-        let box_id = ui.key("window").child("root").child("settings_page").child("settings_1").child("known").child("box")
+        let box_id = ui.key("window").child("root").child("settings_page").child("settings_2").child("known").child("box")
         let w = drawn_at(d, size)
         let .Some(box_) = w.rect_of(box_id) else { assert false; return }
         assert box_.x >= 0.0 && box_.x + box_.w <= size[0] + 0.5 && box_.y >= 0.0 && box_.y + box_.h <= size[1] + 0.5
-        assert w.rect_of(ui.key("window").child("root").child("settings_page").child("settings_1").child("games").child("box").child("wow_hint")).is_none()
+        assert w.rect_of(ui.key("window").child("root").child("settings_page").child("settings_2").child("games").child("box").child("wow_hint")).is_none()
         // Every row is one line with its name, what is marked, its state and a hit to open it.
         for i in 0..4 {
             let row = box_id.child(keys[i])
@@ -994,23 +994,68 @@ test "the find bar keeps room for the search at 760" {
 test "updates are on a page of their own, which can be picked in the narrowest window" {
     let page = ui.key("window").child("root").child("settings_page")
     for size in [[760.0f32, 600.0], [1280.0, 800.0]] {
-        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 4 } }
+        let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_LOOK } }
         let w = drawn_at(d, size)
-        assert w.rect_of(page.child("settings_4").child("about")).is_none()
+        assert w.rect_of(page.child("settings_6").child("about")).is_none()
         let .Some(tab) = w.rect_of(page.child("tabs").child("track").child("About").child("hit")) else { assert false; return }
         assert tab.x + tab.w <= size[0] - EDGE
         press_at(mut d, mut w, [tab.x + tab.w / 2.0, tab.y + tab.h / 2.0])
-        assert d.said.len() == 1 && d.said[0] is .SettingsTab(5)
-        d.s.settings_tab = 5
+        assert d.said.len() == 1 && d.said[0] is .SettingsTab(7)
+        d.s.settings_tab = TAB_ABOUT
         redraw(d, mut w)
-        let .Some(check) = w.rect_of(page.child("settings_5").child("about").child("box").child("row").child("check")) else { assert false; return }
+        let .Some(check) = w.rect_of(page.child("settings_7").child("about").child("box").child("row").child("check")) else { assert false; return }
         press_at(mut d, mut w, [check.x + check.w / 2.0, check.y + check.h / 2.0])
         assert d.said.len() == 2 && d.said[1] is .Check
     }
 }
 
+test "Settings shows how things are set in lines that fit, and opens the one that is pressed" {
+    let s = clip.Settings { microphone: true, auto_record: true }
+    s.profiles = [clip.Profile { program: "a", name: "A game with a name that is far too long to fit beside anything else", auto_record: .Some(true), auto_limit: .Some(10), seconds: .Some(600), height: .Some(0), fps: .Some(120), mbps: .Some(80), hevc: .Some(true) }]
+    let page = ui.key("window").child("root").child("settings_page")
+    for wide in [760.0f32, 1120.0] {
+        for (tab, section, line, what) in [
+            (TAB_RECORDING, "recording", "video", Fold.Video), (TAB_AUDIO, "voice", "microphone", .Microphone), (TAB_ABOUT, "diagnostics", "details_line", .Details)
+        ] {
+            let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: tab } }
+            let w = drawn_at(d, [wide, 1000.0])
+            let .Some(tabs) = w.rect_of(page.child("tabs").child("track")) else { assert false; return }
+            assert tabs.x + tabs.w <= wide - EDGE
+            let row = page.child("settings_${tab}").child(section).child("box").child(line)
+            let .Some(title) = w.rect_of(row.child("face").child("title")) else { assert false; return }
+            let .Some(said) = w.rect_of(row.child("face").child("said")) else { assert false; return }
+            let .Some(arrow) = w.rect_of(row.child("face").child("arrow")) else { assert false; return }
+            assert title.x + title.w <= said.x && said.x + said.w <= arrow.x && arrow.x + arrow.w <= wide - EDGE
+            press_at(mut d, mut w, [title.x + 4.0, title.y + title.h / 2.0])
+            assert d.said.len() == 1
+            let .Unfold { what: got } = d.said[0] else { assert false; return }
+            assert got == what
+        }
+        let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: TAB_GAMES } }
+        let w = drawn_at(d, [wide, 1000.0])
+        let one = page.child("settings_2").child("profiles").child("box").child("profile_0")
+        let .Some(title) = w.rect_of(one.child("head").child("face").child("title")) else { assert false; return }
+        let .Some(said) = w.rect_of(one.child("head").child("face").child("said")) else { assert false; return }
+        assert title.x + title.w <= said.x && said.x + said.w <= wide - EDGE && w.rect_of(one.child("auto_record")).is_none()
+        // A hotkey says what it does until Change is pressed, and then offers the rest in the same place.
+        let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings } }
+        let w = drawn_at(d, [wide, 1000.0])
+        let row = page.child("settings_0").child("keys").child("box").index(0)
+        let .Some(shut) = w.rect_of(row) else { assert false; return }
+        let .Some(change) = w.rect_of(row.child("change").child("hit")) else { assert false; return }
+        assert w.rect_of(row.child("track")).is_none()
+        press_at(mut d, mut w, [change.x + change.w / 2.0, change.y + change.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Unfold { what: .Hotkey { index: 0 } }
+        d.s.unfold(.Hotkey { index: 0 })
+        let w = drawn_at(d, [wide, 1000.0])
+        let .Some(open) = w.rect_of(row) else { assert false; return }
+        let .Some(gone) = w.rect_of(row.child("gone")) else { assert false; return }
+        assert open.y == shut.y && open.h == shut.h && gone.x + gone.w <= wide - EDGE && w.rect_of(row.child("track")).is_some()
+    }
+}
+
 test "preset quality still offers HEVC without opening Custom" {
-    let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings } }
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, unfolded: [.Video] } }
     let w = drawn_at(d, [760.0f32, 980.0])
     let box = ui.key("window").child("root").child("settings_page").child("settings_0").child("recording").child("box")
     let .Some(hit) = w.rect_of(box.child("codec").child("track").child("HEVC (H.265)").child("hit")) else { assert false; return }
@@ -1021,7 +1066,7 @@ test "preset quality still offers HEVC without opening Custom" {
 
 test "a graphics card and the file format are chosen beside the codec" {
     let cards: Vec<win.Adapter> = [win.Adapter { key: "One|1", name: "One" }, win.Adapter { key: "Two|2", name: "Two" }]
-    let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, adapters: cards } }
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, adapters: cards, unfolded: [.Video] } }
     let w = drawn_at(d, [760.0f32, 1200.0])
     let box = ui.key("window").child("root").child("settings_page").child("settings_0").child("recording").child("box")
     let .Some(mkv) = w.rect_of(box.child("file").child("track").child("MKV").child("hit")) else { assert false; return }
@@ -1040,9 +1085,9 @@ test "a graphics card and the file format are chosen beside the codec" {
 }
 
 test "About offers a local copy of the displayed diagnostics" {
-    let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: 5 } }
+    let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_ABOUT } }
     let w = drawn_at(d, [760.0f32, 720.0])
-    let box = ui.key("window").child("root").child("settings_page").child("settings_5").child("diagnostics").child("box")
+    let box = ui.key("window").child("root").child("settings_page").child("settings_7").child("diagnostics").child("box")
     let .Some(hit) = w.rect_of(box.child("actions").child("copy").child("hit")) else { assert false; return }
     press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .CopyDiagnostics
@@ -1075,9 +1120,9 @@ test "a new crash shows one quiet notice, and its keys say what to do" {
 }
 
 test "About shows the crash report, its switches, Send and Save" {
-    let d = Drawn { s: State { host: 0, version: "0.1.28", settings: clip.Settings { crash_seen: 100 }, page: .Settings, settings_tab: 5, crash_pending: [win.Incident { at: 200, component: .Library, exception: 0xc0000005, offset: 0x1234 }] } }
+    let d = Drawn { s: State { host: 0, version: "0.1.28", settings: clip.Settings { crash_seen: 100 }, page: .Settings, settings_tab: TAB_ABOUT, unfolded: [.Report], crash_pending: [win.Incident { at: 200, component: .Library, exception: 0xc0000005, offset: 0x1234 }] } }
     let w = drawn_at(d, [760.0f32, 1500.0])
-    let box = ui.key("window").child("root").child("settings_page").child("settings_5").child("diagnostics").child("box")
+    let box = ui.key("window").child("root").child("settings_page").child("settings_7").child("diagnostics").child("box")
     assert w.rect_of(box.child("report")).is_some()
     // Nothing is sent on its own until the user says so.
     assert !d.s.sends_reports()
@@ -1111,9 +1156,9 @@ test "other folders show their paths, counts and Remove keys, and fit at 760" {
         FolderScan { path: s.other_folders[3].clone(), videos: .None },
     ]
     for size in [[760.0f32, 1600.0], [1280.0, 1600.0]] {
-        let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: 0, other_scans: scans.clone() } }
+        let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: TAB_FILES, other_scans: scans.clone() } }
         let w = drawn_at(d, size)
-        let box = ui.key("window").child("root").child("settings_page").child("settings_0").child("other_folders").child("box")
+        let box = ui.key("window").child("root").child("settings_page").child("settings_4").child("other_folders").child("box")
         let .Some(b) = w.rect_of(box) else { assert false; return }
         assert b.x >= 0.0 && b.x + b.w <= size[0] && b.y >= 0.0 && b.y + b.h <= size[1]
         for i in 0..4u64 {
@@ -1137,12 +1182,12 @@ test "other folders show their paths, counts and Remove keys, and fit at 760" {
         assert d.said.len() == 2 && d.said[1] is .AddOtherFolder
     }
     // Before the counts are known, their room and the rows are already the same.
-    let before = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: 0 } }
+    let before = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: TAB_FILES } }
     let wb = drawn_at(before, [760.0f32, 1600.0])
-    let box = ui.key("window").child("root").child("settings_page").child("settings_0").child("other_folders").child("box")
+    let box = ui.key("window").child("root").child("settings_page").child("settings_4").child("other_folders").child("box")
     let .Some(was) = wb.rect_of(box.child("folder_0").child("count")) else { assert false; return }
     let .Some(add_before) = wb.rect_of(box.child("add")) else { assert false; return }
-    let after = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: 0, other_scans: scans.clone() } }
+    let after = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: TAB_FILES, other_scans: scans.clone() } }
     let wa = drawn_at(after, [760.0f32, 1600.0])
     let .Some(now) = wa.rect_of(box.child("folder_0").child("count")) else { assert false; return }
     let .Some(add_after) = wa.rect_of(box.child("add")) else { assert false; return }
@@ -1260,13 +1305,13 @@ test "an open clip's tags sit in its header, shortened, without moving what is b
 
 test "push to talk sits under the microphone, and its rows fit with a key or without one" {
     let page = ui.key("window").child("root").child("settings_page")
-    let box = page.child("settings_2").child("sound").child("box")
+    let box = page.child("settings_3").child("voice").child("box")
     // Only while the microphone is recorded.
-    let off = Drawn { s: State { host: 0, settings: clip.Settings { microphone: false, push_to_talk: true, talk_key: 0x56, hotkeys: [] }, page: .Settings, settings_tab: 2 } }
+    let off = Drawn { s: State { host: 0, settings: clip.Settings { microphone: false, push_to_talk: true, talk_key: 0x56, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUDIO } }
     let w = drawn_at(off, [760.0f32, 1200.0])
     assert w.rect_of(box.child("push_to_talk")).is_none()
     // With the microphone on, the switch is there; the key row only when it is on.
-    let d = Drawn { s: State { host: 0, settings: clip.Settings { microphone: true, hotkeys: [] }, page: .Settings, settings_tab: 2 } }
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { microphone: true, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUDIO } }
     let w = drawn_at(d, [760.0f32, 1200.0])
     let .Some(sw) = w.rect_of(box.child("push_to_talk").child("talk").child("action")) else { assert false; return }
     assert w.rect_of(box.child("push_to_talk").child("talk_key")).is_none()
@@ -2061,9 +2106,9 @@ test "the header of the welcome page can still be dragged, and About opens it ag
     let .Some(start) = scene.rect_of(ui.key("window").child("root").child("header").child("start_clipping").child("hit")) else { assert false; return }
     assert free[1] > 100.0 && free[1] <= start.x - 4.0 && free[3] >= 0.0
     // Settings > About shows the welcome page again.
-    let d = Drawn { s: State { host: 0, settings: clip.Settings { welcomed: true }, page: .Settings, settings_tab: 5 } }
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { welcomed: true }, page: .Settings, settings_tab: TAB_ABOUT } }
     let w = drawn_at(d, [760.0f32, 1200.0])
-    let box = ui.key("window").child("root").child("settings_page").child("settings_5").child("about").child("box")
+    let box = ui.key("window").child("root").child("settings_page").child("settings_7").child("about").child("box")
     let .Some(hit) = w.rect_of(box.child("welcome_page").child("show").child("hit")) else { assert false; return }
     assert hit.x + hit.w <= 760.0 - EDGE + 0.5
     press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
@@ -2700,12 +2745,12 @@ test "on the disk shows Show them and the rate at 760 and 1120, with and without
         for space in [1u32, 0u32] {
             let d = Drawn { s: State {
                 host: 0, settings: clip.Settings { hotkeys: [], auto_record: true, record_space: space }, all_items: items.clone(), items: [items[0].clone()],
-                page: .Settings, settings_tab: 0, scanned: true, today,
+                page: .Settings, settings_tab: TAB_FILES, scanned: true, today,
                 disk: .Some(DiskStats { free: 151_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
             } }
             d.s.refresh_storage()
             let w = drawn_at(d, [wide, 2200.0])
-            let storage = ui.key("window").child("root").child("settings_page").child("settings_0").child("disk").child("box").child("storage")
+            let storage = ui.key("window").child("root").child("settings_page").child("settings_4").child("disk").child("box").child("storage")
             let .Some(box_) = w.rect_of(storage) else { assert false; return }
             assert box_.x >= 0.0 && box_.x + box_.w <= wide + 0.5
             let .Some(growth) = w.rect_of(storage.child("growth")) else { assert false; return }
@@ -2732,7 +2777,7 @@ test "on the disk shows Show them and the rate at 760 and 1120, with and without
             let small_h = if wide == 760.0 { 560.0 } else { 760.0 }
             let d2 = Drawn { s: State {
                 host: 0, settings: clip.Settings { hotkeys: [], auto_record: true, record_space: space }, all_items: items.clone(), items: [items[0].clone()],
-                page: .Settings, settings_tab: 0, scanned: true, today,
+                page: .Settings, settings_tab: TAB_FILES, scanned: true, today,
                 disk: .Some(DiskStats { free: 151_000_000_000, total: 1_000_000_000_000, auto_bytes: 0 }),
             } }
             d2.s.refresh_storage()
@@ -2903,7 +2948,7 @@ test "Settings shows the reaction tally and a lower sensitivity key at 760 and 1
         // The example: 9 of 10 laughter, 8 of 13 yelling. No line under it.
         let d = Drawn { s: State {
             host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] },
-            page: .Settings, settings_tab: 1, picks: pick_answers(9, 1, 8, 5), picks_ok: true
+            page: .Settings, settings_tab: TAB_AUTOMATIC, picks: pick_answers(9, 1, 8, 5), picks_ok: true
         } }
         let w = drawn_at(d, [wide, high])
         let .Some(b) = w.rect_of(box) else { assert false; return }
@@ -2916,7 +2961,7 @@ test "Settings shows the reaction tally and a lower sensitivity key at 760 and 1
         // Most yelling were false alarms: a second line and a key one step lower.
         let d2 = Drawn { s: State {
             host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] },
-            page: .Settings, settings_tab: 1, picks: pick_answers(4, 0, 1, 5), picks_ok: true
+            page: .Settings, settings_tab: TAB_AUTOMATIC, picks: pick_answers(4, 0, 1, 5), picks_ok: true
         } }
         let w2 = drawn_at(d2, [wide, high])
         let .Some(b2) = w2.rect_of(box) else { assert false; return }
@@ -2941,14 +2986,14 @@ test "reaction tally limits: five to show, ten and over half for the key, none a
     let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("auto").child("box")
     // Fewer than five answers: nothing.
     let four = Drawn { s: State {
-        host: 0, settings: clip.Settings { auto_clip: true, hotkeys: [] }, page: .Settings, settings_tab: 1,
+        host: 0, settings: clip.Settings { auto_clip: true, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUTOMATIC,
         picks: pick_answers(4, 0, 0, 0), picks_ok: true
     } }
     let w4 = drawn_at(four, [760.0, 560.0])
     assert w4.rect_of(box.child("picks")).is_none()
     // Nine answers all wrong: still no second line.
     let nine = Drawn { s: State {
-        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] }, page: .Settings, settings_tab: 1,
+        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUTOMATIC,
         picks: pick_answers(0, 9, 0, 0), picks_ok: true
     } }
     let w9 = drawn_at(nine, [760.0, 560.0])
@@ -2956,7 +3001,7 @@ test "reaction tally limits: five to show, ten and over half for the key, none a
     assert w9.rect_of(box.child("picks").child("picks_alarm")).is_none()
     // Ten answers, exactly half of one kind wrong: not more than half.
     let half = Drawn { s: State {
-        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] }, page: .Settings, settings_tab: 1,
+        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 1, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUTOMATIC,
         picks: pick_answers(2, 2, 6, 0), picks_ok: true
     } }
     let wh = drawn_at(half, [760.0, 560.0])
@@ -2964,7 +3009,7 @@ test "reaction tally limits: five to show, ten and over half for the key, none a
     assert wh.rect_of(box.child("picks").child("picks_alarm")).is_none()
     // At the lowest step the line stays, with no key.
     let low = Drawn { s: State {
-        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 0, hotkeys: [] }, page: .Settings, settings_tab: 1,
+        host: 0, settings: clip.Settings { auto_clip: true, auto_sensitivity: 0, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUTOMATIC,
         picks: pick_answers(0, 10, 0, 0), picks_ok: true
     } }
     let wl = drawn_at(low, [760.0, 560.0])
@@ -2972,7 +3017,7 @@ test "reaction tally limits: five to show, ten and over half for the key, none a
     assert wl.rect_of(box.child("picks").child("picks_alarm").child("sensitivity")).is_none()
     // An unreadable file shows no tally.
     let broken = Drawn { s: State {
-        host: 0, settings: clip.Settings { auto_clip: true, hotkeys: [] }, page: .Settings, settings_tab: 1,
+        host: 0, settings: clip.Settings { auto_clip: true, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUTOMATIC,
         picks: pick_answers(9, 1, 8, 5), picks_ok: false
     } }
     let wb = drawn_at(broken, [760.0, 560.0])
