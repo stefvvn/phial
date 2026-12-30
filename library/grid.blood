@@ -79,13 +79,30 @@ priv fn item_outcome(i: Item) -> clip.Outcome {
     .Unknown
 }
 
+/// One clip as grouping by session sees it, under its star key.
+priv fn play_of(i: Item, key: str) -> clip.Play {
+    let kind = if !i.video { clip.PlayKind.Screenshot } else if i.taped { clip.PlayKind.Recording } else { clip.PlayKind.Clip }
+    clip.Play {
+        game: i.source.clone(), saved: i.saved, seconds: i.seconds, kind, outcome: item_outcome(i)
+        match_id: if i.summary is .Some(m) { m.game_id } else { 0 }
+        key: key.clone()
+    }
+}
+
 /// The records that grouping by session reads from the shown clips.
 pub fn plays_of(items: [Item]) -> Vec<clip.Play> {
     let out: Vec<clip.Play> = []
     for i in items {
-        let kind = if !i.video { clip.PlayKind.Screenshot } else if i.taped { clip.PlayKind.Recording } else { clip.PlayKind.Clip }
-        out.push(clip.Play { game: i.source.clone(), saved: i.saved, seconds: i.seconds, kind, outcome: item_outcome(i), match_id: if i.summary is .Some(m) { m.game_id } else { 0 } })
+        let key = if i.other { clip.star_key_other(i.path) } else { clip.star_key(i.path) }
+        out.push(play_of(i, key))
     }
+    out
+}
+
+/// The records grouping by session reads from the shown clips, with the keys their stars use.
+pub fn plays_for(s: State) -> Vec<clip.Play> {
+    let out: Vec<clip.Play> = []
+    for i in s.items { out.push(play_of(i, s.star_key_of(i.path))) }
     out
 }
 
@@ -193,7 +210,7 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
     let (across, w) = columns(v.width())
     let room = v.width() - EDGE * 2.0
     let days: Vec<i64> = [day_of(i.saved, s.zone) for i in s.items]
-    let made: Vec<clip.Evening> = if s.settings.by_session && s.evenings.len() == 0 && s.items.len() > 0 { clip.evenings(plays_of(s.items)) } else { [] }
+    let made: Vec<clip.Evening> = if s.settings.by_session && s.evenings.len() == 0 && s.items.len() > 0 { clip.evenings_with(plays_for(s), s.sessions) } else { [] }
     let groups: [clip.Evening] = if s.evenings.len() > 0 { s.evenings } else { made }
     let made_of: Vec<i64> = if s.settings.by_session && s.evening_of.len() != s.items.len() { session_keys(groups) } else { [] }
     let group_of: [i64] = if s.evening_of.len() == s.items.len() { s.evening_of } else { made_of }

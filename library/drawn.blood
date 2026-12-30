@@ -2192,6 +2192,80 @@ test "the question for making smaller shows its sizes and picks at 760 and 1120"
     }
 }
 
+test "the menu offers session changes only by session, fits at 760 and 1120, and presses" {
+    let t0: i64 = 1_700_000_000_000_000_000
+    let min: i64 = 60_000_000_000
+    let items: Vec<Item> = [
+        listed("DOOM\\a.mp4", "DOOM", t0 + 60 * min, true, false),
+        listed("DOOM\\b.mp4", "DOOM", t0 + 59 * min, true, false),
+        listed("DOOM\\c.mp4", "DOOM", t0 + 58 * min, true, false),
+        listed("DOOM\\d.mp4", "DOOM", t0 + 20 * min, true, false),
+        listed("DOOM\\e.mp4", "DOOM", t0 + 19 * min, true, false)
+    ]
+    let edits: Vec<clip.SessionEdit> = [clip.SessionEdit { key: "doom\\a.mp4", start: true }]
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    for by_session in [false, true] { for size in [[760.0f32, 760.0], [1120.0, 790.0]] {
+        let d = Drawn { s: State {
+            host: 0, scanned: true, all_items: items.clone(), items: items.clone(), sessions: edits.clone(), sessions_ok: true
+            settings: clip.Settings { by_session }, page: .Clips, menu: .Some(Menu { index: 1, x: 300.0, y: 780.0 })
+        } }
+        d.s.evenings = clip.evenings_with(plays_for(d.s), d.s.sessions)
+        d.s.evening_of = session_keys(d.s.evenings)
+        let w = drawn_at(d, size)
+        let .Some(all) = w.rect_of(panel) else { assert false; return }
+        assert all.x >= 0.0 && all.x + all.w <= size[0] + 0.6 && all.y >= 0.0 && all.y + all.h <= size[1]
+        for key in ["session_split", "session_join", "session_undo"] {
+            let row = panel.child(key)
+            if !by_session {
+                assert w.rect_of(row).is_none()
+                continue
+            }
+            let .Some(r) = w.rect_of(row) else { assert false; return }
+            let .Some(lbl) = w.rect_of(row.child("face").child("label")) else { assert false; return }
+            assert lbl.x >= r.x - 0.5 && lbl.x + lbl.w <= r.x + r.w + 0.5
+            assert r.x >= all.x - 0.5 && r.x + r.w <= all.x + all.w + 0.5 && r.y >= all.y - 0.5 && r.y + r.h <= all.y + all.h + 0.5
+        }
+        if by_session {
+            let .Some(split) = w.rect_of(panel.child("session_split").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [split.x + split.w / 2.0, split.y + split.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .SessionSplit
+            let .Some(join) = w.rect_of(panel.child("session_join").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [join.x + join.w / 2.0, join.y + join.h / 2.0])
+            assert d.said.len() == 2 && d.said[1] is .SessionJoin
+            let .Some(undo) = w.rect_of(panel.child("session_undo").child("hit")) else { assert false; return }
+            press_at(mut d, mut w, [undo.x + undo.w / 2.0, undo.y + undo.h / 2.0])
+            assert d.said.len() == 3 && d.said[2] is .SessionUndo
+        }
+    } }
+}
+
+test "the menu starts a new session only inside one, joins only the same game, and undoes only edits" {
+    let t0: i64 = 1_700_000_000_000_000_000
+    let min: i64 = 60_000_000_000
+    let items: Vec<Item> = [
+        listed("DOOM\\a.mp4", "DOOM", t0 + 60 * min, true, false),
+        listed("DOOM\\b.mp4", "DOOM", t0 + 59 * min, true, false),
+        listed("DOOM\\c.mp4", "DOOM", t0 + 58 * min, true, false),
+        listed("Apex\\d.mp4", "Apex", t0 + 20 * min, true, false),
+        listed("DOOM\\e.mp4", "DOOM", t0 + 19 * min, true, false)
+    ]
+    let panel = ui.key("window").child("menu").child("place").child("panel")
+    // The first clip in time cannot start a session; the previous one is another game, and nothing was edited.
+    let d = Drawn { s: State {
+        host: 0, scanned: true, all_items: items.clone(), items: items.clone(),
+        settings: clip.Settings { by_session: true }, page: .Clips, menu: .Some(Menu { index: 2, x: 300.0, y: 80.0 })
+    } }
+    let w = drawn_at(d, [1120.0, 790.0])
+    assert w.rect_of(panel.child("session_split")).is_none()
+    assert w.rect_of(panel.child("session_join")).is_none()
+    assert w.rect_of(panel.child("session_undo")).is_none()
+    // The newest clip of a session may start one; the older Apex session is between, so no join.
+    d.s.menu = .Some(Menu { index: 0, x: 300.0, y: 80.0 })
+    let w2 = drawn_at(d, [1120.0, 790.0])
+    assert w2.rect_of(panel.child("session_split")).is_some()
+    assert w2.rect_of(panel.child("session_join")).is_none()
+}
+
 test "the strip says making smaller with its place and percent and fits at 760 and 1120" {
     let card = ui.key("window").child("export_strip").child("card")
     for wide in [760.0f32, 1120.0] {

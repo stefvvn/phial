@@ -176,6 +176,10 @@ pub enum Msg {
     AddTag
     CloseTags
     ToTag
+    /// Splits the clip's session here, joins it with the session before, or gives it back to the guess.
+    SessionSplit
+    SessionJoin
+    SessionUndo
     /// Opens or closes the tags to narrow the list by, and picks one.
     TagMenu
     PickTag { index: Option<u64> }
@@ -380,6 +384,13 @@ pub struct Naming { pub path: str, pub name: ui.TextField = ui.TextField {} }
 /// The tags panel for one clip or several, the field being typed in, and why the last one was refused.
 pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.TextField {}, pub said: str = "" }
 
+/// What can be done to the session the right-clicked clip is in.
+@derive(Copy, Eq) pub struct SessionActions { pub split: bool = false, pub join: bool = false, pub undo: bool = false }
+
+/// The session the clip at an index is in: its place among sessions, its range, and whether it was
+/// changed by hand or has a session before it of the same game.
+priv struct SessionPlace { pub at: u64 = 0, pub first: u64 = 0, pub end: u64 = 0, pub game: str = "", pub edited: bool = false, pub older_same: bool = false }
+
 /// The recap panel of one day: what it can hold, what the length chose, and what is left out.
 pub struct Recapping {
     pub day: i64 = 0
@@ -525,6 +536,10 @@ pub struct State {
     pub tags: Vec<clip.TagClip> = []
     /// Whether `tags` could be read. When not, they are left alone and nothing is reclaimable.
     pub tags_ok: bool = true
+    /// What the user decided about session starts, by `clip.star_key`.
+    pub sessions: Vec<clip.SessionEdit> = []
+    /// Whether `sessions` could be read. When not, they are left alone.
+    pub sessions_ok: bool = true
     /// The clip that is getting a name, and the name so far.
     pub naming: Option<Naming> = .None
     /// The tags panel that is open, if any.
@@ -1295,6 +1310,9 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Tag { word } => s.toggle_tag(word)
         .CloseTags => s.tagging = .None
         .ToTag => {}
+        .SessionSplit => s.session_split(targets)
+        .SessionJoin => s.session_join(targets)
+        .SessionUndo => s.session_undo(targets)
         .NotGame => if targets.len() == 1 {
             let found = Option<str>.None
             for i in s.all_items { if i.path == targets[0] { found = s.refusal(i) } }
@@ -1684,6 +1702,10 @@ priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsa
         s.tags = clip.remove_keys(s.tags, keys)
         let _ = win.save_tags(s.tags)
     }
+    if s.sessions_ok && s.sessions.any({ e => keys.any({ k => k == e.key }) }) {
+        s.sessions = s.live_session_edits(clip.remove_session_edits(s.sessions, keys))
+        let _ = win.save_sessions(s.sessions)
+    }
     if next.is_none() { s.page = .Clips }
     s.selected = []
     let gone = if doomed.len() == 1 { "Moved to the recycle bin" } else { "Moved ${doomed.len()} files to the recycle bin" }
@@ -1889,8 +1911,33 @@ priv fn State.apply_filter(mut s: State) {
 
 /// Works out the sessions of the clips that are shown.
 priv fn State.group_list(mut s: State) {
-    s.evenings = clip.evenings(plays_of(s.items))
+    s.evenings = clip.evenings_with(plays_for(s), s.sessions)
     s.evening_of = session_keys(s.evenings)
+}
+
+/// The session the clip at `index` is in, or nothing when it is not in the list.
+priv fn State.session_place(s: State, index: u64) -> Option<SessionPlace> {
+    if index >= s.items.len() { return .None }
+    let made: Vec<clip.Evening> = if s.evenings.len() == 0 { clip.evenings_with(plays_for(s), s.sessions) } else { [] }
+    let groups: [clip.Evening] = if s.evenings.len() > 0 { s.evenings } else { made }
+    if groups.len() == 0 { return .None }
+    let made_of: Vec<i64> = if s.evening_of.len() != s.items.len() { session_keys(groups) } else { [] }
+    let of: [i64] = if s.evening_of.len() == s.items.len() { s.evening_of } else { made_of }
+    if index >= of.len() || of[index] < 0 { return .None }
+    let at = of[index].to_u64()
+    if at >= groups.len() { return .None }
+    let g = groups[at]
+    if index < g.first || index >= g.end { return .None }
+    .Some(SessionPlace {
+        at, first: g.first, end: g.end, game: g.game.clone(), edited: g.edited
+        older_same: at + 1 < groups.len() && groups[at + 1].game == g.game
+    })
+}
+
+/// Which session changes the right-click menu offers for the clip at `index`.
+pub fn State.session_actions(s: State, index: u64) -> SessionActions {
+    let .Some(place) = s.session_place(index) else { return SessionActions {} }
+    SessionActions { split: index + 1 < place.end, join: place.older_same, undo: place.edited }
 }
 
 /// Shows what the list is narrowed down to now, from the top.
@@ -1922,11 +1969,96 @@ priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, st
 /// What is said when the tags file could not be read.
 pub const TAGS_UNREAD: str = "Your tags could not be read, so Phial will not change them."
 
+/// What is said when the session changes file could not be read.
+pub const SESSIONS_UNREAD: str = "Your session changes could not be read, so Phial will not change them."
+
 /// Opens the tags panel for these clips, unless the tags file could not be read.
 pub fn State.open_tags(mut s: State, paths: Vec<str>) {
     if paths.len() == 0 { return }
     if !s.tags_ok { s.say(TAGS_UNREAD); return }
     s.tagging = .Some(Tagging { paths: paths.clone() })
+}
+
+priv fn State.item_index(s: State, path: str) -> Option<u64> {
+    for i in 0..s.items.len() { if s.items[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// Drops decisions about clips that are gone, but keeps those whose folder cannot be read.
+priv fn State.live_session_edits(s: State, all: [clip.SessionEdit]) -> Vec<clip.SessionEdit> needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let known = Map.new<str, bool>()
+    for i in s.all_items { known.insert(s.star_key_of(i.path), true) }
+    let own = s.folder()
+    let own_ok = try { let _ = std.sys.Fs.list(own)?; true } catch { std.sys.IoError { .. } => false }
+    let out: Vec<clip.SessionEdit> = []
+    for e in all {
+        if known.lookup(e.key) is .Some(_) { out.push(clip.SessionEdit { key: e.key.clone(), start: e.start }); continue }
+        let keep = if e.key.contains("/") {
+            let under = false
+            let reachable = false
+            for f in s.settings.other_folders {
+                let base = clip.star_key_other(f)
+                let head = if base.ends_with("/") { base.clone() } else { "${base}/" }
+                if e.key.starts_with(head) {
+                    under = true
+                    if s.other_scans.any({ o => clip.same_folder(o.path, f) && o.videos.is_some() }) { reachable = true }
+                }
+            }
+            !under || !reachable
+        } else { !s.scanned || !own_ok }
+        if keep { out.push(clip.SessionEdit { key: e.key.clone(), start: e.start }) }
+    }
+    out
+}
+
+/// Writes the decisions (without those about clips known to be gone), keeping them only when saved.
+priv fn State.save_session_edits(mut s: State, next: Vec<clip.SessionEdit>, failed: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let kept = s.live_session_edits(next)
+    if !win.save_sessions(kept) { s.say(failed); return }
+    s.sessions = kept
+    s.group_list()
+}
+
+priv fn State.session_split(mut s: State, targets: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    let .Some(index) = s.item_index(path.clone()) else { return }
+    let .Some(place) = s.session_place(index) else { return }
+    if index + 1 >= place.end { return }
+    if !s.sessions_ok { s.say(SESSIONS_UNREAD); return }
+    let key = s.star_key_of(path)
+    s.save_session_edits(clip.set_session_edit(s.sessions, key, true), "Could not save the session changes")
+}
+
+priv fn State.session_join(mut s: State, targets: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    let .Some(index) = s.item_index(path) else { return }
+    let .Some(place) = s.session_place(index) else { return }
+    if !place.older_same || place.end >= s.items.len() { return }
+    if !s.sessions_ok { s.say(SESSIONS_UNREAD); return }
+    let start_path = s.items[place.end - 1].path.clone()
+    let key = s.star_key_of(start_path)
+    s.save_session_edits(clip.set_session_edit(s.sessions, key, false), "Could not save the session changes")
+}
+
+priv fn State.session_undo(mut s: State, targets: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    if targets.len() != 1 { return }
+    let path = targets[0].clone()
+    let .Some(index) = s.item_index(path) else { return }
+    let .Some(place) = s.session_place(index) else { return }
+    if !place.edited { return }
+    if !s.sessions_ok { s.say(SESSIONS_UNREAD); return }
+    let keys: Vec<str> = []
+    for i in place.first..place.end { keys.push(s.star_key_of(s.items[i].path.clone())) }
+    // The clip just newer can have started this session off from its own.
+    if place.first > 0 {
+        let newer = s.star_key_of(s.items[place.first - 1].path.clone())
+        if clip.session_edit_at(s.sessions, newer.clone()) is .Some(true) { keys.push(newer) }
+    }
+    let next = clip.remove_session_edits(s.sessions, keys)
+    if next.len() == s.sessions.len() { return }
+    s.save_session_edits(next, "Could not save the session changes")
 }
 
 /// What the recap needs to know of each clip in the list, without opening any file.
@@ -2097,14 +2229,25 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
     let was_open = if s.open is .Some(o) { o.item.path == path } else { false }
     if was_open { s.close_clip() }
     let before_tags = s.tags.clone()
+    let before_sessions = s.sessions.clone()
     let old_key = s.star_key_of(path)
     let new_key = s.star_key_of(new)
     let moved_tags = s.tags_ok && old_key != new_key && clip.tags_for_key(s.tags, old_key).len() > 0
+    let moved_sessions = s.sessions_ok && old_key != new_key && clip.session_edit_at(s.sessions, old_key).is_some()
     // The tags are under the new name before the file is, so the recorder never finds it without.
     if moved_tags {
         let copied = clip.copy_tags(s.tags, old_key, new_key)
         if !win.save_tags(copied) { s.say("Could not save the tags"); return }
         s.tags = copied
+    }
+    if moved_sessions {
+        let copied = clip.copy_session_edits(s.sessions, old_key, new_key)
+        if !win.save_sessions(copied) {
+            if moved_tags { s.tags = before_tags; let _ = win.save_tags(s.tags) }
+            s.say("Could not save the session changes")
+            return
+        }
+        s.sessions = copied
     }
     let starred = s.starred(path)
     // The star is there before the file is, so the recorder never finds one without the other.
@@ -2119,6 +2262,12 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
             s.tags = before_tags
             let _ = win.save_tags(s.tags)
         }
+    }
+    if moved_sessions && !done {
+        s.sessions = before_sessions
+        let _ = win.save_sessions(s.sessions)
+    } else if moved_sessions {
+        s.sessions = clip.remove_session_edits(s.sessions, [old_key.clone()])
     }
     if starred {
         let gone = if done { old_key.clone() } else { new_key.clone() }
@@ -2139,6 +2288,10 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
         for i in 0..s.thumbs.len() { if s.thumbs[i].path == path { s.thumbs[i].path = new.clone() } }
         for i in 0..s.cuts.len() { if s.cuts[i].path == path { s.cuts[i].path = new.clone(); s.cut_changed = true } }
         for i in 0..s.selected.len() { if s.selected[i] == path { s.selected[i] = new.clone() } }
+        if moved_sessions {
+            s.sessions = s.live_session_edits(s.sessions)
+            let _ = win.save_sessions(s.sessions)
+        }
         s.prune_join()
         s.apply_filter()
         // Trying again is about the file under its new name.
@@ -2692,7 +2845,7 @@ priv fn later(i: Item) -> Option<Item> needs { win.Os, std.Unsafe } {
 priv fn State.bring(mut s: State, path: str) needs { win.Os } {
     let (w, h) = points(s.window)
     let keys: Vec<i64> = if s.settings.by_session {
-        if s.evening_of.len() == s.items.len() { s.evening_of.clone() } else { session_keys(clip.evenings(plays_of(s.items))) }
+        if s.evening_of.len() == s.items.len() { s.evening_of.clone() } else { session_keys(clip.evenings_with(plays_for(s), s.sessions)) }
     } else {
         let days: Vec<i64> = [day_of(i.saved, s.zone) for i in s.items]
         days
@@ -3627,6 +3780,56 @@ test "covered parts are drawn, moved, resized, removed and at most four" {
     assert c.boxes.len() == 4
     c.abort()
     assert c.boxes.len() == 4
+}
+
+test "session decisions stay for a folder that cannot be read and go when the clip is really gone" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_session_edits")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = td.path().clone()
+        let own = "${root}\\clips"
+        let other = "${root}\\other"
+        let ok = try {
+            std.sys.Fs.make_dir_all("${own}\\DOOM")?
+            std.sys.Fs.make_dir_all("${other}\\Apex")?
+            std.sys.Fs.write("${own}\\DOOM\\a.mp4", [1u8])?
+            std.sys.Fs.write("${other}\\Apex\\b.mp4", [2u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok
+        let own_item = Item { path: "${own}\\DOOM\\a.mp4", source: "DOOM", video: true, bytes: 1, saved: 10, seconds: 1.0, marks: [], place: "", auto: "", focus: .None }
+        let other_item = Item { path: "${other}\\Apex\\b.mp4", source: "Apex", video: true, bytes: 1, saved: 20, seconds: 1.0, marks: [], place: "", auto: "", focus: .None, other: true }
+        let edits = [
+            clip.SessionEdit { key: clip.star_key(own_item.path), start: true }
+            clip.SessionEdit { key: clip.star_key_other(other_item.path), start: false }
+            clip.SessionEdit { key: "doom\\gone.mp4", start: true }
+            clip.SessionEdit { key: clip.star_key_other("${other}\\Apex\\gone.mp4"), start: true }
+        ]
+        let s = State {
+            host: 0, scanned: true, settings: clip.Settings { folder: own.clone(), other_folders: [other.clone()] }
+            all_items: [own_item.clone(), other_item.clone()]
+            other_scans: [FolderScan { path: other.clone(), videos: .Some(1) }]
+        }
+        let kept = s.live_session_edits(edits)
+        assert kept.len() == 2 && clip.session_edit_at(kept, clip.star_key(own_item.path)) is .Some(true)
+        assert clip.session_edit_at(kept, clip.star_key_other(other_item.path)) is .Some(false)
+        // The own folder is not reachable: its decisions wait, while the readable other folder drops its gone clip.
+        let gone_other = State {
+            host: 0, scanned: true, settings: clip.Settings { folder: "${root}\\missing", other_folders: [other.clone()] }
+            all_items: []
+            other_scans: [FolderScan { path: other.clone(), videos: .Some(1) }]
+        }
+        let kept2 = gone_other.live_session_edits(edits)
+        assert kept2.len() == 2 && clip.session_edit_at(kept2, clip.star_key(own_item.path)) is .Some(true)
+        assert clip.session_edit_at(kept2, "doom\\gone.mp4") is .Some(true)
+        // The other folder is not reachable either: its decisions wait too.
+        let unread = State {
+            host: 0, scanned: true, settings: clip.Settings { folder: "${root}\\missing", other_folders: [other.clone()] }
+            all_items: []
+            other_scans: [FolderScan { path: other.clone(), videos: .None }]
+        }
+        assert unread.live_session_edits(edits).len() == 4
+    } }
 }
 
 test "clips of other folders are kept apart for stars and are never Phial's on disk" {
