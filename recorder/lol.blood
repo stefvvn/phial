@@ -79,7 +79,8 @@ pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let deadline: i64 = 0
     while !quitting(s) {
         let (marks_on, auto_rec, source, exe, current, auto_on, voice_on) = s.control.with { mut c =>
-            (c.settings.marks, c.settings.auto_record, c.source.clone(), c.game_path.clone(), c.game, c.settings.auto_clip && c.settings.auto_events, c.settings.auto_clip && c.settings.auto_voice)
+            let eff = c.game_settings
+            (c.settings.marks, eff.auto_record, c.source.clone(), c.game_path.clone(), c.game, eff.auto_clip && c.settings.auto_events, eff.auto_clip && c.settings.auto_voice)
         }
         let on = marks_on || auto_rec
         let active = on && clip.is_lol(source)

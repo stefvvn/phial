@@ -109,7 +109,11 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
 
             if at - looked >= LOOK {
                 looked = at
-                let (again, stop, refused) = s.control.with { mut c => (c.version != version, c.quit, c.settings.not_games.clone()) }
+                let (again, stop, refused) = s.control.with { mut c =>
+                    // A minimized game that closed leaves the desktop with the global settings.
+                    if c.profile_pid != 0 && c.game != c.profile_pid && !win.runs(c.profile_pid) { drop_profile(mut c) }
+                    (c.version != version, c.quit, c.settings.not_games.clone())
+                }
                 if stop { break }
                 if again {
                     let (latest, latest_version) = s.control.with { mut c => (c.settings.clone(), c.version) }
@@ -171,8 +175,15 @@ priv fn record(s: Shared) needs { win.Os, std.Unsafe } fails { win.Error } {
                     s.control.with { mut c =>
                         if c.source != name { c.place = "" }
                         if c.game != pid {
-                            let exe = clip.program(std.text.ascii_lower_str(path))
-                            let match_aware = (c.settings.marks || c.settings.auto_record) && (clip.is_wow(path) || (c.hearing && (exe == "cs2" || exe == "csgo")))
+                            if pid != 0 {
+                                c.profile_pid = pid
+                                c.profile_key = clip.game_key(path.clone())
+                                c.profile_name = name.clone()
+                                resolve_game(mut c)
+                            } else if c.game != 0 && c.profile_pid == c.game && !win.runs(c.game) {
+                                drop_profile(mut c)
+                            }
+                            let match_aware = (c.settings.marks || c.game_settings.auto_record) && (clip.is_wow(path) || (c.hearing && clip.is_cs(path)))
                             c.match_phase = if match_aware { .Idle } else { .Unknown }
                         }
                         c.target = want

@@ -45,6 +45,15 @@ pub struct Control {
     pub game: u32 = 0
     /// Full path to the game's executable, or empty.
     pub game_path: str = ""
+    /// The game a profile is resolved for, kept while its process runs even when the desktop is shown.
+    pub profile_pid: u32 = 0
+    pub profile_key: str = ""
+    pub profile_name: str = ""
+    /// The same of the game that `follow_game` follows, which goes on while another is in the picture.
+    pub followed_key: str = ""
+    pub followed_name: str = ""
+    /// The four values that can differ for that game, or the global ones.
+    pub game_settings: clip.GameSettings = clip.GameSettings {}
     /// The process the user said is no game while it was recorded, or 0.
     pub refused: u32 = 0
     /// Since when a game runs that is recorded once it is no splash, or 0, and whether the user stopped that.
@@ -97,6 +106,51 @@ pub struct Shared {
     pub sound_wake: u64
     /// Set when something happened in the game, or the auto-clip task has to look at the settings again.
     pub auto_wake: u64
+}
+
+/// Resolves the four game settings from the settings now, for the game the recorder knows.
+pub fn resolve_game(mut c: Control) {
+    c.game_settings = clip.effective_named(c.settings, c.profile_key, c.profile_name)
+}
+
+/// The game closed: what is recorded now is the desktop, which goes by the global settings.
+pub fn drop_profile(mut c: Control) {
+    c.profile_pid = 0
+    c.profile_key = ""
+    c.profile_name = ""
+    resolve_game(mut c)
+}
+
+/// Whether the game `whom` that is followed, or 0, is recorded on its own. Its own settings count, not those of
+/// another game the user looks at while it runs: that would cut its recording in two.
+pub fn records_followed(mut c: Control, whom: u32) -> bool {
+    if whom == 0 { return c.game_settings.auto_record }
+    if c.profile_pid == whom {
+        c.followed_key = c.profile_key.clone()
+        c.followed_name = c.profile_name.clone()
+    }
+    clip.effective_named(c.settings, c.followed_key, c.followed_name).auto_record
+}
+
+test "a game goes on being recorded while the user looks at another that is not" {
+    let c = Control { settings: clip.Settings { profiles: [clip.Profile { program: "doom", name: "DOOM", auto_record: .Some(true) }] }, target: .Display(0) }
+    c.profile_pid = 7
+    c.profile_key = "doom"
+    c.profile_name = "DOOM"
+    resolve_game(mut c)
+    assert records_followed(mut c, 0) && records_followed(mut c, 7)
+    c.profile_pid = 8
+    c.profile_key = "hades"
+    c.profile_name = "Hades"
+    resolve_game(mut c)
+    assert !c.game_settings.auto_record && records_followed(mut c, 7)
+    // Once that one is over, the other is not begun.
+    assert !records_followed(mut c, 0)
+    // Also when the first has closed and nothing but the desktop is there.
+    drop_profile(mut c)
+    assert records_followed(mut c, 7) && !records_followed(mut c, 0)
+    c.settings.profiles = []
+    assert !records_followed(mut c, 7)
 }
 
 /// Tells everyone who looks that a new file is there.

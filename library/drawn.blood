@@ -112,6 +112,64 @@ test "a clip's menu says what is no game" {
     assert all.y >= 0.0 && all.y + all.h <= 800.0
     press_at(mut d, mut w, [row.x + 40.0, row.y + row.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .NotGame
+    let .Some(profile) = w.rect_of(panel.child("profile")) else { assert false; return }
+    press_at(mut d, mut w, [profile.x + 40.0, profile.y + profile.h / 2.0])
+    assert d.said.len() == 2 && d.said[1] is .SettingsForGame
+}
+
+test "a game's settings fit the narrowest window, and each press says what it changes" {
+    let s = clip.Settings {}
+    s.profiles = [clip.Profile { program: "doom", name: "DOOM", auto_record: .Some(true), auto_limit: .Some(10) }]
+    let doom = some_clip("a.mp4", false)
+    let hades = some_clip("h.mp4", false)
+    hades.source = "Hades"
+    hades.program = "hades.exe"
+    hades.path = "Hades\\h.mp4"
+    let d = Drawn { s: State { host: 0, settings: s, page: .Settings, settings_tab: 1, all_items: [hades, doom] } }
+    let w = drawn_at(d, [760.0, 1600.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("profiles").child("box")
+    let .Some(all) = w.rect_of(box) else { assert false; return }
+    assert all.x >= 0.0 && all.x + all.w <= 760.0 && all.y >= 0.0 && all.y + all.h <= 1600.0
+    let rows = [box.child("profile_0").child("head"), box.child("profile_0").child("auto_record"), box.child("profile_0").child("auto_clip"), box.child("profile_0").child("microphone"), box.child("profile_0").child("auto_limit"), box.child("add")]
+    for row in rows {
+        let .Some(r) = w.rect_of(row) else { assert false; return }
+        assert r.x >= 0.0 && r.x + r.w <= 760.0 && r.y >= 0.0 && r.y + r.h <= 1600.0
+    }
+    let one = box.child("profile_0")
+    for key in ["auto_record", "auto_clip", "microphone", "auto_limit"] {
+        let .Some(track) = w.rect_of(one.child(key).child("track")) else { assert false; return }
+        assert track.x >= 0.0 && track.x + track.w <= 760.0 && track.y >= 0.0 && track.y + track.h <= 1600.0
+    }
+    for (path, wait) in [
+        (one.child("auto_record").child("track").child("Off").child("hit"), 1u64),
+        (one.child("auto_clip").child("track").child("On").child("hit"), 2),
+        (one.child("microphone").child("track").child("Off").child("hit"), 3),
+        (one.child("auto_limit").child("track").child("5").child("hit"), 4),
+    ] {
+        let .Some(r) = w.rect_of(path) else { assert false; return }
+        press_at(mut d, mut w, [r.x + r.w / 2.0, r.y + r.h / 2.0])
+        assert d.said.len() == wait
+    }
+    assert d.said[0] is .Set(_) && d.said[1] is .Set(_) && d.said[2] is .Set(_) && d.said[3] is .Set(_)
+    let .Set(first) = d.said[0] else { assert false; return }
+    let .Set(second) = d.said[1] else { assert false; return }
+    let .Set(third) = d.said[2] else { assert false; return }
+    let .Set(fourth) = d.said[3] else { assert false; return }
+    assert first == Change.ProfileFlag { index: 0, field: 0, choice: 2 }
+    assert second == Change.ProfileFlag { index: 0, field: 1, choice: 1 }
+    assert third == Change.ProfileFlag { index: 0, field: 2, choice: 2 }
+    assert fourth == Change.ProfileLimit { index: 0, value: 5 }
+    let .Some(gone) = w.rect_of(one.child("head").child("gone")) else { assert false; return }
+    press_at(mut d, mut w, [gone.x + gone.w / 2.0, gone.y + gone.h / 2.0])
+    assert d.said.len() == 5 && d.said[4] is .ProfileGone { index: 0 }
+    // The list to add a game from is in the window too, and adds the one pressed.
+    d.s.adding_profile = true
+    let w = drawn_at(d, [760.0, 1600.0])
+    let .Some(row) = w.rect_of(box.child("choose").child("game_0")) else { assert false; return }
+    assert row.x >= 0.0 && row.x + row.w <= 760.0 && row.y + row.h <= 1600.0
+    let .Some(add) = w.rect_of(box.child("choose").child("game_0").child("add")) else { assert false; return }
+    press_at(mut d, mut w, [add.x + add.w / 2.0, add.y + add.h / 2.0])
+    assert d.said.len() == 6 && d.said[5] is .ProfileAdd { program: "hades", name: "Hades" }
 }
 
 /// How the icons of a match's augments are: there, not there yet, not to be had, or only the first is missing.

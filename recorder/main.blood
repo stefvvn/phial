@@ -98,8 +98,9 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     let page = try { win.Page.create()? } catch { win.Error { .. } => return 1 }
     let settings = win.load_settings()
     set_autostart(settings.autostart)
+    let resolved = clip.effective_named(settings, "", "")
     let s = Shared {
-        control: std.sync.Mutex.new(Control { settings: settings.clone(), target: .Display(win.primary_monitor()) })
+        control: std.sync.Mutex.new(Control { settings: settings.clone(), target: .Display(win.primary_monitor()), game_settings: resolved })
         ring: std.sync.Mutex.new(clip.Ring {})
         wave: std.sync.Mutex.new(clip.WaveRing {})
         auto: std.sync.Mutex.new(AutoFeed {})
@@ -206,13 +207,14 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 set_autostart(new.autostart)
                 hotkeys(s, hwnd, new.hotkeys)
                 let marks = s.control.with { mut c =>
-                    let marks = new.marks != c.settings.marks || new.auto_record != c.settings.auto_record
+                    let marks = new.marks != c.settings.marks || clip.wants_game_listener(new) != clip.wants_game_listener(c.settings)
                     // Only what changes the encoded video starts the recording again.
                     let same = new.height == c.settings.height && new.fps == c.settings.fps && new.mbps == c.settings.mbps
                         && new.hevc == c.settings.hevc && new.seconds == c.settings.seconds && new.display == c.settings.display
                         && new.gpu_adapter == c.settings.gpu_adapter
                     if !same { c.version += 1 }
                     c.settings = new.clone()
+                    resolve_game(mut c)
                     c.model_check += 1
                     marks
                 }
@@ -328,10 +330,11 @@ priv fn roll(s: Shared, what: u64) -> Option<bool> needs { win.Os, std.Unsafe } 
 /// Records the game (or match/encounter when the game reports match state), if the user wants
 /// automatic recordings. Makes no sound, and leaves a manual recording alone.
 priv fn follow_game(s: Shared, mut f: clip.Follow) needs { win.Os, std.Unsafe } {
+    let whom = f.whom()
     let (on, game, phase, refused, said, passed) = s.control.with { mut c =>
         let passed = c.passed
         c.passed = false
-        (c.settings.auto_record, c.game, c.match_phase, c.refused, c.soon, passed)
+        (records_followed(mut c, whom), c.game, c.match_phase, c.refused, c.soon, passed)
     }
     if passed { f.pass() }
     // It goes on, but is no game any more.

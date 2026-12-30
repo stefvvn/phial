@@ -10,6 +10,10 @@ namespace library
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
     Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice, CrashReports,
+    /// A game's own value for one of its switches: 0 as everywhere, 1 on, 2 off. Field 0 record, 1 clips, 2 microphone.
+    ProfileFlag { index: u64, field: u32, choice: u32 },
+    /// A game's own limit on auto clips: `PROFILE_INHERIT` as everywhere, or the number.
+    ProfileLimit { index: u64, value: u32 },
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -108,6 +112,14 @@ pub enum Msg {
     NotGame
     /// Takes this one off the list of what is no game.
     GameAgain { index: u64 }
+    /// Shows or hides the games that can be given settings of their own.
+    ProfileGames
+    /// Gives this game settings of its own, or opens the ones it has.
+    ProfileAdd { program: str, name: str }
+    /// Removes this game's settings of its own. No clip changes.
+    ProfileGone { index: u64 }
+    /// Opens settings for the game of the clip whose menu is open.
+    SettingsForGame
     /// Asks first.
     Delete
     DeleteNow
@@ -349,6 +361,8 @@ pub struct State {
     /// The main display's size.
     pub screen_w: u32 = 1920
     pub screen_h: u32 = 1080
+    /// Whether the games that can be given settings of their own are listed.
+    pub adding_profile: bool = false
     pub microphones: Vec<win.Microphone> = []
     /// Local graphics adapters for the Selected GPU control, in DXGI's order.
     pub adapters: Vec<win.Adapter> = []
@@ -493,6 +507,67 @@ pub fn State.refusal(s: State, item: Item) -> Option<str> {
     .Some(item.source.clone())
 }
 
+/// The game a clip is of for settings of its own: its program key and the name shown. Nothing when
+/// the program cannot be told for certain, since a shown name alone may belong to another program.
+pub fn State.profile_game(s: State, item: Item) -> Option<(str, str)> {
+    if item.source == "Desktop" { return .None }
+    if item.program.len() > 0 {
+        let key = clip.game_key(item.program)
+        if key.len() > 0 { return .Some((key, item.source.clone())) }
+    }
+    // A screenshot does not say, but a clip of the same may.
+    for i in s.all_items {
+        if i.source == item.source && i.program.len() > 0 {
+            let key = clip.game_key(i.program)
+            if key.len() > 0 { return .Some((key, item.source.clone())) }
+        }
+    }
+    if clip.clip_game("", item.source, item.summary.is_some(), item.wow_summary.is_some()) is .Some(key) {
+        return .Some((key, item.source.clone()))
+    }
+    .None
+}
+
+pub const PROFILE_GAMES_MOST: u64 = 8
+
+/// Games from the clips that can be given settings of their own, the most recent first, without
+/// those that have them already. At most `PROFILE_GAMES_MOST`.
+pub fn State.profile_games(s: State) -> Vec<(str, str)> {
+    let programs: Vec<(str, str)> = []
+    for i in s.all_items {
+        if i.program.len() == 0 { continue }
+        if programs.any({ p => p.0 == i.source }) { continue }
+        let key = clip.game_key(i.program)
+        if key.len() > 0 { programs.push((i.source.clone(), key)) }
+    }
+    let seen: Vec<str> = []
+    for p in s.settings.profiles {
+        let key = clip.game_key(p.program)
+        if key.len() > 0 { seen.push(key) }
+    }
+    let out: Vec<(str, str)> = []
+    for i in s.all_items {
+        if out.len() >= PROFILE_GAMES_MOST { break }
+        if i.source == "Desktop" { continue }
+        let found = Option<str>.None
+        if i.program.len() > 0 {
+            let key = clip.game_key(i.program)
+            if key.len() > 0 { found = .Some(key) }
+        } else if programs.any({ p => p.0 == i.source }) {
+            for p in programs { if p.0 == i.source { found = .Some(p.1.clone()) } }
+        } else if clip.clip_game("", i.source, i.summary.is_some(), i.wow_summary.is_some()) is .Some(key) {
+            found = .Some(key)
+        }
+        if found is .Some(key) {
+            if !seen.any({ k => k == key }) {
+                seen.push(key.clone())
+                out.push((key, i.source.clone()))
+            }
+        }
+    }
+    out
+}
+
 /// Shows the menu of the clip under the pointer, if there is one.
 pub fn State.open_menu(mut s: State, pointed: Option<u64>, x: f32, y: f32) {
     s.dirty = true
@@ -549,6 +624,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             // Another one was opened from there.
             if page == .Clips && last.len() > 0 && last != s.opened { s.bring(last) }
             s.selected = []
+            s.adding_profile = false
             s.page = page
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
@@ -592,7 +668,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .Highlights | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
-        .SettingsTab(tab) => { s.connect = false; s.settings_tab = std.num.min(tab, 5); s.keep_sample() }
+        .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.settings_tab = std.num.min(tab, 5); s.keep_sample() }
         .Trim => {
             let job = if s.open is .Some(o) {
                 if o.trimming { Option<Job>.None }
@@ -647,6 +723,51 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             let gone = s.settings.not_games[index].clone()
             s.settings.not_games = [w.clone() for w in s.settings.not_games if w != gone]
             s.save_settings()
+        }
+        .ProfileGames => s.adding_profile = !s.adding_profile
+        .ProfileAdd { program, name } => {
+            let key = clip.game_key(program)
+            if key.len() > 0 {
+                if !s.settings.profiles.any({ p => clip.game_key(p.program) == key }) {
+                    s.settings.profiles.push(clip.Profile { program: key.clone(), name: if name.len() > 0 { name.clone() } else { key.clone() } })
+                    s.save_settings()
+                }
+                s.adding_profile = false
+            }
+        }
+        .ProfileGone(index) => if index < s.settings.profiles.len() {
+            let gone = s.settings.profiles[index].name.clone()
+            let left: Vec<clip.Profile> = []
+            for i in 0..s.settings.profiles.len() { if i != index { left.push(s.settings.profiles[i].clone()) } }
+            s.settings.profiles = left
+            s.adding_profile = false
+            s.save_settings()
+            s.say("Removed the settings for ${gone}. No clips were changed.")
+        }
+        .SettingsForGame => if targets.len() == 1 {
+            let found = Option<Item>.None
+            for i in s.all_items { if i.path == targets[0] { found = .Some(i.clone()) } }
+            let game = Option<(str, str)>.None
+            if found is .Some(i) { game = s.profile_game(i) }
+            if game is .Some((program, name)) {
+                if !s.settings.profiles.any({ p => clip.game_key(p.program) == program }) {
+                    s.settings.profiles.push(clip.Profile { program: program.clone(), name: name.clone() })
+                    s.save_settings()
+                }
+                s.close_clip()
+                s.selected = []
+                s.adding_profile = false
+                s.page = .Settings
+                s.settings_tab = 1
+                s.connect = false
+                s.listen()
+                s.model_ready = has_model()
+                s.looked = 0
+                s.ask_disk(d)
+                s.keep_sample()
+            } else {
+                s.say("Phial cannot tell which program this clip is of, so it cannot give this game settings of its own.")
+            }
         }
         .Delete => {
             s.doomed = targets
@@ -831,6 +952,19 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
             h.mark = seconds == MARK
             if h.saves() { h.seconds = seconds }
             s.settings.hotkeys[index] = h
+        }
+        .ProfileFlag { index, field, choice } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            let v: Option<bool> = if choice == 1 { .Some(true) } else if choice == 2 { .Some(false) } else { .None }
+            if field == 0 { p.auto_record = v } else if field == 1 { p.auto_clip = v } else { p.microphone = v }
+            s.settings.profiles[index] = p
+            if field == 1 && choice == 1 { s.want_model(d) }
+            if field == 0 { s.ask_disk(d) }
+        }
+        .ProfileLimit { index, value } => if index < s.settings.profiles.len() {
+            let p = s.settings.profiles[index].clone()
+            p.auto_limit = if value == clip.PROFILE_INHERIT { Option<u32>.None } else { .Some(value) }
+            s.settings.profiles[index] = p
         }
         .KeyGone(index) => s.drop_hotkey(index)
     }
@@ -1088,7 +1222,7 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
 
 /// Downloads the voice model if auto clips need it and it is not there.
 priv fn State.want_model(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    if !s.settings.auto_clip || !s.settings.auto_voice || s.model_loading { return }
+    if !clip.any_auto_clip(s.settings) || !s.settings.auto_voice || s.model_loading { return }
     s.model_ready = has_model()
     if s.model_ready { return }
     s.model_loading = true
@@ -1886,4 +2020,31 @@ test "quick-frame window centers around playhead and clamps to clip bounds" {
     assert frame_window(5.0, 600.0, 30.0) == (0.0, 30.0)
     assert frame_window(595.0, 600.0, 30.0) == (570.0, 600.0)
     assert frame_window(8.0, 20.0, 30.0) == (0.0, 20.0)
+}
+
+priv fn profile_item(move path: str, move source: str, move program: str) -> Item {
+    Item { path, source, program, video: true, bytes: 1, saved: 0, seconds: 1.0, marks: [], place: "", auto: "", focus: .None }
+}
+
+test "a game for a profile is keyed by program, or known from the game itself, never by its shown name alone" {
+    let s = State { host: 0, settings: clip.Settings {} }
+    let doom = profile_item("a.mp4", "DOOM", "Doom.exe")
+    assert s.profile_game(doom) == .Some(("doom", "DOOM"))
+    // Two programs with one shown name are two games.
+    let other = profile_item("b.mp4", "DOOM", "doom2.exe")
+    assert s.profile_game(other) == .Some(("doom2", "DOOM"))
+    // A store game without a program cannot be told for certain.
+    assert s.profile_game(profile_item("c.mp4", "Some Store Game", "")).is_none()
+    // A screenshot with no program is of the same game as its clip.
+    s.all_items = [doom.clone(), profile_item("shot.png", "DOOM", "")]
+    let shot = profile_item("shot.png", "DOOM", "")
+    assert s.profile_game(shot) == .Some(("doom", "DOOM"))
+    // Games Phial recognises by themselves.
+    assert s.profile_game(profile_item("l.mp4", "League of Legends", "")) == .Some(("league of legends", "League of Legends"))
+    assert s.profile_game(profile_item("w.mp4", "World of Warcraft", "")) == .Some(("wow", "World of Warcraft"))
+    assert s.profile_game(profile_item("c2.mp4", "Counter-Strike Global Offensive", "")) == .Some(("cs2", "Counter-Strike Global Offensive"))
+    // The most recent games are offered once, without those that already have a profile.
+    s.all_items = [doom.clone(), other, profile_item("d.mp4", "Desktop", "")]
+    s.settings.profiles = [clip.Profile { program: "doom2", name: "DOOM" }]
+    assert s.profile_games() == [("doom", "DOOM")]
 }

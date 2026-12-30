@@ -5,7 +5,9 @@ namespace recorder
 /// Deletes the oldest recordings of games until they and `growing`, the bytes of the one being made, fit
 /// within the effective disk-aware cap. They do not go to the recycle bin, where they would still take the room.
 pub fn tidy(s: Shared, growing: u64) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let (on, user_gb) = s.control.with { mut c => (c.settings.auto_record, c.settings.record_space) }
+    // A profile may record while the global switch is off; its sessions still stay within the room.
+    // Neither this nor the global switch ever makes anything but a session file deletable below.
+    let (on, user_gb) = s.control.with { mut c => (clip.any_auto_record(c.settings), c.settings.record_space) }
     if !on || user_gb == 0 { return }
     let .Some(stars) = win.load_stars() else { return }
     let root = folder(s)

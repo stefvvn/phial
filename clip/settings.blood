@@ -51,6 +51,8 @@ pub struct Settings {
     pub auto_sensitivity: u32 = 1
     /// Record every game from its start until it is closed.
     pub auto_record: bool = false
+    /// Games that do a few things differently (`clip/profiles.blood`). Empty is as before.
+    pub profiles: Vec<Profile> = []
     /// How much room those recordings may take, in gigabytes, before the oldest are deleted; 0 is no limit, `RECORD_SPACE_AUTO` is automatic.
     pub record_space: u32 = 100
     /// What the user said is no game: a program such as `player.exe`, or the name clips of it have.
@@ -140,7 +142,10 @@ pub fn Settings.set_theme(mut s: Settings, theme: u32) {
 
 /// Settings from `text`, with sane values whatever the file says.
 pub fn Settings.read(text: str) -> Settings {
-    let s = try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => Settings {} }
+    let s = try { std.json.decode<Settings>(text)? } catch {
+        // A damaged game profile must not lose the rest of the settings.
+        std.json.Bad { .. } => try { std.json.decode<Settings>(repaired_profiles_text(text))? } catch { std.json.Bad { .. } => Settings {} }
+    }
     s.seconds = std.num.clamp(s.seconds, 10, 600)
     s.fps = std.num.clamp(s.fps, 15, 120)
     s.mbps = std.num.clamp(s.mbps, 2, 150)
@@ -154,6 +159,12 @@ pub fn Settings.read(text: str) -> Settings {
     if s.mark_style > 3 { s.mark_style = 0 }
     if s.crash_seen < 0 { s.crash_seen = 0 }
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
+    let clean: Vec<Profile> = []
+    for p in s.profiles {
+        let one = clean_profile(p)
+        if one.program.len() > 0 { clean.push(one) }
+    }
+    s.profiles = clean
     move s
 }
 
