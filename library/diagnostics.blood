@@ -15,11 +15,14 @@ pub fn diagnostic_lines(s: State) -> Vec<str> {
     let version = if r.version.len() > 0 { r.version.clone() } else { "unknown version" }
     let status = if !s.recorder.running { "Offline" } else if s.recorder.failed { "Failed" } else if s.recorder.taping.is_some() { "Recording" } else { "Running" }
     let replay = if s.recorder.replay_limit >= 10 { s.recorder.replay_limit } else { c.seconds }
-    let lines = [
+    let lines: Vec<str> = [
         "Phial ${version} / Recorder: ${status}",
         "Target: ${w} x ${h} / ${c.fps} FPS / ${c.mbps} Mbps",
         "Settings: ${r.encoder.label()} / ${r.codec.label()} / ${r.writer.label()} / ${replay} s replay",
     ]
+    // Only the numbers of the user's reaction picks, never a clip's key or kind text.
+    let picks = clip.pick_tally(s.picks)
+    if picks.total > 0 { lines.push("Reaction picks: ${picks.total} judged / ${picks.good} good / ${picks.total - picks.good} false") }
     if s.crashes is .Some(rows) {
         if rows.len() == 0 { lines.push("No recent Phial crashes found.") }
         for row in rows {
@@ -221,6 +224,23 @@ test "local diagnostics only include recording settings and status" {
     assert crash.contains("Category: Crash") && crash.contains("Component: Library") && crash.contains("Exception: 0xc0000005")
     assert crash.contains("Offset: 0x1234") && crash.contains("Build: release") && !crash.contains("private") && !crash.contains("Videos")
     assert crash_title(1) == "Phial closed unexpectedly" && crash_title(3).contains("3")
+}
+
+test "diagnostics copy only the numbers of reaction picks, never their keys, and no report has them" {
+    let s = State { host: 0, settings: clip.Settings {} }
+    s.picks = [
+        clip.Pick { key: "secret\\one.mp4", kind: "laughter", good: true, at: 1 }
+        clip.Pick { key: "secret\\two.mp4", kind: "yelling", good: false, at: 2 }
+        clip.Pick { key: "", kind: "yelling", good: false, at: 3 }
+    ]
+    let text = diagnostic_summary(s)
+    assert text.contains("Reaction picks: 3 judged / 1 good / 2 false")
+    assert !text.contains("secret") && !text.contains("laughter") && !text.contains("yelling")
+    let r = win.Incident { component: .Library, exception: 0xc0000005, offset: 0x1234 }
+    let crash = incident_report(s, r).text()
+    let envelope = clip.sentry_envelope(incident_report(s, r))
+    assert !crash.contains("Reaction picks") && !crash.contains("secret")
+    assert !envelope.contains("Reaction picks") && !envelope.contains("secret")
 }
 
 test "diagnostics list recent failures by kind, time and count, never reason or game, and no report has them" {

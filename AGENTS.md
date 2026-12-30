@@ -221,6 +221,16 @@ by one tag when there is any, search finds tags by how their words start, and an
 header. A tagged automatic recording is safe like a starred one, and `recorder/tidy.blood` deletes nothing when the
 stars or the tags cannot be read.
 
+Right-click an auto clip saved for laughter or yelling to say **Good pick** or **False alarm**; the chosen one has a
+check mark, and choosing it again takes it back. The answers are in `picks.json` beside the settings
+(`clip/picks.blood`, `win/identity.blood`), by the clip's star key with the kind of reaction, the answer and the time,
+never sound, words or other paths. A renamed clip keeps its pick; a deleted clip stays in the count without its key.
+Settings > Auto & Games > Auto clips shows the tally from 5 answers, such as "Of 23 reaction clips you judged, 17 were
+good: 9 of 10 laughter, 8 of 13 yelling.", and from 10 answers offers a key that lowers `auto_sensitivity` one step
+when more than half of one kind (of at least 5) were false alarms since it was last changed (`settled`); nothing changes until it is pressed. Lower sensitivity makes both
+laughter and yelling rarer (`voice_thresholds` and `raised_thresholds` in `clip/auto.blood`). Picks stay local; Copy
+diagnostics has only their counts and crash reports have none.
+
 With the list grouped "By session", the right-click menu of a clip offers "Start session here" (not for the first
 clip of a session), "Join session before" (when the session before it in time is of the same game) and "Undo session
 changes" (when the session was changed by hand); "By day" offers none. These decisions are in `sessions.json` beside
