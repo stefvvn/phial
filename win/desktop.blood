@@ -230,13 +230,6 @@ pub fn time_stamp() -> str needs { Os } {
     "${t[0]}-${two(t[1])}-${two(t[3])} ${two(t[4])}.${two(t[5])}.${two(t[6])}"
 }
 
-/// Seconds since local midnight, from 0 to 86399, as a time of day.
-pub fn day_seconds() -> u64 needs { Os, std.Unsafe } {
-    let t = Vec.filled(8, 0u16)
-    Api.local_time(mut t.view_of_mut())
-    (t[4].to_u64() * 3600 + t[5].to_u64() * 60 + t[6].to_u64()) % 86_400
-}
-
 /// Total physical memory on this computer, in bytes, or 0 when Windows will not say.
 pub fn total_memory() -> u64 needs { Os, std.Unsafe } {
     let p = zalloc(64)
@@ -259,10 +252,7 @@ test "total memory is read from Windows" {
 }
 
 test "the time of day is told as files have it" {
-    provide { std.Unsafe } { provide { Api, Call } {
-        assert unix_time() > 1_790_000_000_000_000_000 && unix_time() < 4_000_000_000_000_000_000
-        assert day_seconds() < 86_400
-    } }
+    provide { Api } { assert unix_time() > 1_790_000_000_000_000_000 && unix_time() < 4_000_000_000_000_000_000 }
 }
 
 priv fn two(n: u16) -> str { if n < 10 { "0${n}" } else { "${n}" } }

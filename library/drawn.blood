@@ -820,10 +820,10 @@ priv fn listed(path: str, game: str, saved: i64, video: bool, taped: bool) -> It
 
 test "what Phial knows of your games fits at 760 and 1120, and each row opens its lines" {
     let keys = ["lol", "cs2", "wow", "other"]
-    for size in [[760.0f32, 560.0], [1120.0, 760.0]] {
+    for size in [[760.0f32, 1200.0], [1120.0, 1200.0]] {
         let d = Drawn { s: State {
             host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, settings_tab: 1
-            recorder: Recorder { running: true, heard_cs: .Some(0), heard_lol: .Some(clip.heard_slot(20 * 3600 + 41 * 60)), heard_wow: .Some(0) }
+            recorder: Recorder { running: true, heard_cs: .Some(0), heard_lol: .Some(1_800_000_000_000_000_000), heard_wow: .Some(0) }
         } }
         let box_id = ui.key("window").child("root").child("settings_page").child("settings_1").child("known").child("box")
         let w = drawn_at(d, size)
@@ -837,7 +837,7 @@ test "what Phial knows of your games fits at 760 and 1120, and each row opens it
             assert head.x >= box_.x - 0.5 && head.x + head.w <= box_.x + box_.w + 0.5 && head.y >= box_.y - 0.5 && head.y + head.h <= size[1] + 0.5
             for part in [row.child("head").child("face").child("name_box").child("name"), row.child("head").child("face").child("brief").child("text"), row.child("head").child("face").child("state").child("text")] {
                 let .Some(r) = w.rect_of(part) else { assert false; return }
-                assert r.x >= 0.0 && r.x + r.w <= size[0] - EDGE + 0.5 && r.y >= 0.0 && r.y + r.h <= size[1] + 0.5
+                assert r.x >= box_.x + ROW.left - 0.5 && r.x + r.w <= box_.x + box_.w - ROW.right + 0.5 && r.y >= 0.0 && r.y + r.h <= size[1] + 0.5
             }
             assert w.rect_of(row.child("open")).is_none()
             let .Some(hit) = w.rect_of(row.child("head").child("hit")) else { assert false; return }

@@ -1,0 +1,343 @@
+/// What went wrong when Phial could not save a clip, a screenshot or a recording, or could
+/// not record at all. Kept in `troubles.json` beside the settings, newest first.
+namespace clip
+
+/// What kind of failure it was. Short plain titles below say what kind of thing was not saved.
+@derive(Copy, Eq)
+pub enum TroubleKind { Clip, Screenshot, Recording, Capture, Disk, Sound }
+
+/// The one thing that helps after such a failure, or none when nothing in Settings does.
+@derive(Copy, Eq)
+pub enum TroubleFix { None, FreeRoom, AnotherFolder, GraphicsCard, Microphone }
+
+/// The most failures kept in the file, and shown at once before "Show all".
+pub const TROUBLE_KEEP: u64 = 20
+pub const TROUBLE_SHOWN: u64 = 3
+/// How long a failure is shown and copied for.
+pub const TROUBLE_DAYS: i64 = 7
+/// The same failure again within this long counts up instead of making another entry.
+pub const TROUBLE_MERGE: i64 = 60 * 1_000_000_000
+pub const TROUBLE_DAY_NS: i64 = 86_400_000_000_000
+
+/// One remembered failure. `at` is `win.unix_time`, in nanoseconds since 1970.
+@derive(std.Json, Eq)
+pub struct Trouble {
+    pub at: i64 = 0
+    pub kind: str = ""
+    pub why: str = ""
+    pub game: str = ""
+    pub count: u32 = 1
+}
+
+@derive(std.Json)
+priv struct Book { troubles: Vec<Trouble> = [] }
+
+pub fn TroubleKind.name(k: TroubleKind) -> str {
+    match k {
+        .Clip => "Clip"
+        .Screenshot => "Screenshot"
+        .Recording => "Recording"
+        .Capture => "Capture"
+        .Disk => "Disk"
+        .Sound => "Sound"
+    }
+}
+
+pub fn TroubleKind.of(name: str) -> Option<TroubleKind> {
+    match name {
+        "Clip" => .Some(.Clip)
+        "Screenshot" => .Some(.Screenshot)
+        "Recording" => .Some(.Recording)
+        "Capture" => .Some(.Capture)
+        "Disk" => .Some(.Disk)
+        "Sound" => .Some(.Sound)
+        _ => .None
+    }
+}
+
+/// The short plain heading of this kind of failure.
+pub fn TroubleKind.title(k: TroubleKind) -> str {
+    match k {
+        .Clip => "A clip was not saved"
+        .Screenshot => "A screenshot was not saved"
+        .Recording => "A recording was not saved"
+        .Capture => "Recording could not run"
+        .Disk => "Could not write to the disk"
+        .Sound => "Sound was not recorded"
+    }
+}
+
+/// Its heading in view of why: where Phial went on with another device, nothing was lost.
+pub fn trouble_title(k: TroubleKind, why: str) -> str {
+    if k == .Capture && why.contains("with the automatic one") { return "Another graphics card is used" }
+    if k == .Sound && why.contains("uses the one Windows uses") { return "Another microphone is used" }
+    k.title()
+}
+
+/// The one thing to do about `why` of this kind, where it really helps.
+pub fn fix_for(k: TroubleKind, why: str) -> TroubleFix {
+    let low = std.text.ascii_lower_str(why)
+    match k {
+        .Disk => if low.contains("disk") || low.contains("full") || low.contains("room") || low.contains("space") { .FreeRoom } else { .AnotherFolder }
+        .Capture => if low.contains("graphics") { .GraphicsCard } else { .None }
+        .Sound => if low.contains("microphone") { .Microphone } else { .None }
+        _ => .None
+    }
+}
+
+pub fn TroubleFix.label(f: TroubleFix) -> str {
+    match f {
+        .None => ""
+        .FreeRoom => "Free some room"
+        .AnotherFolder => "Choose another folder"
+        .GraphicsCard => "Choose a graphics card"
+        .Microphone => "Choose a microphone"
+    }
+}
+
+/// Whether this reason is about the disk having no room or the folder not being writable.
+priv fn disk_like(why: str) -> bool {
+    let low = std.text.ascii_lower_str(why)
+    low.contains("disk is full") || low.contains("disk full")
+        || low.contains("no room") || low.contains("not enough free space") || low.contains("not enough room")
+        || low.contains("could not write") || low.contains("could not be written")
+        || low.contains("disk") && (low.contains("full") || low.contains("space") || low.contains("room"))
+}
+
+/// A failure to save a clip, screenshot or recording about the disk becomes the Disk kind.
+pub fn kind_for(base: TroubleKind, why: str) -> TroubleKind {
+    if (base == .Clip || base == .Screenshot || base == .Recording) && disk_like(why) { .Disk } else { base }
+}
+
+/// Whether `c` at `i` begins a Windows path such as `C:\...` or `\\server\...`.
+priv fn path_at(s: str, i: u64) -> bool {
+    if i + 2 < s.len() {
+        let c = s.byte(i)
+        if (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') && s.byte(i + 1) == ':' && (s.byte(i + 2) == '\\' || s.byte(i + 2) == '/') { return true }
+        if s.byte(i) == '\\' && s.byte(i + 1) == '\\' {
+            let n = s.byte(i + 2)
+            if n != ' ' && n != '\\' && n != '\r' && n != '\n' && n != 0 { return true }
+        }
+    }
+    false
+}
+
+/// Where the path that starts at `from` ends.
+priv fn path_end(s: str, from: u64) -> u64 {
+    let i = from + 1
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\n' || c == '\r' || c == 0 || c == '?' || c == '!' || c == '"' || c == '<' || c == '>' || c == '|' { break }
+        if c == '.' && (i + 1 >= s.len() || s.byte(i + 1) == ' ' || s.byte(i + 1) == '\t' || s.byte(i + 1) == '\r' || s.byte(i + 1) == '\n') { break }
+        if (c == ',' || c == ';') && (i + 1 >= s.len() || s.byte(i + 1) == ' ') { break }
+        i += 1
+    }
+    i
+}
+
+/// Only the file's or folder's own name at the end of the path.
+priv fn path_name(s: str, from: u64, end: u64) -> str {
+    let last = from
+    for j in from..end {
+        let c = s.byte(j)
+        if c == '\\' || c == '/' { last = j + 1 }
+    }
+    let e = end
+    while e > last && (s.byte(e - 1) == ' ' || s.byte(e - 1) == '\t') { e -= 1 }
+    if e > last { s[last..e].clone() } else { "" }
+}
+
+/// `raw` with each whole path replaced by the file's or folder's own name.
+pub fn safe_reason(raw: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let plain: u64 = 0
+    while i < raw.len() {
+        if path_at(raw, i) {
+            if plain < i { out.push(raw[plain..i].clone()) }
+            let end = path_end(raw, i)
+            let name = path_name(raw, i, end)
+            if name.len() > 0 { out.push(name) } else { out.push("the folder") }
+            i = end
+            plain = end
+        } else { i += 1 }
+    }
+    if plain < raw.len() { out.push(raw[plain..raw.len()].clone()) }
+    out
+}
+
+/// A game's name without any path in it.
+pub fn safe_game(raw: str) -> str {
+    safe_reason(raw).trim().clone()
+}
+
+/// One entry from the file, copied so slices can be moved.
+priv fn copy_trouble(t: Trouble) -> Trouble {
+    Trouble { at: t.at, kind: t.kind.clone(), why: t.why.clone(), game: t.game.clone(), count: t.count }
+}
+
+pub fn times_text(count: u32) -> str {
+    if count == 1 { "1 time" } else { "${count} times" }
+}
+
+pub fn troubles_text(all: [Trouble]) -> str {
+    let kept: Vec<Trouble> = []
+    for t in all {
+        if kept.len() >= TROUBLE_KEEP { break }
+        kept.push(copy_trouble(t))
+    }
+    std.json.encode(Book { troubles: kept })
+}
+
+/// Nothing when the file cannot be read: then it is left alone. Entries are newest first.
+pub fn read_troubles(text: str) -> Option<Vec<Trouble>> {
+    let book = try { std.json.decode<Book>(text)? } catch { std.json.Bad { .. } => return .None }
+    let out: Vec<Trouble> = []
+    for t in book.troubles {
+        if TroubleKind.of(t.kind) is .None { return .None }
+        if out.len() >= TROUBLE_KEEP { break }
+        out.push(Trouble {
+            at: t.at
+            kind: t.kind.clone()
+            why: safe_reason(t.why)
+            game: safe_game(t.game)
+            count: if t.count == 0 { 1 } else { t.count }
+        })
+    }
+    out.sort_by({ a, b =>
+        if a.at > b.at { .Less } else if a.at < b.at { .Greater } else { .Equal }
+    })
+    .Some(out)
+}
+
+/// Adds one failure at `at`, newest first. The same failure again within 60 s counts up in
+/// its entry; only the last 20 are kept. Paths never go into the reason or the game.
+pub fn add_trouble(all: [Trouble], at: i64, kind: TroubleKind, why: str, game: str) -> Vec<Trouble> {
+    let name = kind.name()
+    let clean_why = safe_reason(why)
+    let clean_game = safe_game(game)
+    let same: Option<u64> = .None
+    for i in 0..all.len() {
+        let e = all[i]
+        if e.kind == name && e.why == clean_why && e.game == clean_game && at >= e.at && at - e.at <= TROUBLE_MERGE {
+            same = .Some(i)
+            break
+        }
+    }
+    let next: Vec<Trouble> = []
+    if same is .Some(i) {
+        let e = all[i]
+        next.push(Trouble { at, kind: name, why: clean_why, game: clean_game, count: if e.count == 0xffff_ffffu32 { e.count } else { e.count + 1 } })
+        for j in 0..all.len() { if j != i { next.push(copy_trouble(all[j])) } }
+    } else {
+        next.push(Trouble { at, kind: name, why: clean_why, game: clean_game, count: 1 })
+        for e in all { next.push(copy_trouble(e)) }
+    }
+    next.sort_by({ a, b =>
+        if a.at > b.at { .Less } else if a.at < b.at { .Greater } else { .Equal }
+    })
+    if next.len() > TROUBLE_KEEP { next.truncate(TROUBLE_KEEP) }
+    next
+}
+
+/// The failures from the last 7 days, newest first.
+pub fn recent_troubles(all: [Trouble], now: i64) -> Vec<Trouble> {
+    let out: Vec<Trouble> = []
+    let since = now - TROUBLE_DAYS * TROUBLE_DAY_NS
+    for t in all { if t.at >= since { out.push(copy_trouble(t)) } }
+    out.sort_by({ a, b =>
+        if a.at > b.at { .Less } else if a.at < b.at { .Greater } else { .Equal }
+    })
+    out
+}
+
+test "each kind says what failed and at most one thing to do" {
+    for k in [TroubleKind.Clip, .Screenshot, .Recording, .Capture, .Disk, .Sound] {
+        assert k.name().len() > 0 && k.title().len() > 0 && TroubleKind.of(k.name()) == .Some(k)
+    }
+    assert TroubleKind.title(.Clip) == "A clip was not saved" && TroubleKind.title(.Screenshot) == "A screenshot was not saved"
+    assert TroubleKind.title(.Recording) == "A recording was not saved" && TroubleKind.title(.Capture) == "Recording could not run"
+    assert TroubleKind.title(.Disk) == "Could not write to the disk" && TroubleKind.title(.Sound) == "Sound was not recorded"
+    assert trouble_title(.Sound, "The microphone you picked is not connected, so Phial uses the one Windows uses until it is back.") == "Another microphone is used"
+    assert trouble_title(.Capture, "The chosen graphics card is not connected, so Phial records with the automatic one.") == "Another graphics card is used"
+    assert trouble_title(.Sound, "No microphone is connected") == "Sound was not recorded" && trouble_title(.Clip, "x") == "A clip was not saved"
+    assert fix_for(.Clip, "Nothing has been recorded yet") == .None
+    assert fix_for(.Disk, "The recording ended because the disk is full") == .FreeRoom
+    assert fix_for(.Disk, "Could not write to the folder") == .AnotherFolder
+    assert fix_for(.Capture, "The chosen graphics card is not connected") == .GraphicsCard
+    assert fix_for(.Capture, "encoder failed (0x1)") == .None
+    assert fix_for(.Sound, "No microphone is connected") == .Microphone
+    assert fix_for(.Sound, "Could not open the output") == .None
+    assert TroubleFix.label(.FreeRoom) == "Free some room" && TroubleFix.label(.AnotherFolder) == "Choose another folder"
+    assert kind_for(.Clip, "Could not write to D:\\Clips. Is the disk full?") == .Disk
+    assert kind_for(.Clip, "Nothing has been recorded yet") == .Clip
+    assert kind_for(.Screenshot, "Could not make a PNG") == .Screenshot
+    assert kind_for(.Recording, "The recording ended because the disk is full") == .Disk
+    assert kind_for(.Capture, "Could not encode") == .Capture
+}
+
+test "the same failure counts up within 60 s and otherwise makes a new entry" {
+    let t = 1_800_000_000_000_000_000
+    let all = add_trouble([], t, .Clip, "Nothing has been recorded yet", "DOOM")
+    assert all.len() == 1 && all[0].count == 1 && all[0].kind == "Clip" && times_text(1) == "1 time"
+    let one = add_trouble(all, t + 10 * 1_000_000_000, .Clip, "Nothing has been recorded yet", "DOOM")
+    assert one.len() == 1 && one[0].count == 2 && one[0].at == t + 10 * 1_000_000_000 && times_text(2) == "2 times"
+    let three = add_trouble(one, t + 60 * 1_000_000_000, .Clip, "Nothing has been recorded yet", "DOOM")
+    assert three.len() == 1 && three[0].count == 3
+    // A different game is a different failure.
+    let other = add_trouble(three, t + 61 * 1_000_000_000, .Clip, "Nothing has been recorded yet", "Hades")
+    assert other.len() == 2 && other[0].game == "Hades" && other[0].count == 1 && other[1].count == 3
+    // More than 60 s after it is a new entry.
+    let later = add_trouble(other, t + 130 * 1_000_000_000, .Clip, "Nothing has been recorded yet", "DOOM")
+    assert later.len() == 3 && later[0].game == "DOOM" && later[0].count == 1 && later[0].at == t + 130 * 1_000_000_000
+}
+
+test "only the last 20 failures are kept, newest first" {
+    let base = 1_800_000_000_000_000_000
+    let all: Vec<Trouble> = []
+    for i in 0..25i64 {
+        all = add_trouble(all, base + i * 120 * 1_000_000_000, .Sound, "No microphone is connected", "Game ${i}")
+    }
+    assert all.len() == 20
+    assert all[0].game == "Game 24" && all[19].game == "Game 5"
+    assert all[0].at > all[1].at && all[1].at > all[19].at
+    let text = troubles_text(all)
+    let .Some(back) = read_troubles(text) else { assert false; return }
+    assert back.len() == 20 && back[0].game == "Game 24" && back[19].game == "Game 5"
+}
+
+test "only failures from the last 7 days are recent" {
+    let now = 1_800_000_000_000_000_000
+    let day = TROUBLE_DAY_NS
+    let all = [
+        Trouble { at: now - 1_000, kind: "Clip", why: "new", game: "DOOM" }
+        Trouble { at: now - 6 * day, kind: "Disk", why: "week old", game: "DOOM" }
+        Trouble { at: now - 7 * day, kind: "Sound", why: "edge", game: "DOOM" }
+        Trouble { at: now - 7 * day - 1, kind: "Capture", why: "old", game: "DOOM" }
+    ]
+    let recent = recent_troubles(all, now)
+    assert recent.len() == 3
+    assert recent[0].why == "new" && recent[1].why == "week old" && recent[2].why == "edge"
+    assert !recent.any({ t => t.why == "old" })
+}
+
+test "a reason with a path keeps only its name, and nothing private goes into the file" {
+    let t = 1_800_000_000_000_000_000
+    let raw = "Could not write to D:\\Users\\Some Name\\Videos\\Phial. Is the disk full?"
+    let safe = safe_reason(raw)
+    assert safe == "Could not write to Phial. Is the disk full?"
+    assert !safe.contains("Users") && !safe.contains("Videos") && !safe.contains("Some Name") && !safe.contains("\\")
+    assert safe_reason("The recording could not be written to C:\\Secret\\Clips") == "The recording could not be written to Clips"
+    assert safe_reason("Could not read D:\\Games\\DOOM\\clip.mp4 twice") == "Could not read clip.mp4 twice"
+    assert safe_reason("Nothing has been recorded yet") == "Nothing has been recorded yet"
+    let all = add_trouble([], t, .Disk, raw, "D:\\Games\\DOOM\\doom.exe")
+    assert all.len() == 1 && all[0].why == safe && all[0].game == "doom.exe"
+    let text = troubles_text(all)
+    assert !text.contains("Users") && !text.contains("Some Name") && !text.contains("Secret") && !text.contains("D:\\\\")
+    let .Some(back) = read_troubles(text) else { assert false; return }
+    assert back == all
+    // A damaged file reads as nothing.
+    assert read_troubles("{\"troubles\":[").is_none()
+    let bad = read_troubles("{\"troubles\":[{\"at\":1,\"kind\":\"Other\",\"why\":\"x\",\"game\":\"y\",\"count\":1}]}")
+    assert bad.is_none()
+}

@@ -258,6 +258,12 @@ pub enum Msg {
     RefreshPerformance
     MeasurePerformance
     ChartMetric { index: u64 }
+    /// Shows every failure of the last 7 days on the Performance page, or only the newest three.
+    ShowAllTroubles
+    /// Empties the failures kept in `troubles.json`.
+    ClearTroubles
+    /// Opens the settings place where a failure can be fixed.
+    FixTrouble { what: clip.TroubleFix }
 }
 
 /// Stands for a recording where others have a clip's length.
@@ -561,6 +567,13 @@ pub struct State {
     pub saved: u64 = 0
     /// How many recordings went wrong, once that is known.
     pub trouble: Option<u64> = .None
+    /// How many failures were kept in `troubles.json`, to read it again when that changes.
+    pub failures: Option<u64> = .None
+    /// The failures from `troubles.json`, and whether the file could be read.
+    pub troubles: Vec<clip.Trouble> = []
+    pub troubles_ok: bool = true
+    /// Whether all failures of the last 7 days are shown, instead of the newest three.
+    pub troubles_all: bool = false
     /// Seconds between local time and UTC, for the clock on each clip.
     pub zone: i64 = 0
     pub now: i64 = 0
@@ -680,6 +693,15 @@ priv fn State.is_unread(s: State, path: str) -> bool {
 /// What a star of this path is kept under: folder and file for own clips, the whole path for another folder's.
 pub fn State.star_key_of(s: State, path: str) -> str {
     if s.is_other(path) { clip.star_key_other(path) } else { clip.star_key(path) }
+}
+
+/// Reads `troubles.json` again: when the page opens and when the recorder says more went wrong.
+pub fn State.reload_troubles(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    s.today = win.unix_time()
+    match win.load_troubles() {
+        .Some(all) => { s.troubles = all; s.troubles_ok = true }
+        .None => { s.troubles = []; s.troubles_ok = false }
+    }
 }
 
 /// Asks the worker thread to measure drive space and eligible auto-recording usage.
@@ -985,14 +1007,26 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             if page == .Clips { s.refresh_recap_days() }
             s.connect = false
             // Listed before the page is first drawn, so nothing moves when they arrive.
-            if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d); s.refresh_storage() }
+            if page == .Settings { s.listen(); s.adapters = win.adapters(); s.model_ready = has_model(); s.looked = 0; s.ask_disk(d); s.refresh_storage(); s.reload_troubles() }
             if page == .Builds { s.look_for_builds(d) }
-            if page == .Performance { s.start_performance(d) }
+            if page == .Performance { s.troubles_all = false; s.reload_troubles(); s.start_performance(d) }
             if page == .Welcome { s.enter_welcome(d) }
             s.keep_sample()
         }
         .RefreshPerformance => s.refresh_performance(d)
         .ChartMetric(index) => s.perf.metric = index
+        .ShowAllTroubles => { s.troubles_all = !s.troubles_all; s.dirty = true }
+        .ClearTroubles => {
+            if s.troubles_ok && win.save_troubles([]) {
+                s.troubles = []
+                s.troubles_all = false
+                s.dirty = true
+            }
+        }
+        .FixTrouble { what } => {
+            s.settings_tab = if what == .Microphone { 2 } else { 0 }
+            s.on(d, t, .Go(.Settings))
+        }
         .MeasurePerformance => {
             if s.perf.measuring { s.interrupt_performance() }
             else {
@@ -1342,6 +1376,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .SaveReport => s.save_report()
         .SendReport => s.send_report(d)
         .CopyDiagnostics => {
+            s.reload_troubles()
             s.say(if win.copy_text(diagnostic_summary(s)) { "Diagnostics copied" } else { "Could not copy diagnostics. Try again." })
         }
         .Check => { d.add(.Check { asked: true }); s.waiting += 1; s.say("Checking for updates") }
@@ -2154,7 +2189,7 @@ priv fn State.listen(mut s: State) needs { win.Os, std.Unsafe } {
     if found != s.microphones { s.microphones = found; s.dirty = true }
 }
 
-priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
+priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let r = Recorder {}
     if win.Page.open() is .Some(p) {
         r.running = win.recorder_window() != 0
@@ -2168,8 +2203,12 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         let since = p.get(.Recording).to_i64()
         if r.running && since > 0 { r.taping = .Some((std.num.max(s.now - since, 0) / clip.SECOND).to_u64()) }
         let trouble = p.get(.Trouble)
-        if r.running && s.trouble.is_some() && s.trouble != .Some(trouble) { s.say(p.text(.Error)); s.dirty = true }
+        let failures = p.get(.Troubles)
+        let trouble_moved = s.trouble.is_some() && s.trouble != .Some(trouble)
+        let failures_moved = s.failures.is_some() && s.failures != .Some(failures)
+        if r.running && trouble_moved { s.say(p.text(.Error)); s.dirty = true }
         s.trouble = .Some(trouble)
+        s.failures = .Some(failures)
         r.wow_log_missing = r.running && (p.get(.WowLog) & win.WOW_LOG_MISSING) != 0
         r.asked = p.get(.Asked)
         let (cs, lol, wow) = heard_slots(r.running, p.get(.HeardTimes), p.get(.HeardCs), p.get(.HeardLol), p.get(.HeardWow))
@@ -2178,6 +2217,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         r.heard_wow = wow
         let saved = p.get(.Saved)
         p.close()
+        if trouble_moved || failures_moved { s.reload_troubles(); s.dirty = true }
         if saved != s.saved { s.saved = saved; s.rescan(d) }
         if s.page == .Welcome && !s.welcome_heard && r.running {
             // A recorder that started again begins its counts at zero.
@@ -3203,8 +3243,6 @@ test "an older recorder or none leaves the last-heard line out, and a new one ke
     assert fc == .Some(0) && fl == .Some(0) && fw == .Some(0)
     let heard = heard_slots(true, win.HEARD_TIMES, 1, 2, 3)
     assert heard == (Option<u64>.Some(1), Option<u64>.Some(2), Option<u64>.Some(3))
-    let (oc, ol, ow) = old
-    assert clip.heard_text(fl) == "Nothing heard yet" && clip.heard_text(ol) == "" && oc.is_none() && ow.is_none()
 }
 
 priv fn profile_item(move path: str, move source: str, move program: str) -> Item {

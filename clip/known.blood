@@ -4,20 +4,18 @@ namespace clip
 
 /// One game Phial knows, or every other game.
 @derive(Eq) pub struct Known {
-    /// The key its settings and rows use: `lol`, `cs2`, `wow` or `other`.
+    /// The key of its row: `lol`, `cs2`, `wow` or `other`.
     pub key: str
     pub name: str
     /// One short phrase for the row.
     pub brief: str
-    /// What is marked on the timeline, in words.
+    /// The lines under it: what is marked on the timeline, what an automatic recording follows, and what it needs.
     pub marked: str
+    pub follows: str
+    pub needs: str
     /// The kinds of marks its own integration can make, as bits of `What.number()`. Own marks and
     /// reactions are in `other`.
     pub kinds: u32
-    /// What an automatic recording follows.
-    pub follows: str
-    /// What the integration needs, without a leading "Needs " or full stop.
-    pub needs: str
     /// Whether the recorder hears from this game and keeps a last-heard time for it.
     pub hears: bool
 }
@@ -36,86 +34,66 @@ pub fn known() -> [Known; 4] {
             key: "lol"
             name: "League of Legends"
             brief: "Kills, deaths, objectives, win or loss"
-            marked: "Marks kills, assists, deaths, dragons, Barons, other objectives, towers, inhibitors, win or loss."
+            marked: "Marks your kills, assists and deaths, every dragon, Baron, big monster, tower and inhibitor, and the result."
+            follows: "Automatic recording follows each match, from loading until it closes."
+            needs: "It needs nothing."
             kinds: kinds_of([.Kill, .Assist, .Death, .Dragon, .Baron, .Objective, .Tower, .Inhibitor, .Victory, .Defeat])
-            follows: "the whole time the game runs"
-            needs: "nothing"
             hears: true
         }
         Known {
             key: "cs2"
             name: "Counter-Strike 2"
             brief: "Kills, headshots, assists, deaths"
-            marked: "Marks kills, headshots, assists and deaths."
+            marked: "Marks your kills, headshots, assists and deaths."
+            follows: "Automatic recording follows each live match."
+            needs: "It needs a small file that Phial puts in the game's folder. The game reads it when it starts."
             kinds: kinds_of([.Kill, .Headshot, .Assist, .Death])
-            follows: "each live match"
-            needs: "a small file in its cfg folder from Phial; restart the game to load it"
             hears: true
         }
         Known {
             key: "wow"
             name: "World of Warcraft"
             brief: "Bosses, Mythic+, Arena, deaths, PvP kills"
-            marked: "Marks deaths, PvP kills, boss kills and wipes, Mythic+ and Arena results, with named signs."
+            marked: "Marks your deaths and PvP kills, and how bosses, Mythic+ and Arena went."
+            follows: "Automatic recording follows each logged boss, Mythic+ run and Arena match."
+            needs: "It needs the combat log: type /combatlog in the game."
             kinds: kinds_of([.Kill, .Death, .Victory, .Defeat])
-            follows: "logged encounters, Mythic+ runs and Arena matches"
-            needs: "a combat log: type /combatlog in the game or set it in its options"
             hears: true
         }
         Known {
             key: "other"
             name: "Every other game"
-            brief: "No kills; your marks and reactions"
-            marked: "No kills are known for other games; your own marks and reactions show."
+            brief: "Marks you make, and reactions"
+            marked: "Phial cannot tell what happens in it. It shows the marks you make and the reactions it hears."
+            follows: "Automatic recording follows it from its start until it closes."
+            needs: "Every game can be clipped and recorded."
             kinds: kinds_of([.Own, .Laugh, .Shout])
-            follows: "any game's whole run, and any game can be recorded or clipped"
-            needs: "nothing; auto clips save laughter and reactions when those are switched on"
             hears: false
         }
     ]
 }
 
-/// The three games the recorder hears from, besides the kinds every clip can have.
-pub fn hears_from(k: Known) -> bool { k.hears }
-
 /// What the row says at the right.
 pub fn known_state(k: Known, marks_on: bool, wow_missing: bool) -> str {
     if !k.hears { return "Clips and recordings" }
     if !marks_on { return "Marks off" }
-    if k.key == "wow" && wow_missing { return "Not heard while it ran" }
+    if silent(k, wow_missing) { return "Nothing heard" }
     "Marks on"
 }
 
-/// Seconds since local midnight, with 1 added so that midnight is not `NO_HEARD`.
-pub fn heard_slot(seconds: u64) -> u64 { seconds % 86_400 + 1 }
+/// Whether World of Warcraft runs without writing its combat log: then the row says what to do.
+priv fn silent(k: Known, wow_missing: bool) -> bool { k.key == "wow" && wow_missing }
 
-/// `8:41 PM` for the seconds since midnight, `0` to `86399`.
-pub fn clock_of_day(seconds: u64) -> str {
-    let s = seconds % 86_400
-    let h = s / 3600
-    let m = s % 3600 / 60
-    "${if h % 12 == 0 { 12 } else { h % 12 }}:${if m < 10 { "0" } else { "" }}${m} ${if h < 12 { "AM" } else { "PM" }}"
+/// The phrase of the row, and whether it is a warning.
+pub fn known_brief(k: Known, marks_on: bool, wow_missing: bool) -> (str, bool) {
+    if marks_on && silent(k, wow_missing) { ("It runs without a combat log. Type /combatlog in it.", true) } else { (k.brief.clone(), false) }
 }
 
-/// The last-heard line. `None` when there is no new recorder to tell, `Some(0)` when nothing
-/// was heard yet, or the slot value from `heard_slot`.
-pub fn heard_text(slot: Option<u64>) -> str {
-    if slot is .Some(v) {
-        if v == 0 { return "Nothing heard yet" }
-        "Last heard from it today, ${clock_of_day(v - 1)}"
-    } else { "" }
-}
-
-/// The short lines under an open row.
-pub fn known_lines(k: Known, marks_on: bool, heard: Option<u64>) -> Vec<str> {
-    let lines: Vec<str> = []
-    lines.push(k.marked.clone())
-    lines.push("A recording follows ${k.follows}.")
-    lines.push("Needs ${k.needs}. Marks are ${if marks_on { "on" } else { "off" }}.")
-    if k.hears {
-        let at = heard_text(heard)
-        if at.len() > 0 { lines.push(at) }
-    }
+/// The short lines under an open row. `heard` is when something was heard last, `Some("")` when nothing was,
+/// and `None` when no recorder is there that knows.
+pub fn known_lines(k: Known, heard: Option<str>) -> Vec<str> {
+    let lines = [k.marked.clone(), k.follows.clone(), k.needs.clone()].to_vec()
+    if k.hears { if heard is .Some(at) { lines.push(if at.len() == 0 { "Nothing was heard from it since Phial started." } else { "Last heard from: ${at}" }) } }
     lines
 }
 
@@ -170,31 +148,22 @@ test "the table holds every kind of mark the code can produce" {
     assert wow_bits == table[2].kinds
 }
 
-test "what the rows say and the times they keep" {
-    let table = known()
-    let lol = table[0]
-    let cs = table[1]
-    let wow = table[2]
-    let other = table[3]
+test "what the rows say, and what to do when World of Warcraft writes no log" {
+    let all = known()
+    let lol = all[0].clone()
+    let cs = all[1].clone()
+    let wow = all[2].clone()
+    let other = all[3].clone()
     assert known_state(lol, true, false) == "Marks on" && known_state(lol, false, false) == "Marks off"
     assert known_state(cs, true, true) == "Marks on" && known_state(cs, false, true) == "Marks off"
-    assert known_state(wow, true, false) == "Marks on" && known_state(wow, true, true) == "Not heard while it ran"
+    assert known_state(wow, true, false) == "Marks on" && known_state(wow, true, true) == "Nothing heard"
     assert known_state(wow, false, true) == "Marks off" && known_state(other, true, false) == "Clips and recordings"
+    let (text, warns) = known_brief(wow, true, true)
+    assert warns && text.contains("/combatlog")
+    assert known_brief(wow, false, true) == (wow.brief.clone(), false) && known_brief(cs, true, true) == (cs.brief.clone(), false)
 
-    assert heard_slot(0) == 1 && heard_slot(86_400) == 1 && heard_slot(20 * 3600 + 41 * 60) == 20 * 3600 + 41 * 60 + 1
-    assert clock_of_day(0) == "12:00 AM" && clock_of_day(13 * 3600 + 5 * 60) == "1:05 PM"
-    assert clock_of_day(20 * 3600 + 41 * 60) == "8:41 PM" && clock_of_day(12 * 3600) == "12:00 PM"
-    assert heard_text(.None) == "" && heard_text(.Some(0)) == "Nothing heard yet"
-    assert heard_text(.Some(heard_slot(20 * 3600 + 41 * 60))) == "Last heard from it today, 8:41 PM"
-
-    let lines = known_lines(lol, true, .Some(0))
-    assert lines.len() == 4 && lines[0].contains("dragons") && lines[1].contains("whole time the game runs")
-    assert lines[2].contains("Marks are on") && lines[3] == "Nothing heard yet"
-    assert known_lines(cs, false, .None).len() == 3 && known_lines(cs, false, .None)[2].contains("Marks are off")
-    let wow_lines = known_lines(wow, true, .Some(heard_slot(20 * 3600 + 41 * 60)))
-    assert wow_lines.len() == 4 && wow_lines[3] == "Last heard from it today, 8:41 PM"
-    let other_lines = known_lines(other, true, .Some(0))
-    assert other_lines.len() == 3 && other.marked.contains("No kills") && other.follows.contains("any game can be recorded")
-    assert other.needs.contains("laughter") && other.needs.contains("reactions") && other.needs.contains("switched on")
-    assert other_lines[2].contains("Marks are on")
+    assert known_lines(lol, .None).len() == 3 && known_lines(other, .Some("Today, 8:41 PM")).len() == 3
+    assert known_lines(lol, .Some(""))[3] == "Nothing was heard from it since Phial started."
+    assert known_lines(wow, .Some("Today, 8:41 PM"))[3] == "Last heard from: Today, 8:41 PM"
+    assert wow.needs.contains("/combatlog")
 }

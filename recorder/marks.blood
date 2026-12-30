@@ -63,7 +63,7 @@ priv fn hear_games(s: Shared) needs { win.Os, std.Unsafe, std.sys.Net } fails { 
         defer close(move caller)
         if s.control.with({ mut c => c.quit || !clip.wants_game_listener(c.settings) }) { return }
         let .Some(text) = report(caller) else { continue }
-        s.page.set(.HeardCs, clip.heard_slot(win.day_seconds()))
+        s.page.set(.HeardCs, win.unix_time().to_u64())
         let news = game.hear(text, at)
         let auto_on = s.control.with { mut c =>
             c.place = game.place.clone()

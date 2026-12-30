@@ -1647,8 +1647,9 @@ priv fn known_row(s: State, index: u64, k: clip.Known, inner: f32, mut v: ui.Vie
         "wow" => s.recorder.heard_wow
         _ => Option<u64>.None
     }
-    let ink = if state == "Not heard while it ran" { warning() } else if k.hears && s.settings.marks { t.text } else { t.muted }
-    let brief_w = std.num.max(inner - KNOWN_NAME_W - KNOWN_STATE_W - 24.0, 60.0)
+    let (brief, warns) = clip.known_brief(k.clone(), s.settings.marks, s.recorder.wow_log_missing)
+    let ink = if warns { warn_gold() } else if k.hears && s.settings.marks { t.text } else { t.muted }
+    let brief_w = std.num.max(inner - KNOWN_NAME_W - KNOWN_STATE_W - 36.0, 60.0)
     v.col(k.key.clone(), ui.Box { gap: 0.0 }) { mut v =>
         v.stack("head", ui.Box { h: .Fixed(KNOWN_ROW_H) }) { mut v =>
             let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) })
@@ -1661,7 +1662,7 @@ priv fn known_row(s: State, index: u64, k: clip.Known, inner: f32, mut v: ui.Vie
                 }
                 v.row("brief", ui.Box { w: .Fixed(brief_w), h: .Fill, align: .Center }) { mut v =>
                     v.decorative()
-                    v.text("text", fitted(mut v, k.brief.clone(), 12.5, ui.FACE_REGULAR, brief_w), v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+                    v.text("text", fitted(mut v, brief, 12.5, ui.FACE_REGULAR, brief_w), v.style(text_style(12.5, ui.FACE_REGULAR, if warns { warn_gold() } else { t.muted })))
                 }
                 v.space()
                 v.row("state", ui.Box { w: .Fixed(KNOWN_STATE_W), h: .Fill, align: .Center, justify: .End }) { mut v =>
@@ -1671,7 +1672,8 @@ priv fn known_row(s: State, index: u64, k: clip.Known, inner: f32, mut v: ui.Vie
             }
         }
         if open {
-            let lines = clip.known_lines(k.clone(), s.settings.marks, heard)
+            let at: Option<str> = if heard is .Some(ns) { .Some(if ns == 0 { "" } else { when(ns.to_i64(), s) }) } else { .None }
+            let lines = clip.known_lines(k.clone(), at)
             v.col("open", ui.Box { gap: 2.0, style: v.style(ui.Style { pad: ui.Insets { left: ROW.left, top: 2.0, right: ROW.right, bottom: 8.0 } }) }) { mut v =>
                 for i in 0..lines.len() {
                     v.text("line_${i}", fitted(mut v, lines[i].clone(), 12.0, ui.FACE_REGULAR, inner), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
@@ -1745,7 +1747,6 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     let hours = c.record_space.to_u64() * 1000 / std.num.max(c.megabytes(3600, s.screen_w, s.screen_h), 1)
                     "Above ${c.record_space} GB, about ${counted(std.num.max(hours, 1), "hour")}, the oldest are deleted for good. Those you star, tag or rename stay."
                 }
-                known_section(s, mut v)
                 section(mut v, "every", "Automatic recording", "${if !c.auto_record && clip.any_auto_record(c) { "Only the games you turned on below are recorded, until you close them, without the desktop." } else { "Records each game until you close it, without the desktop." }}${if clip.any_auto_record(c) { " ${eff_note}" } else { "" }}") { mut v =>
                     switch(mut v, "auto_record", "Record every game", c.auto_record, .Set(.AutoRecord))
                     // A game of its own may be recorded while the rest is not, and the room is for all of them.
@@ -1770,6 +1771,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     switch(mut v, "marks", "Mark kills, deaths and objectives", c.marks, .Set(.Marks))
                     switch(mut v, "after", "Open Phial after a game you clipped", c.open_after, .Set(.OpenAfter))
                 }
+                known_section(s, mut v)
                 section(mut v, "profiles", "Settings for one game", "What a game does differently from the rest. Default is what your other settings say. When the quality differs, the replay starts again as the game starts and as it closes. You can also right-click a clip of the game.") { mut v => profiles_section(s, mut v) }
                 if c.not_games.len() > 0 {
                     section(mut v, "not_games", "Not games", "Phial does not record these as games. Right-click a clip to add what it is of.") { mut v =>

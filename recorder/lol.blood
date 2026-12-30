@@ -108,7 +108,7 @@ pub fn lol_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
         if http is .Some(h) {
             if h.get(clip.LOL_PATH) is .Some(text) {
                 let at = win.now()
-                s.page.set(.HeardLol, clip.heard_slot(win.day_seconds()))
+                s.page.set(.HeardLol, win.unix_time().to_u64())
                 let (news, highs) = game.hear(text, at)
                 if game.summary.is_some() && key.is_none() && at >= retry {
                     key = identify(path)
