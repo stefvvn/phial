@@ -65,6 +65,9 @@ pub fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { try { s
 /// A file whose contents were already hashed, kept between scans.
 pub struct Print { pub bytes: u64, pub saved: i64, pub digest: str }
 
+/// What is known of the videos in other folders since the last look: those that did not change are not opened again.
+pub struct Known { pub prints: Map<str, Print> = Map.new<str, Print>(), pub items: Map<str, Item> = Map.new<str, Item>() }
+
 priv struct Candidate { path: str, game: str, bytes: u64, saved: i64 }
 
 /// Hidden and system folders, and links or junctions, are not looked into.
@@ -79,7 +82,7 @@ priv fn folder_candidates(root: str) -> (Vec<Candidate>, u64, bool) needs { std.
     let total: u64 = 0
     let top = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return (out, 0, false) }
     for e in top {
-        let full = "${root}\\${e.name}"
+        let full = clip.in_folder(root, e.name)
         if skipped(full, e) { continue }
         if e.kind is .File {
             if clip.is_film(e.name) {
@@ -118,13 +121,14 @@ priv fn folder_candidates(root: str) -> (Vec<Candidate>, u64, bool) needs { std.
 }
 
 /// Hashes a file's whole contents, in pieces so that a large video costs no memory.
-priv fn digest_of(path: str) -> Option<str> needs { std.sys.Fs } {
+priv fn digest_of(path: str, go: || -> bool) -> Option<str> needs { std.sys.Fs } {
     let file = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => return .None }
     defer std.sys.Fs.close_quiet(move file)
     let total = try { std.sys.Fs.size(file)? } catch { std.sys.IoError { .. } => return .None }
     let h = std.crypto.Sha256.new()
     let at: u64 = 0
     while at < total {
+        if !go() { return .None }
         let want = std.num.min(1_048_576, total - at)
         let part = try { read_part(file, at, want)? } catch { std.sys.IoError { .. } => return .None }
         if part.len() == 0 { return .None }
@@ -134,19 +138,20 @@ priv fn digest_of(path: str) -> Option<str> needs { std.sys.Fs } {
     .Some(std.enc.hex_32(h.finish()))
 }
 
-priv fn cached_digest(path: str, bytes: u64, saved: i64, mut cache: Map<str, Print>) -> Option<str> needs { std.sys.Fs } {
+priv fn cached_digest(path: str, bytes: u64, saved: i64, mut cache: Map<str, Print>, go: || -> bool) -> Option<str> needs { std.sys.Fs } {
     if cache.get_cloned(path) is .Some(p) {
         if p.bytes == bytes && p.saved == saved && p.digest.len() > 0 { return .Some(p.digest) }
         if p.bytes == bytes && p.saved == saved && p.digest.len() == 0 { return .None }
     }
-    let digest = digest_of(path) ?? ""
+    let digest = digest_of(path, go) ?? ""
+    if !go() { return .None }
     cache.insert(path.clone(), Print { bytes, saved, digest: digest.clone() })
     if digest.len() > 0 { .Some(digest) } else { .None }
 }
 
 /// Scans the other folders the user added, newest first, leaving out videos byte-for-byte the
-/// same as one of `own`. Every folder's video count is kept, with None when it cannot be read.
-pub fn scan_others(folders: [str], own: [Item], mut cache: Map<str, Print>) -> (Vec<Item>, Vec<FolderScan>) needs { std.sys.Fs, win.Os } {
+/// same as one of `own`. It stops early when `go` says no. Every folder's video count is kept, with None when it cannot be read.
+pub fn scan_others(folders: [str], own: [Item], mut known: Known, go: || -> bool) -> (Vec<Item>, Vec<FolderScan>) needs { std.sys.Fs, win.Os } {
     let scans: Vec<FolderScan> = []
     let candidates: Vec<Candidate> = []
     for folder in folders {
@@ -161,26 +166,32 @@ pub fn scan_others(folders: [str], own: [Item], mut cache: Map<str, Print>) -> (
     let check = Map.new<u64, bool>()
     for i in matches { check.insert(i, true) }
     let out: Vec<Item> = []
+    let seen = Map.new<str, Item>()
     for i in 0..candidates.len() {
+        if !go() { break }
         let c = candidates[i]
         let duplicate = false
         if check.lookup(i) is .Some(_) {
-            if cached_digest(c.path, c.bytes, c.saved, mut cache) is .Some(digest) {
+            if cached_digest(c.path, c.bytes, c.saved, mut known.prints, go) is .Some(digest) {
                 for o in own {
                     if o.video && o.bytes == c.bytes {
-                        if cached_digest(o.path, o.bytes, o.saved, mut cache) is .Some(d) && d == digest { duplicate = true; break }
+                        if cached_digest(o.path, o.bytes, o.saved, mut known.prints, go) is .Some(d) && d == digest { duplicate = true; break }
                     }
                 }
             }
         }
         if duplicate { continue }
+        if known.items.get_cloned(c.path) is .Some(had) { if had.bytes == c.bytes && had.saved == c.saved { seen.insert(c.path.clone(), had.clone()); out.push(had); continue } }
         let item = Item {
             path: c.path.clone(), source: c.game.clone(), video: true, bytes: c.bytes, saved: c.saved,
             seconds: 0.0, marks: [], place: "", auto: "", focus: .None, name: clip.stem_of(c.path), other: true
         }
         measure(mut item)
+        seen.insert(c.path.clone(), item.clone())
         out.push(move item)
     }
+    // Only what is still there.
+    known.items = seen
     out.sort_by_key({ i => 0 - i.saved })
     (out, scans)
 }
@@ -645,9 +656,9 @@ test "other folders are read one and two levels deep, without duplicates, hidden
 
         let own = scan("${root}\\own", [])
         assert own.len() == 1
-        let cache = Map.new<str, Print>()
+        let known = Known {}
         let folders: Vec<str> = ["${root}\\other", "${root}\\missing"]
-        let (items, scans) = scan_others(folders.view_of(), own.view_of(), mut cache)
+        let (items, scans) = scan_others(folders.view_of(), own.view_of(), mut known, { => true })
         assert scans.len() == 2 && scans[0].videos == .Some(3) && scans[1].videos.is_none()
         assert items.len() == 2
         let root_ok = items.any({ i => i.path.ends_with("\\root.mkv") && i.source == "Videos" && i.other && i.video })
@@ -658,7 +669,8 @@ test "other folders are read one and two levels deep, without duplicates, hidden
             assert i.seconds > 0.0 && i.marks.len() == 0 && !i.taped && !i.session && i.summary.is_none() && i.wow_summary.is_none() && i.auto.len() == 0 && i.place.len() == 0
         }
         // A second look with the same cache sees the same.
-        let (again, scans2) = scan_others(folders.view_of(), own.view_of(), mut cache)
+        let (again, scans2) = scan_others(folders.view_of(), own.view_of(), mut known, { => true })
+        assert known.items.len() == items.len() && known.prints.len() > 0
         assert again.len() == items.len() && scans2[0].videos == .Some(3) && scans2[1].videos.is_none()
     } }
 }

@@ -141,14 +141,15 @@ pub fn paint(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
 pub fn other_work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 2)
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
-    let cache = Map.new<str, Print>()
+    let known = Known {}
     loop {
         let (jobs, quit) = d.other.with { mut o => (std.mem.take(mut o.jobs), o.quit) }
         if quit { return }
         if jobs.len() == 0 { let _ = win.Api.wait(d.other_wake, 60_000); continue }
-        for j in move jobs {
+        // Only the last look asked for counts.
+        for j in jobs[jobs.len() - 1..jobs.len()] {
+            let (items, folders) = scan_others(j.folders.view_of(), j.own.view_of(), mut known, { => !d.other.with({ mut o => o.quit }) })
             if d.other.with({ mut o => o.quit }) { return }
-            let (items, folders) = scan_others(j.folders.view_of(), j.own.view_of(), mut cache)
             let seq = j.seq
             d.inbox.with { mut i => i.done.push(.OtherItems { items, folders, seq }) }
         }

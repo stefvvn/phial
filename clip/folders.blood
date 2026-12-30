@@ -62,12 +62,30 @@ pub fn folder_add(own: str, others: [str], folder: str) -> FolderAdd {
     .Accepted
 }
 
+/// A folder as it is kept: without slashes at its end, except for a whole drive.
+pub fn tidy_folder(path: str) -> str {
+    let out = path.trim().clone()
+    while out.len() > 3 && (out.ends_with("\\") || out.ends_with("/")) { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+/// What is called `name` in `folder`.
+pub fn in_folder(folder: str, name: str) -> str { if folder.ends_with("\\") || folder.ends_with("/") { "${folder}${name}" } else { "${folder}\\${name}" } }
+
+/// Whether a listed file is in `folder`, both as `in_folder` made them. It is asked for each clip in the list, so it
+/// makes nothing new: `path_inside` is for what was written in another way.
+pub fn listed_in(path: str, folder: str) -> bool {
+    let n = folder.len()
+    if n == 0 || path.len() <= n || !path.starts_with(folder) { return false }
+    folder.ends_with("\\") || folder.ends_with("/") || path.byte(n) == '\\'
+}
+
 /// The folders to keep from `raw`: no empty, repeated, nested or more than `MOST_OTHER_FOLDERS` ones.
 pub fn clean_folders(own: str, raw: [str]) -> Vec<str> {
     let out: Vec<str> = []
     for folder in raw {
         if folder.trim().len() == 0 { continue }
-        if folder_add(own, out.view_of(), folder.clone()) == .Accepted { out.push(folder.clone()) }
+        if folder_add(own, out.view_of(), folder.clone()) == .Accepted { out.push(tidy_folder(folder)) }
     }
     out
 }
@@ -145,8 +163,8 @@ test "other folders accept only what is not empty, repeated or nested" {
 test "cleaning settings drops empty, repeated and nested folders and keeps at most eight" {
     let raw = ["", "D:\\Medal\\", "d:/medal", "D:\\Medal\\Apex", "C:\\Videos\\Phial", "C:\\Videos", "E:\\Other", "E:\\Other\\Sub", "F:\\1", "F:\\2", "F:\\3", "F:\\4", "F:\\5", "F:\\6", "F:\\7"]
     let clean = clean_folders("C:\\Videos\\Phial", raw)
-    assert clean == ["D:\\Medal\\", "E:\\Other", "F:\\1", "F:\\2", "F:\\3", "F:\\4", "F:\\5", "F:\\6"]
-    assert clean_folders("", ["", "D:\\A\\", "d:/a", "D:\\A\\B"]) == ["D:\\A\\"]
+    assert clean == ["D:\\Medal", "E:\\Other", "F:\\1", "F:\\2", "F:\\3", "F:\\4", "F:\\5", "F:\\6"]
+    assert clean_folders("", ["", "D:\\A\\", "d:/a", "D:\\A\\B"]) == ["D:\\A"]
 }
 
 test "the game of another folder is its subfolder, else Videos" {
@@ -163,4 +181,11 @@ test "only candidates of a matching size are compared for duplicates" {
     for i in 0..10_000u64 { many.push(i * 7) }
     let hits = matching_sizes([7, 700], many.view_of())
     assert hits == [1u64, 100]
+}
+
+test "a folder is kept without a slash at its end, and what is listed in it is known by its path" {
+    assert tidy_folder("D:\\Medal\\") == "D:\\Medal" && tidy_folder("D:/Medal//") == "D:/Medal" && tidy_folder("E:\\") == "E:\\"
+    assert in_folder("D:\\Medal", "a.mp4") == "D:\\Medal\\a.mp4" && in_folder("E:\\", "a.mp4") == "E:\\a.mp4"
+    assert listed_in("D:\\Medal\\a.mp4", "D:\\Medal") && listed_in("E:\\Apex\\a.mp4", "E:\\")
+    assert !listed_in("D:\\Medal2\\a.mp4", "D:\\Medal") && !listed_in("D:\\Medal", "D:\\Medal") && !listed_in("D:\\a.mp4", "")
 }

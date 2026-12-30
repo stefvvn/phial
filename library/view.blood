@@ -112,7 +112,7 @@ priv fn menu(s: State, m: Menu, mut v: ui.View<Msg>) needs { Skin } {
     let chosen = s.selected.any({ p => p == path })
     let video = s.items[m.index].video
     let refusal = if n == 1 { s.refusal(s.items[m.index]) } else { Option<str>.None }
-    let game = if n == 1 && s.items[m.index].source != "Desktop" { true } else { false }
+    let game = if n == 1 && s.items[m.index].source != "Desktop" && !s.items[m.index].other { true } else { false }
     let rows: f32 = if n > 1 { 4.0 } else { (if video { 9.0 } else { 7.0 }) + if refusal.is_some() { 1.0 } else { 0.0 } + if game { 1.0 } else { 0.0 } }
     let starred = !s.targets().any({ p => !s.starred(p) })
     let left = std.num.clamp(m.x, 0.0, std.num.max(v.width() - MENU_W - 8.0, 0.0))
@@ -890,7 +890,7 @@ priv fn other_folder_row(s: State, i: u64, mut v: ui.View<Msg>) needs { Skin } {
     let count_w = 96.0
     let (count, missing) = folder_count_text(s, path)
     v.row("folder_${i}", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
-        let room = std.num.max(v.width() - ROW.left - ROW.right - remove_w - count_w - 24.0, 40.0)
+        let room = std.num.max(std.num.min(v.width() - EDGE * 2.0, 720.0) - ROW.left - ROW.right - remove_w - count_w - 48.0, 40.0)
         let shown = middle_fitted(mut v, path, 13.5, ui.FACE_REGULAR, room)
         v.text("path", shown, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()

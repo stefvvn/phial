@@ -164,7 +164,8 @@ videos of other programs in place beside Phial's own. Empty, repeated, nested or
 the reason in the status line (`folder_add`); paths compare without case, slash direction or a trailing slash
 (`norm_path`). Their own task (`other_work` in `library/worker.blood`) scans up to two subfolders deep, skips
 hidden/system folders and links or junctions, keeps each folder's video count (None when it cannot be read), and
-drops a video byte-for-byte the same as an own clip by size then a cached digest. Phial's own clips are listed first
+drops a video byte-for-byte the same as an own clip by size then a cached digest. Videos that did not change are not
+opened again (`Known`), and the trims of clips there are kept while their folder cannot be read (`is_unread`). Phial's own clips are listed first
 while that task is still going, so a slow, missing or offline folder never holds it up or empties it. A clip from
 another folder has no invented events, matches or results: its game is its first subfolder's name or `Videos`. Its
 star is kept under its whole path (`star_key_other`), so another folder's file of the same name never shares it.

@@ -326,6 +326,7 @@ pub struct State {
     pub other_scans: Vec<FolderScan> = []
     /// Which look into the other folders is the last one asked for.
     pub other_seq: u64 = 0
+    pub other_waiting: bool = false
     /// Those that are shown.
     pub items: Vec<Item> = []
     /// The sessions the shown clips make, and which one each belongs to, worked out when the list changes.
@@ -498,8 +499,12 @@ pub fn State.folder(s: State) -> str needs { win.Os, std.Unsafe } {
 
 /// Whether this path belongs to another folder the user added, instead of Phial's own clips folder.
 pub fn State.is_other(s: State, path: str) -> bool {
-    for i in s.all_items { if i.path == path { return i.other } }
-    s.settings.other_folders.any({ f => clip.path_inside(path, f) })
+    s.settings.other_folders.any({ f => clip.listed_in(path, f) })
+}
+
+/// Whether it is in another folder that has not answered, or is not there now: what is known of it is kept.
+priv fn State.is_unread(s: State, path: str) -> bool {
+    s.settings.other_folders.any({ f => clip.listed_in(path, f) && !s.other_scans.any({ o => o.path == f && o.videos.is_some() }) })
 }
 
 /// What a star of this path is kept under: folder and file for own clips, the whole path for another folder's.
@@ -531,7 +536,8 @@ pub fn State.targets(s: State) -> Vec<str> {
 /// What to keep in the settings when a clip is of no game: its program, or what it is called. Nothing when it is
 /// of the desktop, or when the game itself told Phial about it.
 pub fn State.refusal(s: State, item: Item) -> Option<str> {
-    if item.source == "Desktop" || item.summary.is_some() || item.wow_summary.is_some() || clip.is_lol(item.source) { return .None }
+    // The name of a folder of another program says nothing about a game here.
+    if item.other || item.source == "Desktop" || item.summary.is_some() || item.wow_summary.is_some() || clip.is_lol(item.source) { return .None }
     if item.program.len() > 0 { return .Some(item.program.clone()) }
     // A screenshot does not say, but a clip of the same may.
     for i in s.all_items { if i.source == item.source && i.program.len() > 0 { return .Some(i.program.clone()) } }
@@ -541,6 +547,7 @@ pub fn State.refusal(s: State, item: Item) -> Option<str> {
 /// The game a clip is of for settings of its own: its program key and the name shown. Nothing when
 /// the program cannot be told for certain, since a shown name alone may belong to another program.
 pub fn State.profile_game(s: State, item: Item) -> Option<(str, str)> {
+    if item.other { return .None }
     if item.source == "Desktop" { return .None }
     if item.program.len() > 0 {
         let key = clip.game_key(item.program)
@@ -579,7 +586,7 @@ pub fn State.profile_games(s: State) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for i in s.all_items {
         if out.len() >= PROFILE_GAMES_MOST { break }
-        if i.source == "Desktop" { continue }
+        if i.source == "Desktop" || i.other { continue }
         let found = Option<str>.None
         if i.program.len() > 0 {
             let key = clip.game_key(i.program)
@@ -850,7 +857,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             if folder.len() > 0 {
                 let why = clip.folder_add(s.folder(), s.settings.other_folders.view_of(), folder.clone())
                 if why == .Accepted {
-                    s.settings.other_folders.push(folder)
+                    s.settings.other_folders.push(clip.tidy_folder(folder))
                     s.save_settings()
                     s.say("Added the folder.")
                     s.ask_others(d)
@@ -1209,12 +1216,13 @@ priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add
 /// Keeps only the other folders in `kept` in the list's other clips and their counts.
 priv fn State.keep_other_folders(mut s: State, kept: [str]) {
     s.other_scans = [f.clone() for f in s.other_scans if kept.any({ k => clip.same_folder(k, f.path) })]
-    s.other_items = [i.clone() for i in s.other_items if kept.any({ k => clip.path_inside(i.path, k) })]
+    s.other_items = [i.clone() for i in s.other_items if kept.any({ k => clip.listed_in(i.path, k) })]
 }
 
 /// Asks the other-folder task to look again, making this answer the one that counts.
 priv fn State.ask_others(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.WindowHost } {
     s.other_seq += 1
+    s.other_waiting = s.settings.other_folders.len() > 0
     if s.settings.other_folders.len() == 0 {
         let had = s.other_items.len() > 0 || s.other_scans.len() > 0
         s.other_items = []
@@ -1223,7 +1231,6 @@ priv fn State.ask_others(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.W
         return
     }
     d.scan_others(s.settings.other_folders.clone(), s.own_items.clone(), s.other_seq)
-    s.waiting += 1
 }
 
 pub fn State.starred(s: State, path: str) -> bool {
@@ -1398,7 +1405,7 @@ pub fn State.patience(s: State) -> u64 {
     if s.skim_soon { return 8 }
     if s.pictures { return 15 }
     if s.told.waits() { return 60 }
-    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else if s.signing || s.sending() { 250 } else { 2000 }
+    if s.waiting > 0 || s.settle > 0 || s.choosing.is_some() || s.open.is_some() { 30 } else if s.signing || s.sending() || s.other_waiting { 250 } else { 2000 }
 }
 
 /// Everything that happens without being asked: once per turn of the window's loop.
@@ -1514,7 +1521,7 @@ priv fn State.adopt_items(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.
     // An empty list may be a drive that is not there.
     if s.all_items.len() > 0 {
         let left: Vec<Cut> = []
-        for c in s.cuts { if s.all_items.any({ i => i.path == c.path }) { left.push(c.clone()) } }
+        for c in s.cuts { if s.all_items.any({ i => i.path == c.path }) || s.is_unread(c.path) { left.push(c.clone()) } }
         if left.len() != s.cuts.len() { s.cuts = left; s.cut_changed = true }
     }
     // Forget the thumbnails of files that are gone, and of those that had none: they may now.
@@ -1530,7 +1537,7 @@ priv fn State.adopt_items(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.
 
 /// Uses what the worker finished.
 priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    if s.waiting > 0 && !(done is .Thumb { .. }) { s.waiting -= 1 }
+    if s.waiting > 0 && !(done is .Thumb { .. } | .OtherItems { .. }) { s.waiting -= 1 }
     match move done {
         .Items(items) => {
             s.own_items = items
@@ -1540,6 +1547,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         }
         .OtherItems { items, folders, seq } => {
             if seq == s.other_seq {
+                s.other_waiting = false
                 s.other_items = items
                 s.other_scans = folders
                 s.adopt_items(d)
@@ -2227,6 +2235,14 @@ test "clips of other folders are kept apart for stars and are never Phial's on d
     s.stars = [clip.star_key_other(a.path)]
     assert s.starred(a.path) && !s.starred(b.path) && !s.starred(own.path)
     s.stars = was
+    // Until its folder has answered nothing that is known of a clip there is forgotten.
+    assert s.is_unread(a.path) && !s.is_unread(own.path) && !s.is_unread(b.path)
+    s.other_scans = [FolderScan { path: "D:\\Medal" }]
+    assert s.is_unread(a.path)
+    s.other_scans = [FolderScan { path: "D:\\Medal", videos: .Some(1) }]
+    assert !s.is_unread(a.path)
+    // Its folder is no game to refuse, or to have settings of its own.
+    assert s.refusal(a).is_none() && s.profile_game(a).is_none() && s.profile_games().len() == 0
     // What the other folders hold is not counted as Phial's files on disk.
     s.page = .Settings
     s.refresh_storage()
