@@ -1,0 +1,157 @@
+/// The crash report as Sentry takes it. Only what is in `Report.clean`, and so in the text the user can read
+/// before, goes in: the key below lets anyone send reports, and nobody read them.
+namespace clip
+
+/// Phial's project at Sentry, whose servers for it are in the EU.
+pub const SENTRY_HOST: str = "o4512687742124032.ingest.de.sentry.io"
+pub const SENTRY_PATH: str = "/api/4512687754510416/envelope/"
+priv const SENTRY_KEY: str = "d207039f1adf710603db5ad4d0fc97e5"
+/// Who gets the reports. A yes to sending them on its own is a yes to this address only.
+pub const REPORT_TO: str = "https://o4512687742124032.ingest.de.sentry.io/4512687754510416"
+
+/// What became of a report.
+@derive(Copy, Eq) pub enum Delivery {
+    Sent
+    /// No connection, or no answer: worth trying again.
+    Later
+    /// Sentry takes no more for now.
+    Busy
+    /// It will not take this one, however often it is sent.
+    Refused
+}
+
+/// Reads the answer. None when there was none.
+pub fn delivery(status: Option<u32>) -> Delivery {
+    let .Some(code) = status else { return .Later }
+    if code >= 200 && code < 300 { return .Sent }
+    if code == 429 || code >= 500 { return .Busy }
+    if code == 408 { return .Later }
+    .Refused
+}
+
+pub fn sentry_headers() -> str {
+    "Content-Type: application/x-sentry-envelope\r\nX-Sentry-Auth: Sentry sentry_version=7, sentry_client=phial/1, sentry_key=${SENTRY_KEY}\r\n"
+}
+
+/// A name for one crash: the same each time it is sent, so Sentry counts it once, and nothing about whose it is.
+pub fn report_id(at: i64, component: Component, exception: u32, module: str, offset: u64, line: str) -> str {
+    let who = component.name()
+    let digest = std.crypto.sha256(std.bytes.of_str("phial crash ${at} ${who} ${exception} ${module} ${offset} ${line}").view_of())
+    let out = ""
+    for i in 0..16u64 {
+        // As a random UUID has them.
+        let b = if i == 6 { digest[i] & 0x0f | 0x40 } else if i == 8 { digest[i] & 0x3f | 0x80 } else { digest[i] }
+        out.push(std.text.fmt_hex_u64(b.to_u64(), 2))
+    }
+    out
+}
+
+/// What Windows' number for a crash means.
+priv fn exception_name(code: u32) -> str {
+    if code == 0xc000_0005u32 { "Access violation" }
+    else if code == 0xc000_00fdu32 { "Stack overflow" }
+    else if code == 0xc000_0374u32 { "Heap corruption" }
+    else if code == 0xc000_0409u32 { "Fail fast" }
+    else if code == 0xc000_001du32 { "Illegal instruction" }
+    else if code == 0xc000_0094u32 { "Division by zero" }
+    else if code == 0x8000_0003u32 { "Breakpoint" }
+    else { "Crash" }
+}
+
+/// The body to send. Every word of it is a number, one of our own names, or a name that `clean` let through, so
+/// none has a quote in it.
+pub fn sentry_envelope(r: Report) -> str {
+    let c = r.clean()
+    let code = if c.exception is .Some(v) { "0x${std.text.fmt_hex_u64(v.to_u64(), 8)}" } else { "unknown" }
+    let offset = if c.offset is .Some(v) { "0x${std.text.fmt_hex_u64(v, 1)}" } else { "unknown" }
+    let module = if c.module.len() > 0 { c.module.clone() } else { "unknown" }
+    let name = if c.exception is .Some(v) { exception_name(v) } else { "Crash" }
+    let who = c.component.name()
+    let encoder = c.encoder.name()
+    let codec = c.codec.name()
+    let writer = c.writer.name()
+    let shown = c.component.label()
+    let tags = "\"component\":\"${who}\",\"exception\":\"${code}\",\"module\":\"${module}\",\"offset\":\"${offset}\",\"encoder\":\"${encoder}\",\"codec\":\"${codec}\",\"writer\":\"${writer}\""
+    if c.width is .Some(w) && c.height is .Some(h) { tags.push(",\"resolution\":\"${w}x${h}\"") }
+    if c.fps is .Some(f) { tags.push(",\"fps\":\"${f}\"") }
+    let event = "{\"event_id\":\"${c.id}\",\"timestamp\":${c.at},\"platform\":\"other\",\"level\":\"fatal\",\"logger\":\"phial\""
+    // Otherwise Sentry would add the town it takes the sender to be in.
+    event.push(",\"sdk\":{\"name\":\"phial\",\"version\":\"1\",\"settings\":{\"infer_ip\":\"never\"}}")
+    if c.version.len() > 0 { event.push(",\"release\":\"phial@${c.version}\"") }
+    if c.build.len() > 0 { event.push(",\"environment\":\"${c.build}\"") }
+    event.push(",\"tags\":{${tags}}")
+    // The same function, or the same place in the same file, is the same crash, whoever has it.
+    let own = c.fault.len() > 0
+    let kind = if own { c.fault.clone() } else { name }
+    let value = if own { "${shown}: in ${c.function} at ${c.line}" } else { "${shown}: ${code} in ${module} at ${offset}" }
+    if own { event.push(",\"fingerprint\":[\"${who}\",\"${c.fault}\",\"${c.function}\"]") }
+    else { event.push(",\"fingerprint\":[\"${who}\",\"${code}\",\"${module}\",\"${offset}\"]") }
+    event.push(",\"exception\":{\"values\":[{\"type\":\"${kind}\",\"value\":\"${value}\",\"mechanism\":{\"type\":\"windows\",\"handled\":false}")
+    if c.stack.len() > 0 || c.function.len() > 0 { event.push(",\"stacktrace\":{\"frames\":[${sentry_frames(c)}]}") }
+    event.push("}]}}")
+    "{\"event_id\":\"${c.id}\",\"dsn\":\"https://${SENTRY_KEY}@${SENTRY_HOST}/4512687754510416\"}\n{\"type\":\"event\",\"length\":${event.len()}}\n${event}\n"
+}
+
+/// The way to the crash as Sentry wants it, the crash last.
+priv fn sentry_frames(c: Report) -> str {
+    let out = ""
+    for i in 0..c.stack.len() {
+        let s = c.stack[c.stack.len() - 1 - i]
+        if i > 0 { out.push(",") }
+        out.push("{\"function\":\"${s}\",\"in_app\":${s.starts_with("Phial")}}")
+    }
+    if c.function.len() > 0 {
+        if out.len() > 0 { out.push(",") }
+        out.push("{\"function\":\"${c.function}\",\"in_app\":true")
+        if c.line.len() > 0 {
+            let at = c.line.find(":") ?? 0
+            out.push(",\"filename\":\"${c.line[0..at]}\",\"lineno\":${c.line[at + 1..c.line.len()]}")
+        }
+        out.push("}")
+    }
+    out
+}
+
+@derive(std.Json) priv struct SentEvent { event_id: str = "", timestamp: i64 = 0, release: str = "", environment: str = "", fingerprint: Vec<str> = [] }
+
+test "a crash goes to Sentry with what the report says and nothing else" {
+    let id = report_id(1_798_535_734_118_239_700, .Recorder, 0xc000_0005, "ntdll.dll", 0x17ff8, "")
+    assert id.len() == 32 && id[12..13] == "4" && id == report_id(1_798_535_734_118_239_700, .Recorder, 0xc000_0005, "ntdll.dll", 0x17ff8, "")
+    assert id != report_id(1_798_535_734_118_239_701, .Recorder, 0xc000_0005, "ntdll.dll", 0x17ff8, "")
+    let r = Report {
+        id: id.clone(), at: 1_798_535_734, version: "0.1.28", build: "release", cpu: "C:\\Users\\secret", module: "ntdll.dll",
+        exception: .Some(0xc000_0005u32), offset: .Some(0x17ff8), width: .Some(1920), height: .Some(1080), fps: .Some(60), encoder: .Gpu, codec: .H264, writer: .Mp4
+    }
+    let lines = sentry_envelope(r).lines()
+    assert lines.len() == 3
+    assert lines[1] == "{\"type\":\"event\",\"length\":${lines[2].len()}}"
+    let e = std.json.decode<SentEvent>(lines[2])?
+    assert e.event_id == id && e.timestamp == 1_798_535_734 && e.release == "phial@0.1.28" && e.environment == "release"
+    assert e.fingerprint == ["recorder", "0xc0000005", "ntdll.dll", "0x17ff8"]
+    assert lines[2].contains("\"infer_ip\":\"never\"")
+    assert lines[2].contains("Access violation") && lines[2].contains("1920x1080") && !lines[2].contains("secret")
+    // Each value is in the text the user reads first.
+    let text = r.text()
+    for said in [id.clone(), "0.1.28", "release", "ntdll.dll", "0xc0000005", "0x17ff8", "1920x1080", "2026-12-29 09:15 UTC"] { assert text.contains(said) }
+    // Names that could break out of it are left out, and it is still one line.
+    let bad = sentry_envelope(Report { id, module: "a\",\"user\":\"b.dll", version: "1\n2", build: "x y" }).lines()
+    assert bad.len() == 3 && !bad[2].contains("user") && !bad[2].contains("release\"")
+    let _ = std.json.decode<SentEvent>(bad[2])?
+}
+
+test "a crash of Phial's own code is told by its function and line" {
+    let r = Report { id: "abc", at: 5, component: .Library, fault: "bounds_check", function: "library.State.take", line: "library/state.blood:45", stack: ["Phial.exe+0x15a9", "C:\\secret+0x1", "BaseThreadInitThunk+0x17"] }
+    let event = sentry_envelope(r).lines()[2].clone()
+    let e = std.json.decode<SentEvent>(event)?
+    assert e.fingerprint == ["library", "bounds_check", "library.State.take"] && !event.contains("secret")
+    assert event.contains("\"filename\":\"library/state.blood\",\"lineno\":45}]}") && event.contains("[{\"function\":\"BaseThreadInitThunk+0x17\",\"in_app\":false}")
+    let text = r.text()
+    for said in ["bounds_check", "library.State.take", "library/state.blood:45", "Phial.exe+0x15a9", "BaseThreadInitThunk+0x17"] { assert text.contains(said) }
+    assert !text.contains("secret")
+}
+
+test "an answer says whether to send a report again" {
+    assert delivery(.None) == .Later && delivery(.Some(408)) == .Later
+    assert delivery(.Some(200)) == .Sent && delivery(.Some(429)) == .Busy && delivery(.Some(503)) == .Busy
+    assert delivery(.Some(400)) == .Refused && delivery(.Some(403)) == .Refused && delivery(.Some(413)) == .Refused
+}

@@ -39,6 +39,7 @@ pub fn main() -> u8 {
             if first != "--background" { open_library("") }
             return 0
         }
+        win.keep_faults(.Recorder)
         run(first != "--background")
     } }
 }

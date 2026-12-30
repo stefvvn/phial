@@ -628,12 +628,22 @@ test "a new crash shows one quiet notice, and its keys say what to do" {
     assert clean.rect_of(ui.key("window").child("crash_notice")).is_none()
 }
 
-test "About shows the crash report, its switch and Save report" {
+test "About shows the crash report, its switches, Send and Save" {
     let d = Drawn { s: State { host: 0, version: "0.1.28", settings: clip.Settings { crash_seen: 100 }, page: .Settings, settings_tab: 5, crash_pending: [win.Incident { at: 200, component: .Library, exception: 0xc0000005, offset: 0x1234 }] } }
     let w = drawn_at(d, [760.0f32, 1500.0])
     let box = ui.key("window").child("root").child("settings_page").child("settings_5").child("diagnostics").child("box")
     assert w.rect_of(box.child("report")).is_some()
-    let .Some(save) = w.rect_of(box.child("actions").child("save_report").child("hit")) else { assert false; return }
+    // Nothing is sent on its own until the user says so.
+    assert !d.s.sends_reports()
+    let .Some(send) = w.rect_of(box.child("report_actions").child("send_report").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [send.x + send.w / 2.0, send.y + send.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SendReport
+    d.said.clear()
+    let .Some(auto) = w.rect_of(box.child("crash_reports").child("action")) else { assert false; return }
+    press_at(mut d, mut w, [auto.x + auto.w / 2.0, auto.y + auto.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Set(.CrashReports)
+    d.said.clear()
+    let .Some(save) = w.rect_of(box.child("report_actions").child("save_report").child("hit")) else { assert false; return }
     press_at(mut d, mut w, [save.x + save.w / 2.0, save.y + save.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .SaveReport
     d.said.clear()

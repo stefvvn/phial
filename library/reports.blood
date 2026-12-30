@@ -1,0 +1,126 @@
+/// Sending crash reports. Each is about a crash in Windows' log, which is also where one waits that could not be
+/// sent: it is there the next time the library is opened. Nothing is sent without a yes, to this one or to all.
+namespace library
+
+/// A report on its way, and when the crash was.
+pub struct Outgoing { pub at: i64, pub body: str }
+
+/// Sends them in order until one cannot be. Tells the time of the last that is dealt with, or 0, and how it ended.
+pub fn send_reports(all: Vec<Outgoing>) -> (i64, clip.Delivery) needs { win.Os, std.Unsafe } {
+    let through: i64 = 0
+    let how = clip.Delivery.Later
+    let web = win.Web.open(true)
+    defer web.close()
+    for r in all {
+        how = clip.delivery(post_report(web, r.body))
+        // One that is refused would be again.
+        if how != .Sent && how != .Refused { break }
+        if r.at > through { through = r.at }
+    }
+    (through, how)
+}
+
+priv fn post_report(web: win.Web, body: str) -> Option<u32> needs { win.Os, std.Unsafe } {
+    let .Some(r) = web.request("POST", clip.SENTRY_HOST, 443, clip.SENTRY_PATH) else { return .None }
+    defer r.done()
+    defer win.stop_request(r.handle)
+    let bytes = std.bytes.of_str(body)
+    if r.send(clip.sentry_headers(), bytes.len()) { let _ = r.write(bytes.view_of()) }
+    if r.reply() is .Some(answer) { .Some(answer.status) } else { .None }
+}
+
+pub fn State.sends_reports(s: State) -> bool { clip.Preference.read(s.settings.crash_reports).effective(clip.REPORT_TO) == .Automatic }
+
+/// Turns sending on its own on or off. On is for crashes from now on, never for earlier ones.
+pub fn State.toggle_reports(mut s: State, now: i64) {
+    let p = clip.Preference.read(s.settings.crash_reports)
+    if s.sends_reports() { p.choose(.Ask, clip.REPORT_TO) } else {
+        p.choose(.Automatic, clip.REPORT_TO)
+        s.crash_pending = []
+        if now > s.settings.crash_seen { s.settings.crash_seen = now }
+    }
+    s.settings.crash_reports = p.text()
+}
+
+/// The report the user just read and sent.
+pub fn State.send_report(mut s: State, d: Desk) needs { win.Os } {
+    let .Some(r) = report_incident(s) else { return }
+    if s.report_sending || s.report_sent == r.at { return }
+    let body = clip.sentry_envelope(incident_report(s, r))
+    s.hand_over(d, [Outgoing { at: r.at, body: body.clone() }], [clip.Grant.once(clip.REPORT_TO, body)], true)
+}
+
+/// All new crashes, oldest first, when the user said yes to that.
+pub fn State.send_new(mut s: State, d: Desk, rows: Vec<win.Incident>) needs { win.Os } {
+    let all: Vec<Outgoing> = []
+    let grants: Vec<clip.Grant> = []
+    for i in 0..rows.len() {
+        // Windows' log has the newest first.
+        let r = rows[rows.len() - 1 - i]
+        if r.at <= s.settings.crash_seen { continue }
+        let body = clip.sentry_envelope(incident_report(s, r))
+        grants.push(clip.Grant.automatic(clip.REPORT_TO, body))
+        all.push(Outgoing { at: r.at, body })
+    }
+    s.hand_over(d, move all, move grants, false)
+}
+
+priv fn State.hand_over(mut s: State, d: Desk, move all: Vec<Outgoing>, move grants: Vec<clip.Grant>, asked: bool) needs { win.Os } {
+    if s.report_sending || all.len() == 0 { return }
+    let p = clip.Preference.read(s.settings.crash_reports)
+    for i in 0..all.len() { if !p.may_send(clip.REPORT_TO, all[i].body, grants[i]) { return } }
+    s.report_sending = true
+    s.waiting += 1
+    d.add(.Report { all, asked })
+}
+
+/// What to say when a report was sent, or was not.
+pub fn delivery_said(how: clip.Delivery, asked: bool) -> str {
+    if !asked { return if how == .Sent { "Phial closed unexpectedly last time. The report was sent." } else { "" } }
+    match how {
+        .Sent => "Report sent. Thank you."
+        .Later => "Could not reach Sentry. Check the connection and try again."
+        .Busy => "Sentry takes no reports right now. Try again later."
+        .Refused => "Sentry did not take the report. You can save it instead."
+    }
+}
+
+test "crashes are sent on their own only after a yes, and only later ones" {
+    let s = State { host: 0, settings: clip.Settings { crash_seen: 100 } }
+    assert !s.sends_reports()
+    s.toggle_reports(500)
+    assert s.sends_reports() && s.settings.crash_seen == 500
+    let again = clip.Settings.read(std.json.encode(s.settings))
+    assert again.crash_reports == s.settings.crash_reports
+    s.toggle_reports(600)
+    assert !s.sends_reports() && s.settings.crash_seen == 500
+}
+
+test "a report is asked for once, and never without one of the two" {
+    provide { std.Unsafe } { provide { win.Api, win.Call } {
+        let d = Desk { inbox: std.sync.Mutex.new(Inbox {}), wake: win.Api.create_event(0, 0, 0, 0), look: win.Api.create_event(0, 0, 0, 0) }
+        let rows = [win.Incident { at: 300, offset: 3 }, win.Incident { at: 200, offset: 2 }, win.Incident { at: 100, offset: 1 }].to_vec()
+        let s = State { host: 0, settings: clip.Settings { crash_seen: 100 } }
+        // Asking is what happens until the user says otherwise.
+        s.send_new(d, rows)
+        assert !s.report_sending && d.inbox.with({ mut i => i.jobs.len() }) == 0
+        s.send_report(d)
+        assert !s.report_sending
+        s.crash_pending = rows.clone()
+        s.send_report(d)
+        s.send_report(d)
+        assert s.report_sending && s.waiting == 1
+        let jobs = d.inbox.with { mut i => std.mem.take(mut i.jobs) }
+        assert jobs.len() == 1
+        if jobs[0] is .Report { all, asked } { assert asked && all.len() == 1 && all[0].at == 300 } else { assert false }
+        // With a yes to all of them, the new ones go, oldest first.
+        let a = State { host: 0, settings: clip.Settings { crash_seen: 100 } }
+        a.toggle_reports(100)
+        a.send_new(d, rows)
+        let jobs = d.inbox.with { mut i => std.mem.take(mut i.jobs) }
+        assert jobs.len() == 1
+        if jobs[0] is .Report { all, asked } { assert !asked && all.len() == 2 && all[0].at == 200 && all[1].at == 300 } else { assert false }
+        let Desk { inbox, .. } = move d
+        let _ = inbox.into_inner()
+    } }
+}

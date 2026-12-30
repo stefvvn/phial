@@ -23,6 +23,7 @@ pub fn main() -> u8 {
             if raise { win.raise(hwnd) }
             return 0
         }
+        win.keep_faults(.Library)
         run(update, raise)
     } }
 }
@@ -73,8 +74,8 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
     }
     d.add(.Scan { folder: s.folder() })
     s.waiting = 1
-    // Look for Phial's own crashes once at start, only when the user wants to hear of them.
-    if s.settings.crash_notice {
+    // Look for Phial's own crashes once at start, only when the user wants to hear of them or to have them sent.
+    if s.settings.crash_notice || s.sends_reports() {
         s.checking_crashes = true
         d.add(.Crashes)
         s.waiting += 1

@@ -169,6 +169,8 @@ pub shareable extern service Api {
 
     // a file read in pieces while others may still rename or delete it
     fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn write_file(file: u64, @ptr bytes: [u8], n: u32, mut wrote: u32, overlapped: u64) -> i32 = "WriteFile";
+    fn set_std_handle(which: u32, handle: u64) -> i32 = "SetStdHandle";
     fn read_file(file: u64, @ptr mut out: [u8], n: u32, mut got: u32, overlapped: u64) -> i32 = "ReadFile";
     fn seek_file(file: u64, to: i64, mut at: i64, from: u32) -> i32 = "SetFilePointerEx";
 

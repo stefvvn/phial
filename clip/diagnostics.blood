@@ -36,19 +36,19 @@ priv fn Category.name(c: Category) -> str {
 @derive(Copy, Eq) pub enum Component { Recorder, Library }
 
 pub fn Component.label(c: Component) -> str { match c { .Recorder => "Recorder", .Library => "Library" } }
-priv fn Component.name(c: Component) -> str { match c { .Recorder => "recorder", .Library => "library" } }
+pub fn Component.name(c: Component) -> str { match c { .Recorder => "recorder", .Library => "library" } }
 
 /// The active video encoder kind.
 @derive(Copy, Eq) pub enum Encoder { Unknown, Gpu, Cpu }
 
 pub fn Encoder.label(e: Encoder) -> str { match e { .Unknown => "Unknown", .Gpu => "GPU", .Cpu => "CPU" } }
-priv fn Encoder.name(e: Encoder) -> str { match e { .Unknown => "unknown", .Gpu => "gpu", .Cpu => "cpu" } }
+pub fn Encoder.name(e: Encoder) -> str { match e { .Unknown => "unknown", .Gpu => "gpu", .Cpu => "cpu" } }
 
 /// The active video codec.
 @derive(Copy, Eq) pub enum Codec { Unknown, H264, Hevc, Av1 }
 
 pub fn Codec.label(c: Codec) -> str { match c { .Unknown => "Unknown", .H264 => "H.264", .Hevc => "HEVC", .Av1 => "AV1" } }
-priv fn Codec.name(c: Codec) -> str { match c { .Unknown => "unknown", .H264 => "h264", .Hevc => "hevc", .Av1 => "av1" } }
+pub fn Codec.name(c: Codec) -> str { match c { .Unknown => "unknown", .H264 => "h264", .Hevc => "hevc", .Av1 => "av1" } }
 
 /// The active recording container writer.
 @derive(Copy, Eq) pub enum Writer { Unknown, HybridMp4, Mp4, Mkv }
@@ -56,7 +56,7 @@ priv fn Codec.name(c: Codec) -> str { match c { .Unknown => "unknown", .H264 => 
 pub fn Writer.label(w: Writer) -> str {
     match w { .Unknown => "Unknown", .HybridMp4 => "Hybrid MP4", .Mp4 => "MP4 (classic)", .Mkv => "MKV" }
 }
-priv fn Writer.name(w: Writer) -> str { match w { .Unknown => "unknown", .HybridMp4 => "hybrid_mp4", .Mp4 => "mp4", .Mkv => "mkv" } }
+pub fn Writer.name(w: Writer) -> str { match w { .Unknown => "unknown", .HybridMp4 => "hybrid_mp4", .Mp4 => "mp4", .Mkv => "mkv" } }
 
 /// Recording state, or `Unknown` when no measurement was already available.
 @derive(Copy, Eq) pub enum Recording { Unknown, Offline, Starting, Ready, Recording, Finalizing, Failed }
@@ -126,8 +126,10 @@ priv fn EventCode.name(e: EventCode) -> str {
 
 /// The complete allowlisted crash or problem report payload.
 @derive(Eq) pub struct Report {
-    /// Random local report identifier; never a stable user or machine identifier.
+    /// Names this one report; never a stable user or machine identifier.
     pub id: str = ""
+    /// When it happened, in seconds since 1970; 0 is unknown.
+    pub at: i64 = 0
     pub category: Category = .Crash
     pub component: Component = .Recorder
     pub version: str = ""
@@ -140,6 +142,12 @@ priv fn EventCode.name(e: EventCode) -> str {
     pub uptime_s: Option<u64> = .None
     pub exception: Option<u32> = .None
     pub module: str = ""
+    /// What Phial's own code ran into, in which function, and in which line of its source.
+    pub fault: str = ""
+    pub function: str = ""
+    pub line: str = ""
+    /// The way there, as `read_fault` has it.
+    pub stack: Vec<str> = []
     pub offset: Option<u64> = .None
     pub width: Option<u32> = .None
     pub height: Option<u32> = .None
@@ -193,6 +201,7 @@ pub fn Report.clean(r: Report) -> Report {
     let kept = if skip == 0 { r.events.clone() } else { r.events[skip..r.events.len()].to_vec() }
     Report {
         id: token(r.id, TOKEN_MOST),
+        at: r.at,
         category: r.category,
         component: r.component,
         version: token(r.version, 32),
@@ -205,6 +214,10 @@ pub fn Report.clean(r: Report) -> Report {
         uptime_s: r.uptime_s,
         exception: r.exception,
         module: module_name(r.module),
+        fault: plain(r.fault),
+        function: plain(r.function),
+        line: source_line(r.line),
+        stack: [s.clone() for s in r.stack if is_place(s)],
         offset: r.offset,
         width: r.width,
         height: r.height,
@@ -226,7 +239,13 @@ pub fn Report.add_event(mut r: Report, at_ms: u32, code: EventCode, value: i64) 
 
 priv fn or_unknown(s: str) -> str { if s.len() == 0 { "Unknown" } else { s.clone() } }
 priv fn number(v: Option<u32>) -> str { if v is .Some(n) { "${n}" } else { "Unknown" } }
-priv fn offset_number(v: Option<u64>) -> str { if v is .Some(n) { "${n}" } else { "Unknown" } }
+priv fn hex(v: Option<u64>, digits: u64) -> str { if v is .Some(n) { "0x${std.text.fmt_hex_u64(n, digits)}" } else { "Unknown" } }
+priv fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+priv fn moment(at: i64) -> str {
+    if at <= 0 { return "Unknown" }
+    let d = std.time.at_offset(std.time.Timestamp { ns: at * 1_000_000_000 }, 0).date
+    "${d.year}-${two(d.month.to_i64())}-${two(d.day.to_i64())} ${two(at % 86_400 / 3600)}:${two(at % 3600 / 60)} UTC"
+}
 priv fn ram(v: Option<u32>) -> str { if v is .Some(n) { "${n} MB" } else { "Unknown" } }
 priv fn uptime(v: Option<u64>) -> str { if v is .Some(n) { "${n} s" } else { "Unknown" } }
 priv fn resolution(w: Option<u32>, h: Option<u32>) -> str {
@@ -240,6 +259,7 @@ pub fn Report.text(r: Report) -> str {
     out.push("Category: ${c.category.label()}\n")
     out.push("Component: ${c.component.label()}\n")
     out.push("Report ID: ${or_unknown(c.id)}\n")
+    out.push("Time: ${moment(c.at)}\n")
     out.push("Version: ${or_unknown(c.version)}\n")
     out.push("Build: ${or_unknown(c.build)}\n")
     out.push("Windows: ${or_unknown(c.windows)}\n")
@@ -248,9 +268,12 @@ pub fn Report.text(r: Report) -> str {
     out.push("Driver: ${or_unknown(c.driver)}\n")
     out.push("RAM: ${ram(c.ram_mb)}\n")
     out.push("Uptime: ${uptime(c.uptime_s)}\n")
-    out.push("Exception: ${number(c.exception)}\n")
+    out.push("Exception: ${hex(if c.exception is .Some(v) { Option<u64>.Some(v.to_u64()) } else { .None }, 8)}\n")
     out.push("Module: ${or_unknown(c.module)}\n")
-    out.push("Offset: ${offset_number(c.offset)}\n")
+    if c.fault.len() > 0 { out.push("Fault: ${c.fault}\n") }
+    if c.function.len() > 0 { out.push("Function: ${c.function}\n") }
+    if c.line.len() > 0 { out.push("Line: ${c.line}\n") }
+    out.push("Offset: ${hex(c.offset, 1)}\n")
     out.push("Resolution: ${resolution(c.width, c.height)}\n")
     out.push("FPS target: ${number(c.fps)}\n")
     out.push("Encoder: ${c.encoder.label()}\n")
@@ -258,6 +281,8 @@ pub fn Report.text(r: Report) -> str {
     out.push("Writer: ${c.writer.label()}\n")
     out.push("Recording: ${c.recording.label()}\n")
     out.push("Recovery: ${c.recovery.label()}\n")
+    if c.stack.len() > 0 { out.push("Stack: ${c.stack.len()}\n") }
+    for s in c.stack { out.push("  ${s}\n") }
     out.push("Events: ${c.events.len()}\n")
     for e in c.events {
         let code = e.code.name()
@@ -275,6 +300,7 @@ pub fn Report.text(r: Report) -> str {
 @derive(std.Json) priv struct WireReport {
     schema: u32 = 0
     id: str = ""
+    at: i64 = 0
     category: str = ""
     component: str = ""
     version: str = ""
@@ -287,6 +313,10 @@ pub fn Report.text(r: Report) -> str {
     uptime_s: Option<u64> = .None
     exception: Option<u32> = .None
     module: str = ""
+    fault: str = ""
+    function: str = ""
+    line: str = ""
+    stack: Vec<str> = []
     offset: Option<u64> = .None
     width: Option<u32> = .None
     height: Option<u32> = .None
@@ -309,6 +339,7 @@ pub fn Report.json(r: Report) -> str {
     std.json.encode(WireReport {
         schema: REPORT_SCHEMA,
         id: c.id.clone(),
+        at: c.at,
         category: c.category.name(),
         component: c.component.name(),
         version: c.version.clone(),
@@ -321,6 +352,10 @@ pub fn Report.json(r: Report) -> str {
         uptime_s: c.uptime_s,
         exception: c.exception,
         module: c.module.clone(),
+        fault: c.fault.clone(),
+        function: c.function.clone(),
+        line: c.line.clone(),
+        stack: c.stack.clone(),
         offset: c.offset,
         width: c.width,
         height: c.height,

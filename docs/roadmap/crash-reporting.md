@@ -2,6 +2,8 @@
 
 **Release goal** — A recorder or library crash leaves the player able to recover recordings and send a useful report on their terms. No account required. Reporting failures cannot delay recording, recovery or launch.
 
+**What is there** — Crashes of both programs are kept and shown once, with a report that can be read, saved and sent. Reports go straight from the library to Sentry (EU), which was chosen over a server in between: there is nothing to keep running, at the price that Sentry sees the sender's network address when one arrives. One that could not be sent automatically is tried again the next time the library is opened, from the crash that is still on the disk. Not there yet: Never as a choice of its own (both switches off is the same), Report a problem, recent events, recovery outcomes, hardware and driver fields, and a queue with expiry.
+
 ## Settings and consent
 
 Under Settings → About → Diagnostics, show the current recipient, privacy notice, recent incidents, pending reports, Export locally and Report a problem. Link here from Performance. Use the existing theme, fixed-height rows and keyboard navigation.

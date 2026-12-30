@@ -163,10 +163,16 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
   until the recordings that are open are finished.
 - **MKV** (`clip/mkv.blood`): writes a finished film as Matroska. `save_mkv` in `library/files.blood` makes such a copy
   beside an open clip, always of the whole clip and never over another file. Recording straight to MKV is not there.
-- **Crashes** (`win/incidents.blood`): read from Windows' log, only of the programs in this copy's folder. The library
-  tells of a new one once (`library/diagnostics.blood`; `crash_seen` in the settings is a time of day). Nothing is
-  sent anywhere, and there is no one to send it to yet. Keep paths, raw errors, window titles and device identifiers out
-  of reports.
+- **Crashes**: a Blood program catches its own crash, says so where a program with a window has nothing, and ends, so
+  Windows' log stays empty. `win.keep_faults` gives each program a small file for it at the start, in
+  `%LOCALAPPDATA%\Phial\crashes` (`win/faults.blood`, read by `clip/faults.blood`). What Windows had to end itself is
+  still in its log (`win/incidents.blood`). The library tells of a new one once (`library/diagnostics.blood`;
+  `crash_seen` in the settings is a time of day).
+- **Crash reports** (`library/reports.blood`, `clip/sentry.blood`): sent to Sentry, in the EU, only after Send report or
+  with "Send crash reports automatically" on (`crash_reports` in the settings, `clip.Preference`), and then only for
+  crashes after that. What is sent is what `Report.text` shows, so a new field goes in both. The key in the source can
+  only send. Sending uses no SDK, and the recorder has no part in it. Keep paths, raw errors, window titles, the text
+  behind a failure and device identifiers out of reports.
 
 ## Builds to try
 

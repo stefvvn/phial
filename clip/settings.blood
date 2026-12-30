@@ -61,6 +61,8 @@ pub struct Settings {
     pub crash_notice: bool = true
     /// Time of the newest crash already dealt with, in nanoseconds since 1970; 0 is a fresh install.
     pub crash_seen: i64 = 0
+    /// What the user said about sending crash reports (`Preference`); empty is to ask for each.
+    pub crash_reports: str = ""
     /// Use the original crimson Vial color theme instead of Astral.
     pub vial_style: bool = false
     /// Non-classic appearance. Old copies still understand vial_style.

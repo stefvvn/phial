@@ -9,7 +9,7 @@ namespace library
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
-    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice,
+    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice, CrashReports,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -129,6 +129,7 @@ pub enum Msg {
     ViewCrashReport
     DismissCrash
     SaveReport
+    SendReport
     Update
     /// Downloads the voice model again, after that went wrong.
     FetchModel
@@ -404,6 +405,9 @@ pub struct State {
     pub crashes: Option<Vec<win.Incident>> = .None
     /// Crashes newer than the one already dealt with, while their notice is up.
     pub crash_pending: Vec<win.Incident> = []
+    /// Whether a report is on its way, and when the crash was whose report went out.
+    pub report_sending: bool = false
+    pub report_sent: i64 = 0
     pub waiting: u64 = 0
     /// Whether thumbnails are being made.
     pub pictures: bool = false
@@ -689,6 +693,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .DismissCrash => s.ack_crash()
         .SaveReport => s.save_report()
+        .SendReport => s.send_report(d)
         .CopyDiagnostics => {
             s.say(if win.copy_text(diagnostic_summary(s)) { "Diagnostics copied" } else { "Could not copy diagnostics. Try again." })
         }
@@ -818,6 +823,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         .MarkStyle(v) => s.settings.mark_style = std.num.min(v, 3)
         .DiscordLimit(v) => s.settings.discord_mb = v
         .CrashNotice => s.settings.crash_notice = !s.settings.crash_notice
+        .CrashReports => s.toggle_reports(win.unix_time())
         .Display(v) => s.settings.display = v
         .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
             let h = s.settings.hotkeys[index]
@@ -1233,11 +1239,19 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
                     s.settings.crash_seen = at
                     s.save_settings()
                 }
-                .Announce { count, .. } => if s.settings.crash_notice && count > 0 {
+                .Announce { .. } => if s.sends_reports() { s.send_new(d, rows) } else if s.settings.crash_notice {
                     s.crash_pending = [r.clone() for r in rows if r.at > s.settings.crash_seen]
                     s.dirty = true
                 }
             }
+        }
+        .Reported { through, how, asked } => {
+            s.report_sending = false
+            if how == .Sent { s.report_sent = through }
+            if through > s.settings.crash_seen { s.settings.crash_seen = through; s.save_settings() }
+            let said = delivery_said(how, asked)
+            if said.len() > 0 { s.say(said) }
+            s.dirty = true
         }
         .Disk(stats) => {
             s.disk_stars_missing = if stats is .Some(disk) { disk.stars_missing } else { false }

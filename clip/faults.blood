@@ -1,0 +1,171 @@
+/// What a Blood program says when it crashes. It catches that itself, writes a few lines and ends, so Windows' log has
+/// nothing of it. Only what tells where it happened is read: what is behind it on a line could be anything.
+namespace clip
+
+/// At most this many places of the way there are kept.
+pub const FAULT_STACK: u64 = 16
+
+/// One crash, from those lines.
+@derive(Eq) pub struct Fault {
+    /// Windows' number for it, when the processor stopped the program.
+    pub exception: u32 = 0
+    /// Otherwise what Phial's own code ran into, such as `bounds_check`,
+    pub what: str = ""
+    /// the function, and the line, such as `library/state.blood:120`.
+    pub function: str = ""
+    pub line: str = ""
+    /// Where in which file, such as `ntdll.dll`, the processor stopped.
+    pub module: str = ""
+    pub offset: u64 = 0
+    /// The way there, last first: `Phial.exe+0x3c92`, or a function of Windows and how far into it.
+    pub stack: Vec<str> = []
+}
+
+/// Reads them. Nothing when the program did not crash.
+pub fn read_fault(text: str) -> Option<Fault> {
+    let f = Fault {}
+    let found = false
+    let first = true
+    for raw in text.lines() {
+        let line = raw.trim()
+        if !found {
+            if line.starts_with("blood crash: exception 0x") {
+                let rest = line[25..line.len()]
+                let end: u64 = 0
+                while end < rest.len() && end < 8 && is_hex(rest.byte(end)) { end += 1 }
+                f.exception = hex_of(rest[0..end]).to_u32()
+                found = true
+            } else if line.starts_with("blood trap: ") || line.starts_with("blood failure: ") {
+                read_trap(line, mut f)
+                found = true
+            }
+            continue
+        }
+        if !line.starts_with("#") { continue }
+        let .Some(place) = frame(line) else { continue }
+        // Where the processor stopped comes first, and then how that was told of.
+        if first && f.exception != 0 {
+            let at = split_at(place, "+0x")
+            if at < place.len() && is_module(place[0..at]) { f.module = place[0..at].clone(); f.offset = hex_of(place[at + 3..place.len()]) }
+        }
+        first = false
+        f.stack.push(place)
+    }
+    if !found { return .None }
+    if f.exception != 0 { f.stack = without_handler(f.stack) }
+    let kept: Vec<str> = []
+    for p in f.stack {
+        // A function that called itself until there was no room fills all of it.
+        if kept.len() > 0 && kept[kept.len() - 1] == p { continue }
+        if kept.len() < FAULT_STACK { kept.push(p.clone()) }
+    }
+    f.stack = kept
+    .Some(f)
+}
+
+/// `blood trap: bounds_check in library:library.State.take at library/state.blood:13: index 6 …`
+priv fn read_trap(line: str, mut f: Fault) {
+    let words = line.split(" ")
+    let trap = words[1] == "trap:"
+    f.what = if trap && words.len() > 2 { plain(words[2]) } else { "failure" }
+    for i in 2..words.len() {
+        if i + 1 >= words.len() { break }
+        if words[i] == "in" && f.function.len() == 0 {
+            let name = words[i + 1].clone()
+            let colon = split_at(name, ":")
+            f.function = plain(if colon < name.len() { name[colon + 1..name.len()] } else { name[0..name.len()] })
+        }
+        if words[i] == "at" && f.line.len() == 0 && f.function.len() > 0 { f.line = source_line(words[i + 1]) }
+    }
+}
+
+/// `library/state.blood:13`, or nothing when it is not a line of a source file of ours.
+pub fn source_line(word: str) -> str {
+    let end = word.len()
+    while end > 0 && word.byte(end - 1) == ':' { end -= 1 }
+    let w = word[0..end].clone()
+    let at = split_at(w, ".blood:")
+    if at >= w.len() || at == 0 || at + 7 >= w.len() || w.len() > 80 { return "" }
+    for i in 0..at { let b = w.byte(i); if !(is_word(b) || b == '/' || b == '.') { return "" } }
+    for i in at + 7..w.len() { if w.byte(i) < '0' || w.byte(i) > '9' { return "" } }
+    w
+}
+
+/// `#9 Phial.exe+0xe252 (0x7ff71ec3e252)` without its number and address, which mean nothing elsewhere.
+priv fn frame(line: str) -> Option<str> {
+    let from = split_at(line, " ")
+    let to = split_at(line, " (0x")
+    if from >= to { return .None }
+    let named = line[from + 1..to].clone()
+    let place = named.replace(" ", "")
+    if is_place(place) { .Some(place) } else { .None }
+}
+
+/// Whether it is a file or a function, and how far into it.
+pub fn is_place(s: str) -> bool {
+    let at = split_at(s, "+0x")
+    if at == 0 || at + 3 >= s.len() || s.len() > 80 { return false }
+    for i in 0..at { let b = s.byte(i); if !(is_word(b) || b == '.' || b == '-') { return false } }
+    for i in at + 3..s.len() { if !is_hex(s.byte(i)) { return false } }
+    true
+}
+
+/// Between the place and what led to it are Blood and Windows, telling of the crash.
+priv fn without_handler(stack: Vec<str>) -> Vec<str> {
+    if stack.len() < 2 { return stack.clone() }
+    let from: u64 = 1
+    let named = false
+    for i in 1..stack.len() { if stack[i].starts_with("KiUserExceptionDispatcher") || stack[i].starts_with("RtlRaiseException") { from = i + 1; named = true; break } }
+    if !named {
+        while from < stack.len() && stack[from].starts_with("Phial") { from += 1 }
+        while from < stack.len() && !stack[from].starts_with("Phial") { from += 1 }
+    }
+    let out: Vec<str> = [stack[0].clone()]
+    for i in from..stack.len() { out.push(stack[i].clone()) }
+    out
+}
+
+priv fn is_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+priv fn is_word(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' }
+priv fn is_module(name: str) -> bool { let low = std.text.ascii_lower_str(name); low.ends_with(".exe") || low.ends_with(".dll") }
+
+priv fn hex_of(s: str) -> u64 {
+    let out: u64 = 0
+    if s.len() > 15 { return 0 }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let d = if b <= '9' { b - '0' } else if b >= 'a' { b - 'a' + 10 } else { b - 'A' + 10 }
+        out = out * 16 + d.to_u64()
+    }
+    out
+}
+
+/// Where `part` starts in `s`, or its length.
+priv fn split_at(s: str, part: str) -> u64 { try { s.find(part)? } catch { std.NotFound {} => s.len() } }
+
+/// The name of a function or of an error, with `_` for what is in neither.
+pub fn plain(s: str) -> str {
+    let out = ""
+    for i in 0..std.num.min(s.len(), 80) {
+        let b = s.byte(i)
+        out.push(if is_word(b) || b == '.' { s[i..i + 1].clone() } else { "_" })
+    }
+    out
+}
+
+test "a crash of Phial's own code tells the function and the line, and not what it was about" {
+    let said = "Phial 0.1.28\nblood trap: bounds_check in library:library.State.take at library/state.blood:13: index 6 of C:\\Users\\secret out of bounds for len 2\nbacktrace:\n  #0 Phial.exe+0x15a9 (0x7ff71ec315a9)\n  #1 Phial.exe+0xf5a0 (0x7ff71ec3f5a0)\n  #2 BaseThreadInitThunk + 0x17 (0x7fffb127dda7)\n"
+    assert read_fault(said) == .Some(Fault { what: "bounds_check", function: "library.State.take", line: "library/state.blood:13", stack: ["Phial.exe+0x15a9", "Phial.exe+0xf5a0", "BaseThreadInitThunk+0x17"] })
+    assert read_fault("Phial 0.1.28\n").is_none() && read_fault("").is_none()
+    let .Some(odd) = read_fault("blood failure: C:\\Users\\secret in x at C:\\Users\\secret.blood:1\n  #0 C:\\secret+0x1 (0x1)\n") else { assert false; return }
+    assert odd.what == "failure" && odd.line == "" && odd.stack.len() == 0
+}
+
+test "a crash that the processor found tells where, without the lines about telling it" {
+    let said = "blood crash: exception 0xc0000005 pc=0x7ff71ec33c92\nbacktrace:\n  #0 nvwgf2umx.dll+0x3c92 (0x7ff71ec33c92)\n  #1 Phial.exe+0x15a9 (0x7ff71ec315a9)\n  #2 UnhandledExceptionFilter + 0x1f3 (0x7fffb03bfac3)\n  #3 ntdll.dll+0x16f93d (0x7fffb2bbf93d)\n  #4 KiUserExceptionDispatcher + 0x2e (0x7fffb2bba48e)\n  #5 d3d11.dll+0xe252 (0x7ff71ec3e252)\n  #6 Phial.exe+0xe550 (0x7ff71ec3e550)\n"
+    assert read_fault(said) == .Some(Fault { exception: 0xc000_0005u32, module: "nvwgf2umx.dll", offset: 0x3c92, stack: ["nvwgf2umx.dll+0x3c92", "d3d11.dll+0xe252", "Phial.exe+0xe550"] })
+    // Without room Windows cannot say what its functions are called.
+    let deep = "blood crash: exception 0xc00000fd (stack overflow) pc=0x7ff71ec337c1\nbacktrace:\n  #0 Phial.exe+0x37c1 (0x7ff71ec337c1)\n  #1 Phial.exe+0x15a9 (0x1)\n  #2 KERNELBASE.dll+0x10fac3 (0x2)\n  #3 ntdll.dll+0x16a48e (0x3)\n  #4 Phial.exe+0x37dd (0x4)\n  #5 Phial.exe+0x37dd (0x4)\n"
+    let .Some(f) = read_fault(deep) else { assert false; return }
+    assert f.exception == 0xc000_00fdu32 && f.stack == ["Phial.exe+0x37c1", "Phial.exe+0x37dd"]
+}

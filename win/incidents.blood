@@ -17,7 +17,7 @@ priv const QUERY_PATH_NEWEST: u64 = 0x201
 priv const RENDER_XML: u64 = 1
 
 /// One crash of this copy's build, with no user or machine data beyond the time.
-@derive(Copy, Eq) pub struct Incident {
+@derive(Eq) pub struct Incident {
     /// When Windows recorded the crash, in nanoseconds since the Unix epoch (UTC).
     pub at: i64 = 0
     /// Which Phial program crashed.
@@ -26,6 +26,12 @@ priv const RENDER_XML: u64 = 1
     pub exception: u32 = 0
     /// The fault offset within the faulting module.
     pub offset: u64 = 0
+    /// The file name of that module, such as `ntdll.dll`; never its path.
+    pub module: str = ""
+    /// The version that crashed, when that is known.
+    pub version: str = ""
+    /// What the program itself said of it, if it could.
+    pub fault: clip.Fault = clip.Fault {}
 }
 
 /// Reads up to `limit` (and at most `MAX_INCIDENTS`) of this copy's recent crashes, newest first.
@@ -126,6 +132,7 @@ priv fn parse_incident(xml: str, folder: str) -> Option<Incident> {
     let app_path = ""
     let exception_text = ""
     let offset_text = ""
+    let module = ""
     let cursor = open_data + 11
     let index: u64 = 0
     let seen: u64 = 0
@@ -149,8 +156,10 @@ priv fn parse_incident(xml: str, folder: str) -> Option<Incident> {
             if name == "AppPath" { app_path = unescape(raw.clone()) }
             else if name == "ExceptionCode" { exception_text = raw.clone() }
             else if name == "FaultingOffset" { offset_text = raw.clone() }
+            else if name == "ModuleName" { module = unescape(raw.clone()) }
         } else {
-            if index == 6 { exception_text = raw.clone() }
+            if index == 3 { module = unescape(raw.clone()) }
+            else if index == 6 { exception_text = raw.clone() }
             else if index == 7 { offset_text = raw.clone() }
             else if index == 10 { app_path = unescape(raw.clone()) }
         }
@@ -163,7 +172,8 @@ priv fn parse_incident(xml: str, folder: str) -> Option<Incident> {
     let .Some(exc) = parse_hex(exception_text, 8) else { return .None }
     let .Some(off) = parse_hex(offset_text, 16) else { return .None }
     let .Some(component) = component_at(app_path, folder) else { return .None }
-    .Some(Incident { at: when, component, exception: exc.to_u32(), offset: off })
+    if module.contains("\\") || module.contains("/") { module = "" }
+    .Some(Incident { at: when, component, exception: exc.to_u32(), offset: off, module })
 }
 
 /// Which Phial program `path` is, if it is in `folder` (this copy's dev or installed folder).
@@ -243,7 +253,7 @@ priv const CRASH_XML: str = "<Event xmlns='http://schemas.microsoft.com/win/2004
 test "a crash is read with only its component, code, offset and date" {
     let folder = "C:\\Users\\Secret & Co\\AppData\\Local\\Phial\\current"
     let one = parse_incident(CRASH_XML, folder)
-    assert one == .Some(Incident { at: 1_798_535_734_118_239_700, component: clip.Component.Recorder, exception: 0xc000_0005, offset: 0x17ff8 })
+    assert one == .Some(Incident { at: 1_798_535_734_118_239_700, component: clip.Component.Recorder, exception: 0xc000_0005, offset: 0x17ff8, module: "ntdll.dll" })
     // A dev folder never claims an installed crash, and an installed folder never a dev one.
     assert parse_incident(CRASH_XML, "C:\\repo\\out").is_none()
     assert component_at("C:\\Users\\Secret & Co\\AppData\\Local\\Phial\\current\\Phial.exe", folder) == .Some(clip.Component.Recorder)
@@ -259,7 +269,7 @@ test "a crash is read with only its component, code, offset and date" {
 test "older unnamed Application Error data is read in order and damaged events are refused" {
     let xml = "<Event><System><Provider Name='Application Error'/><EventID>1000</EventID><TimeCreated SystemTime='2026-12-29T09:15:34.1182397Z'/></System><EventData><Data>PhialLibrary.exe</Data><Data>0.1.0.0</Data><Data>ts</Data><Data>PhialLibrary.exe</Data><Data>ts</Data><Data>ts</Data><Data>80000003</Data><Data>0000000000001234</Data><Data>1234</Data><Data>start</Data><Data>D:\\repo\\out\\PhialLibrary.exe</Data><Data>D:\\repo\\out\\PhialLibrary.exe</Data><Data>id</Data><Data></Data><Data></Data></EventData></Event>"
     let one = parse_incident(xml, "D:\\repo\\out")
-    assert one == .Some(Incident { at: 1_798_535_734_118_239_700, component: clip.Component.Library, exception: 0x8000_0003, offset: 0x1234 })
+    assert one == .Some(Incident { at: 1_798_535_734_118_239_700, component: clip.Component.Library, exception: 0x8000_0003, offset: 0x1234, module: "PhialLibrary.exe" })
     let folder = "C:\\Users\\Secret & Co\\AppData\\Local\\Phial\\current"
     let wrong_id = CRASH_XML.replace("<EventID>1000</EventID>", "<EventID>1001</EventID>")
     assert parse_incident(wrong_id, folder).is_none()
