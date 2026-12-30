@@ -130,7 +130,7 @@ test "a game's settings fit the narrowest window, and each press says what it ch
     let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("profiles").child("box")
     let .Some(all) = w.rect_of(box) else { assert false; return }
     assert all.x >= 0.0 && all.x + all.w <= 760.0 && all.y >= 0.0 && all.y + all.h <= 1600.0
-    let rows = [box.child("profile_0").child("head"), box.child("profile_0").child("auto_record"), box.child("profile_0").child("auto_clip"), box.child("profile_0").child("microphone"), box.child("profile_0").child("auto_limit"), box.child("profile_0").child("quality").child("head"), box.child("profile_0").child("quality").child("seconds"), box.child("profile_0").child("quality").child("height"), box.child("profile_0").child("quality").child("fps"), box.child("profile_0").child("quality").child("mbps"), box.child("profile_0").child("quality").child("codec"), box.child("profile_0").child("quality").child("size"), box.child("profile_0").child("quality").child("note"), box.child("add")]
+    let rows = [box.child("profile_0").child("head"), box.child("profile_0").child("auto_record"), box.child("profile_0").child("auto_clip"), box.child("profile_0").child("microphone"), box.child("profile_0").child("auto_limit"), box.child("profile_0").child("quality").child("head"), box.child("profile_0").child("quality").child("seconds"), box.child("profile_0").child("quality").child("height"), box.child("profile_0").child("quality").child("fps"), box.child("profile_0").child("quality").child("mbps"), box.child("profile_0").child("quality").child("codec"), box.child("profile_0").child("quality").child("size"), box.child("add")]
     for row in rows {
         let .Some(r) = w.rect_of(row) else { assert false; return }
         assert r.x >= 0.0 && r.x + r.w <= 760.0 && r.y >= 0.0 && r.y + r.h <= 1600.0
@@ -186,7 +186,7 @@ test "a game's quality rows fit at 760 and 1120, send their own or inherited, an
         let box = ui.key("window").child("root").child("settings_page").child("settings_1").child("profiles").child("box")
         let one = box.child("profile_0")
         let q = one.child("quality")
-        for row in [one.child("head"), q.child("head"), q.child("seconds"), q.child("height"), q.child("fps"), q.child("mbps"), q.child("codec"), q.child("size"), q.child("note"), box.child("add")] {
+        for row in [one.child("head"), q.child("head"), q.child("seconds"), q.child("height"), q.child("fps"), q.child("mbps"), q.child("codec"), q.child("size"), box.child("add")] {
             let .Some(r) = w.rect_of(row) else { assert false; return }
             assert r.x >= 0.0 && r.x + r.w <= wide && r.y >= 0.0 && r.y + r.h <= h
         }
@@ -213,7 +213,7 @@ test "a game's quality rows fit at 760 and 1120, send their own or inherited, an
             ("mbps", Change.ProfileMbps { index: 0, value: clip.PROFILE_INHERIT }),
             ("codec", Change.ProfileCodec { index: 0, value: clip.PROFILE_INHERIT }),
         ] {
-            let .Some(hit) = w.rect_of(q.child(key).child("track").child("Inherited").child("hit")) else { assert false; return }
+            let .Some(hit) = w.rect_of(q.child(key).child("track").child("Default").child("hit")) else { assert false; return }
             press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
             let .Set(got) = d.said[d.said.len() - 1] else { assert false; return }
             assert got == expected
@@ -221,7 +221,6 @@ test "a game's quality rows fit at 760 and 1120, send their own or inherited, an
         // Changing a value moves nothing on the page.
         let before_seconds = w.rect_of(q.child("seconds"))
         let before_size = w.rect_of(q.child("size"))
-        let before_note = w.rect_of(q.child("note"))
         let before_add = w.rect_of(box.child("add"))
         d.s.settings.profiles[0].seconds = .Some(600)
         d.s.settings.profiles[0].height = .Some(2160)
@@ -230,10 +229,9 @@ test "a game's quality rows fit at 760 and 1120, send their own or inherited, an
         d.s.settings.profiles[0].hevc = .Some(false)
         let w2 = drawn_at(d, [wide, h])
         assert w2.rect_of(q.child("seconds")) == before_seconds && w2.rect_of(q.child("size")) == before_size
-        assert w2.rect_of(q.child("note")) == before_note && w2.rect_of(box.child("add")) == before_add
+        assert w2.rect_of(box.child("add")) == before_add
         assert w2.rect_of(q.child("seconds").child("track").child("10 min").child("hit")).is_some()
         assert w2.rect_of(q.child("size").child("at_600").child("size")).is_some()
-        assert w2.rect_of(q.child("quality").child("note")).is_none()
     }
 }
 

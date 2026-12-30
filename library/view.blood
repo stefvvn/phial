@@ -1026,18 +1026,17 @@ priv fn profile_choice(v: Option<bool>) -> u32 {
     match v { .None => 0, .Some(true) => 1, .Some(false) => 2 }
 }
 
-/// How much a clip of these values takes, in fixed slots so that nothing moves when a value changes.
+/// How much a clip of these values takes, each in a slot as wide as the others, for the lengths it can have.
 priv fn profile_sizes(c: clip.Settings, screen_w: u32, screen_h: u32, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     v.row("size", ui.Box { align: .Center, h: .Fixed(44.0), gap: 6.0, pad: ROW }) { mut v =>
         v.text("title", "Size of a clip", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
         for n in [30u32, 60, 120, 300, 600] {
+            if n > c.seconds { continue }
             v.row("at_${n}", ui.Box { w: .Fixed(108.0), gap: 6.0, align: .Center, justify: .End }) { mut v =>
-                if n <= c.seconds {
-                    v.text("length", short(n), v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
-                    v.text("size", size_name(c.megabytes(n, screen_w, screen_h) * 1_000_000), v.style(text_style(12.5, ui.FACE_MEDIUM, t.text)))
-                }
+                v.text("length", short(n), v.style(text_style(12.5, ui.FACE_REGULAR, t.subtle)))
+                v.text("size", size_name(c.megabytes(n, screen_w, screen_h) * 1_000_000), v.style(text_style(12.5, ui.FACE_MEDIUM, t.text)))
             }
         }
     }
@@ -1066,16 +1065,13 @@ priv fn profile_block(s: State, index: u64, mut v: ui.View<Msg>) needs { Skin } 
             v.row("head", ui.Box { align: .Center, h: .Fixed(32.0), pad: ROW }) { mut v =>
                 v.text("title", "Quality", v.style(text_style(12.5, ui.FACE_SEMIBOLD, t.muted)))
             }
-            choices(mut v, "seconds", "How far back a clip can go", ["Inherited", "30 s", "1 min", "2 min", "3 min", "5 min", "10 min"], [clip.PROFILE_INHERIT, 30, 60, 120, 180, 300, 600], if p.seconds is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileSeconds { index, value: n } })
-            choices(mut v, "height", "Resolution", ["Inherited", "720p", "1080p", "1440p", "4K", "Same as display"], [clip.PROFILE_INHERIT, 720, 1080, 1440, 2160, 0], if p.height is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileHeight { index, value: n } })
-            choices(mut v, "fps", "Frames per second", ["Inherited", "30", "60", "120"], [clip.PROFILE_INHERIT, 30, 60, 120], if p.fps is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileFps { index, value: n } })
-            choices(mut v, "mbps", "Bitrate in Mbps, which sets the size", ["Inherited", "8", "15", "20", "30", "50", "80"], [clip.PROFILE_INHERIT, 8, 15, 20, 30, 50, 80], if p.mbps is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileMbps { index, value: n } })
+            choices(mut v, "seconds", "How far back a clip can go", ["Default", "30 s", "1 min", "2 min", "3 min", "5 min", "10 min"], [clip.PROFILE_INHERIT, 30, 60, 120, 180, 300, 600], if p.seconds is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileSeconds { index, value: n } })
+            choices(mut v, "height", "Resolution", ["Default", "720p", "1080p", "1440p", "4K", "Same as display"], [clip.PROFILE_INHERIT, 720, 1080, 1440, 2160, 0], if p.height is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileHeight { index, value: n } })
+            choices(mut v, "fps", "Frames per second", ["Default", "30", "60", "120"], [clip.PROFILE_INHERIT, 30, 60, 120], if p.fps is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileFps { index, value: n } })
+            choices(mut v, "mbps", "Bitrate in Mbps, which sets the size", ["Default", "8", "15", "20", "30", "50", "80"], [clip.PROFILE_INHERIT, 8, 15, 20, 30, 50, 80], if p.mbps is .Some(n) { n } else { clip.PROFILE_INHERIT }, { n => .ProfileMbps { index, value: n } })
             let codec = if p.hevc is .Some(b) { if b { 1 } else { 0 } } else { clip.PROFILE_INHERIT }
-            choices(mut v, "codec", "Video codec", ["Inherited", "H.264", "HEVC (H.265)"], [clip.PROFILE_INHERIT, 0, 1], codec, { n => .ProfileCodec { index, value: n } })
+            choices(mut v, "codec", "Video codec", ["Default", "H.264", "HEVC (H.265)"], [clip.PROFILE_INHERIT, 0, 1], codec, { n => .ProfileCodec { index, value: n } })
             profile_sizes(in_force, s.screen_w, s.screen_h, mut v)
-            v.row("note", ui.Box { align: .Center, h: .Fixed(30.0), pad: ROW }) { mut v =>
-                v.text("text", "If these differ, the replay starts again when the game starts and when it closes.", v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
-            }
         }
     }
 }
@@ -1087,7 +1083,10 @@ priv fn profiles_section(s: State, mut v: ui.View<Msg>) needs { Skin } {
             v.text("text", "No game has settings of its own.", v.style(text_style(12.5, ui.FACE_REGULAR, look().subtle)))
         }
     }
-    for i in 0..c.profiles.len() { profile_block(s, i, mut v) }
+    for i in 0..c.profiles.len() {
+        if i > 0 { v.row("apart_${i}", ui.Box { h: .Fixed(18.0) }) { mut v => v.space() } }
+        profile_block(s, i, mut v)
+    }
     v.row("add", ui.Box { align: .Center, h: .Fixed(44.0), gap: 8.0, pad: ROW }) { mut v =>
         v.text("title", "Add a game from your clips", v.style(text_style(13.5, ui.FACE_REGULAR, look().text)))
         v.space()
@@ -1361,7 +1360,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                     if s.recorder.wow_log_missing { wow_log_hint(mut v) }
                     switch(mut v, "after", "Open Phial after a game you clipped", c.open_after, .Set(.OpenAfter))
                 }
-                section(mut v, "profiles", "Settings for one game", "What a game does differently from the rest. Default is what your other settings say. You can also right-click a clip of the game.") { mut v => profiles_section(s, mut v) }
+                section(mut v, "profiles", "Settings for one game", "What a game does differently from the rest. Default is what your other settings say. When the quality differs, the replay starts again as the game starts and as it closes. You can also right-click a clip of the game.") { mut v => profiles_section(s, mut v) }
                 if c.not_games.len() > 0 {
                     section(mut v, "not_games", "Not games", "Phial does not record these as games. Right-click a clip to add what it is of.") { mut v =>
                         for i in 0..c.not_games.len() { refused_row(i, c.not_games[i], mut v) }

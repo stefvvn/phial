@@ -157,7 +157,7 @@ again only when the resolved values really differ from those in use (`same_captu
 recording is open or a clip is being saved (`Control.saving`): the change waits for its turn, and a clip afterwards
 holds only what the ring holds since then. The tray menu, `longest` for auto clips, the shared page's `ReplaySeconds`
 and the library's performance and diagnostics use the replay length in force. On the game's page the new rows sit in
-a group "Quality", each has a way back to Inherited, and the clip size estimate uses the values in force.
+a group "Quality", each has a way back to Default, and the clip size estimate uses the values in force.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike follows live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
