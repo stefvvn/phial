@@ -57,6 +57,10 @@ pub struct Settings {
     pub not_games: Vec<str> = []
     /// Show the clips when a game is closed that some were saved from.
     pub open_after: bool = false
+    /// Say in the library when Phial itself has crashed since last time.
+    pub crash_notice: bool = true
+    /// Time of the newest crash already dealt with, in nanoseconds since 1970; 0 is a fresh install.
+    pub crash_seen: i64 = 0
     /// Use the original crimson Vial color theme instead of Astral.
     pub vial_style: bool = false
     /// Non-classic appearance. Old copies still understand vial_style.
@@ -146,6 +150,7 @@ pub fn Settings.read(text: str) -> Settings {
     if s.auto_limit > 20 { s.auto_limit = 20 }
     if s.auto_sensitivity > 2 { s.auto_sensitivity = 1 }
     if s.mark_style > 3 { s.mark_style = 0 }
+    if s.crash_seen < 0 { s.crash_seen = 0 }
     if !s.chime { s.clip_sound = false; s.screenshot_sound = false; s.chime = true }
     move s
 }
@@ -297,4 +302,14 @@ test "Astral is the default color theme and Vial style persists" {
     let again = Settings.read(std.json.encode(s))
     assert again.vial_style && again.mark_style == 2
     assert Settings.read("{\"mark_style\":99}").mark_style == 0
+}
+
+test "the crash notice starts on and older settings keep working" {
+    let old = Settings.read("{\"seconds\":60}")
+    assert old.crash_notice && old.crash_seen == 0
+    old.crash_notice = false
+    old.crash_seen = 123
+    let saved = Settings.read(std.json.encode(old))
+    assert !saved.crash_notice && saved.crash_seen == 123
+    assert Settings.read("{\"crash_notice\":false,\"crash_seen\":-5}").crash_seen == 0
 }

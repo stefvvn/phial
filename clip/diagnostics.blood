@@ -412,6 +412,31 @@ pub fn Preference.recheck(mut p: Preference, recipient: str) -> Consent {
     now
 }
 
+/// What the look at Phial's own crashes means for the notice at start.
+@derive(Copy, Eq) pub enum CrashDecision {
+    /// Nothing new to show, and nothing to remember.
+    Quiet
+    /// A fresh install learns where to start without announcing old crashes.
+    Remember { at: i64 }
+    /// Crashes newer than the newest one already dealt with.
+    Announce { count: u64, newest: i64 }
+}
+
+/// Decides from the times of recent crashes. A fresh install (`seen == 0`) never announces old
+/// crashes; it only remembers the newest one's time, or `now` when there are none.
+pub fn decide_crash(seen: i64, times: [i64], now: i64) -> CrashDecision {
+    let newest: i64 = 0
+    let count: u64 = 0
+    for at in times {
+        if at > newest { newest = at }
+        if seen > 0 && at > seen { count += 1 }
+    }
+    if seen <= 0 {
+        return if times.len() == 0 { .Remember { at: now } } else { .Remember { at: newest } }
+    }
+    if count > 0 { .Announce { count, newest } } else { .Quiet }
+}
+
 /// How one exact report was approved. `None` never authorizes sending.
 @derive(Copy, Eq) pub enum Approval { None, Once, Automatic }
 
@@ -527,6 +552,14 @@ test "consent persists choices and automatic binds recipient and data version" {
     assert p.recipient == "" && p.data == 0
     let stale = Preference { choice: .Automatic, recipient: to.clone(), data: 0 }
     assert stale.recheck(to) == .Ask && stale.choice == .Ask
+}
+
+test "crashes are only announced when newer than the one already dealt with" {
+    assert decide_crash(0, [], 500) == .Remember { at: 500 }
+    assert decide_crash(0, [100, 300], 500) == .Remember { at: 300 }
+    assert decide_crash(300, [100, 300], 500) == .Quiet
+    assert decide_crash(300, [150, 400, 450], 500) == .Announce { count: 2, newest: 450 }
+    assert decide_crash(500, [450], 500) == .Quiet
 }
 
 test "every send attempt rechecks consent without retroactive approval" {

@@ -9,7 +9,7 @@ namespace library
     Quality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
-    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 },
+    Sound, Microphone, MicrophoneVolume { v: u32 }, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice,
     /// What a hotkey does: the length of a clip, 0 for a screenshot, `RECORD` or `MARK`.
     KeyDoes { index: u64, seconds: u32 }, KeyGone { index: u64 }, Display { v: u32 }
 }
@@ -124,6 +124,9 @@ pub enum Msg {
     Check
     CopyDiagnostics
     CheckCrashes
+    ViewCrashReport
+    DismissCrash
+    SaveReport
     Update
     /// Downloads the voice model again, after that went wrong.
     FetchModel
@@ -395,6 +398,8 @@ pub struct State {
     /// Jobs the worker has not answered yet.
     pub checking_crashes: bool = false
     pub crashes: Option<Vec<win.Incident>> = .None
+    /// Crashes newer than the one already dealt with, while their notice is up.
+    pub crash_pending: Vec<win.Incident> = []
     pub waiting: u64 = 0
     /// Whether thumbnails are being made.
     pub pictures: bool = false
@@ -665,6 +670,17 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             d.add(.Crashes)
             s.waiting += 1
         }
+        .ViewCrashReport => {
+            s.ack_crash()
+            s.close_clip()
+            s.selected = []
+            s.page = .Settings
+            s.settings_tab = 5
+            s.connect = false
+            s.keep_sample()
+        }
+        .DismissCrash => s.ack_crash()
+        .SaveReport => s.save_report()
         .CopyDiagnostics => {
             s.say(if win.copy_text(diagnostic_summary(s)) { "Diagnostics copied" } else { "Could not copy diagnostics. Try again." })
         }
@@ -793,6 +809,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         }
         .MarkStyle(v) => s.settings.mark_style = std.num.min(v, 3)
         .DiscordLimit(v) => s.settings.discord_mb = v
+        .CrashNotice => s.settings.crash_notice = !s.settings.crash_notice
         .Display(v) => s.settings.display = v
         .KeyDoes { index, seconds } => if index < s.settings.hotkeys.len() {
             let h = s.settings.hotkeys[index]
@@ -932,7 +949,7 @@ pub fn State.settle_now(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
     if s.settle_sound is .Some(which) { let _ = win.ask(win.ASK_SOUND, 0, which) }
 }
 
-priv fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
+fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let path = win.settings_path()
     let done = try {
         std.sys.Fs.make_dir_all(win.folder_of(path))?
@@ -1200,6 +1217,19 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
         .Crashes(rows) => {
             s.checking_crashes = false
             s.crashes = .Some(rows.clone())
+            let times: Vec<i64> = []
+            for r in rows { times.push(r.at) }
+            match clip.decide_crash(s.settings.crash_seen, times.view_of(), s.now) {
+                .Quiet => {}
+                .Remember { at } => {
+                    s.settings.crash_seen = at
+                    s.save_settings()
+                }
+                .Announce { count, .. } => if s.settings.crash_notice && count > 0 {
+                    s.crash_pending = [r.clone() for r in rows if r.at > s.settings.crash_seen]
+                    s.dirty = true
+                }
+            }
         }
         .Disk(stats) => {
             s.disk_stars_missing = if stats is .Some(disk) { disk.stars_missing } else { false }

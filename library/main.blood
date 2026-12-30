@@ -73,6 +73,12 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
     }
     d.add(.Scan { folder: s.folder() })
     s.waiting = 1
+    // Look for Phial's own crashes once at start, only when the user wants to hear of them.
+    if s.settings.crash_notice {
+        s.checking_crashes = true
+        d.add(.Crashes)
+        s.waiting += 1
+    }
     s.now = win.now()
     if s.tries_builds() { s.look_for_builds(d) }
     if update { s.update_now(d) } else { d.add(.Check { asked: false }) }

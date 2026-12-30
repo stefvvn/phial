@@ -58,6 +58,7 @@ priv fn draw_themed(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
             else if s.uploading.is_some() || s.discord.is_some() { raised + STRIP_ROOM }
             else { 0.0 }
         if s.full.on { strip_lift = if s.full.shown { FULL_BAR } else { 0.0 } }
+        if s.crash_pending.len() > 0 { crash_notice(s, strip_lift + if s.notice.len() > 0 { 52.0 } else { 0.0 }, mut v) }
         if s.notice.len() > 0 { notice(s.notice, strip_lift, mut v) }
         if !s.full.on { window_keys(s, mut v) }
         tip_label(s, mut v)

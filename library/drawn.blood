@@ -573,3 +573,43 @@ test "About offers a local copy of the displayed diagnostics" {
     press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
     assert d.said.len() == 1 && d.said[0] is .CopyDiagnostics
 }
+
+test "a new crash shows one quiet notice, and its keys say what to do" {
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { crash_seen: 100 }, page: .Clips } }
+    let without = drawn_at(d, [1122.0f32, 790.0])
+    assert without.rect_of(ui.key("window").child("crash_notice")).is_none()
+    let .Some(before) = without.rect_of(ui.key("window").child("root").child("header")) else { assert false; return }
+    d.s.crash_pending = [win.Incident { at: 200, component: .Recorder, exception: 0xc0000005, offset: 0x1234 }]
+    let w = drawn_at(d, [1122.0f32, 790.0])
+    let card = ui.key("window").child("crash_notice").child("card")
+    let .Some(place) = w.rect_of(card) else { assert false; return }
+    let .Some(after) = w.rect_of(ui.key("window").child("root").child("header")) else { assert false; return }
+    // It lies over the page, which did not move, and stays inside the window.
+    assert place.x >= 0.0 && place.x + place.w <= 1122.0 && place.y + place.h <= 790.0
+    assert after.x == before.x && after.y == before.y && after.w == before.w && after.h == before.h
+    let .Some(view) = w.rect_of(card.child("top").child("view").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [view.x + view.w / 2.0, view.y + view.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .ViewCrashReport
+    d.said.clear()
+    let .Some(dismiss) = w.rect_of(card.child("top").child("dismiss").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [dismiss.x + dismiss.w / 2.0, dismiss.y + dismiss.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .DismissCrash
+    // Without a new crash there is no notice.
+    d.s.crash_pending = []
+    let clean = drawn_at(d, [1122.0f32, 790.0])
+    assert clean.rect_of(ui.key("window").child("crash_notice")).is_none()
+}
+
+test "About shows the crash report, its switch and Save report" {
+    let d = Drawn { s: State { host: 0, version: "0.1.28", settings: clip.Settings { crash_seen: 100 }, page: .Settings, settings_tab: 5, crash_pending: [win.Incident { at: 200, component: .Library, exception: 0xc0000005, offset: 0x1234 }] } }
+    let w = drawn_at(d, [760.0f32, 1500.0])
+    let box = ui.key("window").child("root").child("settings_page").child("settings_5").child("diagnostics").child("box")
+    assert w.rect_of(box.child("report")).is_some()
+    let .Some(save) = w.rect_of(box.child("actions").child("save_report").child("hit")) else { assert false; return }
+    press_at(mut d, mut w, [save.x + save.w / 2.0, save.y + save.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .SaveReport
+    d.said.clear()
+    let .Some(sw) = w.rect_of(box.child("crash_notice").child("action")) else { assert false; return }
+    press_at(mut d, mut w, [sw.x + sw.w / 2.0, sw.y + sw.h / 2.0])
+    assert d.said.len() == 1 && d.said[0] is .Set(.CrashNotice)
+}
