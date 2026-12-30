@@ -672,12 +672,8 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         }
         .ViewCrashReport => {
             s.ack_crash()
-            s.close_clip()
-            s.selected = []
-            s.page = .Settings
             s.settings_tab = 5
-            s.connect = false
-            s.keep_sample()
+            s.on(d, t, .Go(.Settings))
         }
         .DismissCrash => s.ack_crash()
         .SaveReport => s.save_report()
@@ -1219,7 +1215,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             s.crashes = .Some(rows.clone())
             let times: Vec<i64> = []
             for r in rows { times.push(r.at) }
-            match clip.decide_crash(s.settings.crash_seen, times.view_of(), s.now) {
+            match clip.decide_crash(s.settings.crash_seen, times.view_of(), win.unix_time()) {
                 .Quiet => {}
                 .Remember { at } => {
                     s.settings.crash_seen = at

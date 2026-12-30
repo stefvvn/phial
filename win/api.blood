@@ -39,6 +39,7 @@ pub shareable extern service Api {
     fn disk_free_space(@ptr dir: [u16], mut free: u64, mut total: u64, all_free: u64) -> i32 = "GetDiskFreeSpaceExW";
     fn file_attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
     fn local_time(@ptr mut out: [u16]) = "GetLocalTime";
+    fn system_time(mut out: u64) = "GetSystemTimeAsFileTime";
     fn current_thread() -> u64 = "GetCurrentThread";
     fn thread_priority(thread: u64, priority: i32) -> i32 = "SetThreadPriority";
     fn sound_thread(@ptr class: [u16], mut task: u32) -> u64 = "AvSetMmThreadCharacteristicsW";
