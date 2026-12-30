@@ -94,6 +94,35 @@ pub fn set_session_edit(all: [SessionEdit], key: str, start: bool) -> Vec<Sessio
     next
 }
 
+/// Without the clips in `gone`, which are deleted. What was decided about one goes to the next newer clip
+/// of its session, so the session still starts, or goes on, where the user said.
+pub fn pass_session_edits(plays: [Play], all: [SessionEdit], gone: [str]) -> Vec<SessionEdit> {
+    let next = remove_session_edits(all, gone)
+    for g in evenings_with(plays, all) {
+        for i in g.first..g.end {
+            if !gone.any({ k => k == plays[i].key }) { continue }
+            let .Some(start) = session_edit_at(all, plays[i].key) else { continue }
+            let j = i
+            while j > g.first && gone.any({ k => k == plays[j].key }) { j -= 1 }
+            if gone.any({ k => k == plays[j].key }) || session_edit_at(next, plays[j].key).is_some() { continue }
+            next = set_session_edit(next, plays[j].key, start)
+        }
+    }
+    next
+}
+
+/// The decisions that keep `shown`, a part of `plays` in the same order, in the sessions of all `plays`.
+pub fn shown_session_edits(plays: [Play], all: [SessionEdit], shown: [Play]) -> Vec<SessionEdit> {
+    let of = Map.new<str, u64>()
+    let groups = evenings_with(plays, all)
+    for g in 0..groups.len() { for i in groups[g].first..groups[g].end { of.insert(plays[i].key.clone(), g) } }
+    let next: Vec<SessionEdit> = Vec.with_capacity(shown.len())
+    for i in 1..shown.len() {
+        next.push(SessionEdit { key: shown[i - 1].key.clone(), start: of.lookup(shown[i - 1].key) != of.lookup(shown[i].key) })
+    }
+    next
+}
+
 /// Gives the decision at `to_key` the one at `from_key`, leaving the old one for a moment, so a
 /// rename has it under the new name before the file gets it.
 pub fn copy_session_edits(all: [SessionEdit], from_key: str, to_key: str) -> Vec<SessionEdit> {
@@ -388,6 +417,19 @@ test "a match is won once, however many files there are of it" {
 
 priv fn keyed(game: str, key: str, minutes: i64) -> Play {
     Play { game: game.clone(), saved: at(minutes), kind: .Clip, key: key.clone() }
+}
+
+test "deleting the clip a session starts at leaves the session where it was" {
+    let plays = [keyed("DOOM", "a", 60), keyed("DOOM", "b", 59), keyed("DOOM", "c", 58), keyed("DOOM", "d", 57)]
+    let split = [SessionEdit { key: "c", start: true }]
+    assert pass_session_edits(plays, split, ["b", "c"]) == [SessionEdit { key: "a", start: true }]
+    assert pass_session_edits(plays, split, ["d"]) == split
+    // All of it is gone, and so is what was decided.
+    assert pass_session_edits(plays, split, ["a", "b", "c"]).len() == 0
+    let apart = [keyed("DOOM", "a", 900), keyed("DOOM", "b", 899), keyed("DOOM", "c", 58)]
+    let joined = pass_session_edits(apart, [SessionEdit { key: "b", start: false }], ["b"])
+    assert joined == [SessionEdit { key: "a", start: false }]
+    assert evenings_with([keyed("DOOM", "a", 900), keyed("DOOM", "c", 58)], joined).len() == 1
 }
 
 test "a start decision splits a session at that clip, and undo gives it back" {

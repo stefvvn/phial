@@ -218,8 +218,21 @@ clip of a session), "Join session before" (when the session before it in time is
 changes" (when the session was changed by hand); "By day" offers none. These decisions are in `sessions.json` beside
 the settings, by the same key as stars and tags (`clip/evenings.blood`, `SessionEdit`): a session starts at this clip,
 or none starts there. They follow a rename and a move of all clips, go with a deleted clip, and are left alone and said
-once when the file cannot be read. A decision about a clip that is gone does nothing and is dropped when the file is
-next written, unless its folder cannot be read. Headings, counts, results and grouping come from `evenings_with`.
+once when the file cannot be read. Deleting a clip in Phial hands its decision to the next newer clip of the session
+(`pass_session_edits`). One about a clip that went another way does nothing and stays: its folder may only be away.
+A narrowed list keeps the sessions of the whole one (`shown_session_edits`) and offers none of the three.
+
+Settings > Recording > On the disk says what Phial's files take, what is safe, what the next clean-up would delete,
+and how fast they are kept. `going` and `growth` in `clip/storage.blood` are pure: `going` uses the same
+eligibility, cap and order as `recorder/tidy.blood`, and `growth` counts what was kept in the last 28 days a week,
+or over the history there is when it is shorter. Automatic recordings that a limit cleans up count only up to that
+limit; under seven days of history or 1 GB a week says nothing; more than a year says so; under a week is shown in
+the warning colour. The line says "you keep about", never "you record", because files deleted since are unknown, and
+it never promises a date. `Show them` goes to the list narrowed to `Narrow.going`, worked out again from
+`clip.storage` on every change and never from an old copy: starring, tagging or renaming one leaves the list. Escape,
+`Show all` and Show everything clear it; searching, game, tag, kinds, Settings and back, rescanning and deleting keep
+it. The window works from its list and tidy from the disk. Both count the recording that is growing (`growing`), the
+window as large as it was when it last worked this out.
 
 "Cover parts" in the right-click menu of a video, and on its page where "Save upright" is, opens cover mode. Dragging
 on the picture places up to four solid black rectangles (`Cover` in `clip/cover.blood`), kept as fractions of the
