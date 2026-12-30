@@ -605,10 +605,6 @@ pub fn mkv_cues(cues: [(u64, u64)]) -> Vec<u8> {
     out
 }
 
-priv fn ebml_id_len(id: u32) -> u64 {
-    if id > 0x00ff_ffff { 4 } else if id > 0x0000_ffff { 3 } else if id > 0xff { 2 } else { 1 }
-}
-
 priv fn ebml_size_width(v: u64) -> u64 {
     let n: u64 = 1
     while n < 8 {

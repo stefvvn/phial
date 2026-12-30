@@ -47,7 +47,7 @@ priv fn recap_body(r: Recapping, s: State, w: f32, mut v: ui.View<Msg>) needs { 
         let most = std.num.max(n.to_f32() * RECAP_ROW_H - RECAP_LIST_H, 0.0)
         let scroll = std.num.clamp(r.scroll, 0.0, most)
         let first = std.num.min((scroll / RECAP_ROW_H).to_u64(), n)
-        let end = std.num.min(first + ((scroll + tall) / RECAP_ROW_H).to_u64() + 1, n)
+        let end = std.num.min(((scroll + tall) / RECAP_ROW_H).to_u64() + 1, n)
         let list_style = v.style(ui.Style { clip_children: true, radius: 8.0 })
         v.list("list", ui.Box { h: .Fixed(tall), style: list_style }, ui.ListAt { first, end, anchor: first, top: 0.0 - (scroll - first.to_f32() * RECAP_ROW_H), sticky: .None, count: n }) { mut v =>
             for i in first..end { moment_row(r, s, i, row_w, mut v) }

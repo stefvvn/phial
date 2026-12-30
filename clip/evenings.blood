@@ -67,13 +67,6 @@ pub fn session_edit_at(all: [SessionEdit], key: str) -> Option<bool> {
     .None
 }
 
-/// Keeps the decisions in `keys`, in their order.
-pub fn keep_session_edits(all: [SessionEdit], keys: [str]) -> Vec<SessionEdit> {
-    let next: Vec<SessionEdit> = []
-    for e in all { if keys.any({ k => k == e.key }) { next.push(SessionEdit { key: e.key.clone(), start: e.start }) } }
-    next
-}
-
 /// Without the decisions in `keys`.
 pub fn remove_session_edits(all: [SessionEdit], keys: [str]) -> Vec<SessionEdit> {
     let next: Vec<SessionEdit> = []
@@ -139,13 +132,6 @@ pub fn copy_session_edits(all: [SessionEdit], from_key: str, to_key: str) -> Vec
     }
     if !replaced { next.push(SessionEdit { key: to_key.clone(), start }) }
     next
-}
-
-/// The whole rename of a clip that is already done on disk: the decision moves to its new key.
-pub fn rename_session_edits(all: [SessionEdit], from_key: str, to_key: str) -> Vec<SessionEdit> {
-    let moved = copy_session_edits(all, from_key, to_key)
-    if from_key == to_key { return moved }
-    remove_session_edits(moved, [from_key.clone()])
 }
 
 /// When this file's stretch of play began.
@@ -478,14 +464,11 @@ test "another game in between is never joined over" {
     assert all[0].clips == 1 && all[1].clips == 1 && all[2].clips == 1 && !all[1].edited && !all[2].edited
 }
 
-test "a decision about a gone clip does nothing and is dropped when the list says it is gone" {
+test "a decision about a gone clip does nothing" {
     let plays = [keyed("DOOM", "doom\\a.mp4", 30), keyed("DOOM", "doom\\b.mp4", 29)]
     let edits = [SessionEdit { key: "doom\\gone.mp4", start: true }]
     let all = evenings_with(plays, edits)
     assert all.len() == 1 && all[0].end == 2 && !all[0].edited
-    let present = ["doom\\a.mp4", "doom\\b.mp4"]
-    assert keep_session_edits(edits, present).len() == 0
-    assert keep_session_edits(edits, ["doom\\a.mp4", "doom\\b.mp4", "doom\\gone.mp4"]).len() == 1
 }
 
 test "two clips in the same second are two, and a decision tells them apart" {
@@ -533,11 +516,11 @@ test "session changes are kept by key and follow a rename" {
     assert added.len() == 3 && session_edit_at(added, "doom\\three.mp4") == .Some(false)
     let copied = copy_session_edits(all, "doom\\one.mp4", "doom\\new.mp4")
     assert session_edit_at(copied, "doom\\new.mp4") == .Some(true) && session_edit_at(copied, "doom\\one.mp4") == .Some(true)
-    let renamed = rename_session_edits(all, "doom\\one.mp4", "doom\\new.mp4")
+    let renamed = remove_session_edits(copied, ["doom\\one.mp4"])
     assert session_edit_at(renamed, "doom\\new.mp4") == .Some(true) && session_edit_at(renamed, "doom\\one.mp4").is_none()
     assert session_edit_at(renamed, "doom\\two.mp4") == .Some(false)
     // The same folder and file elsewhere are the same key, as stars and tags are.
-    assert rename_session_edits(all, "doom\\one.mp4", "doom\\one.mp4") == all
+    assert copy_session_edits(all, "doom\\one.mp4", "doom\\one.mp4") == all
     // It is written and read back.
     let text = sessions_text(all)
     let .Some(kept) = read_sessions(text) else { assert false; return }

@@ -302,6 +302,7 @@ pub const DEFAULT_FRAME_SEC: f64 = 0.016666666666666666
 
 /// What the player has to know: the picture's size, how much of the clip comes before its start,
 /// frame duration in seconds, whether it is HEVC, whether it has separate Game and Voice audio tracks, and its embedded waveform.
+/// One that Phial cannot read is taken to have sound: nobody would notice at once that a copy has lost it.
 pub struct About { pub lead: f64 = 0.0, pub w: u32 = 0, pub h: u32 = 0, pub frame_sec: f64 = DEFAULT_FRAME_SEC, pub hevc: bool = false, pub multi_audio: bool = false, pub has_audio: bool = false, pub seconds: f64 = 0.0, pub wave: Option<clip.Wave> = .None }
 
 pub fn about(path: str) -> About needs { std.sys.Fs } {
@@ -309,31 +310,32 @@ pub fn about(path: str) -> About needs { std.sys.Fs } {
         let fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         clip.parse(read_moov(fd)?)?
-    } catch { std.sys.IoError { .. } | clip.BadMovie { .. } => return About {} }
+    } catch { std.sys.IoError { .. } | clip.BadMovie { .. } => return About { has_audio: true } }
     let video = m.streams[0]
     let lead = if video.chunks.len() == 0 { 0.0 } else { std.num.max(0.0 - video.chunks[0].start.to_f64() / 10_000_000.0, 0.0) }
     About { lead, w: video.width, h: video.height, frame_sec: frame_duration(video), hevc: video.hevc, multi_audio: m.has_separate_audio(), has_audio: m.streams.len() > 1, seconds: (m.to - m.from).to_f64() / 10_000_000.0, wave: m.wave }
 }
 
-/// How long a picture lasts in the file, from its own tables when `about` could not read it:
-/// an MP4's video track timing or an MKV's DefaultDuration.
-priv fn source_frame_sec(path: str, info: About) -> f64 needs { std.sys.Fs } {
-    if clip.is_mkv(path) {
-        let head = try {
-            let fd = std.sys.Fs.open(path, .Read)?
-            defer std.sys.Fs.close_quiet(move fd)
-            read_part(fd, 0, 65_536)?
-        } catch { std.sys.IoError { .. } => [] }
-        if clip.mkv_frame_seconds(head.view_of()) is .Some(sec) { return sec }
-        return info.frame_sec
-    }
-    let moov = try {
+/// How long a picture lasts by the film's own tables, for one of another program that Phial cannot read further.
+priv fn stated_frame_sec(path: str) -> Option<f64> needs { std.sys.Fs } {
+    let head = try {
         let fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
-        read_moov(fd)?
-    } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => [] }
-    if clip.video_frame_seconds(moov.view_of()) is .Some(sec) { return sec }
-    info.frame_sec
+        if clip.is_mkv(path) { read_part(fd, 0, 262_144)? } else { read_moov(fd)? }
+    } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => return .None }
+    let found = if clip.is_mkv(path) { clip.mkv_picture_seconds(head.view_of()) } else { clip.video_frame_seconds(head.view_of()) }
+    if found is .Some(sec) && sec > 0.0001 && sec < 1.0 { .Some(sec) } else { .None }
+}
+
+/// The size and frame rate of a clip to encode. The window knows the size of what Phial cannot read, from playing it.
+priv fn about_seen(path: str, seen: [u32; 2]) -> About needs { std.sys.Fs } fails { TrimError } {
+    let info = about(path)
+    if info.w > 0 && info.h > 0 { return info }
+    if seen[0] < 32 || seen[1] < 32 { fail TrimError { why: "Could not read the size of this clip" } }
+    info.w = seen[0]
+    info.h = seen[1]
+    info.frame_sec = stated_frame_sec(path) ?? info.frame_sec
+    info
 }
 
 /// How long a picture usually lasts in a video stream, in seconds, clamped to 1..240 fps (defaults to 60 fps). The
@@ -538,17 +540,14 @@ priv fn base_of(path: str, folder: str) -> str needs { std.sys.Fs } fails { std.
     "${folder}\\${clip.stem_of(path)}"
 }
 
-/// Writes a new file beside `path`, or in `folder`, as `.part` first, and renames it only when it is whole.
+/// Writes a new file beside `path`, or in `folder`. It has a temporary name until it is whole.
 priv fn save_beside(source: std.os.Fd, path: str, folder: str, m: clip.Movie, what: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let base = base_of(path, folder)?
-    let ending = if clip.is_mkv(path) { ".mkv" } else { ".mp4" }
-    let new = "${base} ${what}${ending}"
-    let n: u64 = 2
-    while std.sys.Fs.exists(new)? { new = "${base} ${what} ${n}${ending}"; n += 1 }
-    let part = "${new}.part"
+    let new = free_name("${base} ${what}", ending_of(path))
+    let part = film_temp(new)
     let done = try { write_film(source, m, part, clip.is_mkv(path))?; true } catch { std.sys.IoError { .. } => false }
     if !done {
-        let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false }
+        remove_quiet(part)
         fail std.sys.io_of(5, part)
     }
     std.sys.Fs.rename(part, new)?
@@ -585,10 +584,10 @@ priv fn trim_to(path: str, dst: str, from: f64, to: f64, keep_game: bool, keep_v
     let part = "${dst}.part"
     let done = try { write_film(source, m, part, false)?; true } catch { std.sys.IoError { .. } => false }
     if !done {
-        let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false }
+        remove_quiet(part)
         fail std.sys.io_of(5, part)
     }
-    let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+    remove_quiet(dst)
     std.sys.Fs.rename(part, dst)?
     std.sys.Fs.stat(dst)?.len
 }
@@ -620,7 +619,7 @@ pub fn export_discord(
     // Discord shows no MKV, so its frames go into an MP4 at least.
     let trimmed = clamped_from > 0.05 || clamped_to + 0.05 < total_sec || clip.is_mkv(path)
     let remixed = info.multi_audio && (!keep_game || !keep_voice)
-    let has_audio = info.has_audio && (!info.multi_audio || keep_game || keep_voice)
+    let has_audio = sound_of(info, keep_game, keep_voice).is_some()
     let src_fps = clip.usual_rate(info.frame_sec)
 
     let choice = clip.plan_discord(dur, total_sec, info.w, info.h, src_fps, info.hevc, trimmed, remixed, stat.len, limit_mb, has_audio)
@@ -640,16 +639,16 @@ pub fn export_discord(
                 prune_discord_cache(dir, dst, 10)
                 return .Ready { path: dst, bytes: trimmed_bytes, method: "Lossless trim" }
             }
-            let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+            remove_quiet(dst)
             // Fall through to GPU transcode if the lossless slice turned out larger than estimated.
             let fallback = clip.plan_discord(dur, total_sec, info.w, info.h, src_fps, true, trimmed, remixed, stat.len, limit_mb, has_audio)
             match fallback {
-                .Transcode(plan) => return run_discord_transcode(path, dir, dst, clamped_from, clamped_to, info, keep_game, keep_voice, has_audio, plan, hard_limit, progress)?
+                .Transcode(plan) => return run_discord_transcode(path, dir, dst, clamped_from, clamped_to, info, keep_game, keep_voice, plan, hard_limit, progress)?
                 .TooLong(why) => fail TrimError { why }
                 _ => fail TrimError { why: "Could not compress this clip for Discord" }
             }
         }
-        .Transcode(plan) => return run_discord_transcode(path, dir, dst, clamped_from, clamped_to, info, keep_game, keep_voice, has_audio, plan, hard_limit, progress)?
+        .Transcode(plan) => return run_discord_transcode(path, dir, dst, clamped_from, clamped_to, info, keep_game, keep_voice, plan, hard_limit, progress)?
     }
 }
 
@@ -662,27 +661,26 @@ priv fn run_discord_transcode(
     info: About,
     keep_game: bool,
     keep_voice: bool,
-    has_audio: bool,
     plan: clip.EncodePlan,
     hard_limit: u64,
     progress: |u32| -> bool,
 ) -> DiscordExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
     let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not create Discord export folder" } }
-    let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
+    let audio_stream = sound_of(info, keep_game, keep_voice)
     let p = plan
     for attempt in 0..2u32 {
-        let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+        remove_quiet(dst)
         let res = try {
             win.transcode(path, dst, from, to, info.lead, audio_stream, p, .None, [], 0, 99, progress)?
         } catch {
             win.Error { what, .. } => {
-                let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+                remove_quiet(dst)
                 fail TrimError { why: "Could not ${what}" }
             }
         }
         match res {
             .Cancelled => {
-                let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+                remove_quiet(dst)
                 return .Cancelled
             }
             .Done(bytes) => {
@@ -697,10 +695,52 @@ priv fn run_discord_transcode(
     fail TrimError { why: "Could not compress this clip for Discord" }
 }
 
-pub enum UprightExport {
+/// Which sound of the file is taken: 1 the mixed one, 2 the game, 3 the microphone, or none.
+priv fn sound_of(info: About, keep_game: bool, keep_voice: bool) -> Option<u32> {
+    if !info.has_audio { return .None }
+    if !info.multi_audio || (keep_game && keep_voice) { return .Some(1) }
+    if keep_game { .Some(2) } else if keep_voice { .Some(3) } else { .None }
+}
+
+/// What came of making a new clip.
+pub enum Export {
     Ready { path: str, bytes: u64 }
     Cancelled
 }
+
+/// Encodes `[from, to]` of `path` in `shape` as `<name> (<what>).mp4`, beside it or in `folder`, and keeps what is known
+/// of the clip. It has a temporary name until it is whole, and only that file is removed when it fails or is cancelled.
+priv fn encode_copy(
+    path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, info: About,
+    plan: clip.EncodePlan, shape: clip.Shape, covers: [clip.Cover], folder: str, what: str, progress: |u32| -> bool,
+) -> Export needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let base = try { base_of(path, folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
+    let temp = film_temp(film_destination(base, what))
+    let res = try {
+        win.transcode(path, temp, from, to, info.lead, sound_of(info, keep_game, keep_voice), plan, .Some(shape), covers, 0, 99, progress)?
+    } catch {
+        win.Error { what: failed, .. } => {
+            remove_quiet(temp)
+            fail TrimError { why: "Could not ${failed}" }
+        }
+    }
+    if res is .Cancelled { remove_quiet(temp); return .Cancelled }
+    let done = try {
+        upright_layout(temp, path, from, to, keep_game, keep_voice)?
+        // Its name may have been taken meanwhile.
+        let out = film_destination(base, what)
+        std.sys.Fs.rename(temp, out)?
+        Option<str>.Some(out)
+    } catch { std.sys.IoError { .. } => .None }
+    let .Some(out) = done else {
+        remove_quiet(temp)
+        fail TrimError { why: "Could not finish the ${what} clip" }
+    }
+    .Ready { path: out, bytes: size_of(out) }
+}
+
+/// How large a file is, or 0.
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 } }
 
 /// Saves `[from, to]` of `path` as an upright 1080 by 1920 MP4 beside it, or in `folder` when one is given, keeping the part of the
 /// width around `focus`, or the whole width in the middle with a soft dark copy around it when `mode` is `Whole`,
@@ -717,78 +757,18 @@ pub fn export_upright(
     seen: [u32; 2],
     folder: str,
     progress: |u32| -> bool,
-) -> UprightExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
-    let info = about(path)
-    let known = info.w > 0 && info.h > 0
-    if !known {
-        // A film of another program. The window knows its size from playing it.
-        if seen[0] < 32 || seen[1] < 32 { fail TrimError { why: "Could not read the size of this clip" } }
-        info.w = seen[0]
-        info.h = seen[1]
-    }
+) -> Export needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let info = about_seen(path, seen)?
     let from_sec = std.num.max(from, 0.0)
     let to_sec = if to > from_sec { std.num.min(to, from_sec + 24.0 * 3600.0) } else { from_sec + 0.1 }
-    let frame_sec = if known { info.frame_sec } else {
-        let found = if clip.is_mkv(path) {
-            let head = try {
-                let fd = std.sys.Fs.open(path, .Read)?
-                defer std.sys.Fs.close_quiet(move fd)
-                read_part(fd, 0, 262_144)?
-            } catch { std.sys.IoError { .. } => [] }
-            clip.mkv_picture_seconds(head.view_of()) ?? 0.0
-        } else { source_frame_sec(path, info) }
-        if found > 0.0001 { found } else { info.frame_sec }
-    }
-    let src_fps = clip.usual_rate(frame_sec)
-    let fps = std.num.clamp(src_fps, 1, clip.UPRIGHT_MOST_FPS)
+    let fps = std.num.clamp(clip.usual_rate(info.frame_sec), 1, clip.UPRIGHT_MOST_FPS)
     let whole_picture = mode == .Whole && clip.upright_whole_offered(info.w, info.h)
     let cut = clip.upright(info.w, info.h, focus)
     let w = clip.whole_frame(info.w, info.h)
     let shape: clip.Shape = if whole_picture { .Whole(w) } else { .Crop(cut) }
-    let plan = if whole_picture {
-        clip.EncodePlan { width: w.width, height: w.height, fps, video_bps: clip.upright_video_bps(fps), audio_bps: clip.UPRIGHT_AUDIO_BPS, target_bytes: 0 }
-    } else {
-        clip.EncodePlan { width: cut.width, height: cut.height, fps, video_bps: clip.upright_video_bps(fps), audio_bps: clip.UPRIGHT_AUDIO_BPS, target_bytes: 0 }
-    }
-    let has_audio = info.has_audio && (!info.multi_audio || keep_game || keep_voice)
-    let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
-    let base = try { base_of(path, folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
-    let final = film_destination(base, "upright")
-    let temp = film_temp(final)
-    let res = try {
-        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(shape), [], 0, 99, progress)?
-    } catch {
-        win.Error { what, .. } => {
-            remove_quiet(temp)
-            fail TrimError { why: "Could not ${what}" }
-        }
-    }
-    match res {
-        .Cancelled => {
-            remove_quiet(temp)
-            .Cancelled
-        }
-        .Done(_) => {
-            let laid = try { upright_layout(temp, path, from_sec, to_sec, keep_game, keep_voice)?; true } catch { std.sys.IoError { .. } => false }
-            if !laid {
-                remove_quiet(temp)
-                fail TrimError { why: "Could not finish the upright clip" }
-            }
-            let out = film_destination(base, "upright")
-            let renamed = try { std.sys.Fs.rename(temp, out)?; true } catch { std.sys.IoError { .. } => false }
-            if !renamed {
-                remove_quiet(temp)
-                fail TrimError { why: "Could not finish the upright clip" }
-            }
-            let bytes = try { std.sys.Fs.stat(out)?.len } catch { std.sys.IoError { .. } => 0 }
-            .Ready { path: out, bytes }
-        }
-    }
-}
-
-pub enum CoverExport {
-    Ready { path: str, bytes: u64 }
-    Cancelled
+    let (width, height) = shape.output()
+    let plan = clip.EncodePlan { width, height, fps, video_bps: clip.upright_video_bps(fps), audio_bps: clip.UPRIGHT_AUDIO_BPS, target_bytes: 0 }
+    encode_copy(path, from_sec, to_sec, keep_game, keep_voice, info, plan, shape, [], folder, "upright", progress)?
 }
 
 /// Saves `[from, to]` of `path` beside it, or in `folder` when one is given, as an MP4 with
@@ -806,19 +786,11 @@ pub fn export_cover(
     seen: [u32; 2],
     folder: str,
     progress: |u32| -> bool,
-) -> CoverExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
-    let info = about(path)
-    if info.w == 0 || info.h == 0 {
-        // A film of another program. The window knows its size from playing it.
-        if seen[0] < 32 || seen[1] < 32 { fail TrimError { why: "Could not read the size of this clip" } }
-        info.w = seen[0]
-        info.h = seen[1]
-    }
+) -> Export needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+    let info = about_seen(path, seen)?
     let from_sec = std.num.max(from, 0.0)
     let to_sec = if to > from_sec { std.num.min(to, from_sec + 24.0 * 3600.0) } else { from_sec + 0.1 }
-    let frame_sec = source_frame_sec(path, info)
-    let src_fps = clip.usual_rate(frame_sec)
-    let fps = std.num.clamp(src_fps, 1, clip.COVER_MOST_FPS)
+    let fps = std.num.clamp(clip.usual_rate(info.frame_sec), 1, clip.COVER_MOST_FPS)
     let (out_w, out_h) = clip.cover_size(info.w, info.h)
     // The whole picture, copied at this size, so that each frame is one of our own to paint on.
     let whole = clip.Fit { width: out_w, height: out_h, picture_w: out_w, picture_h: out_h, left: 0, top: 0 }
@@ -827,40 +799,7 @@ pub fn export_cover(
         video_bps: clip.cover_video_bps(out_w, out_h, fps),
         audio_bps: clip.COVER_AUDIO_BPS, target_bytes: 0
     }
-    let has_audio = info.has_audio && (!info.multi_audio || keep_game || keep_voice)
-    let audio_stream: Option<u32> = if !has_audio { .None } else if !info.multi_audio || (keep_game && keep_voice) { .Some(1) } else if keep_game { .Some(2) } else { .Some(3) }
-    let base = try { base_of(path, folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
-    let final = film_destination(base, "covered")
-    let temp = film_temp(final)
-    let res = try {
-        win.transcode(path, temp, from_sec, to_sec, info.lead, audio_stream, plan, .Some(.Fit(whole)), boxes, 0, 99, progress)?
-    } catch {
-        win.Error { what, .. } => {
-            remove_quiet(temp)
-            fail TrimError { why: "Could not ${what}" }
-        }
-    }
-    match res {
-        .Cancelled => {
-            remove_quiet(temp)
-            .Cancelled
-        }
-        .Done(_) => {
-            let laid = try { upright_layout(temp, path, from_sec, to_sec, keep_game, keep_voice)?; true } catch { std.sys.IoError { .. } => false }
-            if !laid {
-                remove_quiet(temp)
-                fail TrimError { why: "Could not finish the covered clip" }
-            }
-            let out = film_destination(base, "covered")
-            let renamed = try { std.sys.Fs.rename(temp, out)?; true } catch { std.sys.IoError { .. } => false }
-            if !renamed {
-                remove_quiet(temp)
-                fail TrimError { why: "Could not finish the covered clip" }
-            }
-            let bytes = try { std.sys.Fs.stat(out)?.len } catch { std.sys.IoError { .. } => 0 }
-            .Ready { path: out, bytes }
-        }
-    }
+    encode_copy(path, from_sec, to_sec, keep_game, keep_voice, info, plan, .Fit(whole), boxes, folder, "covered", progress)?
 }
 
 /// One clip to make smaller: where it is, what the list knows of it, and where its copy goes.
@@ -904,31 +843,6 @@ priv enum SmallOne {
     Cancelled
 }
 
-/// A film's frame rate from its own tables (an MKV's DefaultDuration or an MP4's video timing),
-/// or 0 when they do not say. Used when Phial cannot parse the film as one of its own.
-priv fn source_fps(path: str) -> u32 needs { std.sys.Fs } {
-    if clip.is_mkv(path) {
-        let head = try {
-            let fd = std.sys.Fs.open(path, .Read)?
-            defer std.sys.Fs.close_quiet(move fd)
-            read_part(fd, 0, 65_536)?
-        } catch { std.sys.IoError { .. } => [] }
-        if clip.mkv_frame_seconds(head.view_of()) is .Some(sec) {
-            if sec > 0.0001 && sec < 1.0 { return clip.usual_rate(sec) }
-        }
-        return 0
-    }
-    let moov = try {
-        let fd = std.sys.Fs.open(path, .Read)?
-        defer std.sys.Fs.close_quiet(move fd)
-        read_moov(fd)?
-    } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => [] }
-    if clip.video_frame_seconds(moov.view_of()) is .Some(sec) {
-        if sec > 0.0001 && sec < 1.0 { return clip.usual_rate(sec) }
-    }
-    0
-}
-
 /// What Windows and the clip's own tables say of one source to make smaller.
 priv fn smaller_source(path: str, seconds: f64) -> SmallSource needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
     let info = about(path)
@@ -936,7 +850,7 @@ priv fn smaller_source(path: str, seconds: f64) -> SmallSource needs { win.Os, s
     let h = info.h
     let known = w >= 2 && h >= 2
     let sec = if seconds > 0.05 { seconds } else { info.seconds }
-    let fps = if known { clip.usual_rate(info.frame_sec) } else { source_fps(path) }
+    let fps: u32 = if known { clip.usual_rate(info.frame_sec) } else if stated_frame_sec(path) is .Some(each) { clip.usual_rate(each) } else { 0 }
     let has_audio = info.has_audio
     let lead = info.lead
     // Another program's film may be one Phial cannot read, so silence is only believed of Windows.
@@ -946,7 +860,7 @@ priv fn smaller_source(path: str, seconds: f64) -> SmallSource needs { win.Os, s
             if !known { w = v.w; h = v.h }
             if fps == 0 { fps = v.fps }
             if sec <= 0.05 { sec = v.seconds }
-            if v.has_audio { has_audio = true }
+            has_audio = v.has_audio || known && has_audio
         }
     }
     if w < 2 || h < 2 { fail TrimError { why: "Could not read the size of this clip" } }
@@ -1005,7 +919,7 @@ priv fn make_smaller(
                 remove_quiet(temp)
                 return .Failed { why: "Could not read all of this clip" }
             }
-            let bytes = try { std.sys.Fs.stat(temp)?.len } catch { std.sys.IoError { .. } => 0u64 }
+            let bytes = size_of(temp)
             if bytes == 0 || bytes * 10 > before * 9 {
                 remove_quiet(temp)
                 return .Failed { why: "Already as small as it gets" }
@@ -1068,32 +982,25 @@ pub fn export_smaller(
     .Done { made, failed, cancelled }
 }
 
+/// `<start><end>`, with a number between the two when that one exists. It gives up in the end, for a folder that cannot
+/// be looked into: writing there then says so.
+priv fn free_name(start: str, end: str) -> str needs { std.sys.Fs } {
+    let out = "${start}${end}"
+    for n in 2..10_000u64 {
+        if !(try { std.sys.Fs.exists(out)? } catch { std.sys.IoError { .. } => true }) { break }
+        out = "${start} ${n}${end}"
+    }
+    out
+}
+
 /// `<base> (<what>).mp4`, with a number when that one exists.
-priv fn film_destination(base: str, what: str) -> str needs { std.sys.Fs } {
-    let out = "${base} (${what}).mp4"
-    let n: u64 = 2
-    while exists_or_true(out) {
-        out = "${base} (${what} ${n}).mp4"
-        n += 1
-    }
-    out
-}
+priv fn film_destination(base: str, what: str) -> str needs { std.sys.Fs } { free_name("${base} (${what}", ").mp4") }
 
-/// A temporary name of our own that is not there yet.
-priv fn film_temp(final: str) -> str needs { std.sys.Fs } {
-    // Not .part: the recorder takes those for recordings to finish.
-    let out = "${final}.new"
-    let n: u64 = 2
-    while exists_or_true(out) {
-        out = "${final}.${n}.new"
-        n += 1
-    }
-    out
-}
+/// A temporary name of our own that is not there yet. Not .part: the recorder takes those for recordings to finish.
+priv fn film_temp(final: str) -> str needs { std.sys.Fs } { free_name(final, ".new") }
 
-priv fn exists_or_true(path: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
-}
+/// The ending of what is made from this film without encoding it again.
+priv fn ending_of(path: str) -> str { if clip.is_mkv(path) { ".mkv" } else { ".mp4" } }
 
 priv fn remove_quiet(path: str) -> () needs { std.sys.Fs } {
     let done = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
@@ -1105,7 +1012,7 @@ pub fn picture_path(folder: str, source: str, stamp: str) -> str needs { std.sys
     std.sys.Fs.make_dir_all(folder)?
     let n: u64 = 1
     let path = "${folder}\\${clip.stamped_name(source, stamp, ".png", 1)}"
-    while exists_or_true(path) {
+    while n < 10_000 && std.sys.Fs.exists(path)? {
         n += 1
         path = "${folder}\\${clip.stamped_name(source, stamp, ".png", n)}"
     }
@@ -1157,25 +1064,8 @@ pub fn slow_start(path: str, from: f64) -> f64 needs { std.sys.Fs } {
     if sec < 0.0 { 0.0 } else { sec }
 }
 
-/// `<base> slow.mp4` or `.mkv`, with a number when taken.
-priv fn slow_destination(base: str, mkv: bool) -> str needs { std.sys.Fs } {
-    let ending = if mkv { ".mkv" } else { ".mp4" }
-    let out = "${base} slow${ending}"
-    let n: u64 = 2
-    while exists_or_true(out) {
-        out = "${base} slow ${n}${ending}"
-        n += 1
-    }
-    out
-}
-
-pub enum SlowExport {
-    Ready { path: str, bytes: u64 }
-    Cancelled
-}
-
 /// Writes the kept part of `path`, slowed to half or a quarter, as a new video without sound beside
-/// it (or in `folder`), keeping the pictures themselves. Writes `.part` first and renames it when whole.
+/// it (or in `folder`), keeping the pictures themselves. It has a temporary name until it is whole.
 pub fn export_slow(
     path: str,
     from: f64,
@@ -1183,7 +1073,7 @@ pub fn export_slow(
     choice: clip.SlowChoice,
     folder: str,
     progress: |u32| -> bool,
-) -> SlowExport needs { std.sys.Fs } fails { TrimError } {
+) -> Export needs { std.sys.Fs } fails { TrimError } {
     let source = try { std.sys.Fs.open(path.clone(), .Read)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not read the clip file" } }
     let sources: Vec<std.os.Fd> = Vec.new_linear()
     sources.push(source)
@@ -1208,8 +1098,8 @@ pub fn export_slow(
         std.sys.IoError { .. } => { close_fds(move sources); fail TrimError { why: "Could not write in your clips folder" } }
     }
     let mkv = clip.is_mkv(path)
-    let final = slow_destination(base, mkv)
-    let part = "${final}.part"
+    let final = free_name("${base} slow", ending_of(path))
+    let part = film_temp(final)
     let written = try {
         write_film_many(sources.view_linear(), m, part.clone(), mkv, 0, 99, progress)?
     } catch {
@@ -1226,28 +1116,10 @@ pub fn export_slow(
     }
     let renamed = try { std.sys.Fs.rename(part, final.clone())?; true } catch { std.sys.IoError { .. } => false }
     if !renamed {
-        remove_quiet("${final}.part")
+        remove_quiet(part)
         fail TrimError { why: "Could not finish the slow copy" }
     }
-    let bytes = try { std.sys.Fs.stat(final)?.len } catch { std.sys.IoError { .. } => 0u64 }
-    .Ready { path: final, bytes }
-}
-
-pub enum LevelsExport {
-    Ready { path: str, bytes: u64 }
-    Cancelled
-}
-
-/// `<base> levels.mp4` or `.mkv`, with a number when taken.
-priv fn levels_destination(base: str, mkv: bool) -> str needs { std.sys.Fs } {
-    let ending = if mkv { ".mkv" } else { ".mp4" }
-    let out = "${base} levels${ending}"
-    let n: u64 = 2
-    while exists_or_true(out) {
-        out = "${base} levels ${n}${ending}"
-        n += 1
-    }
-    out
+    .Ready { path: final, bytes: size_of(final) }
 }
 
 priv struct OpenFiles { fds: Vec<std.os.Fd> = Vec.new_linear() }
@@ -1468,7 +1340,7 @@ pub fn export_levels(
     levels: clip.Levels,
     folder: str,
     progress: |u32| -> bool,
-) -> LevelsExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+) -> Export needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
     let source_files = OpenFiles {}
     defer close_files(move source_files)
     let source = try { std.sys.Fs.open(path.clone(), .Read)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not read the clip file" } }
@@ -1494,8 +1366,8 @@ pub fn export_levels(
     let end_at = frame_at(anchor, blocks)
     let base = try { base_of(path.clone(), folder)? } catch { std.sys.IoError { .. } => fail TrimError { why: "Could not write in your clips folder" } }
     let mkv = clip.is_mkv(path)
-    let final = levels_destination(base, mkv)
-    let part = "${final}.part"
+    let final = free_name("${base} levels", ending_of(path))
+    let part = film_temp(final)
     let mix_tmp = "${part}.mix"
     let game_tmp = "${part}.game"
     let voice_tmp = "${part}.voice"
@@ -1583,17 +1455,11 @@ pub fn export_levels(
     if !written { return .Cancelled }
     let renamed = try { std.sys.Fs.rename(part.clone(), final.clone())?; true } catch { std.sys.IoError { .. } => false }
     if !renamed { fail TrimError { why: "Could not finish the new copy" } }
-    let bytes = try { std.sys.Fs.stat(final.clone())?.len } catch { std.sys.IoError { .. } => 0u64 }
-    .Ready { path: final, bytes }
+    .Ready { path: final, bytes: size_of(final) }
 }
 
 /// One clip of a join, in seconds of its own file.
 pub struct JoinPart { pub path: str, pub from: f64, pub to: f64 }
-
-pub enum JoinExport {
-    Ready { path: str, bytes: u64, count: u32 }
-    Cancelled
-}
 
 /// The most that is kept free beyond what a join writes.
 pub const JOIN_MARGIN: u64 = 16 * 1024 * 1024
@@ -1662,18 +1528,6 @@ priv fn copy_spans(part_src: [u64], wholes: [clip.Movie], starts: [i64], ends: [
     out
 }
 
-/// `<base>.mp4` for a named export, with a number when it exists. A named export is always MP4.
-priv fn named_destination(base: str, mkv: bool) -> str needs { std.sys.Fs } {
-    let ending = if mkv { ".mkv" } else { ".mp4" }
-    let out = "${base}${ending}"
-    let n: u64 = 2
-    while exists_or_true(out) {
-        out = "${base} ${n}${ending}"
-        n += 1
-    }
-    out
-}
-
 /// The base a new join is written under: `name` exactly, in `folder` when one is given, or the
 /// first clip's own base followed by nothing here (the join suffixes it).
 priv fn join_base(path: str, folder: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -1710,18 +1564,6 @@ priv fn movie_bytes(m: clip.Movie) -> u64 {
     let total: u64 = 0
     for s in m.streams { for c in s.chunks { total += c.bytes } }
     total
-}
-
-/// `<base> joined.mp4` (or `.mkv` when all are MKV and nothing was encoded).
-priv fn join_destination(base: str, mkv: bool) -> str needs { std.sys.Fs } {
-    let ending = if mkv { ".mkv" } else { ".mp4" }
-    let out = "${base} joined${ending}"
-    let n: u64 = 2
-    while exists_or_true(out) {
-        out = "${base} joined ${n}${ending}"
-        n += 1
-    }
-    out
 }
 
 priv fn has_room(dest: str, cargo: u64) -> bool needs { win.Os } {
@@ -1764,8 +1606,7 @@ priv fn finish_join(
         remove_quiet(temp)
         fail TrimError { why: "Could not finish the joined clip" }
     }
-    let bytes = try { std.sys.Fs.stat(dest)?.len } catch { std.sys.IoError { .. } => 0u64 }
-    .Some(bytes)
+    .Some(size_of(dest))
 }
 
 /// Joins clips in the order given, without encoding again when their picture and sound layout
@@ -1777,7 +1618,7 @@ pub fn export_join(
     folder: str,
     name: str,
     progress: |u32| -> bool,
-) -> JoinExport needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
+) -> Export needs { win.Os, std.Unsafe, std.sys.Fs } fails { TrimError } {
     let n = parts.len()
     if n < 2 { fail TrimError { why: "Choose at least two videos to join" } }
     // Read each file's whole index once, and remember which file each part came from.
@@ -1816,7 +1657,7 @@ pub fn export_join(
         let all_mkv = true
         for p in parts { if !clip.is_mkv(p.path) { all_mkv = false } }
         let mkv = all_mkv && !named
-        let dest = if named { named_destination(base, mkv) } else { join_destination(base, all_mkv) }
+        let dest = free_name(if named { base.clone() } else { "${base} joined" }, if mkv { ".mkv" } else { ".mp4" })
         let starts: Vec<i64> = Vec.with_capacity(n)
         let ends: Vec<i64> = Vec.with_capacity(n)
         for i in 0..n {
@@ -1847,7 +1688,7 @@ pub fn export_join(
         if !has_room(dest, movie_bytes(joined)) { fail TrimError { why: "Not enough free space to join these clips" } }
         let made = finish_join(unique_paths.view_of(), joined, dest, mkv, 0, 99, progress)?
         let .Some(bytes) = made else { return .Cancelled }
-        return .Ready { path: dest, bytes, count: n.to_u32() }
+        return .Ready { path: dest, bytes }
     }
 
     // Keep what is known of the original parts for the film the encoder makes.
@@ -1873,7 +1714,7 @@ pub fn export_join(
     let video_bps = clip.join_video_bps(canvas_w, canvas_h, fps)
     let audio_bps = clip.UPRIGHT_AUDIO_BPS
     let plan = clip.EncodePlan { width: canvas_w, height: canvas_h, fps, video_bps, audio_bps, target_bytes: 0 }
-    let dest = if named { named_destination(base, false) } else { join_destination(base, false) }
+    let dest = free_name(if named { base.clone() } else { "${base} joined" }, ".mp4")
     let estimate: u64 = 0
     for m in metas {
         let dur = if m.to > m.from { m.to - m.from } else { std.num.max(m.duration - m.from, 0.1) }
@@ -1947,7 +1788,7 @@ pub fn export_join(
     }
     cleanup_temps(temps.view_of())
     let .Some(bytes) = done else { return .Cancelled }
-    .Ready { path: dest, bytes, count: n.to_u32() }
+    .Ready { path: dest, bytes }
 }
 
 /// What Phial knows of the part that is kept, as a `Movie` for its `udta` box.
@@ -2023,14 +1864,7 @@ priv fn write_all_at(file: std.os.Fd, at: u64, bytes: [u8]) -> () needs { std.sy
 
 priv fn unique_discord_path(dir: str, src_path: str) -> str needs { std.sys.Fs } {
     let name = clip.discord_filename(src_path)
-    let stem = name[0..name.len() - 4].clone()
-    let candidate = "${dir}\\${name}"
-    let n: u64 = 2
-    while try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => false } {
-        candidate = "${dir}\\${stem} ${n}.mp4"
-        n += 1
-    }
-    candidate
+    free_name("${dir}\\${name[0..name.len() - 4]}", ".mp4")
 }
 
 /// Keeps at most `keep` newest exported Discord MP4s in `dir`, always keeping `newest`.
@@ -2274,7 +2108,7 @@ test "sound levels keeps the pictures, scales the sounds, keeps the click and le
         let before_a = try { std.sys.Fs.read(a.clone())? } catch { std.sys.IoError { .. } => [] }
         let before_b = try { std.sys.Fs.read(b.clone())? } catch { std.sys.IoError { .. } => [] }
         let levels = clip.Levels { game: 50, voice: 200 }
-        let first = try { export_levels(a.clone(), 0.5, 2.5, levels, "", { _ => true })? } catch { TrimError { .. } => LevelsExport.Cancelled }
+        let first = try { export_levels(a.clone(), 0.5, 2.5, levels, "", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path, bytes } = first else { assert false; return }
         assert path == "${dir}\\a levels.mp4" && bytes > 0
         let m = try { read_whole(path.clone())? } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => clip.Movie {} }
@@ -2333,7 +2167,7 @@ test "sound levels keeps the pictures, scales the sounds, keeps the click and le
         assert gap_rms < 0.005 && after_rms > 0.1
         assert try { std.sys.Fs.read(a.clone())? } catch { std.sys.IoError { .. } => [] } == before_a
         // A copy from a later part seeks to it, takes the next name and keeps the click in place.
-        let later = try { export_levels(a.clone(), 2.3, 2.9, clip.Levels {}, "", { _ => true })? } catch { TrimError { .. } => LevelsExport.Cancelled }
+        let later = try { export_levels(a.clone(), 2.3, 2.9, clip.Levels {}, "", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path: path2, .. } = later else { assert false; return }
         assert path2 == "${dir}\\a levels 2.mp4"
         let later_game = levels_decoded(path2.clone(), 1)
@@ -2344,14 +2178,14 @@ test "sound levels keeps the pictures, scales the sounds, keeps the click and le
         let seek_diff = out_click2 - (src_click2 - 2 * 48_000)
         assert seek_diff >= -240 && seek_diff <= 240
         // 200 % on both stays below full scale.
-        let loud = try { export_levels(a.clone(), 0.5, 2.5, clip.Levels { game: 200, voice: 200 }, "", { _ => true })? } catch { TrimError { .. } => LevelsExport.Cancelled }
+        let loud = try { export_levels(a.clone(), 0.5, 2.5, clip.Levels { game: 200, voice: 200 }, "", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path: path3, .. } = loud else { assert false; return }
         assert path3 == "${dir}\\a levels 3.mp4"
         let loud_mix = levels_decoded(path3.clone(), 0)
         let peak = levels_peak(loud_mix.view_of())
         assert peak > 0.7 && peak < 0.98
         // MKV stays MKV and plays, with the voice at its new level.
-        let k = try { export_levels(b.clone(), 0.5, 2.5, clip.Levels { game: 100, voice: 150 }, "", { _ => true })? } catch { TrimError { .. } => LevelsExport.Cancelled }
+        let k = try { export_levels(b.clone(), 0.5, 2.5, clip.Levels { game: 100, voice: 150 }, "", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path: path4, .. } = k else { assert false; return }
         assert path4 == "${dir}\\b levels.mkv"
         let km = try { read_whole(path4.clone())? } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => clip.Movie {} }
@@ -2365,7 +2199,7 @@ test "sound levels keeps the pictures, scales the sounds, keeps the click and le
         // Cancelling removes its part and sidecars and leaves the source as it was.
         let before_count = entries(dir).len()
         let calls: u64 = 0
-        let cancelled = try { export_levels(a.clone(), 0.5, 2.5, levels, "", { _ => calls += 1; calls < 3 })? } catch { TrimError { .. } => LevelsExport.Ready { path: "", bytes: 0 } }
+        let cancelled = try { export_levels(a.clone(), 0.5, 2.5, levels, "", { _ => calls += 1; calls < 3 })? } catch { TrimError { .. } => Export.Ready { path: "", bytes: 0 } }
         assert cancelled is .Cancelled
         assert entries(dir).len() == before_count
         for e in entries(dir) { assert !e.name.ends_with(".part") && !e.name.ends_with(".mix") && !e.name.ends_with(".game") && !e.name.ends_with(".voice") }
@@ -2388,7 +2222,7 @@ test "slow motion copies the kept part without sound, leaves the original, and c
         assert ok
         let before_a = try { std.sys.Fs.read(a.clone())? } catch { std.sys.IoError { .. } => [] }
         let before_b = try { std.sys.Fs.read(b.clone())? } catch { std.sys.IoError { .. } => [] }
-        let first = try { export_slow(a.clone(), 1.0, 3.0, .Half, "", { _ => true })? } catch { TrimError { .. } => SlowExport.Cancelled }
+        let first = try { export_slow(a.clone(), 1.0, 3.0, .Half, "", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path, bytes } = first else { assert false; return }
         assert path == "${dir}\\a slow.mp4" && bytes > 0
         let m = try { read_whole(path)? } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => clip.Movie {} }
@@ -2401,27 +2235,66 @@ test "slow motion copies the kept part without sound, leaves the original, and c
         assert m.marks == [clip.Mark { at: 2 * clip.SECOND, what: .Kill }]
         assert m.place == "Mirage" && m.auto == "3 kills"
         // A second copy takes the next name, and MKV stays MKV in another folder.
-        let second = try { export_slow(a.clone(), 1.0, 3.0, .Quarter, "", { _ => true })? } catch { TrimError { .. } => SlowExport.Cancelled }
+        let second = try { export_slow(a.clone(), 1.0, 3.0, .Quarter, "", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path: path2, .. } = second else { assert false; return }
         assert path2 == "${dir}\\a slow 2.mp4"
-        let mkv = try { export_slow(b.clone(), 1.0, 3.0, .Half, "${root}\\Other", { _ => true })? } catch { TrimError { .. } => SlowExport.Cancelled }
+        let mkv = try { export_slow(b.clone(), 1.0, 3.0, .Half, "${root}\\Other", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path: path3, .. } = mkv else { assert false; return }
         assert path3 == "${root}\\Other\\b slow.mkv"
         let k = try { read_whole(path3)? } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => clip.Movie {} }
         assert k.streams.len() == 1 && k.to == 5 * clip.SECOND
         // Cancelling writes nothing and leaves no temporary or part file behind.
         let count = entries(dir).len()
-        let cancelled = try { export_slow(a.clone(), 1.0, 3.0, .Half, "", { _ => false })? } catch { TrimError { .. } => SlowExport.Ready { path: "", bytes: 0 } }
+        let cancelled = try { export_slow(a.clone(), 1.0, 3.0, .Half, "", { _ => false })? } catch { TrimError { .. } => Export.Ready { path: "", bytes: 0 } }
         assert cancelled is .Cancelled
         assert entries(dir).len() == count
         let calls: u64 = 0
-        let stopped = try { export_slow(a.clone(), 1.0, 3.0, .Half, "", { _ => calls += 1; calls < 2 })? } catch { TrimError { .. } => SlowExport.Ready { path: "", bytes: 0 } }
+        let stopped = try { export_slow(a.clone(), 1.0, 3.0, .Half, "", { _ => calls += 1; calls < 2 })? } catch { TrimError { .. } => Export.Ready { path: "", bytes: 0 } }
         assert stopped is .Cancelled
         assert entries(dir).len() == count
         for e in entries(dir) { assert !e.name.ends_with(".part") && !e.name.ends_with(".new") }
         assert try { std.sys.Fs.read(a)? } catch { std.sys.IoError { .. } => [] } == before_a
         assert try { std.sys.Fs.read(b)? } catch { std.sys.IoError { .. } => [] } == before_b
     } }
+}
+
+test "an export that is cancelled while it waits for its turn is not made" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_cancel")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let a = "${dir}\\a.mp4"
+        assert try { film_on_disk(a.clone(), false)?; true } catch { std.sys.IoError { .. } => false }
+        let d = Desk {
+            inbox: std.sync.Mutex.new(Inbox {}), other: std.sync.Mutex.new(OtherInbox {})
+            wake: win.Api.create_event(0, 0, 0, 0), look: win.Api.create_event(0, 0, 0, 0), other_wake: win.Api.create_event(0, 0, 0, 0)
+        }
+        let known: Vec<Item> = []
+        let before = entries(dir).len()
+        d.begin_export()
+        d.cancel_export()
+        let stopped = run_job(d, mut known, .Slow { path: a.clone(), from: 1.0, to: 3.0, choice: .Half, folder: "" })
+        assert stopped is .ExportStopped { kind: .Slow } && entries(dir).len() == before
+        // The next one is not cancelled with it.
+        d.begin_export()
+        let made = run_job(d, mut known, .Slow { path: a.clone(), from: 1.0, to: 3.0, choice: .Half, folder: "" })
+        assert made is .Exported { kind: .Slow, .. } && entries(dir).len() == before + 1
+        let Desk { inbox, other, .. } = move d
+        let _ = inbox.into_inner()
+        let _ = other.into_inner()
+    } }
+}
+
+test "what is being made never has the name of a recording that grows, and silence is only believed of a film that was read" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_names")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        // The recorder finishes every `Phial <time>.mp4.part` it finds at its start.
+        let final = "${td.path()}\\Phial 2026-12-30 trimmed.mp4"
+        let temp = film_temp(final)
+        assert temp != final && temp.starts_with(final) && !temp.ends_with(".part")
+        assert about("${td.path()}\\foreign.mp4").has_audio
+    }
 }
 
 test "selected clips join beside the first as one new file, and cancel leaves only its own temporary" {
@@ -2437,9 +2310,9 @@ test "selected clips join beside the first as one new file, and cancel leaves on
         let before_a = try { std.sys.Fs.read(a)? } catch { std.sys.IoError { .. } => [] }
         let before_b = try { std.sys.Fs.read(b)? } catch { std.sys.IoError { .. } => [] }
         let jobs = [JoinPart { path: a.clone(), from: 0.0, to: 2.5 }, JoinPart { path: b.clone(), from: 0.5, to: 3.0 }]
-        let first = try { export_join(jobs.clone(), "", "", { pct => pct <= 99 })? } catch { TrimError { .. } => JoinExport.Cancelled }
-        let .Ready { path, bytes, count } = first else { assert false; return }
-        assert path.ends_with("a joined.mp4") && count == 2 && bytes > 0
+        let first = try { export_join(jobs.clone(), "", "", { pct => pct <= 99 })? } catch { TrimError { .. } => Export.Cancelled }
+        let .Ready { path, bytes } = first else { assert false; return }
+        assert path.ends_with("a joined.mp4") && bytes > 0
         // The frames of the second file follow the first, and the marks move with them.
         let out = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => [] }
         let made = try { read_whole(path)? } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => clip.Movie {} }
@@ -2458,19 +2331,19 @@ test "selected clips join beside the first as one new file, and cancel leaves on
         assert joined.marks == [clip.Mark { at: 2 * clip.SECOND, what: .Kill }, clip.Mark { at: 45 * clip.SECOND / 10, what: .Kill }]
         assert std.f64.abs(joined.seconds - 5.5) < 0.02
         // A second join takes the next name, and sources never change.
-        let second = try { export_join(jobs.clone(), "", "", { _ => true })? } catch { TrimError { .. } => JoinExport.Cancelled }
+        let second = try { export_join(jobs.clone(), "", "", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path: path2, .. } = second else { assert false; return }
         assert path2.ends_with("a joined 2.mp4") && path2 != path
         assert try { std.sys.Fs.read(a)? } catch { std.sys.IoError { .. } => [] } == before_a
         assert try { std.sys.Fs.read(b)? } catch { std.sys.IoError { .. } => [] } == before_b
         // Cancelling writes nothing and leaves no temporary file behind.
         let entries_before = entries(dir).len()
-        let cancelled = try { export_join(jobs.clone(), "", "", { _ => false })? } catch { TrimError { .. } => JoinExport.Ready { path: "", bytes: 0, count: 0 } }
+        let cancelled = try { export_join(jobs.clone(), "", "", { _ => false })? } catch { TrimError { .. } => Export.Ready { path: "", bytes: 0 } }
         assert cancelled is .Cancelled
         assert entries(dir).len() == entries_before
         // Cancelling partway through removes the partial temporary file too.
         let calls: u64 = 0
-        let stopped = try { export_join(jobs, "", "", { pct => calls += 1; calls < 3 })? } catch { TrimError { .. } => JoinExport.Ready { path: "", bytes: 0, count: 0 } }
+        let stopped = try { export_join(jobs, "", "", { pct => calls += 1; calls < 3 })? } catch { TrimError { .. } => Export.Ready { path: "", bytes: 0 } }
         assert stopped is .Cancelled
         assert entries(dir).len() == entries_before
         assert !try { std.sys.Fs.exists("${dir}\\a joined 3.mp4")? } catch { std.sys.IoError { .. } => true }
@@ -2500,7 +2373,7 @@ test "a joined film plays its parts in the order they are given and is named aft
             JoinPart { path: a.clone(), from: 0.0, to: 2.0 }
             JoinPart { path: b.clone(), from: 0.0, to: 2.0 }
         ]
-        let made = try { export_join(jobs, "", "", { _ => true })? } catch { TrimError { .. } => JoinExport.Cancelled }
+        let made = try { export_join(jobs, "", "", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path, .. } = made else { assert false; return }
         assert path.ends_with("three joined.mp4")
         let out = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => [] }
@@ -2537,7 +2410,7 @@ test "a join can be named, and ranges of one file that touch at key frames are n
             JoinPart { path: a.clone(), from: 1.2, to: 3.4 }
             JoinPart { path: a.clone(), from: 3.5, to: 4.6 }
         ]
-        let same = try { export_join(ranges.clone(), "", "", { _ => true })? } catch { TrimError { .. } => JoinExport.Cancelled }
+        let same = try { export_join(ranges.clone(), "", "", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path, .. } = same else { assert false; return }
         let made = try { read_whole(path)? } catch { clip.BadMovie { .. } | std.sys.IoError { .. } => clip.Movie {} }
         // 1.2 to 4.6, not 1.2 to 3.4 and then 3.0 to 4.6 again.
@@ -2545,11 +2418,11 @@ test "a join can be named, and ranges of one file that touch at key frames are n
         // Named output goes exactly there, creating its folder, and takes a number when taken.
         let folder = "${root}\\Recap"
         let jobs = [JoinPart { path: a.clone(), from: 0.0, to: 2.0 }, JoinPart { path: b.clone(), from: 0.0, to: 2.0 }]
-        let first = try { export_join(jobs.clone(), folder.clone(), "Recap 2026-07-10", { _ => true })? } catch { TrimError { .. } => JoinExport.Cancelled }
+        let first = try { export_join(jobs.clone(), folder.clone(), "Recap 2026-07-10", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path: dest, .. } = first else { assert false; return }
         assert dest == "${folder}\\Recap 2026-07-10.mp4"
         assert try { std.sys.Fs.exists(dest.clone())? } catch { std.sys.IoError { .. } => false }
-        let second = try { export_join(jobs, folder.clone(), "Recap 2026-07-10", { _ => true })? } catch { TrimError { .. } => JoinExport.Cancelled }
+        let second = try { export_join(jobs, folder.clone(), "Recap 2026-07-10", { _ => true })? } catch { TrimError { .. } => Export.Cancelled }
         let .Ready { path: dest2, .. } = second else { assert false; return }
         assert dest2 == "${folder}\\Recap 2026-07-10 2.mp4"
     } }

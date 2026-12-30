@@ -91,16 +91,6 @@ priv fn play_of(i: Item, key: str) -> clip.Play {
     }
 }
 
-/// The records that grouping by session reads from the shown clips.
-pub fn plays_of(items: [Item]) -> Vec<clip.Play> {
-    let out: Vec<clip.Play> = []
-    for i in items {
-        let key = if i.other { clip.star_key_other(i.path) } else { clip.star_key(i.path) }
-        out.push(play_of(i, key))
-    }
-    out
-}
-
 /// The records grouping by session reads from these clips, with the keys their stars use.
 pub fn plays_for(s: State, items: [Item]) -> Vec<clip.Play> {
     let out: Vec<clip.Play> = Vec.with_capacity(items.len())
@@ -273,7 +263,7 @@ pub fn grid(s: State, mut v: ui.View<Msg>) -> Seen needs { Skin } {
         if seen.most > 0.0 { bar(seen, scroll, mut v) }
     }
     v.on_input({ move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(dy)), _ => .Pass } })
-    if s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.choosing_highlights_asks() || s.upload_asks() || s.smaller_asks() { return seen }
+    if s.asks() { return seen }
     find_keys(s, mut v)
     let none = ui.Mods {}
     v.key(.Home, none, .Scroll(-1.0e9))

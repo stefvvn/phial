@@ -187,17 +187,16 @@ priv fn level_row(mut v: ui.View<Msg>, key: str, title: str, now: u32, game: boo
     }
 }
 
-priv fn slow_choice(mut v: ui.View<Msg>, a: SlowAsk, choice: clip.SlowChoice, key: str) needs { Skin } {
+/// One of a few answers of which one is on. `about` stands on the right.
+priv fn choice_row(mut v: ui.View<Msg>, key: str, on: bool, label: str, about: str, move msg: Msg) needs { Skin } {
     let t = look()
-    let on = a.choice == choice
-    let label = choice.label()
     v.stack(key, ui.Box { h: .Fixed(34.0) }) { mut v =>
         let hit = v.style(ui.Style {
             font: ui.Font.sized(0.0, 0u8), radius: 8.0
             bg: .Some(if on { row_hover() } else { ui.Color.clear() })
             hover_bg: .Some(row_hover())
         })
-        v.button_box("hit", label, .Fill, .Fill, hit, .PickSlow { choice })
+        v.button_box("hit", if about.len() > 0 { "${label}, ${about}" } else { label.clone() }, .Fill, .Fill, hit, move msg)
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             v.decorative()
             let ring = v.style(ui.Style {
@@ -209,37 +208,21 @@ priv fn slow_choice(mut v: ui.View<Msg>, a: SlowAsk, choice: clip.SlowChoice, ke
                 if on { v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(t.accent) }) }) }
             }
             v.text("label", label, v.style(text_style(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { t.text } else { t.muted })))
+            if about.len() > 0 {
+                v.space()
+                v.text("about", about, v.style(text_style(12.0, ui.FACE_REGULAR, if on { t.muted } else { t.subtle })))
+            }
         }
     }
 }
 
+priv fn slow_choice(mut v: ui.View<Msg>, a: SlowAsk, choice: clip.SlowChoice, key: str) needs { Skin } {
+    choice_row(mut v, key, a.choice == choice, choice.label(), "", .PickSlow { choice })
+}
+
 priv fn smaller_choice(mut v: ui.View<Msg>, a: SmallerAsk, choice: clip.SmallerChoice, key: str, label: str) needs { Skin } {
-    let t = look()
-    let on = a.choice == choice
     let estimate = clip.smaller_total(a.sources.view_of(), choice)
-    let about = "about ${size_name(estimate)} instead of ${size_name(a.total_bytes)}"
-    v.stack(key, ui.Box { h: .Fixed(34.0) }) { mut v =>
-        let hit = v.style(ui.Style {
-            font: ui.Font.sized(0.0, 0u8), radius: 8.0
-            bg: .Some(if on { row_hover() } else { ui.Color.clear() })
-            hover_bg: .Some(row_hover())
-        })
-        v.button_box("hit", "${label}, ${about}", .Fill, .Fill, hit, .PickSmaller { choice })
-        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-            v.decorative()
-            let ring = v.style(ui.Style {
-                corners: .Circle, border_w: 1.5
-                bg: .Some(ui.Color.clear())
-                border: .Some(if on { t.accent } else { t.subtle.with_alpha(0.80) })
-            })
-            v.col("ring", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: ring }) { mut v =>
-                if on { v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(t.accent) }) }) }
-            }
-            v.text("label", label, v.style(text_style(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { t.text } else { t.muted })))
-            v.space()
-            v.text("about", about, v.style(text_style(12.0, ui.FACE_REGULAR, if on { t.muted } else { t.subtle })))
-        }
-    }
+    choice_row(mut v, key, a.choice == choice, label, "about ${size_name(estimate)} instead of ${size_name(a.total_bytes)}", .PickSmaller { choice })
 }
 
 priv const MENU_W: f32 = 200.0
@@ -750,7 +733,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
         if o.upright is .Some(_) { upright_actions(o, room_w, mut v) } else if o.cover is .Some(c) { cover_actions(c, room_w, mut v) } else { controls(s, o, fit, room_w, mut v) }
     }
     // They belong to the name or title while one is typed, and to what is asked.
-    if s.naming.is_some() || s.upload_asks() || s.smaller_asks() || s.joining_asks() || s.choosing_highlights_asks() { return }
+    if s.asks() { return }
     if o.upright.is_some() { v.key(.Escape, ui.Mods {}, .CancelUpright) }
     else if o.cover.is_some() { v.key(.Escape, ui.Mods {}, .CancelCover) }
     else { v.key(.Escape, ui.Mods {}, if o.details && banded && o.item.summary.is_some() { .MatchDetails } else { .Go(.Clips) }) }
@@ -2100,7 +2083,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             }
         }
     }
-    if !s.upload_asks() && !s.smaller_asks() && !s.joining_asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
+    if !s.asks() { v.key(.Escape, ui.Mods {}, .Go(.Clips)) }
 }
 
 /// The released Phial and the builds to try.

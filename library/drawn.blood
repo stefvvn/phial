@@ -897,7 +897,7 @@ test "the list groups by day or by session, and its name lines fit at 760 and 12
     ]
     for session in [false, true] { for size in [[760.0f32, 760.0], [1280.0, 800.0]] {
         let d = Drawn { s: State { host: 0, scanned: true, today: base, all_items: items.clone(), items: items.clone(), settings: clip.Settings { by_session: session } } }
-        d.s.evenings = clip.evenings(plays_of(d.s.items))
+        d.s.evenings = clip.evenings(plays_for(d.s, d.s.items))
         d.s.evening_of = session_keys(d.s.evenings)
         let w = drawn_at(d, size)
         let rows = ui.key("window").child("root").child("clips").child("rows")
@@ -1456,6 +1456,34 @@ test "the whole picture preview puts the picture in the middle with dark bands a
         assert w2.rect_of(stage.child("upright_layer").child("upright_pic")).is_some()
         assert w2.rect_of(stage.child("still").child("whole_canvas")).is_none()
     }
+}
+
+test "a key pressed while something is asked never reaches the clip behind it" {
+    let i = some_clip("a.mp4", false)
+    let d = on_page(i.clone(), [i.clone()], false)
+    let base = drawn_at(d, [1280.0, 800.0])
+    base.input_with(mut d, .Key { key: .Space }, show_drawn, hear_drawn)
+    assert d.said.len() == 1
+    for what in 0..7u64 { for page in [Page.Clip, .Clips] {
+        let d = on_page(i.clone(), [i.clone()], false)
+        d.s.page = page
+        d.s.tags_ok = true
+        d.s.selected = [i.path.clone()]
+        if what == 0 { d.s.tagging = .Some(Tagging { paths: [i.path.clone()] }) }
+        else if what == 1 { d.s.doomed = [i.path.clone()] }
+        else if what == 2 { d.s.naming = .Some(Naming { path: i.path.clone() }) }
+        else if what == 3 { d.s.joining = .Some(Joining {}) }
+        else if what == 4 { d.s.recapping = .Some(Recapping {}) }
+        else if what == 5 { d.s.asking_slow = .Some(SlowAsk { path: i.path.clone() }) }
+        else { d.s.stop_asked = true }
+        assert d.s.asks()
+        let w = drawn_at(d, [1280.0, 800.0])
+        for key in [ui.KeyIn.Space, .Delete, .Char { ch: 's' }, .Char { ch: 'm' }, .Left, .Home] { w.input_with(mut d, .Key { key }, show_drawn, hear_drawn) }
+        assert d.said.len() == 0
+        // Escape leaves the question and not the page.
+        w.input_with(mut d, .Key { key: .Escape }, show_drawn, hear_drawn)
+        assert d.said.len() == 1 && !(d.said[0] is .Go(_) | .SelectNone)
+    } }
 }
 
 test "Save upright, Cancel and Escape send their messages" {

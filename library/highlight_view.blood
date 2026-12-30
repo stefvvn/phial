@@ -22,7 +22,7 @@ priv fn pick_body(o: Opened, p: HighlightPanel, w: f32, mut v: ui.View<Msg>) nee
         let most = std.num.max(n.to_f32() * PICK_ROW_H - PICK_LIST_H, 0.0)
         let scroll = std.num.clamp(p.scroll, 0.0, most)
         let first = std.num.min((scroll / PICK_ROW_H).to_u64(), n)
-        let end = std.num.min(first + ((scroll + tall) / PICK_ROW_H).to_u64() + 1, n)
+        let end = std.num.min(((scroll + tall) / PICK_ROW_H).to_u64() + 1, n)
         let list_style = v.style(ui.Style { clip_children: true, radius: 8.0 })
         v.list("list", ui.Box { h: .Fixed(tall), style: list_style }, ui.ListAt { first, end, anchor: first, top: 0.0 - (scroll - first.to_f32() * PICK_ROW_H), sticky: .None, count: n }) { mut v =>
             for i in first..end { pick_row(o, i, row_w, mut v) }

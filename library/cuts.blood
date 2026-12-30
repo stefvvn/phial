@@ -17,15 +17,7 @@ pub fn load_cuts() -> Vec<Cut> needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 pub fn save_cuts(all: Vec<Cut>) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let path = cuts_path()
-    let bytes: Vec<u8> = []
-    bytes.push_str(std.json.encode(Cuts { cuts: all.clone() }))
-    // Whole or not at all, so a crash cannot lose every cut.
-    let _ = try {
-        std.sys.Fs.make_dir_all(win.folder_of(path))?
-        std.sys.Fs.write("${path}.part", bytes)?
-        std.sys.Fs.rename("${path}.part", path)?
-        true
-    } catch { std.sys.IoError { .. } => false }
+    let _ = win.write_whole(path, std.json.encode(Cuts { cuts: all.clone() }))
 }
 
 /// Notes where `path` is cut. Keeping all of a clip needs no note.

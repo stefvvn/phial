@@ -14,25 +14,10 @@ priv const FALLBACK_BINS: u64 = 200
 /// Decodes the primary audio track of `path` into up to 200 perceptual peak buckets.
 /// Returns `None` if Media Foundation cannot open or decode the audio stream.
 pub fn decode_wave(path: str, seconds: f64, lead: f64) -> Option<clip.Wave> needs { Os, std.Unsafe } {
-    let _ = Api.mf_startup(MF_VERSION, 1)
-    let module = Api.load_library(wide("mfreadwrite.dll").view_of(), 0, 0x800)
-    if module == 0 { return .None }
-    let sym = std.bytes.of_str("MFCreateSourceReaderFromURL\0")
-    let create_fn = Api.proc_address(module, sym.view_of())
-    if create_fn == 0 { return .None }
-
+    let reader = try { open_film(path, 0)? } catch { Error { .. } => return .None }
+    defer release(reader)
     let scratch = zalloc(96)
     defer Api.mem_free(scratch)
-    let url = wide(path)
-    // `MFCreateSourceReaderFromURL(url, NULL, &reader)`
-    // Convert `[u16]` slice address via `SysAllocString` so we pass a plain `u64` pointer.
-    let bstr = Api.text_new(url.view_of())
-    if bstr == 0 { return .None }
-    let hr = Call.i2(create_fn, bstr, 0, scratch)
-    Api.text_free(bstr)
-    let reader = rd64(scratch, 0)
-    if hr < 0 || reader == 0 { return .None }
-    defer release(reader)
 
     let _ = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, SR_ALL_STREAMS, 0)
     if Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, SR_FIRST_AUDIO, 1) < 0 { return .None }

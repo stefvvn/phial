@@ -3,7 +3,6 @@ namespace clip
 
 pub const LEVEL_MIN: u32 = 0
 pub const LEVEL_MAX: u32 = 200
-pub const LEVEL_STEP: u32 = 5
 pub const LEVEL_DEFAULT: u32 = 100
 
 /// How much louder or quieter the game and the microphone are, in percent.

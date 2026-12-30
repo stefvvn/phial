@@ -205,22 +205,6 @@ priv fn drop_tag(all: [TagClip], keys: [str], tag: str) -> Vec<TagClip> {
     next
 }
 
-/// Removes these tags from every clip that has them.
-pub fn remove_tag(all: [TagClip], raw: str) -> Vec<TagClip> {
-    let word = try { clean_tag(raw)? } catch {
-        TagError.Empty => return [clone_clip(c) for c in all]
-        TagError.Long => return [clone_clip(c) for c in all]
-        TagError.Comma => return [clone_clip(c) for c in all]
-    }
-    let tag = known_tag(all, word) ?? word
-    let next: Vec<TagClip> = []
-    for c in all {
-        let left = [t.clone() for t in c.tags if !same_tag(t, tag)]
-        if left.len() > 0 { next.push(TagClip { key: c.key.clone(), tags: left }) }
-    }
-    next
-}
-
 priv fn clone_clip(c: TagClip) -> TagClip { TagClip { key: c.key.clone(), tags: [t.clone() for t in c.tags] } }
 
 /// Without the clips under these keys. A clip that had no tags is not there in the first place.
@@ -231,9 +215,6 @@ pub fn remove_keys(all: [TagClip], keys: [str]) -> Vec<TagClip> {
     }
     next
 }
-
-/// Without the clips at these paths. What is left of their tags goes with them.
-pub fn remove_paths(all: [TagClip], paths: [str]) -> Vec<TagClip> { remove_keys(all, keys_of(paths)) }
 
 /// Gives the clip at `to` the tags of the clip at `from`, leaving the old one there for a moment,
 /// so that a rename has the tags under the new name before the file gets it.
@@ -254,13 +235,6 @@ pub fn copy_tags(all: [TagClip], from: str, to: str) -> Vec<TagClip> {
     }
     if !replaced { next.push(TagClip { key: new_key, tags: tags }) }
     next
-}
-
-/// The whole rename of a clip that is already done on disk: the tags move to its new key.
-pub fn rename_clip(all: [TagClip], from: str, to: str) -> Vec<TagClip> {
-    let moved = copy_tags(all, from, to)
-    if star_key(from) == star_key(to) { return moved }
-    remove_keys(moved, [star_key(from)])
 }
 
 /// Where a tag stands on the clips at `paths`.
@@ -384,13 +358,12 @@ test "tags survive a rename and go with a deleted clip" {
     // Before the file is renamed the new name already has them, so the recorder never sees it without.
     let copied = copy_tags(all, "D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\Baron steal.mp4")
     assert tags_for(copied, "D:\\Clips\\DOOM\\Baron steal.mp4") == ["funny", "clip"] && tags_for(copied, "D:\\Clips\\DOOM\\One.mp4") == ["funny", "clip"]
-    let moved = remove_paths(copied, ["D:\\Clips\\DOOM\\One.mp4"])
+    let moved = remove_keys(copied, ["doom\\one.mp4"])
     assert tags_for(moved, "D:\\Clips\\DOOM\\Baron steal.mp4") == ["funny", "clip"] && tags_for(moved, "D:\\Clips\\DOOM\\One.mp4").len() == 0
-    assert rename_clip(all, "D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\Baron steal.mp4") == moved
     // Moving all clips keeps them; a case-only rename does not lose them.
-    assert rename_clip(all, "D:\\Clips\\DOOM\\One.mp4", "E:\\Elsewhere\\DOOM\\One.mp4") == all
-    assert tags_for(rename_clip(all, "D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\ONE.mp4"), "D:\\Clips\\DOOM\\ONE.mp4") == ["funny", "clip"]
-    let gone = remove_paths(all, ["D:\\Clips\\DOOM\\Two.mp4"])
+    assert copy_tags(all, "D:\\Clips\\DOOM\\One.mp4", "E:\\Elsewhere\\DOOM\\One.mp4") == all
+    assert tags_for(copy_tags(all, "D:\\Clips\\DOOM\\One.mp4", "D:\\Clips\\DOOM\\ONE.mp4"), "D:\\Clips\\DOOM\\ONE.mp4") == ["funny", "clip"]
+    let gone = remove_keys(all, ["doom\\two.mp4"])
     assert gone.len() == 1 && gone[0].key == "doom\\one.mp4"
     assert all_tags(gone) == [("clip", 1u64), ("funny", 1u64)]
 }

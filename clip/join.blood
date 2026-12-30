@@ -18,14 +18,6 @@ priv fn frame_time(anchor: i64, n: i64, rate: i64) -> i64 {
     anchor + (samples / rate) * NS + ((samples % rate) * NS) / rate
 }
 
-/// The nearest frame at or after `at`, counted from anchor.
-priv fn frame_ceil(anchor: i64, at: i64, rate: i64) -> i64 {
-    let num = (at - anchor) * rate
-    let den = FRAME_SAMPLES * NS
-    if num <= 0 { return 0 }
-    (num + den - 1) / den
-}
-
 /// The nearest frame to `at`, counted from anchor.
 priv fn frame_near(anchor: i64, at: i64, rate: i64) -> i64 {
     let num = (at - anchor) * rate

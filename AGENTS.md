@@ -78,6 +78,9 @@ This repository is public. Keep names, machine paths and keys out of it.
 - The preview under Settings > Appearance (`library/preview.blood`) is a clip without a path or a player, drawn with the
   window's own timeline and keys. Nothing done to it may reach a clip, the settings or `cuts.json`. It is only there
   while its page is, and moves only after Play is pressed.
+- A film that is being made is called `.new` until it is whole (`film_temp` in `library/files.blood`), never `.part`: the
+  recorder finishes and files away every `Phial <time>.mp4.part` it finds at its start.
+- Whatever is asked over a page goes in `State.asks`, or the keys of the page behind it still work.
 - The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.
 - Look: Astral by default (deep midnight `#060912`, sapphire `#4c7dff` accents), with Elderbloom (forest glass and pollen),
   Cloud (white milk and silver), Séance (green smoke over an occult city, brass), Flashpoint (graphite smoke and copper sparks),
@@ -285,7 +288,7 @@ without sound. The copy is of the kept trim and starts at its key frame, as a sa
 encoded again: only their times in the MP4 or MKV are stretched (`clip/slow.blood`, `export_slow` in
 `library/files.blood`), so H.264 and HEVC, MP4 and MKV, B-frames and uneven frame rates keep their pictures. Marks,
 notes and an auto clip's moment move with them; the waveform is left out. The copy is `<name> slow` beside the clip
-(numbered when taken) or in `save_folder` for another folder, written as `.part` first in the worker with the export
+(numbered when taken) or in `save_folder` for another folder, written as `.new` first in the worker with the export
 strip and Cancel, and the original is never changed. B-frames of another program's MP4 are kept with their showing
 offset; a cut drops only what is stored after the last picture that shows (`clip/mp4.blood`), and joining encodes them.
 

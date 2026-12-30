@@ -1,5 +1,5 @@
 /// A performance snapshot of the running recorder: what is held, what it costs, and what the
-/// current settings would take. It reads the existing v0.1.28 status page, process counters on
+/// current settings would take. It reads the status page, process counters on
 /// demand, and the drive snapshot behind Settings. It never samples while the page is closed.
 namespace library
 

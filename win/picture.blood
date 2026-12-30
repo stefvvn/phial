@@ -6,23 +6,6 @@ priv const PICTURE_SR_EOF: u32 = 2
 /// The player and the reader may round the time of a picture differently.
 priv const PICTURE_ROUNDING: i64 = 5_000
 
-priv fn abs_i32_picture(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
-
-priv fn nv12_pitch(len: u64, w: u64, h: u64, named: i32) -> u64 {
-    if len == 0 || w == 0 || h == 0 { return w }
-    let a = abs_i32_picture(named).to_u64()
-    let c = (w + 15) / 16 * 16
-    let d = (w + 31) / 32 * 32
-    let e = (w + 63) / 64 * 64
-    for s in [a, w, c, d, e] {
-        if s >= w && s > 0 && len * 2 % (s * 3) == 0 {
-            let rows = len * 2 / (s * 3)
-            if rows >= h && rows % 2 == 0 { return s }
-        }
-    }
-    w
-}
-
 priv fn round_byte(v: f64) -> u8 {
     std.num.clamp(std.f64.round(v).to_i64(), 0, 255).to_u8()
 }
@@ -59,50 +42,26 @@ priv fn nv12_to_rgba(buf: [u8], stride: u64, rows: u64, w: u32, h: u32, matrix: 
 /// The picture of `path` that is on show at `tick`, which is what `Player.shown` says: the last one that began by then.
 /// It is `w` by `h`, as RGBA. None when Windows cannot read the film.
 pub fn frame_at(path: str, tick: f64, w: u32, h: u32) -> Option<Vec<u8>> needs { Os, std.Unsafe } {
-    let _ = Api.mf_startup(MF_VERSION, 1)
-    let module = Api.load_library(wide("mfreadwrite.dll").view_of(), 0, 0x800)
-    if module == 0 { return .None }
-    let sym = std.bytes.of_str("MFCreateSourceReaderFromURL\0")
-    let create_reader = Api.proc_address(module, sym.view_of())
-    if create_reader == 0 { return .None }
-    let scratch = zalloc(256)
-    defer Api.mem_free(scratch)
     let attrs: u64 = 0
     if Api.mf_create_attributes(mut attrs, 1) < 0 { return .None }
     let _ = set_u32(attrs, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
-    let bstr = Api.text_new(wide(path).view_of())
-    if bstr == 0 { release(attrs); return .None }
-    wr64(scratch, 0, 0)
-    let hr = Call.i2(create_reader, bstr, attrs, scratch)
-    Api.text_free(bstr)
+    let reader = try { open_film(path, attrs)? } catch { Error { .. } => 0 }
     release(attrs)
-    let reader = rd64(scratch, 0)
-    if hr < 0 || reader == 0 { return .None }
+    if reader == 0 { return .None }
     defer release(reader)
+    let scratch = zalloc(256)
+    defer Api.mem_free(scratch)
 
-    let v_idx: u64 = 0xffff_ffff_ffff_ffff
+    let (video, _) = film_streams(reader)
+    let .Some(v_idx) = video else { return .None }
     let mat: u32 = 0
     let rng: u32 = 0
-    for idx in 0..16u64 {
-        wr64(scratch, 88, 0)
-        if Call.i3(method(reader, IMFSourceReader_GetNativeMediaType), reader, idx, 0, scratch + 88) < 0 { break }
-        let nat = rd64(scratch, 88)
-        if nat == 0 { break }
-        wr64(scratch, 96, 0); wr64(scratch, 104, 0)
-        let ghr = Call.guid_1(method(nat, IMFAttributes_GetGUID), nat, [MF_MT_MAJOR_TYPE], scratch + 96)
-        if ghr >= 0 {
-            let maj = Guid { lo: rd64(scratch, 96), hi: rd64(scratch, 104) }
-            if maj == MFMediaType_Video && v_idx == 0xffff_ffff_ffff_ffff {
-                v_idx = idx
-                wr32(scratch, 112, 0)
-                if Call.guid_1(method(nat, IMFAttributes_GetUINT32), nat, [MF_MT_YUV_MATRIX], scratch + 112) >= 0 { mat = rd32(scratch, 112) }
-                wr32(scratch, 116, 0)
-                if Call.guid_1(method(nat, IMFAttributes_GetUINT32), nat, [MF_MT_VIDEO_NOMINAL_RANGE], scratch + 116) >= 0 { rng = rd32(scratch, 116) }
-            }
-        }
+    let nat = stream_type(reader, v_idx)
+    if nat != 0 {
+        if Call.guid_1(method(nat, IMFAttributes_GetUINT32), nat, [MF_MT_YUV_MATRIX], scratch + 112) >= 0 { mat = rd32(scratch, 112) }
+        if Call.guid_1(method(nat, IMFAttributes_GetUINT32), nat, [MF_MT_VIDEO_NOMINAL_RANGE], scratch + 116) >= 0 { rng = rd32(scratch, 116) }
         release(nat)
     }
-    if v_idx == 0xffff_ffff_ffff_ffff { return .None }
     if (mat == 0 || rng == 0) && clip.is_mkv(path) {
         if read_tail(path, 0, 262_144) is .Some(head) {
             if clip.mkv_colour(head.bytes.view_of()) is .Some((m, r)) {
@@ -165,7 +124,7 @@ pub fn frame_at(path: str, tick: f64, w: u32, h: u32) -> Option<Vec<u8>> needs {
     let raw = Vec.zeroed_u8(len)
     let _ = Api.copy_out(mut raw.view_of_mut(), rd64(scratch, 136), len)
     let _ = Call.i0(method(buf, IMFMediaBuffer_Unlock), buf)
-    let stride = nv12_pitch(len, w.to_u64(), h.to_u64(), named)
+    let stride = nv12_stride(len, w.to_u64(), h.to_u64(), 0, named)
     let rows = len * 2 / (stride * 3)
     if rows < h.to_u64() || stride * rows * 3 / 2 > len { return .None }
     let matrix = if mat == 0 { if w >= 1280 || h >= 720 { 1u32 } else { 2u32 } } else { mat }

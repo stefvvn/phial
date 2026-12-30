@@ -98,13 +98,13 @@ pub fn State.point(mut s: State, index: u64, part: Option<f32>) needs { win.Os }
 /// The place in a clip that is pointed at now. True in place of it when that is not settled yet.
 priv fn State.spot(s: State) -> (Option<Spot>, bool) {
     if s.page == .Clip {
-        if s.open is .Some(o) { if o.hover_at is .Some(part) { if o.item.video && !o.broken && s.doomed.len() == 0 && !s.filtering && s.naming.is_none() && s.tagging.is_none() && s.recapping.is_none() && s.joining.is_none() && s.choosing_highlights.is_none() && !s.upload_asks() && !s.smaller_asks() {
+        if s.open is .Some(o) { if o.hover_at is .Some(part) { if o.item.video && !o.broken && !s.filtering && !s.asks() {
             let (w, h) = fit(o.whole[0], o.whole[1], SKIM_W, SKIM_H)
             return (.Some(Spot { path: o.item.path.clone(), at: place_at(part, o.item.seconds) + o.lead, w, h }), false)
         } } }
         return (.None, false)
     }
-    if s.page != .Clips || s.skimmed.over.len() == 0 || s.menu.is_some() || s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining_asks() || s.choosing_highlights_asks() || s.choosing_game || s.choosing_tag || s.upload_asks() || s.smaller_asks() { return (.None, false) }
+    if s.page != .Clips || s.skimmed.over.len() == 0 || s.menu.is_some() || s.asks() || s.choosing_game || s.choosing_tag { return (.None, false) }
     let .Some(k) = s.seen.pointed else { return (.None, false) }
     if k >= s.items.len() { return (.None, false) }
     let i = s.items[k]

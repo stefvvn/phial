@@ -10,7 +10,6 @@ pub enum Job {
     View { path: str }
     Trim { path: str, from: f64, to: f64, keep_game: bool, keep_voice: bool, folder: str }
     SaveHighlights { path: str, ranges: Vec<clip.Highlight>, keep_game: bool, keep_voice: bool }
-    /// Save a copy of a whole clip as Matroska beside it, for other programs.
     /// Look for an update; `asked` when the user wants to hear the answer.
     Check { asked: bool }
     Fetch { release: Release }
@@ -57,24 +56,13 @@ pub enum Done {
     Discord { path: str, bytes: u64, stats: ExportStats }
     DiscordCancelled { stats: ExportStats }
     DiscordError { why: str, stats: ExportStats }
-    Upright { path: str, bytes: u64 }
-    UprightCancelled
-    UprightError { why: str }
-    Cover { path: str, bytes: u64 }
-    CoverCancelled
-    CoverError { why: str }
-    Joined { path: str, bytes: u64, count: u32, recap: bool }
-    JoinCancelled
-    JoinError { why: str }
+    /// A copy or a joined clip that was made, of how many clips; one that was stopped; and one that could not be made.
+    Exported { kind: ExportKind, bytes: u64, count: u64 }
+    ExportStopped { kind: ExportKind }
+    ExportFailed { why: str }
     Smaller { made: Vec<SmallerMade>, failed: Vec<SmallerFailed>, cancelled: bool }
     Picture { path: str }
     PictureError { why: str }
-    Slowed { path: str, bytes: u64 }
-    SlowCancelled
-    SlowError { why: str }
-    Levelled { path: str, bytes: u64 }
-    LevelsCancelled
-    LevelsError { why: str }
     Checked { release: Option<Release>, asked: bool }
     Fetched { package: str }
     ModelReady
@@ -139,7 +127,7 @@ pub fn Desk.cancel_export(d: Desk) {
     d.inbox.with { mut i => i.export_cancel = true }
 }
 
-/// Clears the last export's progress before another one takes the strip.
+/// Clears the last export's progress before another one takes the strip. Only here: one that waits for its turn can be cancelled too.
 pub fn Desk.begin_export(d: Desk) {
     d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false; i.export_at = 0; i.export_total = 0 }
 }
@@ -218,7 +206,7 @@ pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     }
 }
 
-priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
+fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
     match move job {
         .Scan(folder) => { known = scan(folder, known); add_results(mut known); .Items(known.clone()) }
         .Crashes => .Crashes(win.read_crashes(3))
@@ -258,7 +246,6 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
             }
         }
         .Discord { path, from, to, keep_game, keep_voice, limit_mb } => {
-            d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
             let start = win.performance_sample()
             let peak = start.library.memory
             let sampled = start.at
@@ -280,61 +267,28 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
                 TrimError { why } => .DiscordError { why, stats: export_result(start, win.performance_sample(), peak, count, "Failed", 0) }
             }
         }
-        .Upright { path, from, to, keep_game, keep_voice, focus, mode, seen, folder } => {
-            d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
-            try {
-                match export_upright(path, from, to, keep_game, keep_voice, focus, mode, seen, folder, { pct => export_step(d, pct) })? {
-                    .Ready { path, bytes } => Done.Upright { path, bytes }
-                    .Cancelled => Done.UprightCancelled
-                }
-            } catch { TrimError { why } => Done.UprightError { why } }
-        }
-        .Cover { path, from, to, keep_game, keep_voice, boxes, seen, folder } => {
-            d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
-            try {
-                match export_cover(path, from, to, keep_game, keep_voice, boxes.view_of(), seen, folder, { pct => export_step(d, pct) })? {
-                    .Ready { path, bytes } => Done.Cover { path, bytes }
-                    .Cancelled => Done.CoverCancelled
-                }
-            } catch { TrimError { why } => Done.CoverError { why } }
-        }
-        .Join { parts, folder, name } => {
-            d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
-            let recap = name.len() > 0
-            try {
-                match export_join(parts, folder, name, { pct => export_step(d, pct) })? {
-                    .Ready { path, bytes, count } => Done.Joined { path, bytes, count, recap }
-                    .Cancelled => Done.JoinCancelled
-                }
-            } catch { TrimError { why } => Done.JoinError { why } }
-        }
+        .Upright { path, from, to, keep_game, keep_voice, focus, mode, seen, folder } => try {
+            exported(.Upright, 1, export_upright(path, from, to, keep_game, keep_voice, focus, mode, seen, folder, { pct => export_step(d, pct) })?)
+        } catch { TrimError { why } => .ExportFailed { why } }
+        .Cover { path, from, to, keep_game, keep_voice, boxes, seen, folder } => try {
+            exported(.Cover, 1, export_cover(path, from, to, keep_game, keep_voice, boxes.view_of(), seen, folder, { pct => export_step(d, pct) })?)
+        } catch { TrimError { why } => .ExportFailed { why } }
+        .Join { parts, folder, name } => try {
+            // Only a recap is given its name.
+            exported(if name.len() > 0 { .Recap } else { .Join }, parts.len(), export_join(parts, folder, name, { pct => export_step(d, pct) })?)
+        } catch { TrimError { why } => .ExportFailed { why } }
         .Smaller { parts, choice } => {
-            d.inbox.with { mut i => {
-                i.export_pct = 0; i.export_cancel = false
-                i.export_at = 0; i.export_total = parts.len().to_u32()
-            } }
+            d.inbox.with { mut i => i.export_total = parts.len().to_u32() }
             match export_smaller(parts.view_of(), choice, { at, pct => smaller_step(d, at, pct) }) {
                 .Done { made, failed, cancelled } => Done.Smaller { made, failed, cancelled }
             }
         }
-        .Slow { path, from, to, choice, folder } => {
-            d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
-            try {
-                match export_slow(path, from, to, choice, folder, { pct => export_step(d, pct) })? {
-                    .Ready { path, bytes } => Done.Slowed { path, bytes }
-                    .Cancelled => Done.SlowCancelled
-                }
-            } catch { TrimError { why } => Done.SlowError { why } }
-        }
-        .Levels { path, from, to, levels, folder } => {
-            d.inbox.with { mut i => i.export_pct = 0; i.export_cancel = false }
-            try {
-                match export_levels(path, from, to, levels, folder, { pct => export_step(d, pct) })? {
-                    .Ready { path, bytes } => Done.Levelled { path, bytes }
-                    .Cancelled => Done.LevelsCancelled
-                }
-            } catch { TrimError { why } => Done.LevelsError { why } }
-        }
+        .Slow { path, from, to, choice, folder } => try {
+            exported(.Slow, 1, export_slow(path, from, to, choice, folder, { pct => export_step(d, pct) })?)
+        } catch { TrimError { why } => .ExportFailed { why } }
+        .Levels { path, from, to, levels, folder } => try {
+            exported(.Levels, 1, export_levels(path, from, to, levels, folder, { pct => export_step(d, pct) })?)
+        } catch { TrimError { why } => .ExportFailed { why } }
         .DefaultFolders { videos, own, others } => {
             let folders = default_imports(videos, own, others.view_of(), { => !d.inbox.with({ mut i => i.quit }) })
             .DefaultFolders { folders }
@@ -348,7 +302,15 @@ priv fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { wi
 /// Records how much of an update has arrived. False when it is time to stop.
 priv fn note(d: Desk, n: u64) -> bool { d.inbox.with { mut i => i.fetched = n; !i.quit } }
 
-/// Records export progress. False when cancelled or quitting.
+/// What to tell the window of a new clip.
+priv fn exported(kind: ExportKind, count: u64, made: Export) -> Done {
+    match made {
+        .Ready { bytes, .. } => .Exported { kind, bytes, count }
+        .Cancelled => .ExportStopped { kind }
+    }
+}
+
+/// Records export progress. False when cancelled or quitting, also from before the job had its turn.
 priv fn export_step(d: Desk, pct: u32) -> bool { d.inbox.with { mut i => i.export_pct = pct; !i.quit && !i.export_cancel } }
 
 /// Records making smaller progress: which clip (from 1) and how much of all by length.

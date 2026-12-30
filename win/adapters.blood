@@ -51,12 +51,6 @@ pub fn choose(all: [Adapter], key: str) -> Choice {
     else { .Adapter(found ?? 0) }
 }
 
-/// The index of the connected adapter at `luid`, used to name the actual automatic device.
-pub fn index_of_luid(all: [Adapter], luid: u64) -> Option<u64> {
-    for i in 0..all.len() { if all[i].luid == luid { return .Some(i) } }
-    .None
-}
-
 /// Labels that keep two identically named adapters apart in the picker. Other names are unchanged.
 pub fn adapter_labels(all: [Adapter]) -> Vec<str> {
     let out: Vec<str> = []
@@ -95,39 +89,37 @@ priv fn described(desc: u64) -> Adapter needs { Os, std.Unsafe } {
 /// remote adapters are left out because they have no hardware video encoder.
 pub fn adapters() -> Vec<Adapter> needs { Os, std.Unsafe } {
     let found: Vec<Adapter> = []
-    if true {
-        let factory: u64 = 0
-        if Api.create_dxgi_factory1([IID_IDXGIFactory1], mut factory) >= 0 && factory != 0 {
-            let desc = zalloc(SIZEOF_DXGI_ADAPTER_DESC1)
-            let output_desc = zalloc(SIZEOF_DXGI_OUTPUT_DESC)
-            for i in 0..64u64 {
-                let raw: u64 = 0
-                if Call.out2(method(factory, IDXGIFactory1_EnumAdapters1), factory, i, mut raw) < 0 { break }
-                if Call.i1(method(raw, IDXGIAdapter1_GetDesc1), raw, desc) >= 0 {
-                    // DXGI_ADAPTER_FLAG_REMOTE = 1, DXGI_ADAPTER_FLAG_SOFTWARE = 2.
-                    let flags = rd32(desc, DXGI_ADAPTER_DESC1_Flags)
-                    if flags & 3 == 0 {
-                        let info = described(desc)
-                        let monitors: Vec<u64> = []
-                        for j in 0..16u64 {
-                            let output: u64 = 0
-                            if Call.out2(method(raw, IDXGIAdapter_EnumOutputs), raw, j, mut output) < 0 { break }
-                            if Call.i1(method(output, IDXGIOutput_GetDesc), output, output_desc) >= 0 {
-                                let monitor = rd64(output_desc, DXGI_OUTPUT_DESC_Monitor)
-                                if monitor != 0 { monitors.push(monitor) }
-                            }
-                            release(output)
+    let factory: u64 = 0
+    if Api.create_dxgi_factory1([IID_IDXGIFactory1], mut factory) >= 0 && factory != 0 {
+        let desc = zalloc(SIZEOF_DXGI_ADAPTER_DESC1)
+        let output_desc = zalloc(SIZEOF_DXGI_OUTPUT_DESC)
+        for i in 0..64u64 {
+            let raw: u64 = 0
+            if Call.out2(method(factory, IDXGIFactory1_EnumAdapters1), factory, i, mut raw) < 0 { break }
+            if Call.i1(method(raw, IDXGIAdapter1_GetDesc1), raw, desc) >= 0 {
+                // DXGI_ADAPTER_FLAG_REMOTE = 1, DXGI_ADAPTER_FLAG_SOFTWARE = 2.
+                let flags = rd32(desc, DXGI_ADAPTER_DESC1_Flags)
+                if flags & 3 == 0 {
+                    let info = described(desc)
+                    let monitors: Vec<u64> = []
+                    for j in 0..16u64 {
+                        let output: u64 = 0
+                        if Call.out2(method(raw, IDXGIAdapter_EnumOutputs), raw, j, mut output) < 0 { break }
+                        if Call.i1(method(output, IDXGIOutput_GetDesc), output, output_desc) >= 0 {
+                            let monitor = rd64(output_desc, DXGI_OUTPUT_DESC_Monitor)
+                            if monitor != 0 { monitors.push(monitor) }
                         }
-                        info.monitors = monitors
-                        found.push(move info)
+                        release(output)
                     }
+                    info.monitors = monitors
+                    found.push(move info)
                 }
-                release(raw)
             }
-            Api.mem_free(output_desc)
-            Api.mem_free(desc)
-            release(factory)
+            release(raw)
         }
+        Api.mem_free(output_desc)
+        Api.mem_free(desc)
+        release(factory)
     }
     found
 }
@@ -136,24 +128,22 @@ pub fn adapters() -> Vec<Adapter> needs { Os, std.Unsafe } {
 /// when it disappeared or another adapter took its place.
 pub fn live(a: Adapter) -> u64 needs { Os, std.Unsafe } {
     let raw: u64 = 0
-    if true {
-        let factory: u64 = 0
-        if Api.create_dxgi_factory1([IID_IDXGIFactory1], mut factory) >= 0 && factory != 0 {
-            let desc = zalloc(SIZEOF_DXGI_ADAPTER_DESC1)
-            for i in 0..64u64 {
-                let candidate: u64 = 0
-                if Call.out2(method(factory, IDXGIFactory1_EnumAdapters1), factory, i, mut candidate) < 0 { break }
-                let same = false
-                if Call.i1(method(candidate, IDXGIAdapter1_GetDesc1), candidate, desc) >= 0 {
-                    let info = described(desc)
-                    if info.luid == a.luid && info.key == a.key { same = true }
-                }
-                if same { raw = candidate } else { release(candidate) }
-                if raw != 0 { break }
+    let factory: u64 = 0
+    if Api.create_dxgi_factory1([IID_IDXGIFactory1], mut factory) >= 0 && factory != 0 {
+        let desc = zalloc(SIZEOF_DXGI_ADAPTER_DESC1)
+        for i in 0..64u64 {
+            let candidate: u64 = 0
+            if Call.out2(method(factory, IDXGIFactory1_EnumAdapters1), factory, i, mut candidate) < 0 { break }
+            let same = false
+            if Call.i1(method(candidate, IDXGIAdapter1_GetDesc1), candidate, desc) >= 0 {
+                let info = described(desc)
+                if info.luid == a.luid && info.key == a.key { same = true }
             }
-            Api.mem_free(desc)
-            release(factory)
+            if same { raw = candidate } else { release(candidate) }
+            if raw != 0 { break }
         }
+        Api.mem_free(desc)
+        release(factory)
     }
     raw
 }
@@ -178,8 +168,6 @@ test "choosing a saved adapter separates automatic, missing and ambiguous" {
     assert choose([a.clone(), b.clone()], "") == .Automatic
     assert choose([a.clone(), b.clone()], "Z") == .Missing
     assert choose([a.clone(), a.clone()], "A") == .Ambiguous
-    assert index_of_luid([a.clone(), b.clone()], 2) == .Some(1)
-    assert index_of_luid([a.clone(), b.clone()], 7).is_none()
 }
 
 test "identically named adapters stay distinguishable in the picker" {
