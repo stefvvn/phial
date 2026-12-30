@@ -161,8 +161,10 @@ The [roadmap](docs/roadmap/roadmap.md) describes proposed behavior. What is ther
 - **Graphics card** (`gpu_adapter`, `win/adapters.blood`): remembered by name and hardware numbers, never by its place in
   the list. A missing one never stops the recorder: it takes the automatic one, and the settings say so. A change waits
   until the recordings that are open are finished.
-- **MKV** (`clip/mkv.blood`): writes a finished film as Matroska. Recording straight to MKV is not there.
-- **Crashes** (`win/incidents.blood`): read from Windows' log, only of the programs in this copy's folder. Nothing is
+- **MKV** (`clip/mkv.blood`): writes a finished film as Matroska. `save_mkv` in `library/files.blood` makes such a copy
+  beside an open clip, always of the whole clip and never over another file. Recording straight to MKV is not there.
+- **Crashes** (`win/incidents.blood`): read from Windows' log, only of the programs in this copy's folder. The library
+  tells of a new one once (`library/diagnostics.blood`; `crash_seen` in the settings is a time of day). Nothing is
   sent anywhere, and there is no one to send it to yet. Keep paths, raw errors, window titles and device identifiers out
   of reports.
 

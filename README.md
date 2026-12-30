@@ -19,7 +19,8 @@
 - **Performance**: Settings > Recording shows what the recorder and the library take of memory and processor, how much replay is held, how fast a recording is written and what the last Discord export took. `Measure 60 s` draws it over a minute. Nothing is measured while the page is closed
 - **Recording controls**: resolution, FPS, bitrate, graphics card, codec and file format stay visible for every quality preset, and a preset leaves the last three as they are
 - **Hybrid MP4** (Settings > Recording, off at first): a recording that other players can open even if the computer goes off in the middle. It ends as an ordinary MP4
-- **Local diagnostics**: Settings > About shows the recorder's status and settings, and looks up Phial's own crashes in Windows' log when asked. They can be copied. Nothing is sent
+- **Save as MKV**: `Save MKV` under an open clip puts a copy beside it for programs that want Matroska, without encoding again. The clip itself stays as it is
+- **Local diagnostics**: after a crash the library says so once, quietly, with a report you can read and save. Settings > About shows it again, with the recorder's status and settings. Nothing is sent
 - **Phial rebrand & Astral theme**: new default Astral theme, magical energy texture, faceted crystal app & Stream Deck icons, and Astral Starlight Chime sounds, with live theme switching under Settings > Appearance
 - **Copy for Discord**: one-click size-targeted GPU H.264/AAC export (`10 MB` / `50 MB` / `100 MB` limit, lossless fast-path when small enough) straight to the clipboard for `Ctrl+V`. For long recordings, **Frame 30 s** selects a range around the playhead first.
 - **Player review controls**: playback speed (`0.25×` / `0.5×` / `1×` / `2×`), frame-stepping (`,` / `.`), trim-range loop (`l`), four marker styles and major moment navigation (`P` / `N`), which names the moment you land on. Rest the pointer on a key to see what it does and its shortcut
