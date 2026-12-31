@@ -737,9 +737,9 @@ priv fn full_chip(w: ui.Scene<Msg>, id: ui.Id) {
     assert w.slab.laid.nat[i].w <= r.w + 0.1
 }
 
-test "all eight themes fit and can be picked in Appearance at minimum width" {
+test "all nine themes fit and can be picked in Appearance at minimum width" {
     let track = ui.key("window").child("root").child("settings_page").child("settings_6").child("look").child("box").child("theme").child("track")
-    let labels = ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound", "Liberty"]
+    let labels = ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound", "Liberty", "Watchpoint"]
     for i in 0..labels.len() {
         let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_LOOK } }
         d.s.settings.set_theme(((i + labels.len() - 1) % labels.len()).to_u32())
@@ -756,6 +756,22 @@ test "all eight themes fit and can be picked in Appearance at minimum width" {
         let .Set(.Theme(n)) = d.said[0] else { assert false; return }
         assert n == i.to_u32()
     }
+}
+
+test "Watchpoint's facets fill what is kept up to the needle, also when it is trimmed and in full screen" {
+    for full in [false, true] { for part in [0.0f64, 0.5, 1.0] {
+        let d = on_page(some_clip("a", true), [some_clip("a", true)], full)
+        d.s.settings.set_theme(8)
+        d.s.with_open { mut o => o.from = 4.0; o.to = 16.0; o.at = 4.0 + 12.0 * part }
+        let w = drawn_at(d, [1280.0, 800.0])
+        let page = ui.key("window").child("root").child("clip").child("times")
+        let line = (if full { ui.key("window").child("full").child("over").child("bar").child("controls").child("times") } else { page }).child("timeline")
+        let (.Some(bar), .Some(tube)) = (w.rect_of(line), w.rect_of(line.child("kept").child("tube"))) else { assert false; return }
+        let (.Some(left), .Some(right)) = (w.rect_of(line.child("left").child("grip")), w.rect_of(line.child("right").child("grip"))) else { assert false; return }
+        assert std.f32.abs(tube.x - left.x) < 0.6 && std.f32.abs(tube.x + tube.w - right.x - right.w) < 0.6 && tube.w < bar.w
+        let (.Some(done), .Some(head)) = (w.rect_of(line.child("kept").child("tube").child("behind")), w.rect_of(line.child("head").child("needle"))) else { assert false; return }
+        assert std.f32.abs(done.x - tube.x) < 0.6 && std.f32.abs(done.x + done.w - head.x - NEEDLE_W / 2.0) < 0.6
+    } }
 }
 
 test "the preview of a theme fits, and what is pressed on it is said of the sample" {

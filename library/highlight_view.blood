@@ -90,7 +90,7 @@ priv fn pick_row(o: Opened, i: u64, room: f32, mut v: ui.View<Msg>) needs { Skin
                 v.stack("check", ui.Box { w: .Fixed(check_w), h: .Fixed(check_w), style: v.style(ui.Style {
                     corners: .Circle, border_w: 1.5
                     border: .Some(t.subtle.with_alpha(if on { 1.0 } else { 0.8 }))
-                    bg: .Some(if on { t.accent } else { rgb(0x000000, 0.35) })
+                    bg: .Some(if on { t.accent } else { tick_well(false) })
                 }) }) { mut v =>
                     if on {
                         v.col("tick", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>

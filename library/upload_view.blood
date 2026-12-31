@@ -52,7 +52,7 @@ priv fn upload_form(a: Asking, mut v: ui.View<Msg>) -> ui.Id needs { Skin } {
 }
 
 /// Two lines that warn of something.
-priv fn said(mut v: ui.View<Msg>, key: str, first: str, second: str) {
+priv fn said(mut v: ui.View<Msg>, key: str, first: str, second: str) needs { Skin } {
     v.col(key, ui.Box { gap: 3.0 }) { mut v =>
         let ink = gold()
         v.text("first", first, v.style(text_style(12.5, ui.FACE_REGULAR, ink)))
