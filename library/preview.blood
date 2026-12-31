@@ -117,29 +117,34 @@ priv fn sample_card(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let (w, h) = (SAMPLE_W, SAMPLE_W * 9.0 / 16.0)
     v.col("card", ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
         let under = v.hover_within(v.scope_id())
-        v.stack("picture", ui.Box { h: .Fixed(h) }) { mut v =>
-            v.decorative()
-            shade(mut v, CARD_R)
-            v.stack("frame", ui.Box { h: .Fill, style: v.style(ui.Style { radius: CARD_R, bg: .Some(card_bg()), clip_children: true }) }) { mut v =>
-                if liberty() { city_map(mut v, w, h, o.at) }
-                else { blood(mut v, "scene", w, h, CARD_R, 60.0) }
-                let night = dusk_night()
-                v.col("dusk", ui.Box { h: .Fill, justify: .End }) { mut v =>
-                    v.rect("falling", ui.Box { h: .Fixed(h * 0.5), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.0), to: rgb(night, 0.84), vertical: true }) }) })
-                    v.rect("fallen", ui.Box { h: .Fixed(h * 0.25), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.84), to: rgb(night, 0.95), vertical: true }) }) })
-                }
-            }
-            v.rect("slide", ui.Box { h: .Fill, style: v.style(slide(CARD_R, false, under)) })
-            v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
-                cs_verdict(mut v, o.item.place, counted(clip.kills(o.item.marks), "kill"), clip.headshots(o.item.marks))
-                v.space()
-                tag(mut v, "length", clock(o.item.seconds))
-            }
-        }
+        if daylight() { provide { Skin.Night } { sample_picture(o, w, h, under, mut v) } } else { sample_picture(o, w, h, under, mut v) }
         v.row("words", ui.Box { h: .Fixed(18.0) }) { mut v =>
             v.text("source", o.item.name, v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
             v.space()
             v.text("when", size_name(o.item.bytes), v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle)))
+        }
+    }
+}
+
+priv fn sample_picture(o: Opened, w: f32, h: f32, under: bool, mut v: ui.View<Msg>) needs { Skin } {
+    v.stack("picture", ui.Box { h: .Fixed(h) }) { mut v =>
+        v.decorative()
+        shade(mut v, CARD_R)
+        v.stack("frame", ui.Box { h: .Fill, style: v.style(ui.Style { radius: CARD_R, bg: .Some(card_bg()), clip_children: true }) }) { mut v =>
+            if watchpoint() { facet_scene(mut v, w, h, o.at) }
+            else if liberty() { city_map(mut v, w, h, o.at) }
+            else { blood(mut v, "scene", w, h, CARD_R, 60.0) }
+            let night = dusk_night()
+            v.col("dusk", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                v.rect("falling", ui.Box { h: .Fixed(h * 0.5), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.0), to: rgb(night, 0.84), vertical: true }) }) })
+                v.rect("fallen", ui.Box { h: .Fixed(h * 0.25), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(night, 0.84), to: rgb(night, 0.95), vertical: true }) }) })
+            }
+        }
+        v.rect("slide", ui.Box { h: .Fill, style: v.style(slide(CARD_R, false, under)) })
+        v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
+            cs_verdict(mut v, o.item.place, counted(clip.kills(o.item.marks), "kill"), clip.headshots(o.item.marks))
+            v.space()
+            tag(mut v, "length", clock(o.item.seconds))
         }
     }
 }

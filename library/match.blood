@@ -162,9 +162,9 @@ pub fn tenth(n: u32) -> str { "${n / 10}.${n % 10}" }
 // ---- Looks ------------------------------------------------------------------------------------
 
 /// The light of a win.
-priv fn win_ink() -> ui.Color { rgb(0xf0cd86, 1.0) }
-priv fn loss_ink() -> ui.Color { rgb(0xc9bab6, 1.0) }
-pub fn outcome_ink(s: clip.Summary) -> ui.Color { if s.won() { win_ink() } else { loss_ink() } }
+priv fn win_ink() -> ui.Color needs { Skin } { rgb(if daylight() { 0xb04a00 } else { 0xf0cd86 }, 1.0) }
+priv fn loss_ink() -> ui.Color needs { Skin } { rgb(if daylight() { 0x43546f } else { 0xc9bab6 }, 1.0) }
+pub fn outcome_ink(s: clip.Summary) -> ui.Color needs { Skin } { if s.won() { win_ink() } else { loss_ink() } }
 
 /// `12 / 3 / 9`, with quiet strokes between.
 priv fn score(mut v: ui.View<Msg>, s: clip.Summary, size: f32) needs { Skin } {
@@ -172,7 +172,7 @@ priv fn score(mut v: ui.View<Msg>, s: clip.Summary, size: f32) needs { Skin } {
     let gap = size / 5.0
     v.row("score", ui.Box { w: .Hug, gap }) { mut v =>
         let n = v.style(text_style(size, ui.FACE_SEMIBOLD, t.text))
-        let stroke = v.style(text_style(size, ui.FACE_REGULAR, rgb(0xffffff, 0.4)))
+        let stroke = v.style(text_style(size, ui.FACE_REGULAR, if daylight() { rgb(INK, 0.45) } else { rgb(0xffffff, 0.4) }))
         v.text("kills", "${s.kills}", n)
         v.text("one", "/", stroke)
         v.text("deaths", "${s.deaths}", n)
@@ -261,7 +261,7 @@ priv fn number(mut v: ui.View<Msg>, key: str, n: str, what: str) needs { Skin } 
     }
 }
 
-priv fn wow_outcome_ink(s: clip.WowSummary) -> ui.Color { if s.won() { win_ink() } else { loss_ink() } }
+priv fn wow_outcome_ink(s: clip.WowSummary) -> ui.Color needs { Skin } { if s.won() { win_ink() } else { loss_ink() } }
 
 /// The dusk at the foot of a WoW recording's picture, with a warm-gold edge accent on wins/kills.
 pub fn wow_dusk(mut v: ui.View<Msg>, s: clip.WowSummary, w: f32, h: f32) needs { Skin } {

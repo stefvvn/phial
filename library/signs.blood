@@ -16,6 +16,19 @@ priv const EDGE_PAD: f32 = 13.0
 priv fn mark_ink(what: clip.What) -> ui.Color needs { Skin } {
     let t = look()
     if liberty() { return if what == .Own { t.accent } else { t.text } }
+    if daylight() { return match what {
+        .Kill | .Headshot | .Goal => rgb(0xd04a0c, 1.0)
+        .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Save | .TeamGoal | .Roshan => rgb(0x9a5a00, 1.0)
+        .Laugh | .Shout => rgb(0xb82a5c, 1.0)
+        .Assist | .Defeat | .Demolition => t.muted
+        .Death | .Conceded => t.text
+        .Own => rgb(0x0a66c8, 1.0)
+    } }
+    // The same colours at night, only lighter.
+    if watchpoint() {
+        if what == .Kill || what == .Headshot || what == .Goal { return rgb(0xff8a45, 1.0) }
+        if what == .Own { return rgb(0x6cb6ff, 1.0) }
+    }
     match what {
         .Kill | .Headshot | .Goal => t.accent
         .Objective | .Dragon | .Baron | .Tower | .Inhibitor | .Victory | .Save | .TeamGoal | .Roshan => ui.Color.from_rgb(0xe8a838, 1.0)
@@ -191,6 +204,8 @@ priv fn signs(o: Opened, settings: clip.Settings, w: f32) -> Vec<Sign> {
 /// Tinted glass background for hero medallions, adapting to Astral and classic Vial themes.
 priv fn medallion_bg(what: clip.What) -> ui.Color needs { Skin } {
     let warm = what == .Baron || what == .Victory || what == .Own || what == .Dragon || what == .Objective || what == .Tower || what == .Inhibitor || what == .Save || what == .TeamGoal || what == .Roshan
+    if daylight() { return rgb(0xffffff, 1.0) }
+    if watchpoint() { return rgb(0x141d36, 0.94) }
     if warm { return rgb(0x2d210d, 0.90) }
     if classic_skin() { rgb(0x291218, 0.92) } else { tint(0x111d3a, 0x122f20, 0x25334b, 0.92) }
 }

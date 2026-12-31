@@ -191,11 +191,11 @@ pub fn hair(hwnd: u64) -> f32 needs { win.Os } {
 }
 
 /// The bottle at the start of the header, for each look.
-pub fn load_crests(host: u64, hwnd: u64) -> [ui.ImageId; 8] needs { win.Os, ui.WindowHost } {
+pub fn load_crests(host: u64, hwnd: u64) -> [ui.ImageId; 9] needs { win.Os, ui.WindowHost } {
     let scale = scale_of(hwnd)
-    if scale <= 1.0 { [crest(host, CREST_36[..]), crest(host, VIAL_CREST_36[..]), crest(host, ELDER_CREST_36[..]), crest(host, CLOUD_CREST_36[..]), crest(host, SEANCE_CREST_36[..]), crest(host, FLASHPOINT_CREST_36[..]), crest(host, RIMEBOUND_CREST_36[..]), crest(host, LIBERTY_CREST_36[..])] }
-    else if scale <= 1.5 { [crest(host, CREST_54[..]), crest(host, VIAL_CREST_54[..]), crest(host, ELDER_CREST_54[..]), crest(host, CLOUD_CREST_54[..]), crest(host, SEANCE_CREST_54[..]), crest(host, FLASHPOINT_CREST_54[..]), crest(host, RIMEBOUND_CREST_54[..]), crest(host, LIBERTY_CREST_54[..])] }
-    else { [crest(host, CREST_72[..]), crest(host, VIAL_CREST_72[..]), crest(host, ELDER_CREST_72[..]), crest(host, CLOUD_CREST_72[..]), crest(host, SEANCE_CREST_72[..]), crest(host, FLASHPOINT_CREST_72[..]), crest(host, RIMEBOUND_CREST_72[..]), crest(host, LIBERTY_CREST_72[..])] }
+    if scale <= 1.0 { [crest(host, CREST_36[..]), crest(host, VIAL_CREST_36[..]), crest(host, ELDER_CREST_36[..]), crest(host, CLOUD_CREST_36[..]), crest(host, SEANCE_CREST_36[..]), crest(host, FLASHPOINT_CREST_36[..]), crest(host, RIMEBOUND_CREST_36[..]), crest(host, LIBERTY_CREST_36[..]), crest(host, WATCHPOINT_CREST_36[..])] }
+    else if scale <= 1.5 { [crest(host, CREST_54[..]), crest(host, VIAL_CREST_54[..]), crest(host, ELDER_CREST_54[..]), crest(host, CLOUD_CREST_54[..]), crest(host, SEANCE_CREST_54[..]), crest(host, FLASHPOINT_CREST_54[..]), crest(host, RIMEBOUND_CREST_54[..]), crest(host, LIBERTY_CREST_54[..]), crest(host, WATCHPOINT_CREST_54[..])] }
+    else { [crest(host, CREST_72[..]), crest(host, VIAL_CREST_72[..]), crest(host, ELDER_CREST_72[..]), crest(host, CLOUD_CREST_72[..]), crest(host, SEANCE_CREST_72[..]), crest(host, FLASHPOINT_CREST_72[..]), crest(host, RIMEBOUND_CREST_72[..]), crest(host, LIBERTY_CREST_72[..]), crest(host, WATCHPOINT_CREST_72[..])] }
 }
 
 priv fn crest(host: u64, png: [u8]) -> ui.ImageId needs { ui.WindowHost } {
@@ -244,13 +244,13 @@ pub fn window_keys(s: State, mut v: ui.View<Msg>) needs { Skin } {
 
 priv fn window_key(mut v: ui.View<Msg>, key: str, label: str, what: TopKey, whole_screen: bool, width: f32) needs { Skin } {
     let classic = classic_skin()
-    let bright = if what == .Close { if classic { rgb(0x7c1420, 1.0) } else { rgb(0x4a1a22, 1.0) } } else if classic { rgb(0x45212a, 1.0) } else { tint(0x22345e, 0x29503a, 0x435574, 1.0) }
+    let bright = if what == .Close { if daylight() { rgb(0xfbdfe1, 1.0) } else if classic { rgb(0x7c1420, 1.0) } else { rgb(0x4a1a22, 1.0) } } else if classic { rgb(0x45212a, 1.0) } else { tint(0x22345e, 0x29503a, 0x435574, 1.0) }
     let deep = if classic { rgb(0x190d0f, 1.0) } else { tint(0x0c1324, 0x0c2119, 0x192337, 1.0) }
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
         let on = v.hover_within(v.scope_id())
         let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), hover_bg: .Some(bright), pressed_bg: .Some(deep) })
         v.button_box("hit", label, .Fill, .Fill, hit, .Top(what))
-        let ink = if !on { look().text } else if what == .Close { if classic { rgb(0xffffff, 1.0) } else { warning() } } else if classic { rgb(0xffd8d2, 1.0) } else { rgb(0xf0cd86, 1.0) }
+        let ink = if !on { look().text } else if what == .Close { if classic { rgb(0xffffff, 1.0) } else { warning() } } else if classic { rgb(0xffd8d2, 1.0) } else if watchpoint() { look().text } else { rgb(0xf0cd86, 1.0) }
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             v.canvas_static(if on { "lit" } else { "sign" }, ui.Size { w: 12.0, h: 12.0 }) { mut c =>

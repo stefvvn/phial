@@ -1,6 +1,6 @@
 # Phial Design Language
 
-Phial is a lightweight Windows clip recorder built around a single physical metaphor: **a faceted obsidian-and-sapphire glass phial holding luminous starlight elixir** (with live switching to **Elderbloom**, **Cloud**, **Séance**, **Flashpoint**, **Rimebound**, **Liberty** and classic crimson **Vial**).
+Phial is a lightweight Windows clip recorder built around a single physical metaphor: **a faceted obsidian-and-sapphire glass phial holding luminous starlight elixir** (with live switching to **Elderbloom**, **Cloud**, **Séance**, **Flashpoint**, **Rimebound**, **Liberty**, the light **Watchpoint** and classic crimson **Vial**).
 
 Every surface, control, and accent should feel carved from dark celestial glass with burnished antique-gold rims—restrained, legible, and completely still when untouched.
 
@@ -48,6 +48,17 @@ Every surface, control, and accent should feel carved from dark celestial glass 
 ### Liberty
 
 Use black and charcoal surfaces, fine neutral borders and square keys with a 2 px radius. Selected tabs use bold amber lettering. Primary actions use dark lettering on solid amber (#ffb022). Keep the waveform white and the voice track amber. The street map scrolls with playback and freezes on pause. Use the same map in the Appearance sample and keep the controls free of texture and glow.
+
+### Watchpoint
+
+The light theme, after the menus of hero shooters. It has none of their names, logos or art.
+
+- Backdrop `#fbfdff` to `#e6edf6`, white panes and keys with `#c3d0e2` hairlines and a 4 px radius, ink `#14213a`. Small words are `#34455f` and `#43546f`: dark letters look thinner than light ones, so they are darker than the numbers ask for. No glow, no texture in controls.
+- One orange (`#cb4708`, white on it) for what matters most, and a brighter one (`#f06414`) for the trim grips and the edge of what is pointed at. Blue (`#0160ae`) is for what is on, with a cyan line (`#19e9ff`) at its foot. Selected tabs are leaning plates of that blue.
+- The timeline is drawn, not laid with a picture (`library/facets.blood`): large triangles drift to the left over royal blue at 4 to 9 points a second of the clip's time, with a few loose squares and the cyan edge. Behind the needle solid facets go from orange through coral and violet back to blue, so the two never mix to brown. What is ahead is the same wall under a pale veil. A pause freezes it.
+- The sound is white with a fine shadow where it was played and ink where it was not, in the middle of the bar. Each bar changes over 7 px as the needle passes.
+- What is said on a picture, and full screen, is light on navy (`Skin.Night`), as a light bar over a game would dazzle.
+- Words keep a contrast of 4.5 on every ground they stand on. A test in `skin.blood` holds them to it.
 
 ### Séance, Flashpoint and Rimebound
 
