@@ -6,6 +6,10 @@ priv const SURFACES: u64 = 8
 /// Pictures that may wait for the encoder. It is sometimes busy just when the next one is there.
 priv const QUEUE: u64 = 3
 priv const HR_FALSE: i32 = 1
+/// How long to wait for the last pictures. It takes a few milliseconds, unless the graphics card is gone.
+priv const DRAIN_LIMIT: i64 = 5_000_000
+/// How long its threads are given after that, in milliseconds. 20 were enough with every core busy.
+priv const SETTLE: u32 = 200
 
 pub struct Encoder {
     gpu: Gpu
@@ -91,10 +95,12 @@ pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, hevc: bool, b
     let codec = query(mft, IID_ICodecAPI)
     if codec != 0 {
         let bps = mbps * 1_000_000
-        // Variable rate with a ceiling: a still desktop costs almost nothing.
+        // Variable rate: a still desktop costs almost nothing. The ceiling is the rate itself. The encoder makes up
+        // for what it did not use, and after hours of a still desktop that is more than any game uses up: with a
+        // higher ceiling it stayed there for the whole game, so everything was larger than the settings say.
         option(codec, scratch, CODECAPI_AVEncCommonRateControlMode, 1)
         option(codec, scratch, CODECAPI_AVEncCommonMeanBitRate, bps)
-        option(codec, scratch, CODECAPI_AVEncCommonMaxBitRate, bps / 2 * 3)
+        option(codec, scratch, CODECAPI_AVEncCommonMaxBitRate, bps)
         // One keyframe a second: clips start on them.
         option(codec, scratch, CODECAPI_AVEncMPVGOPSize, fps)
         option(codec, scratch, CODECAPI_AVEncMPVDefaultBPictureCount, 0)
@@ -239,16 +245,117 @@ pub fn sample_bytes(sample: u64, scratch: u64) -> Vec<u8> needs { Os, std.Unsafe
     out
 }
 
+/// Lets the encoder finish the pictures it has, and throws them away. False when it did not say in time that it had.
+priv fn Encoder.drain(e: Encoder) -> bool needs { Os, std.Unsafe } {
+    let _ = Call.i2(method(e.mft, IMFTransform_ProcessMessage), e.mft, 0x1000_0002, 0)
+    if Call.i2(method(e.mft, IMFTransform_ProcessMessage), e.mft, 1, 0) < 0 { return false }
+    let b = e.scratch
+    let last = now() + DRAIN_LIMIT
+    while now() < last {
+        let event: u64 = 0
+        let hr = Call.out2(method(e.events, IMFMediaEventGenerator_GetEvent), e.events, 1, mut event)
+        if hr.to_u32() == E_NO_EVENTS { Api.sleep(1); continue }
+        if hr < 0 { return false }
+        let _ = Call.i1(method(event, IMFMediaEvent_GetType), event, b)
+        let kind = rd32(b, 0)
+        release(event)
+        if kind == METransformDrainComplete { return true }
+        if kind != METransformHaveOutput { continue }
+        for i in 0..5u64 { wr64(b, i * 8, 0) }
+        let _ = Call.i4(method(e.mft, IMFTransform_ProcessOutput), e.mft, 0, 1, b, b + 32)
+        release(rd64(b, 8))
+        release(rd64(b, 24))
+    }
+    false
+}
+
 pub fn Encoder.close(e: Encoder) needs { Os, std.Unsafe } {
+    // NVIDIA's encoder has threads of its own, and one that is still at work when the encoder goes crashes the program.
+    let _ = e.drain()
     let _ = Call.i2(method(e.mft, IMFTransform_ProcessMessage), e.mft, 0, 0)
     let _ = Call.i2(method(e.mft, IMFTransform_ProcessMessage), e.mft, 0x1000_0001, 0)
     // An asynchronous encoder keeps its threads and sessions until it is told to stop.
     let shutdown = query(e.mft, IID_IMFShutdown)
     if shutdown != 0 { let _ = Call.i0(method(shutdown, 3), shutdown); release(shutdown) }
+    // They end a moment after it says that it has shut down, and nothing tells when.
+    Api.sleep(SETTLE)
     release(e.codec)
     release(e.events)
     release(e.mft)
     release(e.manager)
     for t in e.surfaces { release(t) }
     Api.mem_free(e.scratch)
+}
+
+/// Pictures of noise that is different in each, for the tests.
+priv fn noisy(gpu: Gpu, w: u32, h: u32, count: u32) -> Vec<u64> needs { Os, std.Unsafe } fails { Error } {
+    let all: Vec<u64> = []
+    let n = w.to_u64() * h.to_u64() * 3 / 2
+    let mem = zalloc(n)
+    let seed: u32 = 2_463_534_242
+    for _ in 0..count {
+        let px = Vec.zeroed_u8(n)
+        for i in 0..w.to_u64() * h.to_u64() { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; px[i] = (64 + (seed & 127)).to_u8() }
+        for i in w.to_u64() * h.to_u64()..n { px[i] = 128 }
+        let _ = Api.copy_in(mem, px, n)
+        let t = gpu.texture(w, h, FORMAT_NV12, BIND_TARGET, false)?
+        let _ = Call.i6(method(gpu.context, ID3D11DeviceContext_UpdateSubresource), gpu.context, t, 0, 0, mem, w.to_u64(), 0)
+        all.push(t)
+    }
+    Api.mem_free(mem)
+    all
+}
+
+/// Encodes `count` pictures as fast as it goes, and says how many bytes they made.
+priv fn Encoder.run(mut e: Encoder, from: Vec<u64>, count: i64, mut at: i64) -> u64 needs { Os, std.Unsafe } fails { Error } {
+    let bytes: u64 = 0
+    for i in 0..count {
+        while !e.ready() { for p in e.poll()? { bytes += p.bytes.len() }; if !e.ready() { Api.sleep(1) } }
+        let ix = e.next()
+        let _ = Call.i2(method(e.gpu.context, ID3D11DeviceContext_CopyResource), e.gpu.context, e.surfaces[ix], from[i.to_u64() % from.len()])
+        e.send(ix, at, 166_667)?
+        at += 166_667
+    }
+    bytes
+}
+
+test "a game after a long still desktop is no larger than the settings say" {
+    provide { std.Unsafe } { provide { Api, Call } {
+        let _ = Api.co_initialize(0, 0)
+        let _ = Api.mf_startup(MF_VERSION, 1)
+        // Without a graphics card that encodes there is nothing to try.
+        let got = try {
+            let gpu = Gpu.open()?
+            let pictures = noisy(gpu, 640, 360, 12)?
+            let at = now()
+            let e = Encoder.open(gpu, 640, 360, 60, 4, false, at)?
+            let _ = e.run([pictures[0]], 1800, mut at)?
+            let bytes = e.run(pictures, 600, mut at)?
+            e.close()
+            for t in pictures { release(t) }
+            gpu.close()
+            bytes * 8 / 10
+        } catch { Error { .. } => 0 }
+        assert got < 4_600_000
+    } }
+}
+
+test "an encoder can be closed with pictures on their way, again and again" {
+    provide { std.Unsafe } { provide { Api, Call } {
+        let _ = Api.co_initialize(0, 0)
+        let _ = Api.mf_startup(MF_VERSION, 1)
+        for i in 0i64..12 {
+            let _ = try {
+                let gpu = Gpu.open()?
+                let at = now()
+                let e = Encoder.open(gpu, 1280, 720, 60, 8, false, at)?
+                let surface = e.surfaces[0]
+                let _ = e.run([surface], 5 + i % 7, mut at)?
+                assert e.drain()
+                e.close()
+                gpu.close()
+                true
+            } catch { Error { .. } => false }
+        }
+    } }
 }

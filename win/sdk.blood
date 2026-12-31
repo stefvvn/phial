@@ -9,6 +9,7 @@ pub const ID3D11Device_GetDeviceRemovedReason: u64 = 39
 pub const ID3D11DeviceContext_Map: u64 = 14
 pub const ID3D11DeviceContext_Unmap: u64 = 15
 pub const ID3D11DeviceContext_CopyResource: u64 = 47
+pub const ID3D11DeviceContext_UpdateSubresource: u64 = 48
 pub const ID3D11DeviceContext_CopySubresourceRegion: u64 = 46
 pub const ID3D11DeviceContext_Flush: u64 = 111
 pub const ID3D11DeviceContext_ClearState: u64 = 110
