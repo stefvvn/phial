@@ -20,6 +20,11 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Recording never stutters: not while a clip is saved, not in a game that uses the whole computer. The
   video task never waits for a lock (`try_with`, and what did not fit waits its turn). Check with
   `python tools/smooth.py` and again with as many busy processes as the processor has cores.
+- What is recorded is as large as the settings say (`win/encoder.blood`). The encoder's ceiling is the bit rate itself: it
+  makes up for what a still desktop did not use, and with a higher ceiling a whole game was half as large again. Measure
+  that after minutes of a still picture, never with a new encoder, which keeps to the rate either way.
+- An encoder is closed only when it has given its last picture and its threads had time to end (`Encoder.close`). NVIDIA's
+  crash the program otherwise. That takes 0.2 s, so it is closed only when the ring starts again or a film is done.
 - A press is answered with a sound at once, before anything is saved.
 - Phial's own sounds are not in clips (`Echo` in `win/audio.blood`). They are nearly notes, so under a note or music they
   fit about as well a little off their place: what the game played until then is taken out of both first (`habits`).
@@ -83,6 +88,9 @@ This repository is public. Keep names, machine paths and keys out of it.
   recorder finishes and files away every `Phial <time>.mp4.part` it finds at its start.
 - Whatever is asked over a page goes in `State.asks`, or the keys of the page behind it still work.
 - The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.
+- What was read of the videos is kept for the next start of the window in `clips.json` and `others.json` in
+  `%LOCALAPPDATA%\Phial` (`library/kept.blood`), so only new and changed files are opened. It is a copy and never the only
+  place of anything: another build of the window, a damaged file or a video with another size or time is read again.
 - Watchpoint is light, so no colour of words may be fixed: `bright`, `lit_ink`, `warning` and `gold` in place of white, red and
   gold. What lies on a picture or fills the screen is drawn with `Skin.Night` in its place (`card_picture`, `over_picture`,
   `draw`), which is never in the settings.

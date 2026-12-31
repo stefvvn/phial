@@ -4,7 +4,7 @@
 /// changes. Dota 2 does the same (`dota.blood`). Rocket League has a feed of its own (`rocket.blood`), and League of Legends exposes its Live Client Data API on 127.0.0.1:2999 (`lol.blood`).
 namespace clip
 
-@derive(Copy, Eq) pub enum What {
+@derive(Copy, Eq, std.Json) pub enum What {
     Kill, Headshot, Assist, Death
     /// The user pressed a key for it.
     Own
@@ -21,7 +21,7 @@ namespace clip
 }
 
 /// `at` is on the recording's clock, or from the start of a clip that was read from a file.
-@derive(Copy, Eq) pub struct Mark { pub at: i64, pub what: What }
+@derive(Copy, Eq, std.Json) pub struct Mark { pub at: i64, pub what: What }
 
 /// An optional human-readable label attached to a mark (e.g. a boss name or Mythic+ key outcome).
 /// Stored separately in `moov/udta/note` so `moov/udta/vial` stays unchanged.

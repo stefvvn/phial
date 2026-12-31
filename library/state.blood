@@ -3179,7 +3179,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { w
     if item.taped && item.summary is .Some(live) { o.item.summary = .Some(enriched_summary(live)) }
     o.band = first_band_height(o.item)
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
-    else if item.focus is .Some((a, b)) {
+    else if item.focus is .Some(Span { from: a, to: b }) {
         if a >= 0.0 && b > a + 0.5 && b <= item.seconds + 0.05 {
             o.from = a
             o.to = std.num.min(b, item.seconds)

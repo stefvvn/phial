@@ -1,7 +1,10 @@
 /// The clips on disk: listing, measuring, trimming.
 namespace library
 
-pub struct Item {
+/// The moment a clip was saved for, in seconds from its start.
+@derive(Copy, Eq, std.Json) pub struct Span { pub from: f64, pub to: f64 }
+
+@derive(std.Json) pub struct Item {
     pub path: str
     /// The game's name, or `Desktop`: the folder it is in.
     pub source: str
@@ -14,7 +17,7 @@ pub struct Item {
     pub marks: Vec<clip.Mark>
     pub place: str
     pub auto: str
-    pub focus: Option<(f64, f64)>
+    pub focus: Option<Span>
     /// What the user called it, or empty.
     pub name: str = ""
     /// Whether it is a recording from start to stop, and not a clip.
@@ -292,7 +295,7 @@ priv fn measure(mut item: Item) needs { std.sys.Fs } {
     item.wow_summary = clip.read_wow(head[at..head.len()])
     item.notes = clip.read_mark_notes(head[at..head.len()])
     if clip.read_focus(head[at..head.len()]) is .Some((a, b)) {
-        item.focus = .Some((a.to_f64() / 10_000_000.0, b.to_f64() / 10_000_000.0))
+        item.focus = .Some(Span { from: a.to_f64() / 10_000_000.0, to: b.to_f64() / 10_000_000.0 })
     }
 }
 

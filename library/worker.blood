@@ -173,6 +173,9 @@ pub fn other_work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 2)
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
     let known = Known {}
+    let (path, by) = (kept_path(true), this_build())
+    let kept = load_kept(path, by)
+    for i in kept { known.items.insert(i.path.clone(), i.clone()) }
     loop {
         let (jobs, quit) = d.other.with { mut o => (std.mem.take(mut o.jobs), o.quit) }
         if quit { return }
@@ -181,6 +184,8 @@ pub fn other_work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
         for j in jobs[jobs.len() - 1..jobs.len()] {
             let (items, folders) = scan_others(j.folders.view_of(), j.own.view_of(), mut known, { => !d.other.with({ mut o => o.quit }) })
             if d.other.with({ mut o => o.quit }) { return }
+            save_kept(path, by, kept, items)
+            kept = items.clone()
             let seq = j.seq
             d.inbox.with { mut i => i.done.push(.OtherItems { items, folders, seq }) }
         }
@@ -192,7 +197,7 @@ pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 2)
     // The game comes first.
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
-    let known: Vec<Item> = []
+    let known = load_kept(kept_path(false), this_build())
     loop {
         let (jobs, quit) = d.inbox.with { mut i => (std.mem.take(mut i.jobs), i.quit) }
         if quit { return }
@@ -208,7 +213,13 @@ pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
 fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
     match move job {
-        .Scan(folder) => { known = scan(folder, known); add_results(mut known); .Items(known.clone()) }
+        .Scan(folder) => {
+            let before = known.clone()
+            known = scan(folder, known)
+            save_kept(kept_path(false), this_build(), before, known)
+            add_results(mut known)
+            .Items(known.clone())
+        }
         .Crashes => .Crashes(win.read_crashes(3))
         .Report { all, asked } => { let (through, how) = send_reports(all); .Reported { through, how, asked } }
         .Disk(folder) => .Disk(disk_stats(folder, known))
