@@ -1376,6 +1376,32 @@ test "an open clip's tags sit in its header, shortened, without moving what is b
     assert s.tagging.is_none() && s.notice.contains("could not be read") && s.tags.len() == 0
 }
 
+/// Where the knob of a bar to 200 % is for `percent`: its middle is 8 in from the left at 0 %, and as far from the right at 200 %.
+priv fn along(bar: ui.Rect, percent: f32) -> f32 { bar.x + 8.0 + (bar.w - 16.0) * percent / 200.0 }
+
+test "the microphone's volume follows the pointer, rests at 100 % and steps by 1 with the keys" {
+    let id = ui.key("window").child("root").child("settings_page").child("settings_3").child("voice").child("box").child("mic_volume").child("slider")
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { microphone: true, microphone_volume: 60, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUDIO } }
+    let w = drawn_at(d, [760.0f32, 1200.0])
+    let .Some(bar) = w.rect_of(id) else { assert false; return }
+    let y = bar.y + bar.h / 2.0
+    for (at, want) in [(0.0f32, 0u32), (73.0, 73), (91.0, 91), (98.0, 100), (102.5, 100), (117.0, 117), (200.0, 200)] {
+        d.said.clear()
+        w.input_with(mut d, .Down { x: along(bar, 60.0), y }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Move { x: along(bar, at), y }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Up { x: along(bar, at), y }, show_drawn, hear_drawn)
+        assert d.said.len() >= 1
+        let .Set(.MicrophoneVolume(got)) = d.said[d.said.len() - 1] else { assert false; return }
+        assert got == want
+    }
+    d.said.clear()
+    w.input_with(mut d, .Key { key: .Right }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Key { key: .Left }, show_drawn, hear_drawn)
+    assert d.said.len() == 2
+    assert d.said[0] is .Set(.MicrophoneVolume(61))
+    assert d.said[1] is .Set(.MicrophoneVolume(59))
+}
+
 test "push to talk sits under the microphone, and its rows fit with a key or without one" {
     let page = ui.key("window").child("root").child("settings_page")
     let box = page.child("settings_3").child("voice").child("box")
