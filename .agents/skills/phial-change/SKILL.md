@@ -24,7 +24,9 @@ not shipped yet branches from that one, and its pull request says so with its ba
 
 1. Fix the cause. For anything slow or uneven, measure before and after.
 2. Test it, as below.
-3. Keep each file's line endings, and update `README.md` and `AGENTS.md` where they are no longer true.
+3. Keep each file's line endings, and update `docs/features.md` and `AGENTS.md` where they are no longer true. `README.md`
+   is a short showcase: only what most people would want to see goes there. Its pictures are of made-up games, never of
+   anyone's own clips.
 
 ## Testing
 
