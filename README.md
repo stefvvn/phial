@@ -53,6 +53,7 @@
 - **On the disk**: a view in Settings > Files of what Phial's files take by game, how much is safe, what the automatic clean-up would remove next with **Show them** to narrow the list to those files and star, tag or rename one to keep it, and how fast the disk fills at the rate from the last 28 days
 - **Settings for each game**: one game can differ from the rest in automatic recording, auto clips, the microphone, how many auto clips it keeps, how far back the replay goes, resolution, FPS, bitrate and video codec, under Settings > Games
 - **Separate audio tracks & mic volume**: keep game and microphone on separate tracks, with adjustable mic volume
+- **Choose what you hear**: under Settings > Audio, **Programs** lists what plays sound, each with a switch, so Spotify or Discord stays out of your clips while the game stays in
 - **Push to talk**: under Settings > Audio, the microphone is recorded only while a held key is down and for a moment after, and the key still reaches the game
 - **Not a game**: right-click a clip of a player or another program that Phial took for a game, and it is recorded as the desktop from then on. Settings lists what you picked.
 - **Clips that say what they are**: until you name one, it is headed with what happened and where, such as *Triple kill · Mirage* or *Dragon steal · Ahri*. The files keep their names.

@@ -1,0 +1,154 @@
+/// Programs whose sound the user keeps out of clips, and which processes are listened to then.
+///
+/// Windows gives the sound of everything at once, or that of one process together with all it started. So
+/// with a program left out, the others are recorded one by one, and no sound may come in twice.
+namespace clip
+
+/// A program that is not recorded: its file name in small letters without `.exe`, and what to call it.
+@derive(std.Json, Eq)
+pub struct LeftOut { pub program: str = "", pub name: str = "" }
+
+/// How many are kept. Nobody has that many, but a damaged file may.
+pub const LEFT_OUT_MOST: u64 = 64
+
+/// Without empty ones, and each only once.
+pub fn clean_left_out(raw: [LeftOut]) -> Vec<LeftOut> {
+    let out: Vec<LeftOut> = []
+    for r in raw {
+        let program = program(std.text.ascii_lower_str(r.program.trim()))
+        if program.len() == 0 || is_left_out(out.view_of(), program) || out.len() == LEFT_OUT_MOST { continue }
+        let name = r.name.trim()
+        out.push(LeftOut { name: if name.len() > 0 { name.clone() } else { program.clone() }, program })
+    }
+    out
+}
+
+/// `name` is a program in small letters without `.exe`.
+pub fn is_left_out(all: [LeftOut], name: str) -> bool {
+    for a in all { if a.program == name { return true } }
+    false
+}
+
+/// Leaves a program out, or records it again.
+pub fn turn_left_out(mut all: Vec<LeftOut>, program: str, name: str) {
+    if is_left_out(all.view_of(), program) {
+        all = [a.clone() for a in all if a.program != program]
+    } else {
+        let more = all.clone()
+        more.push(LeftOut { program: program.clone(), name: name.clone() })
+        all = clean_left_out(more.view_of())
+    }
+}
+
+/// `All of them`, `All but Spotify and Discord`, `All but 3`
+pub fn left_out_said(all: [LeftOut]) -> str {
+    match all.len() {
+        0 => "All of them"
+        1 => "All but ${all[0].name}"
+        2 => "All but ${all[0].name} and ${all[1].name}"
+        n => "All but ${n}"
+    }
+}
+
+/// A process that runs: which one started it, when it was started itself (0 when Windows will not say), and
+/// its program in small letters without `.exe`.
+@derive(Eq) pub struct Running { pub pid: u32, pub parent: u32, pub born: i64 = 0, pub program: str }
+
+priv fn find(all: [Running], pid: u32) -> Option<u64> {
+    if pid == 0 { return .None }
+    for i in 0..all.len() { if all[i].pid == pid { return .Some(i) } }
+    .None
+}
+
+/// Windows gives the number of a process that ended to a new one. What is younger than its child did not start it.
+priv fn starter(all: [Running], at: u64) -> Option<u64> {
+    if find(all, all[at].parent) is .Some(up) {
+        if up != at && (all[up].born == 0 || all[at].born == 0 || all[up].born <= all[at].born) { return .Some(up) }
+    }
+    .None
+}
+
+/// The processes to listen to, so that each one of `sounding` is heard once and what is left out is not. `own` is
+/// Phial's recorder, whose sounds belong in no clip.
+///
+/// A process brings what it started with it. So one is passed over when what started it is listened to, and also when
+/// it would bring a program that is left out: better to miss a launcher's click than to record what was turned off.
+pub fn programs_to_hear(all: [Running], sounding: [u32], left_out: [LeftOut], own: u32) -> Vec<u32> {
+    // What would bring something along that is not wanted.
+    let barred: Vec<bool> = Vec.filled(all.len(), false)
+    for i in 0..all.len() {
+        if all[i].pid != own && !is_left_out(left_out, all[i].program) { continue }
+        let at = i
+        // A chain of more than this is a circle.
+        for _ in 0..64u32 {
+            if barred[at] { break }
+            barred[at] = true
+            if starter(all, at) is .Some(up) { at = up } else { break }
+        }
+    }
+    let wanted: Vec<u64> = []
+    for pid in sounding {
+        if find(all, pid) is .Some(i) { if !barred[i] && !wanted.any({ w => w == i }) { wanted.push(i) } }
+    }
+    let out: Vec<u32> = []
+    for i in wanted {
+        let at = i
+        let brought = false
+        for _ in 0..64u32 {
+            let .Some(up) = starter(all, at) else { break }
+            at = up
+            if wanted.any({ w => w == at }) { brought = true; break }
+        }
+        if !brought { out.push(all[i].pid) }
+    }
+    out
+}
+
+test "what is left out is kept tidy, turned on and off, and said in a few words" {
+    let all: Vec<LeftOut> = [LeftOut { program: " Spotify.EXE ", name: " Spotify " }, LeftOut {}, LeftOut { program: "spotify", name: "Again" }, LeftOut { program: "discord" }]
+    let clean = clean_left_out(all.view_of())
+    assert clean == [LeftOut { program: "spotify", name: "Spotify" }, LeftOut { program: "discord", name: "discord" }]
+    assert is_left_out(clean.view_of(), "discord") && !is_left_out(clean.view_of(), "doom")
+    assert left_out_said([]) == "All of them"
+    assert left_out_said(clean.view_of()) == "All but Spotify and discord"
+    turn_left_out(mut clean, "chrome", "Google Chrome")
+    assert left_out_said(clean.view_of()) == "All but 3"
+    turn_left_out(mut clean, "spotify", "Spotify")
+    turn_left_out(mut clean, "chrome", "Google Chrome")
+    assert left_out_said(clean.view_of()) == "All but discord"
+    let many: Vec<LeftOut> = [LeftOut { program: "p${i}" } for i in 0..200u64]
+    assert clean_left_out(many.view_of()).len() == LEFT_OUT_MOST
+}
+
+priv fn one(pid: u32, parent: u32, program: str) -> Running { Running { pid, parent, born: 100 + pid.to_i64(), program: program.clone() } }
+
+test "every program is heard once, and one that is left out not at all" {
+    let out = [LeftOut { program: "spotify", name: "Spotify" }]
+    // Each on its own, without the one that is left out and without Phial.
+    let all = [one(1, 0, "explorer"), one(10, 1, "doom"), one(20, 1, "spotify"), one(21, 20, "spotify"), one(30, 1, "discord"), one(31, 30, "discord"), one(40, 1, "phial")]
+    assert programs_to_hear(all, [10, 21, 31, 40, 10, 99, 0], out, 40) == [10, 31]
+    // Both halves of a tree sound: the upper one brings the lower.
+    assert programs_to_hear(all, [31, 10, 30], out, 40) == [10, 30]
+    // Explorer started all of them, so it would bring Spotify, and is passed over.
+    assert programs_to_hear(all, [1, 10], out, 40) == [10]
+    // It would bring Phial too.
+    assert programs_to_hear(all, [1, 10], [], 40) == [10]
+}
+
+test "a launcher is passed over while a game that is left out runs, whatever was between them" {
+    let all = [one(5, 0, "steam"), one(6, 5, "launcher"), one(7, 6, "doom"), one(8, 5, "steamwebhelper")]
+    assert programs_to_hear(all, [5, 8], [LeftOut { program: "doom" }], 0) == [8]
+    assert programs_to_hear(all, [5, 7, 8], [LeftOut { program: "chess" }], 0) == [5]
+    // What was started by something that is left out is its own program, and stays.
+    assert programs_to_hear(all, [5, 7, 8], [LeftOut { program: "steam" }], 0) == [7, 8]
+}
+
+test "the number of a process that ended is no parent, and a circle ends" {
+    // 9 is younger than the game it seems to have started.
+    let all = [Running { pid: 9, parent: 0, born: 500, program: "spotify" }, Running { pid: 10, parent: 9, born: 200, program: "doom" }, Running { pid: 9000, parent: 10, born: 0, program: "helper" }]
+    assert programs_to_hear(all, [10, 9], [], 0) == [10, 9]
+    assert programs_to_hear(all, [10, 9000], [], 0) == [10]
+    let ring = [Running { pid: 1, parent: 2, program: "a" }, Running { pid: 2, parent: 1, program: "b" }, Running { pid: 3, parent: 3, program: "c" }]
+    assert programs_to_hear(ring, [1, 3], [LeftOut { program: "b" }], 0) == [3]
+    assert programs_to_hear(ring, [3], [LeftOut { program: "x" }], 0) == [3]
+}

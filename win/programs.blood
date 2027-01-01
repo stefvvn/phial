@@ -1,0 +1,102 @@
+/// The programs that play sound, and those that run.
+namespace win
+
+/// The processes that have sound on the output Windows uses, also while they are quiet. Those on other outputs are
+/// not heard by the user there, and programs that mix sound play everything there a second time.
+pub fn sounding() -> Vec<u32> needs { Os, std.Unsafe } {
+    let found: Vec<u32> = []
+    let device = try { pick_device(true, "")? } catch { Error { .. } => return found }
+    let manager: u64 = 0
+    let hr = Call.guid_ctx_out(method(device, IMMDevice_Activate), device, [IID_IAudioSessionManager2], 0x17, 0, mut manager)
+    release(device)
+    if hr < 0 { return found }
+    defer release(manager)
+    let list: u64 = 0
+    if Call.out1(method(manager, IAudioSessionManager2_GetSessionEnumerator), manager, mut list) < 0 { return found }
+    defer release(list)
+    let count: u64 = 0
+    let _ = Call.out1(method(list, IAudioSessionEnumerator_GetCount), list, mut count)
+    for i in 0..count & 0xffff_ffff {
+        let session: u64 = 0
+        if Call.out2(method(list, IAudioSessionEnumerator_GetSession), list, i, mut session) < 0 { continue }
+        let more = query(session, IID_IAudioSessionControl2)
+        release(session)
+        if more == 0 { continue }
+        let pid: u64 = 0
+        let state: u64 = 0
+        let told = Call.out1(method(more, IAudioSessionControl2_GetProcessId), more, mut pid) >= 0
+        let _ = Call.out1(method(more, IAudioSessionControl2_GetState), more, mut state)
+        // Windows' own sounds belong to no process. 2 is AudioSessionStateExpired.
+        let own = Call.i0(method(more, IAudioSessionControl2_IsSystemSoundsSession), more) == 0
+        release(more)
+        let one = (pid & 0xffff_ffff).to_u32()
+        if told && !own && one != 0 && state & 0xffff_ffff != 2 && !found.any({ p => p == one }) { found.push(one) }
+    }
+    found
+}
+
+/// All processes that run, for `clip.programs_to_hear`.
+pub fn running() -> Vec<clip.Running> needs { Os, std.Unsafe } {
+    let all: Vec<clip.Running> = []
+    // TH32CS_SNAPPROCESS
+    let snap = Api.snapshot(2, 0)
+    if snap == 0 || snap == 0xffff_ffff_ffff_ffffu64 { return all }
+    defer { let _ = Api.close(snap) }
+    // A PROCESSENTRY32W: its size, the process at 8, the one that started it at 32, and its name at 44.
+    let entry = zalloc(568)
+    defer Api.mem_free(entry)
+    wr32(entry, 0, 568)
+    if Api.proc_first(snap, entry) == 0 { return all }
+    loop {
+        let pid = rd32(entry, 8)
+        all.push(clip.Running { pid, parent: rd32(entry, 32), born: born(pid), program: clip.program(std.text.ascii_lower_str(narrow_at(entry + 44))) })
+        wr32(entry, 0, 568)
+        if Api.proc_next(snap, entry) == 0 { break }
+    }
+    all
+}
+
+/// When a process was started, or 0 when Windows will not say.
+priv fn born(pid: u32) -> i64 needs { Os, std.Unsafe } {
+    let process = Api.open_process(0x1000, 0, pid)
+    if process == 0 { return 0 }
+    defer { let _ = Api.close(process) }
+    let times = zalloc(32)
+    defer Api.mem_free(times)
+    if Api.process_times(process, times, times + 8, times + 16, times + 24) == 0 { 0 } else { rd64(times, 0).to_i64() }
+}
+
+/// A program that plays sound, as the user knows it. Small letters without `.exe`, and a name.
+@derive(Eq) pub struct Sounding { pub program: str, pub name: str }
+
+/// The programs behind `sounding`, each once. The names of those in `known` are not looked up again.
+pub fn sounding_programs(known: [Sounding]) -> Vec<Sounding> needs { Os, std.Unsafe } {
+    let found: Vec<Sounding> = []
+    for pid in sounding() {
+        let path = process_path(pid)
+        let program = clip.program(std.text.ascii_lower_str(path))
+        if program.len() == 0 || found.any({ f => f.program == program }) { continue }
+        let title = ""
+        for k in known { if k.program == program { title = k.name.clone() } }
+        if title.len() == 0 { title = program_title(path) }
+        found.push(Sounding { name: if title.len() > 0 { title } else { clip.program(path) }, program })
+    }
+    found
+}
+
+/// What the maker of a program calls it, as Windows' volume mixer does. Empty when the file does not say.
+pub fn program_title(path: str) -> str needs { Os, std.Unsafe } {
+    let file = wide(path)
+    let bytes = Api.version_size(file.view_of(), 0)
+    if bytes == 0 || bytes > 1_000_000 { return "" }
+    let info = zalloc(bytes.to_u64())
+    defer Api.mem_free(info)
+    if Api.version_info(file.view_of(), 0, bytes, info) == 0 { return "" }
+    let at: u64 = 0
+    let n: u32 = 0
+    if Api.version_value(info, wide("\\VarFileInfo\\Translation").view_of(), mut at, mut n) == 0 || n < 4 { return "" }
+    let tongue = rd32(at, 0).to_u64()
+    let key = "\\StringFileInfo\\${std.text.fmt_hex_u64(tongue & 0xffff, 4)}${std.text.fmt_hex_u64(tongue >> 16, 4)}\\FileDescription"
+    if Api.version_value(info, wide(key).view_of(), mut at, mut n) == 0 || n == 0 { return "" }
+    narrow_bounded(at, std.num.min(n.to_u64(), 80)).trim().clone()
+}
