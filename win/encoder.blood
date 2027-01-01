@@ -122,8 +122,10 @@ pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, hevc: bool, b
         option(codec, scratch, CODECAPI_AVEncCommonRateControlMode, 1)
         option(codec, scratch, CODECAPI_AVEncCommonMeanBitRate, bps)
         option(codec, scratch, CODECAPI_AVEncCommonMaxBitRate, bps)
-        // One keyframe a second: clips start on them.
-        option(codec, scratch, CODECAPI_AVEncMPVGOPSize, fps)
+        // One keyframe a second, as clips start on them: `submit` asks for each. The encoder's own count is only for
+        // one that does not listen. With the same length as ours it came one picture before, so there were two in a
+        // row every second.
+        option(codec, scratch, CODECAPI_AVEncMPVGOPSize, fps * 2)
         option(codec, scratch, CODECAPI_AVEncMPVDefaultBPictureCount, 0)
     }
 
@@ -188,8 +190,8 @@ priv fn Encoder.feed(mut e: Encoder) needs { Os, std.Unsafe } fails { Error } {
 }
 
 priv fn Encoder.submit(mut e: Encoder, ix: u64, at: i64, duration: i64) needs { Os, std.Unsafe } fails { Error } {
-    // The encoder counts frames, but a still desktop has few of them: ask by the clock as well.
-    if at - e.key_at >= 10_000_000 {
+    // By the clock, as a still desktop has few pictures. 60 of them last a little less than a second.
+    if at - e.key_at >= 10_000_000 - duration / 2 {
         if e.codec != 0 { option(e.codec, e.scratch, CODECAPI_AVEncVideoForceKeyFrame, 1) }
         e.key_at = at
     }
@@ -367,6 +369,41 @@ test "a game after a long still desktop is no larger than the settings say" {
             bytes * 8 / 10
         } catch { Error { .. } => 0 }
         assert got < 4_600_000
+    } }
+}
+
+/// Adds which of the pictures are keyframes.
+priv fn keys_in(got: Vec<Packet>, start: i64, step: i64, mut keys: Vec<i64>) { for p in got { if p.key { keys.push((p.at - start + step / 2) / step) } } }
+
+test "there is one keyframe a second, never two in a row" {
+    provide { std.Unsafe } { provide { Api, Call } {
+        let _ = Api.co_initialize(0, 0)
+        let _ = Api.mf_startup(MF_VERSION, 1)
+        for kind in [(30u32, false), (60, false), (60, true)] {
+            let (fps, hevc) = kind
+            let step = 10_000_000 / fps.to_i64()
+            let keys = try {
+                let gpu = Gpu.open()?
+                let pictures = noisy(gpu, 640, 360, 4)?
+                let start = now()
+                let e = Encoder.open(gpu, 640, 360, fps, 4, hevc, start)?
+                let keys: Vec<i64> = []
+                for i in 0..fps.to_i64() * 5 + 1 {
+                    while !e.ready() { keys_in(e.poll()?, start, step, mut keys); if !e.ready() { Api.sleep(1) } }
+                    let ix = e.next()
+                    let _ = Call.i2(method(gpu.context, ID3D11DeviceContext_CopyResource), gpu.context, e.surfaces[ix], pictures[i.to_u64() % 4])
+                    e.send(ix, start + i * step, step)?
+                }
+                let last = now() + DRAIN_LIMIT
+                while keys.len() < 6 && now() < last { keys_in(e.poll()?, start, step, mut keys); Api.sleep(1) }
+                e.close()
+                for t in pictures { release(t) }
+                gpu.close()
+                keys
+            } catch { Error { .. } => continue }
+            assert keys.len() == 6
+            for i in 0..keys.len() { assert keys[i] == i.to_i64() * fps.to_i64() }
+        }
     } }
 }
 

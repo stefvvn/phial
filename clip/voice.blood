@@ -112,8 +112,9 @@ pub fn VoiceMix.clear(mut v: VoiceMix) { v.mic.clear(); v.chat.clear() }
 pub struct Fft {
     /// Where each input sample goes before `run`.
     pub rev: Vec<u64>
-    pub cos_t: Vec<f32>
-    pub sin_t: Vec<f32>
+    /// The turns of each round one behind the other: those of the round over `half` start at `half - 1`.
+    cos_t: Vec<f32>
+    sin_t: Vec<f32>
 }
 
 pub fn Fft.new() -> Fft {
@@ -125,12 +126,17 @@ pub fn Fft.new() -> Fft {
         rev.push(r)
     }
 
-    let cos_t: Vec<f32> = Vec.with_capacity(VOICE_FFT / 2)
-    let sin_t: Vec<f32> = Vec.with_capacity(VOICE_FFT / 2)
-    for k in 0..VOICE_FFT / 2 {
-        let (s, c) = std.f32.sin_cos(0.0 - std.f32.TAU * k.to_f32() / VOICE_FFT.to_f32())
-        cos_t.push(c)
-        sin_t.push(s)
+    let cos_t: Vec<f32> = Vec.with_capacity(VOICE_FFT)
+    let sin_t: Vec<f32> = Vec.with_capacity(VOICE_FFT)
+    let half: u64 = 1
+    while half < VOICE_FFT {
+        for j in 0..half {
+            let k = j * (VOICE_FFT / 2 / half)
+            let (s, c) = std.f32.sin_cos(0.0 - std.f32.TAU * k.to_f32() / VOICE_FFT.to_f32())
+            cos_t.push(c)
+            sin_t.push(s)
+        }
+        half *= 2
     }
     Fft { rev, cos_t, sin_t }
 }
@@ -138,15 +144,12 @@ pub fn Fft.new() -> Fft {
 /// Transforms `re`/`im` in place. The input must already be in `rev` order.
 pub fn Fft.run(f: Fft, mut re: Vec<f32>, mut im: Vec<f32>) {
     let half: u64 = 1
-    let step: u64 = VOICE_FFT / 2
-    while half < VOICE_FFT {
-        let size = half * 2
+    while half < 8 {
         let base: u64 = 0
         while base < VOICE_FFT {
             for j in 0..half {
-                let tw = j * step
-                let wr = f.cos_t[tw]
-                let wi = f.sin_t[tw]
+                let wr = f.cos_t[half - 1 + j]
+                let wi = f.sin_t[half - 1 + j]
                 let u = base + j
                 let v = u + half
                 let tr = wr * re[v] - wi * im[v]
@@ -156,10 +159,32 @@ pub fn Fft.run(f: Fft, mut re: Vec<f32>, mut im: Vec<f32>) {
                 re[u] += tr
                 im[u] += ti
             }
-            base += size
+            base += half * 2
         }
-        half = size
-        step >>= 1
+        half *= 2
+    }
+    while half < VOICE_FFT {
+        let base: u64 = 0
+        while base < VOICE_FFT {
+            let j: u64 = 0
+            while j < half {
+                let wr = std.simd.f32x8.load_slice(f.cos_t, half - 1 + j)
+                let wi = std.simd.f32x8.load_slice(f.sin_t, half - 1 + j)
+                let u = base + j
+                let v = u + half
+                let (rv, iv) = (std.simd.f32x8.load_slice(re, v), std.simd.f32x8.load_slice(im, v))
+                let (ru, iu) = (std.simd.f32x8.load_slice(re, u), std.simd.f32x8.load_slice(im, u))
+                let tr = std.simd.f32x8.sub(std.simd.f32x8.mul(wr, rv), std.simd.f32x8.mul(wi, iv))
+                let ti = std.simd.f32x8.add(std.simd.f32x8.mul(wr, iv), std.simd.f32x8.mul(wi, rv))
+                std.simd.f32x8.store_slice(std.simd.f32x8.sub(ru, tr), mut re, v)
+                std.simd.f32x8.store_slice(std.simd.f32x8.sub(iu, ti), mut im, v)
+                std.simd.f32x8.store_slice(std.simd.f32x8.add(ru, tr), mut re, u)
+                std.simd.f32x8.store_slice(std.simd.f32x8.add(iu, ti), mut im, u)
+                j += 8
+            }
+            base += half * 2
+        }
+        half *= 2
     }
 }
 
@@ -169,7 +194,20 @@ pub struct Spectrogram {
     hann: Vec<f32>
     fft: Fft
     mels: Vec<MelBand>
+    /// The last picture, and how many samples the sound has gone on since, when that is known.
+    last: Vec<f32> = []
+    gone: Option<u64> = .None
+    padded: Vec<f32> = []
 }
+
+/// The first and the last moments of a picture hear the sound mirrored at its ends, so they are never kept.
+priv const EDGE: u64 = 2
+
+/// The next picture starts `samples` later than it would have.
+pub fn Spectrogram.go_on(mut sp: Spectrogram, samples: u64) { if sp.gone is .Some(n) { sp.gone = .Some(n + samples) } }
+
+/// The next picture is of other sound.
+pub fn Spectrogram.forget(mut sp: Spectrogram) { sp.gone = .None }
 
 priv fn hz_to_mel(hz: f32) -> f32 { 1127.0 * std.f32.ln(1.0 + hz / 700.0) }
 
@@ -210,41 +248,51 @@ pub fn Spectrogram.new() -> Spectrogram {
     Spectrogram { hann, fft: Fft.new(), mels }
 }
 
-/// The picture of two seconds: 128 bands, each a row of 200 moments. Nothing when there are too few samples.
-pub fn Spectrogram.patch(sp: Spectrogram, samples: [f32]) -> Vec<f32> {
-    if samples.len() < VOICE_PATCH_SAMPLES { return [] }
+/// The picture of two seconds: 128 bands, each a row of 200 moments. Nothing when there are too few samples. It is
+/// asked for every half a second, so most of it was in the last one: that is moved, and only the rest worked out.
+pub fn Spectrogram.patch(mut sp: Spectrogram, samples: [f32]) -> [f32] {
+    if samples.len() < VOICE_PATCH_SAMPLES { return sp.last[0..0] }
     let pre_len = VOICE_PATCH_SAMPLES - 1
     let pad = VOICE_FFT / 2
-    let padded = Vec.filled(pre_len + pad * 2, 0.0f32)
-    for i in 0..pre_len { padded[pad + i] = samples[i + 1] - 0.97 * samples[i] }
+    if sp.padded.len() == 0 {
+        sp.padded = Vec.filled(pre_len + pad * 2, 0.0f32)
+        sp.last = Vec.filled(VOICE_MELS * VOICE_PATCH_FRAMES, 0.0f32)
+    }
+    // The moments from `first` to `end` are those of the last picture `by` further on.
+    let (first, end, by) = match std.mem.take(mut sp.gone) {
+        .Some(n) => if n % VOICE_HOP == 0 && n / VOICE_HOP + EDGE * 2 < VOICE_PATCH_FRAMES { (EDGE, VOICE_PATCH_FRAMES - EDGE - n / VOICE_HOP, n / VOICE_HOP) } else { (0u64, 0u64, 0u64) }
+        .None => (0u64, 0u64, 0u64)
+    }
+    if by > 0 { for m in 0..VOICE_MELS { sp.last.copy_within(m * VOICE_PATCH_FRAMES + first, m * VOICE_PATCH_FRAMES + first + by, end - first) } }
+    for i in 0..pre_len { sp.padded[pad + i] = samples[i + 1] - 0.97 * samples[i] }
     // Mirrored at both ends, as `torch.stft` does.
     for k in 0..pad {
-        padded[pad - 1 - k] = padded[pad + 1 + k]
-        padded[pad + pre_len + k] = padded[pad + pre_len - 2 - k]
+        sp.padded[pad - 1 - k] = sp.padded[pad + 1 + k]
+        sp.padded[pad + pre_len + k] = sp.padded[pad + pre_len - 2 - k]
     }
 
-    let out = Vec.filled(VOICE_MELS * VOICE_PATCH_FRAMES, 0.0f32)
     let re = Vec.filled(VOICE_FFT, 0.0f32)
     let im = Vec.filled(VOICE_FFT, 0.0f32)
     let pow = Vec.filled(VOICE_FFT / 2, 0.0f32)
     let win_off: u64 = (VOICE_FFT - VOICE_FRAME) / 2
 
     for t in 0..VOICE_PATCH_FRAMES {
+        if t >= first && t < end { continue }
         for i in 0..VOICE_FFT { re[i] = 0.0; im[i] = 0.0 }
         let base_s = t * VOICE_HOP + win_off
-        for n in 0..VOICE_FRAME { re[sp.fft.rev[win_off + n]] = padded[base_s + n] * sp.hann[n] }
+        for n in 0..VOICE_FRAME { re[sp.fft.rev[win_off + n]] = sp.padded[base_s + n] * sp.hann[n] }
 
         sp.fft.run(mut re, mut im)
 
         for k in 0..VOICE_FFT / 2 { pow[k] = re[k] * re[k] + im[k] * im[k] }
         for m in 0..VOICE_MELS {
-            let band = sp.mels[m]
             let sum: f32 = 0.0
-            for i in 0..band.weights.len() { sum += pow[band.first + i] * band.weights[i] }
-            out[m * VOICE_PATCH_FRAMES + t] = (std.f32.ln(sum + 0.000_01) + 4.5) * 0.2
+            for i in 0..sp.mels[m].weights.len() { sum += pow[sp.mels[m].first + i] * sp.mels[m].weights[i] }
+            sp.last[m * VOICE_PATCH_FRAMES + t] = (std.f32.ln(sum + 0.000_01) + 4.5) * 0.2
         }
     }
-    out
+    sp.gone = .Some(0)
+    sp.last.view_of()
 }
 
 // ---- The network ------------------------------------------------------------------------------
@@ -404,6 +452,19 @@ priv fn apply_act_f32(v: f32, act: u8) -> f32 {
     else { v }
 }
 
+/// Adds `n` weights to `row` as what they stand for. `n` is a multiple of 8.
+priv fn widen(weights: [u8], at: u64, n: u64, scale: f32, mut row: Vec<f32>, to: u64) {
+    let s = std.simd.f32x8.splat(scale)
+    let i: u64 = 0
+    while i < n {
+        let w = weights[at + i..at + i + 8]
+        let eight: [i32; 8] = [0; 8]
+        for k in 0..8u64 { eight[k] = w[k].to_i32() << 24 >> 24 }
+        std.simd.f32x8.store_slice(std.simd.f32x8.mul(std.simd.i32x8.to_f32(std.simd.i32x8.from_array(eight)), s), mut row, to + i)
+        i += 8
+    }
+}
+
 /// The sum of the products of `a` from `a_off` on and `b`, `n` of them, which is a multiple of 8.
 priv fn dot8(a: [f32], a_off: u64, b: [f32], n: u64) -> f32 {
     let acc0 = std.simd.f32x8.splat(0.0)
@@ -468,10 +529,10 @@ priv fn dw_layer(inp: [f32], h: u64, w: u64, ch: u64, kernel: u64, stride: u64, 
     let oh = (h + kernel - 1 - kernel) / stride + 1
     let ow = (w + kernel - 1 - kernel) / stride + 1
     let taps = kernel * kernel
-    wf.clear()
+    if wf.len() < taps * ch { wf = Vec.filled(taps * ch, 0.0f32) }
     for k in 0..taps {
         let base = k * ch
-        for c in 0..ch { wf.push(i8_f32(op.weights[base + c]) * op.scales[c]) }
+        for c in 0..ch { wf[base + c] = i8_f32(op.weights[base + c]) * op.scales[c] }
     }
     let need = oh * ow * ch
     if out.len() < need { out = Vec.filled(need, 0.0f32) }
@@ -482,28 +543,47 @@ priv fn dw_layer(inp: [f32], h: u64, w: u64, ch: u64, kernel: u64, stride: u64, 
     for r in 0..oh {
         for col in 0..ow {
             let dst = (r * ow + col) * ch
+            // The part of the kernel that is over the picture.
+            let (top, left) = ((r * stride).to_i64() - pad, (col * stride).to_i64() - pad)
+            let (kh0, kw0) = (std.num.max(0 - top, 0).to_u64(), std.num.max(0 - left, 0).to_u64())
+            let (kh1, kw1) = (std.num.min(h.to_i64() - top, kernel.to_i64()).to_u64(), std.num.min(w.to_i64() - left, kernel.to_i64()).to_u64())
             let c: u64 = 0
-            while c < ch {
-                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(op.biases, c), mut out, dst + c)
-                c += 8
-            }
-            for kh in 0..kernel {
-                let ir = (r * stride + kh).to_i64() - pad
-                if ir < 0 || ir >= h.to_i64() { continue }
-                for kw in 0..kernel {
-                    let ic = (col * stride + kw).to_i64() - pad
-                    if ic < 0 || ic >= w.to_i64() { continue }
-                    let src = (ir.to_u64() * w + ic.to_u64()) * ch
-                    let woff = (kh * kernel + kw) * ch
-                    let c: u64 = 0
-                    while c < ch {
-                        let acc = std.simd.f32x8.load_slice(out, dst + c)
-                        let xv = std.simd.f32x8.load_slice(inp, src + c)
-                        let wv = std.simd.f32x8.load_slice(wf, woff + c)
-                        std.simd.f32x8.store_slice(std.simd.f32x8.fma(xv, wv, acc), mut out, dst + c)
-                        c += 8
+            // Sums stay in the processor until they are whole, those of 32 channels side by side.
+            while c + 32 <= ch {
+                let s0 = std.simd.f32x8.load_slice(op.biases, c)
+                let s1 = std.simd.f32x8.load_slice(op.biases, c + 8)
+                let s2 = std.simd.f32x8.load_slice(op.biases, c + 16)
+                let s3 = std.simd.f32x8.load_slice(op.biases, c + 24)
+                for kh in kh0..kh1 {
+                    let row = (top + kh.to_i64()).to_u64() * w
+                    for kw in kw0..kw1 {
+                        let src = (row + (left + kw.to_i64()).to_u64()) * ch + c
+                        let x = inp[src..src + 32]
+                        let woff = (kh * kernel + kw) * ch + c
+                        let k = wf[woff..woff + 32]
+                        s0 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, 0), std.simd.f32x8.load_slice(k, 0), s0)
+                        s1 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, 8), std.simd.f32x8.load_slice(k, 8), s1)
+                        s2 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, 16), std.simd.f32x8.load_slice(k, 16), s2)
+                        s3 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, 24), std.simd.f32x8.load_slice(k, 24), s3)
                     }
                 }
+                std.simd.f32x8.store_slice(s0, mut out, dst + c)
+                std.simd.f32x8.store_slice(s1, mut out, dst + c + 8)
+                std.simd.f32x8.store_slice(s2, mut out, dst + c + 16)
+                std.simd.f32x8.store_slice(s3, mut out, dst + c + 24)
+                c += 32
+            }
+            while c < ch {
+                let sum = std.simd.f32x8.load_slice(op.biases, c)
+                for kh in kh0..kh1 {
+                    let row = (top + kh.to_i64()).to_u64() * w
+                    for kw in kw0..kw1 {
+                        let src = (row + (left + kw.to_i64()).to_u64()) * ch + c
+                        sum = std.simd.f32x8.fma(std.simd.f32x8.load_slice(inp, src), std.simd.f32x8.load_slice(wf, (kh * kernel + kw) * ch + c), sum)
+                    }
+                }
+                std.simd.f32x8.store_slice(sum, mut out, dst + c)
+                c += 8
             }
             if act == ACT_RELU {
                 let c: u64 = 0
@@ -525,25 +605,60 @@ priv fn dw_layer(inp: [f32], h: u64, w: u64, ch: u64, kernel: u64, stride: u64, 
     }
 }
 
-/// A 1x1 convolution, which mixes the channels of each pixel.
+/// A 1x1 convolution, which mixes the channels of each pixel. Four of those that come out are made at once, as the
+/// processor can add up eight sums while it waits for the first.
 priv fn pw_layer(inp: [f32], pixels: u64, in_ch: u64, out_ch: u64, act: u8, op: Op, mut out: Vec<f32>, mut wrow: Vec<f32>) {
     let need = pixels * out_ch
     if out.len() < need { out = Vec.filled(need, 0.0f32) }
-    for co in 0..out_ch {
-        wrow.clear()
-        let sc = op.scales[co]
-        let base = co * in_ch
-        for ci in 0..in_ch { wrow.push(i8_f32(op.weights[base + ci]) * sc) }
-        let b = op.biases[co]
+    if wrow.len() < in_ch * 4 { wrow = Vec.filled(in_ch * 4, 0.0f32) }
+    let co: u64 = 0
+    while co + 4 <= out_ch {
+        for k in 0..4u64 { widen(op.weights, (co + k) * in_ch, in_ch, op.scales[co + k], mut wrow, k * in_ch) }
+        let (wa, wb, wc, wd) = (wrow[0..in_ch], wrow[in_ch..in_ch * 2], wrow[in_ch * 2..in_ch * 3], wrow[in_ch * 3..in_ch * 4])
         for p in 0..pixels {
-            let v = dot8(inp, p * in_ch, wrow, in_ch) + b
-            out[p * out_ch + co] = apply_act_f32(v, act)
+            let x = inp[p * in_ch..(p + 1) * in_ch]
+            let zero = std.simd.f32x8.splat(0.0)
+            let (a0, a1, b0, b1) = (zero, zero, zero, zero)
+            let (c0, c1, d0, d1) = (zero, zero, zero, zero)
+            let i: u64 = 0
+            while i + 16 <= in_ch {
+                let x0 = std.simd.f32x8.load_slice(x, i)
+                let x1 = std.simd.f32x8.load_slice(x, i + 8)
+                a0 = std.simd.f32x8.fma(x0, std.simd.f32x8.load_slice(wa, i), a0)
+                a1 = std.simd.f32x8.fma(x1, std.simd.f32x8.load_slice(wa, i + 8), a1)
+                b0 = std.simd.f32x8.fma(x0, std.simd.f32x8.load_slice(wb, i), b0)
+                b1 = std.simd.f32x8.fma(x1, std.simd.f32x8.load_slice(wb, i + 8), b1)
+                c0 = std.simd.f32x8.fma(x0, std.simd.f32x8.load_slice(wc, i), c0)
+                c1 = std.simd.f32x8.fma(x1, std.simd.f32x8.load_slice(wc, i + 8), c1)
+                d0 = std.simd.f32x8.fma(x0, std.simd.f32x8.load_slice(wd, i), d0)
+                d1 = std.simd.f32x8.fma(x1, std.simd.f32x8.load_slice(wd, i + 8), d1)
+                i += 16
+            }
+            if i < in_ch {
+                let x0 = std.simd.f32x8.load_slice(x, i)
+                a0 = std.simd.f32x8.fma(x0, std.simd.f32x8.load_slice(wa, i), a0)
+                b0 = std.simd.f32x8.fma(x0, std.simd.f32x8.load_slice(wb, i), b0)
+                c0 = std.simd.f32x8.fma(x0, std.simd.f32x8.load_slice(wc, i), c0)
+                d0 = std.simd.f32x8.fma(x0, std.simd.f32x8.load_slice(wd, i), d0)
+            }
+            let to = p * out_ch + co
+            out[to] = apply_act_f32(std.simd.f32x8.reduce_add(std.simd.f32x8.add(a0, a1)) + op.biases[co], act)
+            out[to + 1] = apply_act_f32(std.simd.f32x8.reduce_add(std.simd.f32x8.add(b0, b1)) + op.biases[co + 1], act)
+            out[to + 2] = apply_act_f32(std.simd.f32x8.reduce_add(std.simd.f32x8.add(c0, c1)) + op.biases[co + 2], act)
+            out[to + 3] = apply_act_f32(std.simd.f32x8.reduce_add(std.simd.f32x8.add(d0, d1)) + op.biases[co + 3], act)
         }
+        co += 4
+    }
+    while co < out_ch {
+        widen(op.weights, co * in_ch, in_ch, op.scales[co], mut wrow, 0)
+        for p in 0..pixels { out[p * out_ch + co] = apply_act_f32(dot8(inp, p * in_ch, wrow, in_ch) + op.biases[co], act) }
+        co += 1
     }
 }
 
 /// Makes each channel stronger or weaker by what all of them are like on average.
 priv fn se_layer(mut buf: Vec<f32>, pixels: u64, ch: u64, sq_ch: u64, fc1: Op, fc2: Op, mut wrow: Vec<f32>) {
+    if wrow.len() < ch { wrow = Vec.filled(ch, 0.0f32) }
     let pool = Vec.filled(ch, 0.0f32)
     for p in 0..pixels {
         let base = p * ch
@@ -560,20 +675,14 @@ priv fn se_layer(mut buf: Vec<f32>, pixels: u64, ch: u64, sq_ch: u64, fc1: Op, f
 
     let sq = Vec.with_capacity(sq_ch)
     for co in 0..sq_ch {
-        wrow.clear()
-        let sc = fc1.scales[co]
-        let base = co * ch
-        for ci in 0..ch { wrow.push(i8_f32(fc1.weights[base + ci]) * sc) }
+        widen(fc1.weights, co * ch, ch, fc1.scales[co], mut wrow, 0)
         let v = dot8(pool, 0, wrow, ch) + fc1.biases[co]
         sq.push(if v > 0.0 { v } else { 0.0 })
     }
 
     let gain = Vec.with_capacity(ch)
     for co in 0..ch {
-        wrow.clear()
-        let sc = fc2.scales[co]
-        let base = co * sq_ch
-        for ci in 0..sq_ch { wrow.push(i8_f32(fc2.weights[base + ci]) * sc) }
+        widen(fc2.weights, co * sq_ch, sq_ch, fc2.scales[co], mut wrow, 0)
         let v = dot8(sq, 0, wrow, sq_ch) + fc2.biases[co]
         gain.push(1.0 / (1.0 + std.f32.exp(0.0 - v)))
     }
@@ -603,11 +712,9 @@ priv fn add_inplace(mut dst: Vec<f32>, src: [f32], n: u64) {
 
 priv fn linear_layer(inp: [f32], in_ch: u64, out_ch: u64, act: u8, op: Op, mut wrow: Vec<f32>) -> Vec<f32> {
     let out: Vec<f32> = Vec.with_capacity(out_ch)
+    if wrow.len() < in_ch { wrow = Vec.filled(in_ch, 0.0f32) }
     for co in 0..out_ch {
-        wrow.clear()
-        let sc = op.scales[co]
-        let base = co * in_ch
-        for ci in 0..in_ch { wrow.push(i8_f32(op.weights[base + ci]) * sc) }
+        widen(op.weights, co * in_ch, in_ch, op.scales[co], mut wrow, 0)
         let v = dot8(inp, 0, wrow, in_ch) + op.biases[co]
         out.push(apply_act_f32(v, act))
     }
@@ -621,7 +728,7 @@ pub fn VoiceModel.predict(m: VoiceModel, patch: [f32]) -> Scores {
     let w: u64 = (VOICE_PATCH_FRAMES + 1) / 2
     let buf_a: Vec<f32> = Vec.filled(h * w * 32, 0.0f32)
     let buf_b: Vec<f32> = Vec.filled(h * w * 32, 0.0f32)
-    let scratch: Vec<f32> = Vec.with_capacity(25 * 384)
+    let scratch: Vec<f32> = Vec.filled(25 * 384, 0.0f32)
     let last_ch = m.c0_ch
 
     for b in m.blocks {
@@ -690,6 +797,33 @@ test "the picture of a sound is the one the network was trained on" {
     assert std.f32.abs(mean - (-1.194372)) < 0.001
     assert std.f32.abs(patch[0] - (-1.402573)) < 0.001
     assert std.f32.abs(patch[64 * VOICE_PATCH_FRAMES + 100] - (-1.402583)) < 0.001
+}
+
+test "a picture that goes on from the last one is the same as one made anew" {
+    let sig: Vec<f32> = Vec.with_capacity(VOICE_PATCH_SAMPLES * 4)
+    let seed: u32 = 2_463_534_242
+    for i in 0..VOICE_PATCH_SAMPLES * 4 {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5
+        let t = i.to_f32() / 32_000.0
+        sig.push(0.3 * std.f32.sin(std.f32.TAU * (200.0 + 90.0 * t) * t) + 0.1 * ((seed & 65_535).to_f32() / 32_768.0 - 1.0))
+    }
+    let sp = Spectrogram.new()
+    let at: u64 = 0
+    // Half a second, a quiet part that was passed over, so far that nothing stays, a length between two moments,
+    // and the same again.
+    for step in [0u64, 16_000, 16_000, 32_000, 64_000, 16_000, 1_000, 0, 320] {
+        sp.go_on(step / 2)
+        sp.go_on(step - step / 2)
+        at += step
+        let part = sig[at..at + VOICE_PATCH_SAMPLES]
+        let new = Spectrogram.new()
+        assert sp.patch(part) == new.patch(part)
+    }
+    // Other sound after a break has nothing of what was before.
+    sp.forget()
+    sp.go_on(16_000)
+    let new = Spectrogram.new()
+    assert sp.patch(sig[0..VOICE_PATCH_SAMPLES]) == new.patch(sig[0..VOICE_PATCH_SAMPLES])
 }
 
 test "from 48 to 32 kHz, what is too high is gone and the rest stays" {
