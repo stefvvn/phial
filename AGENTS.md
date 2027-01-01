@@ -123,8 +123,9 @@ The programs talk through window messages and a page of shared memory (`win/ipc.
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
 
 Kills and deaths come from the games themselves (`clip/marks.blood`, `clip/lol.blood`, `clip/wow.blood`). For Counter-Strike the
-recorder puts `gamestate_integration_phial.cfg` in the game's `cfg` folder and listens on 127.0.0.1, port 47625
-(`recorder/marks.blood`); to try it without the game, post reports like those in the tests of `clip/marks.blood`. League of Legends
+recorder puts `gamestate_integration_phial.cfg` in the game's `cfg` folder (with a persisted per-install `"auth"` token from
+`gsi.token` beside `settings.json`, `win.gsi_token`) and listens on 127.0.0.1, port 47625
+(`recorder/marks.blood`); to try it without the game, post reports like those in the tests of `clip/marks.blood` with that token in `"auth":{"token":"..."}`. League of Legends
 is asked at `https://127.0.0.1:2999/liveclientdata/allgamedata` while a match is on (`recorder/lol.blood`), and also
 tells of dragons, Baron, towers, inhibitors and the end. World of Warcraft is followed by tailing `Logs\WoWCombatLog*.txt`
 beside the running game (`recorder/wow.blood`) in Retail format, for boss kills and wipes, Mythic+, Arena, deaths and PvP kills.

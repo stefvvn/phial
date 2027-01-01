@@ -33,6 +33,35 @@ pub fn release(obj: u64) needs { Os, std.Unsafe } {
     if obj != 0 { let _ = Call.i0(method(obj, 2), obj) }
 }
 
+/// Releases every non-zero COM pointer in `objs`.
+pub fn release_all(objs: [u64]) needs { Os, std.Unsafe } {
+    for i in 0..objs.len() { release(objs[i]) }
+}
+
+/// Frees memory from `zalloc`, when there is any.
+pub fn free_if(p: u64) needs { Os } {
+    if p != 0 { Api.mem_free(p) }
+}
+
+/// Closes a Windows handle, when it is not zero.
+pub fn close_if(h: u64) needs { Os } {
+    if h != 0 { let _ = Api.close(h) }
+}
+
+/// Closes a WinHTTP handle, when it is not zero.
+pub fn http_close_if(h: u64) needs { Os } {
+    if h != 0 { let _ = Api.http_close(h) }
+}
+
+/// Closes and releases a WinRT object, when it is not zero.
+pub fn close_winrt_if(obj: u64) needs { Os, std.Unsafe } {
+    if obj != 0 {
+        let c = query(obj, IID_IClosable)
+        if c != 0 { let _ = Call.i0(method(c, IClosable_Close), c); release(c) }
+        release(obj)
+    }
+}
+
 pub fn add_ref(obj: u64) needs { Os, std.Unsafe } {
     if obj != 0 { let _ = Call.i0(method(obj, 1), obj) }
 }
@@ -65,10 +94,26 @@ pub fn narrow_at(p: u64) -> str needs { Os, std.Unsafe } {
     std.utf16.utf16_to_utf8_lossy(units.view_of())
 }
 
+/// The NUL-terminated UTF-16 text at `p`, reading at most `max` UTF-16 units in a single pass.
+pub fn narrow_bounded(p: u64, max: u64) -> str needs { std.Unsafe } {
+    if p == 0 || max == 0 { return "" }
+    let ptr = std.ffi.Ptr.from_raw<u16>(p)
+    let units: Vec<u16> = []
+    for i in 0..max {
+        let u = ptr.read_at(i)
+        if u == 0 { break }
+        units.push(u)
+    }
+    std.utf16.utf16_to_utf8_lossy(units.view_of())
+}
+
 /// Copies `s` to `p` as NUL-terminated UTF-16, at most `max` units with the NUL.
 pub fn put_wide(p: u64, s: str, max: u64) needs { std.Unsafe } {
+    if max == 0 { return }
     let units = std.utf16.utf8_to_utf16(s)
     let n = std.num.min(units.len(), max - 1)
+    // Do not split a UTF-16 surrogate pair when truncating.
+    if n < units.len() && n > 0 && units[n - 1] >= 0xd800 && units[n - 1] <= 0xdbff { n -= 1 }
     for i in 0..n { wr16(p, i * 2, units[i]) }
     wr16(p, n * 2, 0)
 }
@@ -109,4 +154,31 @@ pub fn now() -> i64 needs { Os } {
     let _ = Api.qpc(mut c)
     let _ = Api.qpf(mut f)
     c / f * 10_000_000 + c % f * 10_000_000 / f
+}
+
+test "bounded UTF-16 text stops at its limit and keeps surrogate pairs whole" {
+    provide { std.Unsafe } { provide { Api, Call } {
+        let p = zalloc(64)
+        defer Api.mem_free(p)
+        for i in 0..8u64 { wr16(p, i * 2, (0x41 + i).to_u16()) }
+        assert narrow_bounded(p, 0) == ""
+        assert narrow_bounded(0, 8) == ""
+        assert narrow_bounded(p, 4) == "ABCD"
+        assert narrow_bounded(p, 8) == "ABCDEFGH"
+        wr16(p, 3 * 2, 0)
+        assert narrow_bounded(p, 8) == "ABC"
+        let q = zalloc(64)
+        defer Api.mem_free(q)
+        wr16(q, 0, 0x4141)
+        put_wide(q, "abc", 0)
+        assert std.ffi.Ptr.from_raw<u16>(q).read() == 0x4141u16
+        put_wide(q, "a\u{1f600}b", 3)
+        assert narrow_bounded(q, 3) == "a"
+        put_wide(q, "a\u{1f600}b", 4)
+        assert narrow_bounded(q, 4) == "a\u{1f600}"
+        put_wide(q, "a\u{1f600}b", 5)
+        assert narrow_bounded(q, 5) == "a\u{1f600}b"
+        put_wide(q, "\u{1f600}", 2)
+        assert narrow_bounded(q, 2) == ""
+    } }
 }

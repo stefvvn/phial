@@ -214,7 +214,34 @@ pub fn join_clips(parts: [Movie]) -> Option<Movie> {
         })
     }
     let j = join_movies(norm)
-    .Some(join_notes(parts, j))
+    .Some(reconcile_meta(parts, j))
+}
+
+/// Keeps the chunk-aligned marks, notes and waveform from `join_movies` while reconciling shared
+/// clip metadata (`place`, match summaries, `program`) across parts.
+priv fn reconcile_meta(parts: [Movie], move joined: Movie) -> Movie {
+    let n = parts.len()
+    if n == 0 { return joined }
+    let first = parts[0]
+    let place = true
+    let summary = true
+    let wow = true
+    let program = true
+    for i in 1..n {
+        if first.place != parts[i].place { place = false }
+        if first.summary != parts[i].summary { summary = false }
+        if first.wow_summary != parts[i].wow_summary { wow = false }
+        if first.program != parts[i].program { program = false }
+    }
+    joined.place = if place { first.place.clone() } else { "" }
+    joined.summary = if summary { first.summary.clone() } else { .None }
+    joined.wow_summary = if wow { first.wow_summary.clone() } else { .None }
+    joined.program = if program { first.program.clone() } else { "" }
+    joined.auto = ""
+    joined.session = false
+    joined.focus_from = 0
+    joined.focus_to = 0
+    joined
 }
 
 /// Puts the marks, notes, waveform and shared facts of trimmed parts onto a film made from them,
@@ -420,7 +447,7 @@ priv fn join_movies_wave(parts: [Movie]) -> Option<Wave> {
             for b in w.voice { voice.push(b) }
         }
         // A part is not a whole number of steps long, and what is over must not add up from join to join.
-        length += p.to - p.from
+        length += std.num.max(p.to - p.from, 0)
         let steps = ((length * hz.to_i64() + SECOND / 2) / SECOND).to_u64()
         game.truncate(std.num.min(steps, game.len()))
         voice.truncate(std.num.min(steps, voice.len()))
@@ -762,4 +789,28 @@ test "the waveform and the marks stay beside the picture after many joins" {
     let kill = 28 * SECOND / 10 + 9 * (31 * SECOND / 10) + SECOND / 10
     assert j.marks.len() == 2 && j.marks[0].at - j.from == kill
     assert w.game[(kill * 4 / SECOND).to_u64()] == 100 || w.game[(kill * 4 / SECOND).to_u64() + 1] == 100
+}
+
+test "a reversed part does not wrap the joined waveform length" {
+    let only = Movie { from: 2 * SECOND, to: SECOND }
+    only.wave = .Some(Wave { hz: 4, has_voice: false, game: [1u8, 2], voice: [0u8, 0] })
+    assert join_movies_wave([only]).is_none()
+    let a = Movie { from: 0, to: SECOND }
+    a.wave = .Some(Wave { hz: 4, has_voice: false, game: [1u8, 2, 3, 4], voice: [0u8, 0, 0, 0] })
+    let b = Movie { from: 5 * SECOND, to: 4 * SECOND }
+    b.wave = .Some(Wave { hz: 4, has_voice: false, game: [9u8, 8, 7, 6], voice: [0u8, 0, 0, 0] })
+    let .Some(w) = join_movies_wave([a, b]) else { assert false; return }
+    assert w.hz == 4 && w.game.len() == 4 && w.voice.len() == 4
+    assert w.game[0] == 1 && w.game[3] == 4
+}
+
+test "joining clips keeps marks placed by the second part's key frame" {
+    let a = made_movie(4, 2, 2)
+    let b = made_movie(6, 2, 2).cut(3 * SECOND, 5 * SECOND)
+    b.marks = [Mark { at: 4 * SECOND, what: .Kill }]
+    assert b.from == 3 * SECOND && b.streams[0].chunks[0].start == 2 * SECOND
+    let .Some(j) = join_clips([a, b]) else { assert false; return }
+    assert j.from == 0 && j.to == 7 * SECOND
+    assert j.marks == [Mark { at: 6 * SECOND, what: .Kill }]
+    assert j.notes.len() == 0 && !j.session && j.auto.len() == 0
 }

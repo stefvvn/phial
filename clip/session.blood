@@ -71,7 +71,9 @@ pub fn Follow.look_match(mut f: Follow, now: i64, on: bool, game: u32, here: boo
                 f.match_since = since
                 return .Start(start_from)
             }
-            if f.match_since != 0 && since != f.match_since {
+            if f.match_since == 0 {
+                f.match_since = since
+            } else if since != f.match_since {
                 f.match_since = since
                 return .Restart { stop_at: now, start_from }
             }

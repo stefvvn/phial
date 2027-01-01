@@ -129,6 +129,7 @@ priv fn resolve(s: Settings, program: str, name: str) -> GameSettings {
         || key == "cs2" && (is_refused(s.not_games, program, "Counter-Strike Global Offensive") || is_refused(s.not_games, program, "Counter-Strike 2"))
         || key == "dota2" && is_refused(s.not_games, "dota2.exe", "Dota 2")
         || key == "rocketleague" && is_refused(s.not_games, "rocketleague.exe", "Rocket League")
+        || key == "league of legends" && is_refused(s.not_games, program, "League of Legends")
     if refused { return global }
     for p in s.profiles {
         if game_key(p.program) != key { continue }

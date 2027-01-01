@@ -64,9 +64,10 @@ pub fn avc_config(params: Vec<Vec<u8>>) -> Vec<u8> {
     let sps: Vec<u8> = []
     let pps: Vec<u8> = []
     for p in params {
+        if p.len() == 0 { continue }
         if p[0] & 31 == 7 { sps = p.clone() } else { pps = p.clone() }
     }
-    if sps.len() < 4 { return out }
+    if sps.len() < 4 || pps.len() == 0 { return out }
     out.push_bytes([1u8, sps[1], sps[2], sps[3], 0xff, 0xe1])
     out.push_u16_be(sps.len().to_u16())
     out.push_bytes(sps)
@@ -83,7 +84,10 @@ pub fn hevc_config(params: Vec<Vec<u8>>) -> Vec<u8> {
     let out: Vec<u8> = []
     // The profile, tier and level are bytes 3 to 14 of the SPS, once emulation bytes are removed.
     let ptl: Vec<u8> = []
+    let valid: Vec<Vec<u8>> = []
     for p in params {
+        if p.len() == 0 { continue }
+        valid.push(p.clone())
         if p[0] >> 1 & 63 == 33 {
             let raw = unescape(p)
             if raw.len() >= 15 { ptl = raw[3..15].to_vec() }
@@ -94,8 +98,8 @@ pub fn hevc_config(params: Vec<Vec<u8>>) -> Vec<u8> {
     out.push_bytes(ptl)
     // No spatial segmentation or parallelism hints, 4:2:0, 8 bits, one temporal layer, 4-byte lengths.
     out.push_bytes([0xf0u8, 0, 0xfc, 0xfd, 0xf8, 0xf8, 0, 0, 0x0f])
-    out.push(params.len().to_u8())
-    for p in params {
+    out.push(valid.len().to_u8())
+    for p in valid {
         out.push(0x80 | p[0] >> 1 & 63)
         out.push_u16_be(1)
         out.push_u16_be(p.len().to_u16())

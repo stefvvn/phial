@@ -22,7 +22,7 @@ priv const VOID_HEAD: u64 = 9
 priv const CLUSTER_START: u64 = 18
 priv const BLOCK_START: u64 = 9
 
-@derive(Copy, Eq) priv struct Waiting { at: i64, size: u32, key: bool, quiet: bool }
+@derive(Copy, Eq) priv struct Waiting { at: i64, size: u32, key: bool, quiet: bool, filled: bool = false }
 
 /// The frames of one stream that are not in the file yet.
 priv struct Lane { frames: Vec<Waiting> = [], data: Vec<u8> = [], next: u64 = 0, byte: u64 = 0, clock: i64 = 0, begun: bool = false, heard: i64 = 0 }
@@ -46,6 +46,7 @@ pub fn Weave.add(mut w: Weave, which: u64, samples: [Sample], data: [u8], quiet:
     let at: u64 = 0
     for i in 0..samples.len() {
         let s = samples[i]
+        if s.size == 0 { continue }
         if at + s.size.to_u64() > data.len() { break }
         at += s.size.to_u64()
         w.lanes[which].frames.push(Waiting { at: s.at, size: s.size, key: which > 0 || i == 0, quiet })
@@ -92,7 +93,7 @@ priv fn Lane.peek(mut l: Lane, sound: bool, edge: i64) -> Option<Waiting> {
     while l.next < l.frames.len() && l.frames[l.next].at < (if l.begun { l.clock - AAC } else { l.clock }) { l.byte += l.frames[l.next].size.to_u64(); l.next += 1 }
     let there = l.next < l.frames.len() && l.frames[l.next].at < edge
     let until = if there { l.frames[l.next].at } else { edge }
-    if until - l.clock >= AAC * 3 / 2 { return .Some(Waiting { at: l.clock, size: 0, key: true, quiet: true }) }
+    if until - l.clock >= AAC * 3 / 2 { return .Some(Waiting { at: l.clock, size: 0, key: true, quiet: true, filled: true }) }
     if there { .Some(l.frames[l.next]) } else { .None }
 }
 
@@ -113,17 +114,20 @@ priv fn Weave.flush(mut w: Weave, edge: i64, mut out: Vec<u8>) {
         let ms = file_ms(f.at, origin)
         let from = w.lanes[i].byte
         // One that Phial fills in has no bytes of its own.
-        let filled = f.size == 0
+        let filled = f.filled
         let packet = if filled { hush[0..hush.len()] } else { w.lanes[i].data[from..from + f.size.to_u64()] }
         if c.body.len() == 0 { c.start_ms = ms }
-        if !c.append((i + 1).to_u8(), ms, f.key, packet) {
+        let added = c.append((i + 1).to_u8(), ms, f.key, packet)
+        if !added {
             close_cluster(std.mem.take(mut c), std.mem.take(mut table), mut out)
             c.start_ms = ms
-            let _ = c.append((i + 1).to_u8(), ms, f.key, packet)
+            added = c.append((i + 1).to_u8(), ms, f.key, packet)
         }
-        table.push(i.to_u8() | (if f.key { 0x40u8 } else { 0u8 }) | (if f.quiet { 0x80u8 } else { 0u8 }))
-        table.push_u64_be(f.at.to_u64())
-        table.push_u32_be(packet.len().to_u32())
+        if added {
+            table.push(i.to_u8() | (if f.key { 0x40u8 } else { 0u8 }) | (if f.quiet { 0x80u8 } else { 0u8 }))
+            table.push_u64_be(f.at.to_u64())
+            table.push_u32_be(packet.len().to_u32())
+        }
         w.lanes[i].begun = true
         w.lanes[i].clock = f.at + if i == 0 { SECOND / 60 } else { AAC }
         if !filled { w.lanes[i].byte = from + f.size.to_u64(); w.lanes[i].next += 1 }
@@ -314,11 +318,13 @@ pub fn mkv_size(d: [u8]) -> Option<(u32, u32)> {
                             let vk = ek + fh
                             while vk < vend {
                                 let .Some((vid, vh, vs)) = ebml_at(d, vk) else { break }
-                                if vk + vh + vs > vend || vs > 8 { break }
-                                let val: u64 = 0
-                                for i in 0..vs { val = val << 8 | d[vk + vh + i].to_u64() }
-                                if vid == 0xb0 { w = val.to_u32() }
-                                if vid == 0xba { h = val.to_u32() }
+                                if vk + vh + vs > vend { break }
+                                if (vid == 0xb0 || vid == 0xba) && vs <= 8 {
+                                    let val: u64 = 0
+                                    for i in 0..vs { val = val << 8 | d[vk + vh + i].to_u64() }
+                                    if vid == 0xb0 { w = val.to_u32() }
+                                    if vid == 0xba { h = val.to_u32() }
+                                }
                                 vk += vh + vs
                             }
                         }
@@ -691,8 +697,9 @@ pub fn mkv_blocks(d: [u8]) -> Vec<(u64, u64, bool, u64, u64)> {
             let k = at + head
             while k < at + head + size {
                 let .Some((what, h, n)) = ebml_at(d, k) else { break }
-                if what == 0xe7 { start = be64(d, k + h) }
-                if what == 0xa3 { out.push(((d[k + h] & 0x7f).to_u64(), start + (be32(d, k + h) >> 8 & 0xffff).to_u64(), d[k + h + 3] & 0x80 != 0, k + h + 4, n - 4)) }
+                if h + n > at + head + size - k { break }
+                if what == 0xe7 && n >= 8 { start = be64(d, k + h) }
+                if what == 0xa3 && n >= 4 { out.push(((d[k + h] & 0x7f).to_u64(), start + (be32(d, k + h) >> 8 & 0xffff).to_u64(), d[k + h + 3] & 0x80 != 0, k + h + 4, n - 4)) }
                 k += h + n
             }
         }
@@ -748,7 +755,7 @@ pub fn mkv_picture_seconds(d: [u8]) -> Option<f64> {
                 if what == 0xe7 {
                     let v: u64 = 0
                     for i in 0..std.num.min(n, 8) { v = v << 8 | d[k + h + i].to_u64() }
-                    base = v.to_i64()
+                    if v <= 0x00ff_ffff_ffff_ffffu64 { base = v.to_i64() }
                 } else if what == 0xa3 && n >= 4 && video > 0 {
                     if (d[k + h] & 0x7f).to_u64() == video {
                         let raw = (be32(d, k + h) >> 8 & 0xffff).to_i64()
@@ -906,4 +913,46 @@ test "a picture lasts as long as most do" {
     let at = [0i64, 166_667, 333_333, 500_000, 1_000_000, 1_166_667]
     let all: Vec<Sample> = [Sample { at: t, size: 1 } for t in at]
     assert picture_every(all) == 16_666_700 && picture_every([]) == 16_666_667
+}
+
+test "a zero-byte sample is skipped and does not stall the weave" {
+    let w = weave(1)
+    let samples: Vec<Sample> = [Sample { at: 0, size: 1 }, Sample { at: SECOND / 60, size: 0 }]
+    let data: Vec<u8> = [5u8]
+    let first = w.add(0, samples.view_of(), data.view_of(), false)
+    let rest = w.rest(2 * SECOND)
+    let all: Vec<u8> = []
+    all.push_bytes(first)
+    all.push_bytes(rest)
+    let blocks = woven(all)
+    assert blocks.len() == 1 && blocks[0].0 == 1 && blocks[0].1 == 0
+    let empty = weave(1)
+    let zero: Vec<Sample> = [Sample { at: 0, size: 0 }]
+    let no_data: Vec<u8> = []
+    let none = empty.add(0, zero.view_of(), no_data.view_of(), false)
+    let after = empty.rest(SECOND)
+    assert none.len() == 0 && after.len() == 0
+}
+
+test "an MKV size is read past a long colour element" {
+    let col: Vec<u8> = []
+    ebml_uint(mut col, 0x55b1, 1)
+    ebml_uint(mut col, 0x55b9, 2)
+    ebml_uint(mut col, 0x55ba, 1)
+    ebml_uint(mut col, 0x55bb, 1)
+    assert col.len() > 8
+    let video: Vec<u8> = []
+    ebml_elem(mut video, 0x55b0, col)
+    ebml_uint(mut video, 0xb0, 1920)
+    ebml_uint(mut video, 0xba, 1080)
+    let track: Vec<u8> = []
+    ebml_uint(mut track, 0x83, 1)
+    ebml_elem(mut track, 0xe0, video)
+    let tracks: Vec<u8> = []
+    ebml_elem(mut tracks, 0xae, track)
+    let body: Vec<u8> = []
+    ebml_elem(mut body, 0x1654_ae6b, tracks)
+    let file: Vec<u8> = mkv_ebml()
+    ebml_elem(mut file, 0x1853_8067, body)
+    assert mkv_size(file.view_of()) == .Some((1920, 1080))
 }

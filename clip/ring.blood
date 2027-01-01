@@ -144,7 +144,7 @@ pub fn Ring.reached(r: Ring, at: i64) -> bool { r.newest() >= at && (r.audio.blo
 /// Seconds of video held, up to the window.
 pub fn Ring.seconds(r: Ring) -> u64 {
     let start = if r.video.blocks.front() is .Some(b) { b.start } else { return 0 }
-    (std.num.min(r.newest() - start, r.window) / SECOND).to_u64()
+    (std.num.min(std.num.max(r.newest() - start, 0), r.window) / SECOND).to_u64()
 }
 
 /// Which blocks hold the time from `from` to the newest frame, as `(first, end)` block numbers.

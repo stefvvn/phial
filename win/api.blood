@@ -17,6 +17,7 @@ pub shareable extern service Api {
     fn process_image_name(process: u64, flags: u32, @ptr mut name: [u16], mut len: u32) -> i32 = "QueryFullProcessImageNameW";
     fn close(handle: u64) -> i32 = "CloseHandle";
     fn create_mutex(sec: u64, owner: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
+    fn release_mutex(handle: u64) -> i32 = "ReleaseMutex";
     fn last_error() -> u32 = "GetLastError";
     fn open_adapter(ask: u64) -> i32 = "D3DKMTOpenAdapterFromLuid";
     fn query_adapter(ask: u64) -> i32 = "D3DKMTQueryAdapterInfo";
@@ -35,7 +36,9 @@ pub shareable extern service Api {
     fn set_timer(timer: u64, mut due: i64, period: i32, done: u64, arg: u64, resume: i32) -> i32 = "SetWaitableTimer";
     fn create_event(sec: u64, manual: i32, initial: i32, name: u64) -> u64 = "CreateEventW";
     fn set_event(event: u64) -> i32 = "SetEvent";
+    fn reset_event(event: u64) -> i32 = "ResetEvent";
     fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    fn wait_many(count: u32, @ptr handles: [u64], all: i32, ms: u32) -> u32 = "WaitForMultipleObjects";
     fn module_handle(name: u64) -> u64 = "GetModuleHandleW";
     fn module_file_name(module: u64, @ptr mut out: [u16], n: u32) -> u32 = "GetModuleFileNameW";
     fn disk_room(@ptr dir: [u16], mut free: u64, total: u64, all_free: u64) -> i32 = "GetDiskFreeSpaceExW";
@@ -171,6 +174,9 @@ pub shareable extern service Api {
     fn http_timeouts(handle: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts";
     fn http_add_headers(request: u64, @ptr headers: [u16], len: u32, how: u32) -> i32 = "WinHttpAddRequestHeaders";
     fn http_write(request: u64, @ptr data: [u8], n: u32, mut written: u32) -> i32 = "WinHttpWriteData";
+    fn http_write_ptr(request: u64, data: u64, n: u32, written: u64) -> i32 = "WinHttpWriteData";
+    fn http_read_ptr(request: u64, out: u64, n: u32, got: u64) -> i32 = "WinHttpReadData";
+    fn http_callback(handle: u64, cb: u64, flags: u32, reserved: u64) -> u64 = "WinHttpSetStatusCallback";
     fn http_header_text(request: u64, info: u32, name: u64, @ptr mut out: [u16], mut bytes: u32, index: u64) -> i32 = "WinHttpQueryHeaders";
 
     // a file read in pieces while others may still rename or delete it

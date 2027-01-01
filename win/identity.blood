@@ -59,7 +59,13 @@ pub fn load_settings() -> clip.Settings needs { Os, std.Unsafe, std.sys.Fs } {
     let (released, released_text) = settings_text(settings_of(false))
     let s = clip.loaded_settings(released, released_text, used_before(false) || used_before(true))
     // Beside the clips folder the user picked, and not in it.
-    if s.folder.len() > 0 { s.folder = "${s.folder} Dev" }
+    if s.folder.len() > 0 {
+        let base = clip.tidy_folder(s.folder)
+        while base.len() > 0 && (base.byte(base.len() - 1) == '\\' || base.byte(base.len() - 1) == '/') {
+            base = base[0..base.len() - 1].clone()
+        }
+        s.folder = if base.len() == 2 && base.byte(1) == ':' { "${base}\\Phial Dev" } else if base.len() > 0 { "${base} Dev" } else { "" }
+    }
     move s
 }
 
@@ -76,12 +82,24 @@ priv fn write_settings_at(path: str, s: clip.Settings) -> bool needs { std.sys.F
 /// first. False when it did not work, and then the file is as it was.
 pub fn write_whole(path: str, text: str) -> bool needs { std.sys.Fs } {
     let part = "${path}.part"
-    try {
+    let ok = try {
         std.sys.Fs.make_dir_all(folder_of(path))?
-        std.sys.Fs.write(part, std.bytes.of_str(text))?
-        std.sys.Fs.rename(part, path)?
-        true
+        let file = std.sys.Fs.open(part, .ReadWriteCreateTrunc)?
+        let wrote = try {
+            std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+            std.sys.Fs.sync(file, .Stable)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        std.sys.Fs.close_quiet(move file)
+        if wrote {
+            std.sys.Fs.rename(part, path)?
+            true
+        } else {
+            false
+        }
     } catch { std.sys.IoError { .. } => false }
+    if !ok { let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false } }
+    ok
 }
 
 priv fn stars_path() -> str needs { Os, std.Unsafe } { "${folder_of(settings_path())}\\stars.json" }
@@ -174,8 +192,26 @@ priv fn load_troubles_at(path: str) -> Option<Vec<clip.Trouble>> needs { std.sys
     clip.read_troubles(text)
 }
 
+/// Serializes cross-process reads/writes of `troubles.json` so recorder and library cannot collide on `.part`.
+priv fn with_troubles_lock(work: || -> bool) -> bool needs { Os } {
+    let m = Api.create_mutex(0, 0, wide("Local\\PhialTroubles").view_of())
+    if m == 0 { return false }
+    let w = Api.wait(m, 2000)
+    if w != 0 && w != 0x80 {
+        let _ = Api.close(m)
+        return false
+    }
+    let out = work()
+    let _ = Api.release_mutex(m)
+    let _ = Api.close(m)
+    out
+}
+
 /// False when it did not work.
-pub fn save_troubles(all: [clip.Trouble]) -> bool needs { Os, std.Unsafe, std.sys.Fs } { save_troubles_at(troubles_path(), all) }
+pub fn save_troubles(all: [clip.Trouble]) -> bool needs { Os, std.Unsafe, std.sys.Fs } {
+    let path = troubles_path()
+    with_troubles_lock({ => save_troubles_at(path, all) })
+}
 
 priv fn save_troubles_at(path: str, all: [clip.Trouble]) -> bool needs { std.sys.Fs } {
     write_whole(path, clip.troubles_text(all))
@@ -183,7 +219,9 @@ priv fn save_troubles_at(path: str, all: [clip.Trouble]) -> bool needs { std.sys
 
 /// Adds one failure to the file, silent when it cannot. A file that cannot be read is left alone.
 pub fn append_trouble(kind: clip.TroubleKind, why: str, game: str) -> bool needs { Os, std.Unsafe, std.sys.Fs } {
-    append_trouble_at(troubles_path(), unix_time(), kind, why, game)
+    let path = troubles_path()
+    let at = unix_time()
+    with_troubles_lock({ => append_trouble_at(path, at, kind, why, game) })
 }
 
 priv fn append_trouble_at(path: str, at: i64, kind: clip.TroubleKind, why: str, game: str) -> bool needs { std.sys.Fs } {
@@ -210,6 +248,34 @@ pub fn art_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_path())
 
 /// Temporary cache folder for compressed Discord clipboard exports.
 pub fn discord_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_path())}\\discord" }
+
+/// Whether `t` is 32 to 64 ASCII hex characters, as a game state integration token is.
+priv fn is_gsi_token(t: str) -> bool {
+    if t.len() < 32 || t.len() > 64 { return false }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false }
+    }
+    true
+}
+
+/// The token games send with their reports, kept per install at `path`. A missing or damaged
+/// file gets a new one of 16 random bytes in 32 lowercase hex characters, written whole.
+pub fn gsi_token_at(path: str) -> str needs { Api, std.sys.Fs } {
+    let raw = try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => Option<str>.None }
+    if raw is .Some(text) {
+        let kept = text.trim()
+        if is_gsi_token(kept) { return kept.clone() }
+    }
+    let .Some(bytes) = random(16) else { return "" }
+    let token = ""
+    for b in bytes { token.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
+    if !write_whole(path, token.clone()) { return "" }
+    token
+}
+
+/// The token games send with their reports, in the settings folder of this install.
+pub fn gsi_token() -> str needs { Os, std.Unsafe, std.sys.Fs } { gsi_token_at("${folder_of(settings_path())}\\gsi.token") }
 
 test "a program's folder" {
     assert folder_of("C:\\a\\b.exe") == "C:\\a" && folder_of("b.exe") == ""
@@ -363,6 +429,33 @@ test "failures are kept whole in a file, a damaged one is left alone, and no tem
         let .Some(gone) = load_troubles_at(path) else { assert false; return }
         assert gone.len() == 0
     }
+}
+
+test "the game report token is made once and kept in hex" {
+    provide { std.sys.Host } { provide { win.Api } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_gsi")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\Phial\\gsi.token"
+        let first = gsi_token_at(path.clone())
+        assert first.len() == 32
+        for i in 0..first.len() {
+            let b = first.byte(i)
+            assert (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+        }
+        assert gsi_token_at(path.clone()) == first
+        // A damaged file is replaced by a fresh valid token.
+        let broken: Vec<u8> = []
+        broken.push_str("not-a-token")
+        std.sys.Fs.write(path.clone(), broken)?
+        let second = gsi_token_at(path.clone())
+        assert second.len() == 32 && second != "not-a-token"
+        // A longer valid token is kept as it is.
+        let long = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let raw: Vec<u8> = []
+        raw.push_str(long)
+        std.sys.Fs.write(path.clone(), raw)?
+        assert gsi_token_at(path) == long
+    } }
 }
 
 /// Only local post-game totals, separate for dev installs.

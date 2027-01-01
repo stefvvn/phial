@@ -6,7 +6,7 @@ namespace library
 pub struct Outgoing { pub at: i64, pub body: str }
 
 /// Sends them in order until one cannot be. Tells the time of the last that is dealt with, or 0, and how it ended.
-pub fn send_reports(all: Vec<Outgoing>) -> (i64, clip.Delivery) needs { win.Os, std.Unsafe } {
+pub fn send_reports(all: Vec<Outgoing>) -> (i64, clip.Delivery) needs { win.Os, win.HttpCb, std.Unsafe } {
     let through: i64 = 0
     let how = clip.Delivery.Later
     let web = win.Web.open(true)
@@ -23,7 +23,6 @@ pub fn send_reports(all: Vec<Outgoing>) -> (i64, clip.Delivery) needs { win.Os, 
 priv fn post_report(web: win.Web, body: str) -> Option<u32> needs { win.Os, std.Unsafe } {
     let .Some(r) = web.request("POST", clip.SENTRY_HOST, 443, clip.SENTRY_PATH) else { return .None }
     defer r.done()
-    defer win.stop_request(r.handle)
     let bytes = std.bytes.of_str(body)
     if r.send(clip.sentry_headers(), bytes.len()) { let _ = r.write(bytes.view_of()) }
     if r.reply() is .Some(answer) { .Some(answer.status) } else { .None }

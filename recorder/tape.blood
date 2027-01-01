@@ -42,8 +42,10 @@ pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
         }
         if reel.session { tidy(s, 0) }
         if why.len() > 0 {
-            s.page.set_text(.Error, why.clone())
-            s.page.set(.Trouble, s.page.get(.Trouble) + 1)
+            s.control.with { mut c =>
+                s.page.set_text(.Error, why.clone())
+                s.page.set(.Trouble, s.page.get(.Trouble) + 1)
+            }
             let kind = clip.kind_for(.Recording, why.clone())
             note_trouble(s, kind, why, game)
             // The sound of its end, for who is looking at a game.
@@ -282,6 +284,15 @@ priv fn follow(s: Shared, file: std.os.Fd, mut t: clip.Tape, move reached: Reach
 priv fn next_piece(mut r: clip.Ring, mut at: Reached, all: bool, turns: Option<Vec<clip.Turn>>, mut out: Vec<u8>) -> Piece {
     if r.starts != at.starts { return .Restarted }
     let spare: u64 = if all { 0 } else { 1 }
+    // Protect every pending block across all active tracks (even one waiting on `spare`),
+    // so a lagging audio track cannot be evicted while video advances.
+    let hold = Option<(clip.Part, i64)>.None
+    sooner(r.video, .Picture, at.video, 0, mut hold)
+    sooner(r.audio, .Mix, at.audio, 0, mut hold)
+    if at.split {
+        sooner(r.game_audio, .Game, at.game, 0, mut hold)
+        sooner(r.mic_audio, .Voice, at.voice, 0, mut hold)
+    }
     // In order of time, so sound stays near its picture.
     let first = Option<(clip.Part, i64)>.None
     sooner(r.video, .Picture, at.video, spare, mut first)
@@ -291,7 +302,8 @@ priv fn next_piece(mut r: clip.Ring, mut at: Reached, all: bool, turns: Option<V
         sooner(r.mic_audio, .Voice, at.voice, spare, mut first)
     }
     let .Some((part, start)) = first else { return .Nothing }
-    r.tape = start
+    // Protect lagging tracks for up to 30 s without letting a permanently stopped split track pin the ring forever.
+    r.tape = if hold is .Some((_, oldest)) { std.num.max(std.num.min(oldest, start), start - 30 * clip.SECOND) } else { start }
     let as_hybrid = if at.origin is .Some(origin) { Option<(i64, u32)>.Some((origin, at.pieces + 1)) } else { Option<(i64, u32)>.None }
     let piece = match part {
         .Picture => take_piece(r.video, part, mut at.video, turns, as_hybrid, mut out)
@@ -305,13 +317,15 @@ priv fn next_piece(mut r: clip.Ring, mut at: Reached, all: bool, turns: Option<V
 
 /// Makes `first` block `next` of `t`, if it is there and starts before the one in `first`.
 priv fn sooner(t: clip.Track, part: clip.Part, next: u64, spare: u64, mut first: Option<(clip.Part, i64)>) {
-    if next + spare >= t.next() { return }
-    let .Some(b) = t.blocks.get(next - t.first) else { return }
+    let idx = if next < t.first { t.first } else { next }
+    if idx + spare >= t.next() { return }
+    let .Some(b) = t.blocks.get(idx - t.first) else { return }
     if first is .Some((_, start)) { if start <= b.start { return } }
     first = .Some((part, b.start))
 }
 
 priv fn take_piece(t: clip.Track, part: clip.Part, mut next: u64, turns: Option<Vec<clip.Turn>>, as_hybrid: Option<(i64, u32)>, mut out: Vec<u8>) -> Piece {
+    if next < t.first { next = t.first }
     let .Some(b) = t.blocks.get(next - t.first) else { return .Nothing }
     next += 1
     if turns is .Some(all) {

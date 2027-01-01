@@ -152,9 +152,9 @@ priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Un
                 mic_wanted = percent.to_f32() / 100.0
                 if !listens { ear.heard.clear() }
                 let want_sep = sound && mic && sep || split
-                if want_sep && game_enc.is_none() {
-                    game_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None }
-                    mic_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None }
+                if want_sep && (game_enc.is_none() || mic_enc.is_none()) {
+                    if game_enc.is_none() { game_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None } }
+                    if mic_enc.is_none() { mic_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None } }
                 } else if !want_sep {
                     if std.mem.take(mut game_enc) is .Some(e) { e.close() }
                     if std.mem.take(mut mic_enc) is .Some(e) { e.close() }
@@ -213,6 +213,7 @@ priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Un
                     wave_bucket = bucket
                     wave_g_peak = 0.0
                     wave_m_peak = 0.0
+                    wave_has_voice = false
                 }
                 if g_peak > wave_g_peak { wave_g_peak = g_peak }
                 if m_peak > wave_m_peak { wave_m_peak = m_peak }

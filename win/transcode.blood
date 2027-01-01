@@ -292,11 +292,15 @@ pub fn transcode(
         wr64(scratch, 32, 0)
         wr64(scratch, 40, 0)
         let rhr = Call.i6(method(reader, IMFSourceReader_ReadSample), reader, SR_ANY_STREAM, 0, scratch + 16, scratch + 24, scratch + 32, scratch + 40)
-        if rhr < 0 { break }
+        ok(rhr, "read the clip")?
         let stream_ix = rd32(scratch, 16).to_u64()
         let flags = rd32(scratch, 24)
         let ts = rd64(scratch, 32).to_i64()
         let sample = rd64(scratch, 40)
+        if flags & 1 != 0 {
+            release(sample)
+            fail Error { what: "read the clip", hr: 0x8000_4005u32 }
+        }
 
         let eof = flags & SR_EOF_DC != 0
         if sample == 0 {
@@ -358,7 +362,11 @@ pub fn transcode(
                 let from = sample_time(at)
                 let _ = Call.i1(method(sample, IMFSample_SetSampleTime), sample, from.to_u64())
                 let _ = Call.i1(method(sample, IMFSample_SetSampleDuration), sample, (sample_time(at + frames) - from).to_u64())
-                let _ = Call.i2(method(writer, IMFSinkWriter_WriteSample), writer, asink, sample)
+                let awhr = Call.i2(method(writer, IMFSinkWriter_WriteSample), writer, asink, sample)
+                if awhr < 0 {
+                    release(sample)
+                    fail Error { what: "encode audio frame", hr: awhr.to_u32() }
+                }
                 a_end = .Some(at + frames)
             }
         }
@@ -398,27 +406,57 @@ priv fn abs_i32(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
 
 /// The stride of a packed NV12 sample from its length, the pitch of its 2D buffer and the stride
 /// the decoder named. The sample's rows include any a decoder added, e.g. 1088 for 1080.
-priv fn nv12_stride(len: u64, w: u64, h: u64, pitch: i32, named: i32) -> u64 {
-    if len == 0 || w == 0 || h == 0 { return w }
+/// Returns None if no valid even-row NV12 layout matches, rather than guessing and shearing frames.
+priv fn nv12_stride(len: u64, w: u64, h: u64, pitch: i32, named: i32) -> Option<u64> {
+    if len == 0 || w == 0 || h == 0 { return .None }
     let a = abs_i32(pitch).to_u64()
     let b = abs_i32(named).to_u64()
     let c = (w + 15) / 16 * 16
     let d = (w + 31) / 32 * 32
     let e = (w + 63) / 64 * 64
-    for s in [a, b, w, c, d, e] {
+    let f = (w + 127) / 128 * 128
+    let g = (w + 255) / 256 * 256
+    // `IMFMediaBuffer::Lock` returns a contiguous layout (preferring `named` / `w` / standard alignments over GPU 2D pitch).
+    for s in [b, w, c, d, e, f, g, a] {
         if s >= w && s > 0 && len * 2 % (s * 3) == 0 {
             let rows = len * 2 / (s * 3)
-            if rows >= h && rows % 2 == 0 { return s }
+            if rows >= h && rows % 2 == 0 { return .Some(s) }
         }
     }
-    w
+    .None
 }
 
-/// Copies the chosen part of one decoded NV12 sample into a new sample of the output's size, with `covers` black.
-priv fn shape_sample(sample: u64, shape: clip.Shape, covers: [clip.Cover], named_stride: i32, scratch: u64, ts: i64, duration: i64) -> u64 needs { Os, std.Unsafe } fails { Error } {
-    let buf: u64 = 0
-    ok(Call.out2(method(sample, IMFSample_GetBufferByIndex), sample, 0, mut buf), "read a video frame")?
-    if buf == 0 { fail Error { what: "read a video frame", hr: 0x8000_4005u32 } }
+/// Copies the NV12 picture out of `buf` as `(bytes, stride, rows)`. Takes the whole buffer in one
+/// lock through `IMF2DBuffer2::Lock2DSize` when it is top-down and contiguous, else falls back to
+/// `IMFMediaBuffer::Lock`.
+priv fn read_frame(buf: u64, w: u64, h: u64, named_stride: i32, scratch: u64) -> (Vec<u8>, u64, u64) needs { Os, std.Unsafe } fails { Error } {
+    let p2d2 = query(buf, IID_IMF2DBuffer2)
+    if p2d2 != 0 {
+        wr64(scratch, 120, 0)
+        wr32(scratch, 128, 0)
+        wr64(scratch, 136, 0)
+        wr32(scratch, 144, 0)
+        // MF2DBuffer_LockFlags_Read
+        if Call.i5(method(p2d2, IMF2DBuffer2_Lock2DSize), p2d2, 1, scratch + 120, scratch + 128, scratch + 136, scratch + 144) >= 0 {
+            let scan0 = rd64(scratch, 120)
+            let p = rd32(scratch, 128).to_i32()
+            let buf_start = rd64(scratch, 136)
+            let buf_len = rd32(scratch, 144).to_u64()
+            let shaped = p > 0 && scan0 != 0 && scan0 == buf_start && p.to_u64() >= w && buf_len > 0 && buf_len * 2 % (p.to_u64() * 3) == 0
+            if shaped {
+                let r = buf_len * 2 / (p.to_u64() * 3)
+                if r >= h && r % 2 == 0 {
+                    let raw = Vec.zeroed_u8(buf_len)
+                    let _ = Api.copy_out(mut raw.view_of_mut(), scan0, buf_len)
+                    let _ = Call.i0(method(p2d2, IMF2DBuffer_Unlock2D), p2d2)
+                    release(p2d2)
+                    return (raw, p.to_u64(), r)
+                }
+            }
+            let _ = Call.i0(method(p2d2, IMF2DBuffer_Unlock2D), p2d2)
+        }
+        release(p2d2)
+    }
     let pitch: i32 = 0
     let p2d = query(buf, IID_IMF2DBuffer)
     if p2d != 0 {
@@ -434,22 +472,33 @@ priv fn shape_sample(sample: u64, shape: clip.Shape, covers: [clip.Cover], named
     wr32(scratch, 144, 0)
     wr32(scratch, 148, 0)
     let lhr = Call.i3(method(buf, IMFMediaBuffer_Lock), buf, scratch + 136, scratch + 144, scratch + 148)
-    if lhr < 0 { release(buf); fail Error { what: "read a video frame", hr: lhr.to_u32() } }
+    if lhr < 0 { fail Error { what: "read a video frame", hr: lhr.to_u32() } }
     let ptr = rd64(scratch, 136)
     let len = rd32(scratch, 148).to_u64()
-    let (sw, sh) = shape.scaled()
-    let w = sw.to_u64()
-    let h = sh.to_u64()
-    let stride = nv12_stride(len, w, h, pitch, named_stride)
-    let rows = if stride > 0 { len * 2 / (stride * 3) } else { 0 }
-    if stride < w || rows < h || stride * rows * 3 / 2 > len {
+    let .Some(stride) = nv12_stride(len, w, h, pitch, named_stride) else {
         let _ = Call.i0(method(buf, IMFMediaBuffer_Unlock), buf)
-        release(buf)
+        fail Error { what: "read a video frame", hr: 0x8000_4005u32 }
+    }
+    let rows = len * 2 / (stride * 3)
+    if stride < w || rows < h || stride * rows * 3 / 2 != len {
+        let _ = Call.i0(method(buf, IMFMediaBuffer_Unlock), buf)
         fail Error { what: "read a video frame", hr: 0x8000_4005u32 }
     }
     let src = Vec.zeroed_u8(len)
     let _ = Api.copy_out(mut src.view_of_mut(), ptr, len)
     let _ = Call.i0(method(buf, IMFMediaBuffer_Unlock), buf)
+    (src, stride, rows)
+}
+
+/// Copies the chosen part of one decoded NV12 sample into a new sample of the output's size, with `covers` black.
+priv fn shape_sample(sample: u64, shape: clip.Shape, covers: [clip.Cover], named_stride: i32, scratch: u64, ts: i64, duration: i64) -> u64 needs { Os, std.Unsafe } fails { Error } {
+    let buf: u64 = 0
+    ok(Call.out2(method(sample, IMFSample_GetBufferByIndex), sample, 0, mut buf), "read a video frame")?
+    if buf == 0 { fail Error { what: "read a video frame", hr: 0x8000_4005u32 } }
+    let (sw, sh) = shape.scaled()
+    let (src, stride, rows) = try {
+        read_frame(buf, sw.to_u64(), sh.to_u64(), named_stride, scratch)?
+    } catch { Error { what, hr } => { release(buf); fail Error { what, hr } } }
     release(buf)
     let out = match shape {
         .Crop(u) => u.copy_nv12(src.view_of(), stride, rows)

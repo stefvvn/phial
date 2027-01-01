@@ -278,15 +278,17 @@ pub fn Tape.open(head: [u8]) -> Option<Tape> {
         return .Some(Tape { movie: Movie { from, streams }, size: a.end, data: 0, container: .Mkv, session: flags & 1 != 0, short: flags & 8 != 0, quiet: [a.silent], about: a.told.clone(), every: a.every, weave, index: a.index })
     }
     let .Some(first) = box_at(head, 0) else { return .None }
+    if first.2 > head.len() { return .None }
     let .Some(about) = box_at(head, first.2) else { return .None }
+    if about.0 != "free" || about.2 < about.1 || about.2 > head.len() - first.2 { return .None }
     let data = first.2 + about.2
-    if about.0 != "free" || data > head.len() { return .None }
     let .Some((flags, from, streams)) = told_in(head[first.2 + about.1..data]) else { return .None }
+    if head.len() - data < 16 { return .None }
     let size = data + 16
     let hybrid = flags & 4 != 0
     if hybrid {
         let .Some(index) = box_at(head, size) else { return .None }
-        if index.0 != "moov" { return .None }
+        if index.0 != "moov" || index.2 > head.len() - size { return .None }
         size += index.2
     }
     .Some(Tape { movie: Movie { from, streams }, size, data, container: if hybrid { .Hybrid } else { .Classic }, session: flags & 1 != 0 })
@@ -316,8 +318,8 @@ pub fn tape_next(d: [u8]) -> Option<(u64, u64)> {
     // No piece is shorter than its box and a count.
     if head != 8 || d.len() < 12 || whole < 12 { return .None }
     if kind == "free" {
-        let .Some((inside, _, size)) = box_at(d, 8) else { return .None }
-        if size < 12 || size + 8 != whole { return .None }
+        let .Some((inside, ih, size)) = box_at(d, 8) else { return .None }
+        if ih != 8 || size < 12 || size > whole - 8 || size + 8 != whole { return .None }
         if is_note(inside) { return .Some((whole, whole)) }
         if stream_of(inside).is_none() || d.len() < 24 { return .None }
         let n = be32(d, 16).to_u64()

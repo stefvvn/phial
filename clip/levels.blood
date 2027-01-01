@@ -80,8 +80,11 @@ pub fn Limiter.process(mut l: Limiter, samples: [f32], mut out: Vec<f32>) {
     let frames = samples.len() / 2
     let cap = LIMIT_LOOKAHEAD + 1
     for i in 0..frames {
-        let left = samples[i * 2]
-        let right = samples[i * 2 + 1]
+        let raw_l = samples[i * 2]
+        let raw_r = samples[i * 2 + 1]
+        // Sanitize NaN and ±Inf so damaged input cannot poison the deque or output.
+        let left = if raw_l >= -1_000_000.0 && raw_l <= 1_000_000.0 { raw_l } else { 0.0f32 }
+        let right = if raw_r >= -1_000_000.0 && raw_r <= 1_000_000.0 { raw_r } else { 0.0f32 }
         let at = l.fed.to_i64()
         let slot = l.write * 2
         l.delay[slot] = left
@@ -90,11 +93,11 @@ pub fn Limiter.process(mut l: Limiter, samples: [f32], mut out: Vec<f32>) {
         let al = if left < 0.0 { 0.0 - left } else { left }
         let ar = if right < 0.0 { 0.0 - right } else { right }
         let peak = if al > ar { al } else { ar }
+        // Expire entries that have left the look-ahead window before pushing, so `q_len` never exceeds `cap`.
+        l.queue_expire(at - LIMIT_LOOKAHEAD.to_i64())
         l.queue_push(at, peak)
         l.fed += 1
         if l.fed <= LIMIT_LOOKAHEAD { continue }
-        let now = l.fed.to_i64() - 1 - LIMIT_LOOKAHEAD.to_i64()
-        l.queue_expire(now)
         let future = l.queue_max()
         let desired = if future > LIMIT_CEIL { LIMIT_CEIL / future } else { 1.0 }
         if !l.started {
@@ -280,4 +283,43 @@ test "disk room for a sound-level copy counts both the temporary sound and the c
     assert levels_room_ok(need, need) && !levels_room_ok(need - 1, need)
     assert levels_room_ok(0xffff_ffff_ffff, need)
     assert levels_need(0, 0.0) == LEVELS_MARGIN + 3 * 8192 * 2
+}
+
+test "the limiter stays bounded through a long decaying loud run" {
+    let frames = 400u64
+    let input: Vec<f32> = Vec.with_capacity(frames * 2)
+    for i in 0..frames {
+        let v = 2.0 - i.to_f32() * (1.0 / frames.to_f32())
+        input.push(v)
+        input.push(v)
+    }
+    let limiter = Limiter.new()
+    let out: Vec<f32> = []
+    limiter.process(input.view_of(), mut out)
+    limiter.finish(mut out)
+    assert out.len() == input.len()
+    for x in out {
+        assert x >= -LIMIT_CEIL - 0.001 && x <= LIMIT_CEIL + 0.001
+    }
+}
+
+test "the limiter sanitizes NaN and infinite samples" {
+    let zero = 0.0f32
+    let nan = zero / zero
+    let inf = 1.0f32 / zero
+    assert !std.f32.is_finite(nan) && !std.f32.is_finite(inf)
+    let input: Vec<f32> = []
+    for i in 0..600u64 {
+        if i % 5 == 0 { input.push(nan); input.push(inf) }
+        else if i % 7 == 0 { input.push(0.0 - inf); input.push(nan) }
+        else { input.push(0.3); input.push(0.0 - 0.2) }
+    }
+    let limiter = Limiter.new()
+    let out: Vec<f32> = []
+    limiter.process(input.view_of(), mut out)
+    limiter.finish(mut out)
+    assert out.len() == input.len()
+    for x in out {
+        assert std.f32.is_finite(x) && x >= -LIMIT_CEIL - 0.001 && x <= LIMIT_CEIL + 0.001
+    }
 }
