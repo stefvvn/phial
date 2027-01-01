@@ -1061,6 +1061,68 @@ test "updates are on a page of their own, which can be picked in the narrowest w
     }
 }
 
+test "an update is offered where it was looked for, and in the header on every other page" {
+    let root = ui.key("window").child("root")
+    let row = root.child("settings_page").child("settings_7").child("about").child("box").child("row")
+    let new = Release { version: "0.10.136", file: "a.nupkg", sha256: "", bytes: 1000, tag: "v0.10.136" }
+    for size in [[760.0f32, 600.0], [1280.0, 800.0]] {
+        for builds in [false, true] {
+            let d = Drawn { s: State { host: 0, version: "0.10.135", settings: clip.Settings { builds }, page: .Settings, settings_tab: TAB_ABOUT } }
+            let w = drawn_at(d, size)
+            assert w.rect_of(row.child("note")).is_none()
+            // Nothing moves while it looks, nor when there is nothing or it fails.
+            let .Some(check) = w.rect_of(row.child("check")) else { assert false; return }
+            let .Some(title) = w.rect_of(row.child("title")) else { assert false; return }
+            for (said, failed) in [("Checking for updates", false), ("Phial is up to date", false), ("Could not get what it needs from objects.githubusercontent.com (HTTP 503)", true)] {
+                d.s.tell_update(said, failed)
+                assert d.s.notice.len() == 0
+                redraw(d, mut w)
+                let .Some(note) = w.rect_of(row.child("note")) else { assert false; return }
+                let .Some(still) = w.rect_of(row.child("check")) else { assert false; return }
+                assert (still.x - check.x).abs() < 0.1 && still.y == check.y && (still.w - check.w).abs() < 0.1
+                assert note.x >= title.x + title.w && note.x + note.w <= check.x
+                if builds { let .Some(pick) = w.rect_of(row.child("builds")) else { assert false; return }; assert note.x + note.w <= pick.x }
+            }
+            // Found: the same place installs it, and the header does not offer it a second time.
+            d.s.release = .Some(new.clone())
+            d.s.tell_update("An update is ready", false)
+            assert update_note(d.s) == "A new version is ready"
+            redraw(d, mut w)
+            assert w.rect_of(row.child("check")).is_none()
+            assert w.rect_of(root.child("header").child("update")).is_none()
+            let .Some(key) = w.rect_of(row.child("update")) else { assert false; return }
+            let .Some(note) = w.rect_of(row.child("note")) else { assert false; return }
+            assert note.x >= title.x + title.w && note.x + note.w <= key.x && key.x + key.w <= size[0] - EDGE
+            press_at(mut d, mut w, [key.x + key.w / 2.0, key.y + key.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .Update
+            d.s.updating = true
+            d.s.fetched = 340
+            assert update_note(d.s) == "Phial opens again when it is done"
+            redraw(d, mut w)
+            let .Some(key) = w.rect_of(row.child("update")) else { assert false; return }
+            let .Some(note) = w.rect_of(row.child("note")) else { assert false; return }
+            assert note.x >= title.x + title.w && note.x + note.w <= key.x
+            d.s.settings_tab = TAB_AUDIO
+            redraw(d, mut w)
+            assert w.rect_of(root.child("header").child("update")).is_some()
+        }
+    }
+}
+
+test "the answer about updates follows who left the page, and is forgotten once it is old" {
+    let s = State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_ABOUT }
+    s.checking = true
+    s.tell_update("Checking for updates", false)
+    s.forget_check()
+    assert update_note(s) == "Checking for updates" && s.notice.len() == 0
+    s.page = .Clips
+    s.checking = false
+    s.tell_update("Could not reach github.com", true)
+    assert s.notice == "Could not reach github.com" && s.check_failed
+    s.forget_check()
+    assert update_note(s).len() == 0 && !s.check_failed
+}
+
 test "Settings shows how things are set in lines that fit, and opens the one that is pressed" {
     let s = clip.Settings { microphone: true, auto_record: true }
     s.profiles = [clip.Profile { program: "a", name: "A game with a name that is far too long to fit beside anything else", auto_record: .Some(true), auto_limit: .Some(10), seconds: .Some(600), height: .Some(0), fps: .Some(120), mbps: .Some(80), hevc: .Some(true) }]

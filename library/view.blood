@@ -640,10 +640,20 @@ priv fn offer_builds(s: State, mut to: Vec<Offer>) {
         to.push(Offer { key: "builds", label: if again { "New build" } else if s.mine is .Some(m) { "Build ${build_name(m.pr)}" } else { "Builds" }, kind: if again { .Blood } else { .Glass }, msg: .Go(.Builds) })
     }
     // The page of builds shows how far one is.
-    if s.mine.is_some() || s.page == .Builds { return }
+    if s.mine.is_some() || s.page == .Builds || s.shows_updates() { return }
     let .Some(new) = s.release else { return }
-    let label = if s.updating { "Updating, ${s.fetched * 100 / std.num.max(new.bytes, 1)}%" } else { "Update to ${new.version}" }
-    to.push(Offer { key: "update", label, kind: .Blood, msg: .Update })
+    to.push(Offer { key: "update", label: update_label(s, new), kind: .Blood, msg: .Update })
+}
+
+priv fn update_label(s: State, new: Release) -> str {
+    if s.updating { "Updating, ${std.num.min(s.fetched * 100 / std.num.max(new.bytes, 1), 100)}%" } else { "Update to ${new.version}" }
+}
+
+/// What is said beside the key for updates.
+pub fn update_note(s: State) -> str {
+    if s.updating { return "Phial opens again when it is done" }
+    if s.check_failed || s.checking || s.release.is_none() { return s.checked.clone() }
+    "A new version is ready"
 }
 
 /// The open clip's tags as a small line, and the room they take with the gap before them.
@@ -1884,8 +1894,17 @@ priv fn about_row(s: State, about: str, mut v: ui.View<Msg>) needs { Skin } {
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
         v.text("title", about, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
+        if s.mine.is_some() {
+            button(mut v, "builds", "Pick a build", .Glass, .Go(.Builds))
+            return
+        }
+        // The answer comes where it was asked for, and the key that asked then installs what was found.
+        let label = if s.release is .Some(new) { update_label(s, new) } else { "Check for updates" }
+        let others = v.measure_text(about, ui.Font.sized(13.5, ui.FACE_REGULAR)) + button_width(mut v, label) + if s.tries_builds() { button_width(mut v, "Pick a build") + 8.0 } else { 0.0 }
+        let note = update_note(s)
+        if note.len() > 0 { v.text("note", fitted(mut v, note, 12.5, ui.FACE_REGULAR, rows_w(mut v) - others - 32.0), v.style(text_style(12.5, ui.FACE_REGULAR, if s.check_failed { warning() } else { t.muted }))) }
         if s.tries_builds() { button(mut v, "builds", "Pick a build", .Glass, .Go(.Builds)) }
-        if s.mine.is_none() { button(mut v, "check", "Check for updates", .Glass, .Check) }
+        if s.release.is_some() { button(mut v, "update", label, .Blood, .Update) } else { button(mut v, "check", label, .Glass, .Check) }
     }
 }
 
