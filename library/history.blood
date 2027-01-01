@@ -29,26 +29,26 @@ pub fn history_view(p: Perf, inner: f32, mut v: ui.View<Msg>) needs { Skin } {
     let (n, mean, peak) = summary_of(p.history, p.metric)
     let unit = match p.metric { 0 => " FPS", 1 => "%", 2 => " MB", _ => " MB/s" }
     let scale = std.num.max(peak, 0.01)
-    let panel = v.style(ui.Style { pad: ui.Insets.all(14.0), ..glass(12.0) })
+    let panel = v.style(ui.Style { pad: ui.Insets.xy(14.0, 10.0), ..glass(12.0) })
     let width = (inner - 30.0) / 60.0
-    v.col("history", ui.Box { gap: 10.0, style: panel }) { mut v =>
+    v.col("history", ui.Box { gap: 8.0, style: panel }) { mut v =>
         v.row("controls", ui.Box { align: .Center }) { mut v =>
             chips(mut v, ["Submitted FPS", "CPU", "RAM", "Writes"], p.metric, { i => .ChartMetric(i) })
             v.space()
-            v.text("elapsed", "${p.history.len()} / 60 samples", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
+            v.text("elapsed", "${p.history.len()} / 60 samples", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
         }
-        v.row("bars", ui.Box { h: .Fixed(72.0), align: .End }) { mut v =>
+        v.row("bars", ui.Box { h: .Fixed(56.0), align: .End }) { mut v =>
             for i in 0..p.history.len() {
                 v.col_ix(i, ui.Box { w: .Fixed(width) }) { mut v =>
                     if metric(p.history[i], p.metric) is .Some(value) {
-                        let height = std.num.max(1.0, (value / scale).to_f32() * 72.0)
+                        let height = std.num.max(1.0, (value / scale).to_f32() * 56.0)
                         v.rect("bar", ui.Box { w: .Fixed(width - 2.0), h: .Fixed(height), style: v.style(ui.Style { radius: 1.0, bg: .Some(meter_auto()) }) })
                     }
                 }
             }
         }
-        let note = if n > 0 { "Recorder   /   Average ${std.text.fmt_f64_fixed(mean, 2)}${unit}   /   Peak ${std.text.fmt_f64_fixed(peak, 2)}${unit}   /   ${n} readings" } else { "No readings for this metric yet" }
-        v.text("summary", note, v.style(text_style(12.5, ui.FACE_REGULAR, t.text)))
+        let note = if n > 0 { "Recorder · Average ${std.text.fmt_f64_fixed(mean, 2)}${unit} · Peak ${std.text.fmt_f64_fixed(peak, 2)}${unit} · ${n} readings" } else { "No readings for this metric yet" }
+        v.text("summary", note, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
     }
 }
 
