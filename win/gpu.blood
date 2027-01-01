@@ -33,7 +33,7 @@ pub fn Gpu.open(adapter: Option<Adapter> = .None) -> Gpu needs { Os, std.Unsafe 
     let video_context: u64 = 0
     let whole = false
     // What was opened is let go of when a later step fails: the recorder tries again and again.
-    defer { if !whole { for p in [video_context, video_device, winrt, context, device] { release(p) } } }
+    defer { if !whole { release_all([video_context, video_device, winrt, context, device]) } }
     let lock = query(device, IID_ID3D10Multithread)
     if lock != 0 { let _ = Call.i1(method(lock, ID3D10Multithread_SetMultithreadProtected), lock, 1); release(lock) }
     let dxgi = some(query(device, IID_IDXGIDevice), "IDXGIDevice")?
@@ -60,7 +60,7 @@ pub fn Gpu.open(adapter: Option<Adapter> = .None) -> Gpu needs { Os, std.Unsafe 
 }
 
 pub fn Gpu.close(g: Gpu) needs { Os, std.Unsafe } {
-    for p in [g.video_context, g.video_device, g.winrt, g.context, g.device] { release(p) }
+    release_all([g.video_context, g.video_device, g.winrt, g.context, g.device])
 }
 
 /// The same device for another task, which closes it too.
@@ -109,7 +109,7 @@ pub fn Scaler.open(gpu: Gpu, in_w: u32, in_h: u32, out_w: u32, out_h: u32, fps: 
     defer {
         if !whole {
             release(enumerator)
-            Api.mem_free(scratch)
+            free_if(scratch)
         }
     }
     let fields: [u32; 10] = [0, fps, 1, in_w, in_h, fps, 1, out_w, out_h, 1]
@@ -186,9 +186,8 @@ pub fn Scaler.draw(s: Scaler, texture: u64, target: u64) needs { Os, std.Unsafe 
 }
 
 pub fn Scaler.close(s: Scaler) needs { Os, std.Unsafe } {
-    release(s.processor)
-    release(s.enumerator)
-    Api.mem_free(s.scratch)
+    release_all([s.processor, s.enumerator])
+    free_if(s.scratch)
 }
 
 /// Reads a BGRA texture back as RGBA, opaque.

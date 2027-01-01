@@ -130,6 +130,13 @@ pub fn deaths(marks: [Mark]) -> u64 {
 @derive(std.Json) priv struct Player { steamid: str = "", activity: str = "", match_stats: Stats = Stats {}, state: Now = Now {} }
 @derive(std.Json, Copy) priv struct Stats { kills: i64 = 0, assists: i64 = 0, deaths: i64 = 0 }
 @derive(std.Json, Copy) priv struct Now { health: i64 = -1, round_killhs: i64 = 0 }
+@derive(std.Json) priv struct Auth { token: str = "" }
+@derive(std.Json) priv struct GsiAuth { auth: Auth = Auth {} }
+
+/// The token a game sent with its report, or empty when it sent none or the report is malformed.
+pub fn gsi_auth_token(body: str) -> str {
+    try { std.json.decode<GsiAuth>(body)?.auth.token } catch { std.json.Bad { .. } => "" }
+}
 
 /// The match being played, from one report to the next.
 pub struct Match {
@@ -213,8 +220,12 @@ priv fn place_name(map: str) -> str {
 pub const REPORT_PORT: u16 = 47_625
 
 /// The file that asks the game for reports.
-pub fn report_config() -> str {
-    "\"Phial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.0\"\n\t\"throttle\" \"0.0\"\n\t\"heartbeat\" \"30.0\"\n\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player_id\" \"1\"\n\t\t\"player_state\" \"1\"\n\t\t\"player_match_stats\" \"1\"\n\t}\n}\n"
+pub fn report_config() -> str { report_config_with_token("") }
+
+/// The file that asks the game for reports, with the auth token when there is one.
+pub fn report_config_with_token(token: str) -> str {
+    let auth = if token.len() > 0 { "\t\"auth\"\n\t{\n\t\t\"token\" \"${token}\"\n\t}\n" } else { "" }
+    "\"Phial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.0\"\n\t\"throttle\" \"0.0\"\n\t\"heartbeat\" \"30.0\"\n${auth}\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player_id\" \"1\"\n\t\t\"player_state\" \"1\"\n\t\t\"player_match_stats\" \"1\"\n\t}\n}\n"
 }
 
 test "CS2 GSI tracks menu, warmup, live, and gameover match phases" {
@@ -353,6 +364,18 @@ test "mark notes round-trip through their box and ignore bad input" {
     let empty: Vec<u8> = []
     mark_notes_box([], mut empty)
     assert empty.len() == 0
+}
+
+test "reports ask for the auth token and read it back" {
+    let token = "0123456789abcdef0123456789abcdef"
+    assert report_config() == report_config_with_token("")
+    assert report_config().contains("\"data\"") && !report_config().contains("\"auth\"")
+    let with = report_config_with_token(token)
+    assert with.contains("\t\"auth\"\n\t{\n\t\t\"token\" \"${token}\"\n\t}\n")
+    assert with.contains("\"player_match_stats\" \"1\"")
+    assert gsi_auth_token("{\"auth\":{\"token\":\"${token}\"},\"map\":{\"name\":\"de_mirage\"}}") == token
+    assert gsi_auth_token("{\"map\":{}}") == "" && gsi_auth_token("not json") == ""
+    assert gsi_auth_token("{\"auth\":{\"token\":3}}") == ""
 }
 
 test "a request is refused when it is not a bounded same-origin POST" {

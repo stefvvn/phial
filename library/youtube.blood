@@ -45,36 +45,48 @@ priv struct Shelf {
     running: Running = .Idle
     /// An upload is running or waiting to.
     uploading: bool = false
-    /// The request that is on its way, or 0. Whoever takes it from here closes it.
-    live: u64 = 0
     sent: Option<(u64, u64)> = .None
 }
 
 /// What the window and the uploading task share.
-pub struct Tube { priv shelf: std.sync.Mutex<Shelf>, priv wake: u64 }
+pub struct Tube { priv shelf: std.sync.Mutex<Shelf>, priv wake: u64, priv cancel_event: u64 }
 
-pub fn Tube.open() -> Tube needs { win.Os } { Tube { shelf: std.sync.Mutex.new(Shelf {}), wake: win.Api.create_event(0, 0, 0, 0) } }
+pub fn Tube.open() -> Tube needs { win.Os } {
+    Tube {
+        shelf: std.sync.Mutex.new(Shelf {})
+        wake: win.Api.create_event(0, 0, 0, 0)
+        cancel_event: win.Api.create_event(0, 1, 0, 0)
+    }
+}
 
 pub fn Tube.ask(t: Tube, move ask: Ask) needs { win.Os } {
     let slot = Option<Ask>.Some(move ask)
-    t.shelf.with { mut s => if std.mem.take(mut slot) is .Some(a) { s.admit(move a) } }
+    let cancel = t.cancel_event
+    t.shelf.with { mut s =>
+        if std.mem.take(mut slot) is .Some(a) {
+            if s.admit(move a) { let _ = win.Api.set_event(cancel) }
+        }
+    }
     let _ = win.Api.set_event(t.wake)
 }
 
 /// Stops the sign-in or the upload that is going on, and forgets that upload.
 pub fn Tube.cancel(t: Tube) needs { win.Os } {
+    let cancel = t.cancel_event
     t.shelf.with { mut s =>
         s.break_off()
         s.unqueue()
+        let _ = win.Api.set_event(cancel)
     }
     let _ = win.Api.set_event(t.wake)
 }
 
 /// The window closes: the task ends soon. An unfinished upload is kept, and goes on the next time.
 pub fn Tube.quit(t: Tube) needs { win.Os } {
+    let cancel = t.cancel_event
     t.shelf.with { mut s =>
         s.quit = true
-        s.stop_live()
+        let _ = win.Api.set_event(cancel)
     }
     let _ = win.Api.set_event(t.wake)
 }
@@ -87,39 +99,51 @@ pub fn Tube.sent(t: Tube) -> Option<(u64, u64)> { t.shelf.with { mut s => s.sent
 
 /// Once the task has ended.
 pub fn Tube.close(move t: Tube) needs { win.Os } {
-    let Tube { shelf, wake } = move t
+    let Tube { shelf, wake, cancel_event } = move t
     let _ = shelf.into_inner()
     let _ = win.Api.close(wake)
+    let _ = win.Api.close(cancel_event)
 }
 
-priv fn Shelf.admit(mut s: Shelf, move ask: Ask) needs { win.Os } {
-    if s.quit { return }
+/// Clears an older stop and checks that the request may go out. Under the lock so a cancel
+/// either happens before this and stops it, or after it and wakes the request's waits.
+priv fn Tube.begin(t: Tube) -> bool needs { win.Os } {
+    let cancel = t.cancel_event
+    t.shelf.with { mut s =>
+        if s.quit || s.halt {
+            false
+        } else {
+            let _ = win.Api.reset_event(cancel)
+            true
+        }
+    }
+}
+
+priv fn Shelf.admit(mut s: Shelf, move ask: Ask) -> bool {
+    if s.quit { return false }
+    let broke = false
     if upload_asked(ask) is .Some(path) {
-        if s.uploading { s.told.push(.Stopped { path, why: BUSY }); return }
+        if s.uploading { s.told.push(.Stopped { path, why: BUSY }); return false }
         s.uploading = true
     } else if ask is .SignIn {
         // Asked again, perhaps because the browser's tab was closed: from the start.
-        if s.running == .SignIn { s.break_off() }
+        if s.running == .SignIn { s.break_off(); broke = true }
     } else {
         // Another key or none: what was going on was for the old one.
         s.break_off()
         s.unqueue()
+        broke = true
     }
     s.asks.push(move ask)
+    broke
 }
 
 priv fn upload_asked(ask: Ask) -> Option<str> {
     if ask is .Upload { path, .. } { .Some(path.clone()) } else { .None }
 }
 
-priv fn Shelf.stop_live(mut s: Shelf) {
-    // Handle ownership stays on the uploader thread so WinHTTP can never recycle a handle
-    // closed by the UI thread while the uploader is about to call Send/Write/Receive on it.
-    s.live = 0
-}
-
-priv fn Shelf.break_off(mut s: Shelf) needs { win.Os } {
-    if s.running == .SignIn || s.running == .Upload { s.halt = true; s.stop_live() }
+priv fn Shelf.break_off(mut s: Shelf) {
+    if s.running == .SignIn || s.running == .Upload { s.halt = true }
 }
 
 /// Drops the uploads and sign-ins that have not started.
@@ -173,19 +197,21 @@ priv struct Uploader {
     kept: clip.Kept
     /// The access token, only ever in memory, and when it runs out.
     access: str = "", until: i64 = 0
+    /// WinHTTP's status callback, from the task that provides it.
+    cb: u64
 }
 
 /// The task. Runs until `quit`.
-pub fn tube(t: Tube) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net, std.sys.Clock } { tube_at(t, real_google()) }
+pub fn tube(t: Tube) needs { win.Os, win.HttpCb, std.Unsafe, std.sys.Fs, std.sys.Net, std.sys.Clock } { tube_at(t, real_google()) }
 
 /// `tube`, with Google somewhere else.
-pub fn tube_at(t: Tube, move g: Google) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+pub fn tube_at(t: Tube, move g: Google) needs { win.Os, win.HttpCb, std.Unsafe, std.sys.Fs, std.sys.Net, std.sys.Clock } {
     let _ = win.Api.co_initialize(0, 2)
     // The game comes first.
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
     let folder = if g.folder.len() > 0 { g.folder.clone() } else { win.folder_of(win.settings_path()) }
     let file = "${folder}\\youtube.bin"
-    let u = Uploader { web: win.Web.open(g.secure), g: move g, kept: read_kept(file), file: file.clone() }
+    let u = Uploader { web: win.Web.open(g.secure), g: move g, kept: read_kept(file), file: file.clone(), cb: win.HttpCb.callback().raw() }
     t.tell_link(u)
     t.resume(mut u)
     loop {
@@ -289,27 +315,11 @@ priv fn Tube.keep(t: Tube, u: Uploader) needs { win.Os, std.Unsafe, std.sys.Fs }
 
 // Talking to Google.
 
-/// Notes the request that is on its way. False when it should not be sent, and then it is closed.
-priv fn Tube.hold(t: Tube, handle: u64) -> bool needs { win.Os } {
-    let keep = t.shelf.with { mut s =>
-        if s.quit || s.halt { false } else { s.live = handle; true }
-    }
-    if !keep { win.stop_request(handle) }
-    keep
-}
-
-/// Closes the request exclusively on the uploader thread so no handle can be recycled under it.
-priv fn Tube.let_go(t: Tube, handle: u64) needs { win.Os } {
-    t.shelf.with { mut s => if s.live == handle { s.live = 0 } }
-    win.stop_request(handle)
-}
-
 /// One request and its answer. None when the connection failed or was broken off.
 priv fn Tube.exchange(t: Tube, u: Uploader, host: str, port: u32, verb: str, path: str, headers: str, body: [u8]) -> Option<win.Reply> needs { win.Os, std.Unsafe } {
-    let .Some(r) = u.web.request(verb, host, port, path) else { return .None }
+    if !t.begin() { return .None }
+    let .Some(r) = u.web.request(verb, host, port, path, t.cancel_event, u.cb) else { return .None }
     defer r.done()
-    if !t.hold(r.handle) { return .None }
-    defer t.let_go(r.handle)
     if r.send(headers, body.len()) && body.len() > 0 { let _ = r.write(body) }
     r.reply()
 }
@@ -779,10 +789,9 @@ priv fn Tube.stream(t: Tube, u: Uploader, host: str, port: u32, path: str, file:
     if win.Api.seek_file(file, from.to_i64(), mut at, 0) == 0 { return .Short }
     let headers = "Authorization: Bearer ${u.access}\r\nContent-Type: video/*\r\n"
     if from > 0 { headers.push("Content-Range: ${clip.content_range(from, size)}\r\n") }
-    let .Some(r) = u.web.request("PUT", host, port, path) else { return .Lost }
+    if !t.begin() { return .Lost }
+    let .Some(r) = u.web.request("PUT", host, port, path, t.cancel_event, u.cb) else { return .Lost }
     defer r.done()
-    if !t.hold(r.handle) { return .Lost }
-    defer t.let_go(r.handle)
     if !r.send(headers, size - from) { return .Lost }
     let done = from
     while done < size {

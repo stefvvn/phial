@@ -130,8 +130,12 @@ priv fn hero_name(name: str) -> str {
 }
 
 /// The file that asks the game for reports. Twice a second is soon enough, as gold and the clock change all the time.
-pub fn dota_config() -> str {
-    "\"Phial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.1\"\n\t\"throttle\" \"0.5\"\n\t\"heartbeat\" \"30.0\"\n\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player\" \"1\"\n\t\t\"hero\" \"1\"\n\t\t\"events\" \"1\"\n\t}\n}\n"
+pub fn dota_config() -> str { dota_config_with_token("") }
+
+/// The same with the auth token when there is one.
+pub fn dota_config_with_token(token: str) -> str {
+    let auth = if token.len() > 0 { "\t\"auth\"\n\t{\n\t\t\"token\" \"${token}\"\n\t}\n" } else { "" }
+    "\"Phial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.1\"\n\t\"throttle\" \"0.5\"\n\t\"heartbeat\" \"30.0\"\n${auth}\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player\" \"1\"\n\t\t\"hero\" \"1\"\n\t\t\"events\" \"1\"\n\t}\n}\n"
 }
 
 priv fn dota_said(state: str, win: str, kills: i64, deaths: i64, assists: i64, more: str) -> str {
@@ -220,4 +224,8 @@ test "reports are told apart, and heroes are named as people say them" {
     assert hero_name("npc_dota_hero_zuus") == "Zeus" && hero_name("") == ""
     assert is_dota("S:\\SteamLibrary\\steamapps\\common\\dota 2 beta\\game\\bin\\win64\\dota2.exe") && !is_dota("C:\\x\\cs2.exe")
     assert dota_config().contains("47625")
+    let token = "0123456789abcdef0123456789abcdef"
+    assert dota_config() == dota_config_with_token("") && !dota_config().contains("\"auth\"")
+    assert dota_config_with_token(token).contains("\t\"auth\"\n\t{\n\t\t\"token\" \"${token}\"\n\t}\n")
+    assert dota_config_with_token(token).contains("\"events\" \"1\"")
 }

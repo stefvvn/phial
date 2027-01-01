@@ -249,6 +249,34 @@ pub fn art_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_path())
 /// Temporary cache folder for compressed Discord clipboard exports.
 pub fn discord_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_path())}\\discord" }
 
+/// Whether `t` is 32 to 64 ASCII hex characters, as a game state integration token is.
+priv fn is_gsi_token(t: str) -> bool {
+    if t.len() < 32 || t.len() > 64 { return false }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false }
+    }
+    true
+}
+
+/// The token games send with their reports, kept per install at `path`. A missing or damaged
+/// file gets a new one of 16 random bytes in 32 lowercase hex characters, written whole.
+pub fn gsi_token_at(path: str) -> str needs { Api, std.sys.Fs } {
+    let raw = try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => Option<str>.None }
+    if raw is .Some(text) {
+        let kept = text.trim()
+        if is_gsi_token(kept) { return kept.clone() }
+    }
+    let .Some(bytes) = random(16) else { return "" }
+    let token = ""
+    for b in bytes { token.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
+    if !write_whole(path, token.clone()) { return "" }
+    token
+}
+
+/// The token games send with their reports, in the settings folder of this install.
+pub fn gsi_token() -> str needs { Os, std.Unsafe, std.sys.Fs } { gsi_token_at("${folder_of(settings_path())}\\gsi.token") }
+
 test "a program's folder" {
     assert folder_of("C:\\a\\b.exe") == "C:\\a" && folder_of("b.exe") == ""
 }
@@ -401,6 +429,33 @@ test "failures are kept whole in a file, a damaged one is left alone, and no tem
         let .Some(gone) = load_troubles_at(path) else { assert false; return }
         assert gone.len() == 0
     }
+}
+
+test "the game report token is made once and kept in hex" {
+    provide { std.sys.Host } { provide { win.Api } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_gsi")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\Phial\\gsi.token"
+        let first = gsi_token_at(path.clone())
+        assert first.len() == 32
+        for i in 0..first.len() {
+            let b = first.byte(i)
+            assert (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+        }
+        assert gsi_token_at(path.clone()) == first
+        // A damaged file is replaced by a fresh valid token.
+        let broken: Vec<u8> = []
+        broken.push_str("not-a-token")
+        std.sys.Fs.write(path.clone(), broken)?
+        let second = gsi_token_at(path.clone())
+        assert second.len() == 32 && second != "not-a-token"
+        // A longer valid token is kept as it is.
+        let long = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let raw: Vec<u8> = []
+        raw.push_str(long)
+        std.sys.Fs.write(path.clone(), raw)?
+        assert gsi_token_at(path) == long
+    } }
 }
 
 /// Only local post-game totals, separate for dev installs.

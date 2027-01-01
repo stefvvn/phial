@@ -257,9 +257,8 @@ priv fn listen_to(client: u64, id: str, loopback: bool, wanted: Surround) -> Lis
     let capture: u64 = 0
     defer {
         if !whole {
-            release(capture)
-            release(client)
-            Api.mem_free(scratch)
+            release_all([capture, client])
+            free_if(scratch)
         }
     }
     let flags: u64 = 0x8800_0000 | if loopback { 0x20000 } else { 0 }
@@ -304,15 +303,14 @@ priv fn describe(s: Surround, scratch: u64) needs { std.Unsafe } {
 
 pub fn Listener.close(l: Listener) needs { Os, std.Unsafe } {
     let _ = Call.i0(method(l.client, IAudioClient_Stop), l.client)
-    release(l.capture)
-    release(l.client)
+    release_all([l.capture, l.client])
     if l.volume != 0 {
         // It returns once nobody is told any more.
         let _ = Call.i1(method(l.volume, IAudioEndpointVolume_UnregisterControlChangeNotify), l.volume, l.news)
-        Api.mem_free(l.news)
+        free_if(l.news)
         release(l.volume)
     }
-    Api.mem_free(l.scratch)
+    free_if(l.scratch)
 }
 
 /// Sound waiting to be encoded: interleaved stereo from sample `start` of the clock on.
@@ -762,9 +760,7 @@ pub fn Aac.open() -> Aac needs { Os, std.Unsafe } fails { Error } {
     let out: u64 = 0
     defer {
         if !whole {
-            release(out)
-            release(input)
-            release(mft)
+            release_all([out, input, mft])
         }
     }
     input = media_type()?
@@ -837,7 +833,7 @@ pub fn Aac.encode(a: Aac, at: i64, pcm: Vec<u8>) -> Vec<Packet> needs { Os, std.
     move done
 }
 
-pub fn Aac.close(a: Aac) needs { Os, std.Unsafe } { release(a.mft); Api.mem_free(a.scratch) }
+pub fn Aac.close(a: Aac) needs { Os, std.Unsafe } { release(a.mft); free_if(a.scratch) }
 
 test "a sound of Phial's own is found among others and taken out" {
     let sound: Vec<f32> = []

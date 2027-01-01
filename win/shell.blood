@@ -56,18 +56,24 @@ priv fn path_list(paths: [str]) -> Vec<u16> {
 /// (for example if the user declined permanent deletion when the recycle bin could not hold a file).
 pub fn recycle(paths: [str]) -> bool needs { Os, std.Unsafe } {
     if paths.len() == 0 { return true }
-    let list = path_list(paths)
-    let from = zalloc(list.len() * 2)
-    for i in 0..list.len() { wr16(from, i * 2, list[i]) }
-    let op = zalloc(64)
-    wr32(op, 8, 3)
-    wr64(op, 16, from)
-    // FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING
-    wr32(op, 32, 0x4454)
-    let done = Api.file_operation(op) == 0 && rd32(op, 36) == 0
-    Api.mem_free(op)
-    Api.mem_free(from)
-    done
+    let op = try { create(CLSID_FileOperation, IID_IFileOperation, "open the recycle bin")? } catch { Error { .. } => return false }
+    defer release(op)
+    // FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD
+    if Call.i1(method(op, IFileOperation_SetOperationFlags), op, 0x2008_0454) < 0 { return false }
+    for i in 0..paths.len() {
+        let p = paths[i]
+        if p.contains("\0") { return false }
+        let item: u64 = 0
+        if Api.item_from_path(wide(p).view_of(), 0, [IID_IShellItem], mut item) < 0 || item == 0 { return false }
+        let hr = Call.i2(method(op, IFileOperation_DeleteItem), op, item, 0)
+        release(item)
+        if hr < 0 { return false }
+    }
+    if Call.i0(method(op, IFileOperation_PerformOperations), op) < 0 { return false }
+    let aborted = zalloc(8)
+    defer free_if(aborted)
+    if Call.i1(method(op, IFileOperation_GetAnyOperationsAborted), op, aborted) < 0 { return false }
+    rd32(aborted, 0) == 0
 }
 
 /// Memory the clipboard can keep, holding `bytes`.
@@ -170,4 +176,15 @@ priv fn chosen(d: u64, owner: u64) -> str needs { Os, std.Unsafe } {
     let path = narrow_at(name)
     Api.co_free(name)
     path
+}
+
+test "recycle refuses empty lists, embedded NULs and files that are not there" {
+    provide { std.Unsafe } { provide { Api, Call, std.sys.Host } {
+        let _ = Api.co_initialize(0, 0)
+        assert recycle([])
+        assert !recycle(["C:\\missing\u{0}file.mp4"])
+        let td = try { std.r#test.TempDir.with_prefix("phial_recycle")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        assert !recycle(["${td.path()}\\not-there.mp4"])
+    } }
 }

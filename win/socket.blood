@@ -14,13 +14,13 @@ pub fn Socket.open(port: u32) -> Socket needs { Os } fails { Error } {
     let connect: u64 = 0
     defer {
         if !whole {
-            if connect != 0 { let _ = Api.http_close(connect) }
-            let _ = Api.http_close(session)
+            http_close_if(connect)
+            http_close_if(session)
         }
     }
     connect = some(Api.http_connect(session, wide("127.0.0.1").view_of(), port, 0), "find the Stream Deck")?
     let request = some(Api.http_request(connect, wide("GET").view_of(), wide("/").view_of(), 0, 0, 0, 0), "ask the Stream Deck")?
-    defer { let _ = Api.http_close(request) }
+    defer http_close_if(request)
     // WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET
     let there = Api.http_option(request, 114, 0, 0) != 0 && Api.http_send(request, 0, 0, 0, 0, 0, 0) != 0 && Api.http_receive(request, 0) != 0
     if !there { fail Error { what: "reach the Stream Deck", hr: Api.last_error() } }
@@ -51,4 +51,8 @@ pub fn Socket.receive(s: Socket) -> Option<str> needs { Os } {
     }
 }
 
-pub fn Socket.close(s: Socket) needs { Os } { for h in [s.at, s.connect, s.session] { let _ = Api.http_close(h) } }
+pub fn Socket.close(s: Socket) needs { Os } {
+    http_close_if(s.at)
+    http_close_if(s.connect)
+    http_close_if(s.session)
+}

@@ -25,9 +25,8 @@ pub fn video_task(s: Shared) needs { win.Os, std.Unsafe } {
         let why = try { record(s, mut told_card)?; "" } catch { win.Error { what, hr } => win.Error { what, hr }.text() }
         if why.len() > 0 {
             let text = "Could not ${why}"
-            s.page.set_text(.Error, text.clone())
+            let game = s.control.try_with({ mut c => s.page.set_text(.Error, text.clone()); c.source.clone() }) ?? "Desktop"
             s.page.set(.State, win.STATE_FAILED)
-            let game = s.control.try_with({ mut c => c.source.clone() }) ?? "Desktop"
             let now = win.now()
             if now - failed > 60 * clip.SECOND { told = "" }
             failed = now

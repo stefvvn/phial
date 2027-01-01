@@ -77,7 +77,7 @@ priv fn of_session(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoErr
         let .Some(b) = clip.box_at(read_part(file, at, 16)?, 0) else { return false }
         if b.2 < b.1 || b.2 > size - at { return false }
         // What Phial knows comes before the tracks, with `sess` first inside `udta`.
-        if b.0 == "moov" { let head = read_part(file, at, 2048)?; return head.len() > b.1 && clip.read_session(head[b.1..head.len()]) }
+        if b.0 == "moov" { let head = read_part(file, at, 2048)?; return head.len() > b.1 && clip.read_moov_meta(head[b.1..head.len()]).session }
         at += b.2
     }
     false

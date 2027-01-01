@@ -33,6 +33,35 @@ pub fn release(obj: u64) needs { Os, std.Unsafe } {
     if obj != 0 { let _ = Call.i0(method(obj, 2), obj) }
 }
 
+/// Releases every non-zero COM pointer in `objs`.
+pub fn release_all(objs: [u64]) needs { Os, std.Unsafe } {
+    for i in 0..objs.len() { release(objs[i]) }
+}
+
+/// Frees memory from `zalloc`, when there is any.
+pub fn free_if(p: u64) needs { Os } {
+    if p != 0 { Api.mem_free(p) }
+}
+
+/// Closes a Windows handle, when it is not zero.
+pub fn close_if(h: u64) needs { Os } {
+    if h != 0 { let _ = Api.close(h) }
+}
+
+/// Closes a WinHTTP handle, when it is not zero.
+pub fn http_close_if(h: u64) needs { Os } {
+    if h != 0 { let _ = Api.http_close(h) }
+}
+
+/// Closes and releases a WinRT object, when it is not zero.
+pub fn close_winrt_if(obj: u64) needs { Os, std.Unsafe } {
+    if obj != 0 {
+        let c = query(obj, IID_IClosable)
+        if c != 0 { let _ = Call.i0(method(c, IClosable_Close), c); release(c) }
+        release(obj)
+    }
+}
+
 pub fn add_ref(obj: u64) needs { Os, std.Unsafe } {
     if obj != 0 { let _ = Call.i0(method(obj, 1), obj) }
 }

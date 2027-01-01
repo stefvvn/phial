@@ -385,6 +385,79 @@ pub fn read_focus(moov: [u8]) -> Option<(i64, i64)> {
     if to > from { .Some((from, to)) } else { .None }
 }
 
+/// What can be read from the start of a `moov` body, also when only a prefix of a long one was read.
+pub struct MoovMeta {
+    /// Length of the film in seconds, from its movie header (version 0 or 1).
+    pub seconds: f64 = 0.0
+    pub w: u32 = 0, pub h: u32 = 0
+    pub session: bool = false
+    pub program: str = ""
+    pub marks: Vec<Mark> = []
+    pub place: str = ""
+    pub auto: str = ""
+    pub focus: Option<(i64, i64)> = .None
+    pub summary: Option<Summary> = .None
+    pub wow_summary: Option<WowSummary> = .None
+    pub notes: Vec<MarkNote> = []
+}
+
+/// Length in seconds from the `mvhd`, handling both the 32-bit and 64-bit versions, and never
+/// dividing by zero or multiplying a duration that may overflow.
+priv fn moov_seconds(moov: [u8]) -> f64 {
+    let mvhd = child_in(moov, "mvhd")
+    if mvhd.len() == 0 { return 0.0 }
+    let long = mvhd[0] == 1
+    if mvhd[0] > 1 { return 0.0 }
+    let need: u64 = if long { 32 } else { 20 }
+    if mvhd.len() < need { return 0.0 }
+    let rate = be32(mvhd, if long { 20 } else { 12 }).to_f64()
+    if rate <= 0.0 { return 0.0 }
+    let duration = if long { be64(mvhd, 24).to_f64() } else { be32(mvhd, 16).to_f64() }
+    if duration <= 0.0 { return 0.0 }
+    duration / rate
+}
+
+/// Where in a `moov` body the tracks start: right after the movie header and `udta`. Even a
+/// prefix that ends inside a long `udta` gives the exact offset of the first `trak`.
+pub fn udta_end(moov: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    let after_mvhd: Option<u64> = .None
+    while box_at(moov, at) is .Some(b) {
+        let (kind, head, size) = b
+        if size < head { break }
+        if kind == "mvhd" && after_mvhd.is_none() {
+            after_mvhd = .Some(at + size)
+        } else if kind == "udta" && after_mvhd.is_some() {
+            return .Some(at + size)
+        } else if kind == "trak" && after_mvhd.is_some() {
+            return after_mvhd
+        }
+        if size > moov.len() - at { break }
+        at += size
+    }
+    after_mvhd
+}
+
+/// All the quick metadata of a `moov` body (or a prefix of it) in one place.
+pub fn read_moov_meta(moov: [u8]) -> MoovMeta {
+    let meta = MoovMeta {}
+    meta.seconds = moov_seconds(moov)
+    let (w, h) = video_dimensions(moov)
+    meta.w = w
+    meta.h = h
+    meta.session = read_session(moov)
+    meta.program = read_program(moov)
+    let (marks, place) = read_notes(moov)
+    meta.marks = marks
+    meta.place = place
+    meta.auto = read_auto(moov)
+    meta.focus = read_focus(moov)
+    meta.summary = read_match(moov)
+    meta.wow_summary = read_wow(moov)
+    meta.notes = read_mark_notes(moov)
+    meta
+}
+
 priv fn matrix(mut o: Vec<u8>) { for v in [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000] { o.push_u32_be(v) } }
 
 priv fn track(mut o: Vec<u8>, m: Movie, s: Stream, id: u32, length: u32, offsets: Vec<u64>, wide: bool, apart: bool) {
@@ -1469,6 +1542,67 @@ test "a short moov prefix keeps the session and notes beside a long waveform" {
     assert read_session(prefix)
     let (marks, place) = read_notes(prefix)
     assert place == "Mirage" && marks == [Mark { at: TICKS * 3 / 2, what: .Kill }]
+}
+
+test "quick metadata is read from a short prefix of a long moov, and tracks start after its udta" {
+    let m = sample_movie()
+    m.session = true
+    m.program = "player.exe"
+    m.place = "Mirage"
+    m.marks = [Mark { at: TICKS, what: .Kill }]
+    m.auto = "Laughter"
+    m.focus_from = TICKS
+    m.focus_to = 4 * TICKS
+    let went = Summary { champion: "Ahri", id: "Ahri", kills: 12, result: "Win" }
+    m.summary = .Some(went.clone())
+    let ws = WowSummary { kind: "Raid", zone: "Nerub-ar Palace", boss: "Queen Ansurek", difficulty: "Mythic", result: "Kill", pulls: 3, duration: 240 }
+    m.wow_summary = .Some(ws.clone())
+    m.notes = [MarkNote { at_ms: 1000, text: "Pull: Queen Ansurek" }]
+    let w = Wave { hz: 4, has_voice: true }
+    for i in 0..2200u64 { w.push((i % 251).to_u8(), ((i * 3) % 251).to_u8()) }
+    m.wave = .Some(w)
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let moov = h[f.2 + v.1..f.2 + v.2]
+    let trak_at: u64 = 0
+    let at: u64 = 0
+    while box_at(moov, at) is .Some(b) {
+        if b.0 == "trak" { trak_at = at; break }
+        if b.2 < b.1 { break }
+        at += b.2
+    }
+    assert trak_at > 1024
+    let prefix = moov[0..1024]
+    assert udta_end(prefix) == .Some(trak_at)
+    let meta = read_moov_meta(prefix)
+    assert std.f64.abs(meta.seconds - 4.5) < 0.001
+    assert meta.session && meta.program == "player.exe" && meta.place == "Mirage"
+    assert meta.marks == [Mark { at: TICKS / 2, what: .Kill }]
+    assert meta.auto == "Laughter" && meta.focus == .Some((TICKS / 2, 7 * TICKS / 2))
+    assert meta.summary == .Some(went) && meta.wow_summary == .Some(ws)
+    assert meta.notes == [MarkNote { at_ms: 500, text: "Pull: Queen Ansurek" }]
+    let full = read_moov_meta(moov)
+    assert full.w == 1920 && full.h == 1080 && udta_end(moov) == .Some(trak_at)
+}
+
+test "quick metadata reads a version 1 movie header" {
+    let body: Vec<u8> = []
+    let mvhd = open_box(mut body, "mvhd")
+    body.push_u32_be(0x0100_0000)
+    for _ in 0..16 { body.push(0) }
+    body.push_u32_be(90_000)
+    body.push_u64_be(450_000)
+    close_box(mut body, mvhd)
+    let udta = open_box(mut body, "udta")
+    let sess = open_box(mut body, "sess")
+    body.push(1)
+    close_box(mut body, sess)
+    close_box(mut body, udta)
+    let meta = read_moov_meta(body.view_of())
+    assert std.f64.abs(meta.seconds - 5.0) < 0.001 && meta.session
+    assert udta_end(body.view_of()) == .Some(body.len())
+    assert read_moov_meta([]).seconds == 0.0
 }
 
 test "a 64-bit box with a size below its header is refused" {

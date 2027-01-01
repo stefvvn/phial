@@ -48,13 +48,10 @@ pub fn Player.open(path: str, w: u32, h: u32) -> Player needs { Os, std.Unsafe, 
     let staging: u64 = 0
     defer {
         if !whole {
-            if engine != 0 { let _ = Call.i0(method(engine, IMFMediaEngine_Shutdown), engine); release(engine) }
-            release(attrs)
-            release(staging)
-            release(target)
-            release(manager)
+            if engine != 0 { let _ = Call.i0(method(engine, IMFMediaEngine_Shutdown), engine) }
+            release_all([engine, attrs, staging, target, manager])
             gpu.close()
-            if notify != 0 { Api.mem_free(notify) }
+            free_if(notify)
         }
     }
     let token: u32 = 0
@@ -304,11 +301,8 @@ pub fn Player.broken(p: Player) -> bool needs { Os, std.Unsafe } {
 
 pub fn Player.close(p: Player) needs { Os, std.Unsafe } {
     let _ = Call.i0(method(p.engine, IMFMediaEngine_Shutdown), p.engine)
-    release(p.engine)
-    release(p.manager)
-    release(p.target)
-    release(p.staging)
+    release_all([p.engine, p.manager, p.target, p.staging])
     p.gpu.close()
-    Api.mem_free(p.notify)
-    Api.mem_free(p.scratch)
+    free_if(p.notify)
+    free_if(p.scratch)
 }

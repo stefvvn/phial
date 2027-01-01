@@ -8,7 +8,7 @@ priv fn window_spec(visible: bool) -> ui.app.WindowSpec {
 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { win.Api, win.Call, win.Freeing, win.Notify, Wheel, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.Freeing, win.Notify, win.HttpCb, Wheel, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         // One window. The mutex lasts until the process ends.
         let mutex = win.Api.create_mutex(0, 1, win.wide("Local\\PhialLibrary").view_of())
         let mutex_err = win.Api.last_error()
@@ -37,7 +37,7 @@ pub fn main() -> u8 {
     } }
 }
 
-priv fn run(update: bool, raise: bool) -> u8 needs { win.Os, Wheel, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
+priv fn run(update: bool, raise: bool) -> u8 needs { win.Os, win.HttpCb, Wheel, win.Freeing, win.Notify, std.Unsafe, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
     let d = Desk {
         inbox: std.sync.Mutex.new(Inbox {}), other: std.sync.Mutex.new(OtherInbox {})
         wake: win.Api.create_event(0, 0, 0, 0), look: win.Api.create_event(0, 0, 0, 0), other_wake: win.Api.create_event(0, 0, 0, 0)

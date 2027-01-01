@@ -39,6 +39,51 @@ priv fn nv12_to_rgba(buf: [u8], stride: u64, rows: u64, w: u32, h: u32, matrix: 
     out
 }
 
+/// Copies the NV12 picture out of `buf` as `(bytes, stride, rows)`. Takes the whole buffer in one
+/// lock through `IMF2DBuffer2::Lock2DSize` when it is top-down and contiguous, else falls back to
+/// `IMFMediaBuffer::Lock`.
+priv fn frame_bytes(buf: u64, w: u64, h: u64, named: i32, scratch: u64) -> Option<(Vec<u8>, u64, u64)> needs { Os, std.Unsafe } {
+    let p2d2 = query(buf, IID_IMF2DBuffer2)
+    if p2d2 != 0 {
+        wr64(scratch, 120, 0)
+        wr32(scratch, 128, 0)
+        wr64(scratch, 136, 0)
+        wr32(scratch, 144, 0)
+        // MF2DBuffer_LockFlags_Read
+        if Call.i5(method(p2d2, IMF2DBuffer2_Lock2DSize), p2d2, 1, scratch + 120, scratch + 128, scratch + 136, scratch + 144) >= 0 {
+            let scan0 = rd64(scratch, 120)
+            let p = rd32(scratch, 128).to_i32()
+            let buf_start = rd64(scratch, 136)
+            let buf_len = rd32(scratch, 144).to_u64()
+            let shaped = p > 0 && scan0 != 0 && scan0 == buf_start && p.to_u64() >= w && buf_len > 0 && buf_len * 2 % (p.to_u64() * 3) == 0
+            if shaped {
+                let r = buf_len * 2 / (p.to_u64() * 3)
+                if r >= h && r % 2 == 0 {
+                    let raw = Vec.zeroed_u8(buf_len)
+                    let _ = Api.copy_out(mut raw.view_of_mut(), scan0, buf_len)
+                    let _ = Call.i0(method(p2d2, IMF2DBuffer_Unlock2D), p2d2)
+                    release(p2d2)
+                    return .Some((raw, p.to_u64(), r))
+                }
+            }
+            let _ = Call.i0(method(p2d2, IMF2DBuffer_Unlock2D), p2d2)
+        }
+        release(p2d2)
+    }
+    wr64(scratch, 136, 0)
+    wr32(scratch, 144, 0)
+    wr32(scratch, 148, 0)
+    if Call.i3(method(buf, IMFMediaBuffer_Lock), buf, scratch + 136, scratch + 144, scratch + 148) < 0 { return .None }
+    let len = rd32(scratch, 148).to_u64()
+    let raw = Vec.zeroed_u8(len)
+    let _ = Api.copy_out(mut raw.view_of_mut(), rd64(scratch, 136), len)
+    let _ = Call.i0(method(buf, IMFMediaBuffer_Unlock), buf)
+    let .Some(stride) = nv12_stride(len, w, h, 0, named) else { return .None }
+    let rows = len * 2 / (stride * 3)
+    if rows < h || stride * rows * 3 / 2 != len { return .None }
+    .Some((raw, stride, rows))
+}
+
 /// The picture of `path` that is on show at `tick`, which is what `Player.shown` says: the last one that began by then.
 /// It is `w` by `h`, as RGBA. None when Windows cannot read the film.
 pub fn frame_at(path: str, tick: f64, w: u32, h: u32) -> Option<Vec<u8>> needs { Os, std.Unsafe } {
@@ -118,15 +163,7 @@ pub fn frame_at(path: str, tick: f64, w: u32, h: u32) -> Option<Vec<u8>> needs {
     let buf: u64 = 0
     if Call.out2(method(found, IMFSample_GetBufferByIndex), found, 0, mut buf) < 0 || buf == 0 { return .None }
     defer release(buf)
-    wr64(scratch, 136, 0); wr32(scratch, 144, 0); wr32(scratch, 148, 0)
-    if Call.i3(method(buf, IMFMediaBuffer_Lock), buf, scratch + 136, scratch + 144, scratch + 148) < 0 { return .None }
-    let len = rd32(scratch, 148).to_u64()
-    let raw = Vec.zeroed_u8(len)
-    let _ = Api.copy_out(mut raw.view_of_mut(), rd64(scratch, 136), len)
-    let _ = Call.i0(method(buf, IMFMediaBuffer_Unlock), buf)
-    let .Some(stride) = nv12_stride(len, w.to_u64(), h.to_u64(), 0, named) else { return .None }
-    let rows = len * 2 / (stride * 3)
-    if rows < h.to_u64() || stride * rows * 3 / 2 != len { return .None }
+    let .Some((raw, stride, rows)) = frame_bytes(buf, w.to_u64(), h.to_u64(), named, scratch) else { return .None }
     let matrix = if mat == 0 { if w >= 1280 || h >= 720 { 1u32 } else { 2u32 } } else { mat }
     .Some(nv12_to_rgba(raw.view_of(), stride, rows, w, h, matrix, rng == 1))
 }

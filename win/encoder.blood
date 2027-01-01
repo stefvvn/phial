@@ -97,14 +97,9 @@ pub fn Encoder.open(gpu: Gpu, w: u32, h: u32, fps: u32, mbps: u32, hevc: bool, b
             let shutdown = query(mft, IID_IMFShutdown)
             if shutdown != 0 { let _ = Call.i0(method(shutdown, 3), shutdown); release(shutdown) }
             if started { Api.sleep(SETTLE) }
-            release(out)
-            release(input)
-            release(codec)
-            release(events)
-            release(mft)
-            release(manager)
+            release_all([out, input, codec, events, mft, manager])
             for i in 0..surfaces.len() { release(surfaces[i]) }
-            Api.mem_free(scratch)
+            free_if(scratch)
         }
     }
     let attrs: u64 = 0
@@ -317,12 +312,9 @@ pub fn Encoder.close(e: Encoder) needs { Os, std.Unsafe } {
     if shutdown != 0 { let _ = Call.i0(method(shutdown, 3), shutdown); release(shutdown) }
     // They end a moment after it says that it has shut down, and nothing tells when.
     Api.sleep(SETTLE)
-    release(e.codec)
-    release(e.events)
-    release(e.mft)
-    release(e.manager)
-    for t in e.surfaces { release(t) }
-    Api.mem_free(e.scratch)
+    release_all([e.codec, e.events, e.mft, e.manager])
+    release_all(e.surfaces.view_of())
+    free_if(e.scratch)
 }
 
 /// Pictures of noise that is different in each, for the tests.

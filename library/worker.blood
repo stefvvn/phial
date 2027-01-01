@@ -193,7 +193,7 @@ pub fn other_work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
 }
 
 /// Does the jobs until the window closes.
-pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
+pub fn work(d: Desk) needs { win.Os, win.HttpCb, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 2)
     // The game comes first.
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
@@ -211,7 +211,7 @@ pub fn work(d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     }
 }
 
-fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, std.Unsafe, std.sys.Fs } {
+fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os, win.HttpCb, std.Unsafe, std.sys.Fs } {
     match move job {
         .Scan(folder) => {
             let before = known.clone()
