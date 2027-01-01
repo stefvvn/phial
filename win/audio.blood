@@ -220,6 +220,21 @@ pub fn Listener.open_own() -> Listener needs { Os, Opened, std.Unsafe } fails { 
 
 /// Records only what one program plays, with the programs it started.
 pub fn Listener.open_process(pid: u32) -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
+    Listener.open_program(pid, Surround {})?
+}
+
+/// The same for clips. On headsets that call themselves 7.1 speakers it is heard as `Listener.open` does, as a game is
+/// far too quiet in the stereo Windows makes of that.
+pub fn Listener.open_process_full(pid: u32) -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
+    let ways = Surround {}
+    let device = pick_device(true, "")?
+    let client: u64 = 0
+    if Call.guid_ctx_out(method(device, IMMDevice_Activate), device, [IID_IAudioClient], 0x17, 0, mut client) >= 0 { ways = surround(client) }
+    release_all([client, device])
+    Listener.open_program(pid, ways)?
+}
+
+priv fn Listener.open_program(pid: u32, ways: Surround) -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
     // Never freed, because Windows may still be holding it.
     let handler = listening_object(Opened.done().raw())
     // A PROPVARIANT with a VT_BLOB: process loopback, this process, include it.
@@ -247,7 +262,7 @@ pub fn Listener.open_process(pid: u32) -> Listener needs { Os, Opened, std.Unsaf
         }
         Api.sleep(10)
     }
-    listen_to(some(client, "listen to a program's audio")?, "", true, Surround {})?
+    listen_to(some(client, "listen to a program's audio")?, "", true, ways)?
 }
 
 /// Starts recording. `loopback` is what an output plays.

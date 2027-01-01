@@ -16,6 +16,8 @@ pub struct Settings {
     /// What recordings and clips are written as: `hybrid_mp4`, `mp4` or `mkv`. Empty is Phial's own choice. See `Container`.
     pub file_format: str = ""
     pub sound: bool = true
+    /// Programs whose sound stays out of what is heard (`clip/programs.blood`). Empty records everything.
+    pub left_out: Vec<LeftOut> = []
     pub microphone: bool = false
     /// Keep the game and the microphone apart as well, so either can be left out later.
     pub separate_audio: bool = true
@@ -271,6 +273,7 @@ pub fn Settings.read(text: str) -> Settings {
     }
     s.profiles = clean
     s.other_folders = clean_folders(s.folder, s.other_folders)
+    s.left_out = clean_left_out(s.left_out)
     move s
 }
 
@@ -292,6 +295,13 @@ pub fn Settings.megabytes(s: Settings, seconds: u32, display_w: u32, display_h: 
 }
 
 priv const CEILING: u64 = 2200
+
+test "programs that are left out are kept, and older settings have none" {
+    assert Settings.read("{\"sound\":true}").left_out.len() == 0
+    let s = Settings.read("{\"left_out\":[{\"program\":\"Spotify.exe\",\"name\":\"Spotify\"},{}]}")
+    assert s.left_out == [LeftOut { program: "spotify", name: "Spotify" }]
+    assert Settings.read(std.json.encode(s)) == s
+}
 
 test "settings keep defaults for missing fields and refuse silly ones" {
     let s = Settings.read("{\"seconds\":60,\"fps\":1000}")

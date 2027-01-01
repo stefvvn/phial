@@ -189,6 +189,15 @@ over 60 ms, and the recorder passes the microphone through it before mixing, for
 hear. The sound task reads the one key with `GetAsyncKeyState` as often as it comes by anyway, so no key is taken from
 the game. A press counts from the look before it (`Talk.glance`), as the sound since then is still to come.
 
+Programs can be left out of "Record what you hear" (`left_out` in the settings, `clip/programs.blood`, Settings > Audio).
+With none left out the output is recorded as a whole, as before. Otherwise every other program has a listener of its own
+(`recorder/programs.blood`), as Windows gives the sound of everything or of one process with all it started.
+`programs_to_hear` picks the processes: each is heard once, and one that would bring a program that is left out is passed
+over. Its task looks every 250 ms which programs have sound on the output Windows uses, and opens and closes the listeners;
+the sound task takes what they heard every 8 ms with `try_with`, and looks for no `Echo`, as Phial's recorder is never one
+of them. Windows' own sounds belong to no process and are missing then, which the page says. When one cannot be opened it
+is a failure to tell, never a reason to record everything. Voice chat that is left out is not heard by auto clips either.
+
 Settings > Games has "What Phial knows of your games": one row each for League of Legends, Counter-Strike 2,
 Dota 2, Rocket League, World of Warcraft and every other game, with what is marked, what a recording follows and what it needs in the pure
 table `clip/known.blood`. A row opens to short lines and the time the recorder last heard from that game in this run
