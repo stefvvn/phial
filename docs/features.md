@@ -4,6 +4,7 @@ The short version is in the [README](../README.md).
 
 - **Welcome page**: a new install starts on one short page with the clip hotkey, recommended Light, Good or Best quality with clip size and replay memory, the clips folder and free space, microphone and startup switches, privacy, and folders from Medal, Outplayed, NVIDIA or Xbox Game Bar; existing settings never see it
 - **Performance**: Settings > Recording shows what the recorder and the library take of memory and processor, how much replay is held, how fast a recording is written and what the last Discord export took. `Measure 60 s` draws it over a minute. Nothing is measured while the page is closed
+- **Light behind a game**: a window that is left open gives the memory it does not use back to Windows after half a minute
 - **What went wrong**: Settings > Recording > Performance remembers the last 20 failures from the last 7 days (clip, screenshot, recording, capture or sound) with when, the game, the reason and how often, a key that helps when one does, and Clear; they are in `troubles.json` beside the settings, without whole paths
 - **Only while a game runs** (Settings > Recording): without a game Phial records nothing, turns the microphone off and gives the memory back. The end of a game can still be clipped after it closes
 - **Recording controls**: pick a quality, or open **Video details** for resolution, FPS, bitrate, graphics card, codec and file format; the line says how they are set, and a quality leaves the last three as they are

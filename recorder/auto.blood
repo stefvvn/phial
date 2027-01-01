@@ -21,6 +21,8 @@ priv struct Voices {
     mix: clip.VoiceMix = clip.VoiceMix {}
     /// Both together, as far as the network has not heard them.
     pcm: Vec<f32> = []
+    /// The picture of it that the network sees. It is told of all that goes from `pcm`, as it keeps what stays.
+    pictures: clip.Spectrogram
     checked: i64 = 0
     told_mic: str = ""
 }
@@ -34,6 +36,7 @@ priv fn Voices.rest(mut v: Voices, s: Shared) needs { win.Os, std.Unsafe } {
     v.chat_raised.rest()
     v.mix.clear()
     v.pcm.clear()
+    v.pictures.forget()
     v.checked = 0
     v.told_mic = ""
 }
@@ -65,16 +68,21 @@ priv fn Voices.hear(mut v: Voices, mic: Option<Vec<f32>>, chat: Vec<f32>, chat_o
     for x in chat { v.mix.chat.push(x) }
     v.mix.drain(mic.is_some(), chat_on, mut v.pcm)
     // Better to miss something than to fall behind.
-    if v.pcm.len() > clip.VOICE_RATE * 4 { v.pcm.drop_front(v.pcm.len() - clip.VOICE_RATE * 4) }
+    if v.pcm.len() > clip.VOICE_RATE * 4 { v.skip(v.pcm.len() - clip.VOICE_RATE * 4) }
     [v.mic_raised.push(one), v.chat_raised.push(chat)]
+}
+
+/// Lets go of the oldest samples.
+priv fn Voices.skip(mut v: Voices, samples: u64) {
+    v.pcm.drop_front(samples)
+    v.pictures.go_on(samples)
 }
 
 pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
     let engine = clip.AutoClips {}
-    let voices = Voices { mic_raised: clip.RaisedVoice.new(), chat_raised: clip.RaisedVoice.new() }
-    let pictures = clip.Spectrogram.new()
+    let voices = Voices { mic_raised: clip.RaisedVoice.new(), chat_raised: clip.RaisedVoice.new(), pictures: clip.Spectrogram.new() }
     let model: Option<clip.VoiceModel> = .None
     // Which reading of the settings `voice.bin` was last looked for at.
     let looked = Option<u64>.None
@@ -134,9 +142,9 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
                 let part = voices.pcm[0..clip.VOICE_PATCH_SAMPLES]
                 if clip.voice_rms(part) < clip.VOICE_SILENCE_RMS { engine.on_voice_quiet() } else {
                     let after = (voices.pcm.len() - clip.VOICE_PATCH_SAMPLES).to_i64()
-                    note(s, engine.on_voice(now - after * clip.SECOND / clip.VOICE_RATE.to_i64(), net.predict(pictures.patch(part))))
+                    note(s, engine.on_voice(now - after * clip.SECOND / clip.VOICE_RATE.to_i64(), net.predict(voices.pictures.patch(part))))
                 }
-                voices.pcm.drop_front(STEP)
+                voices.skip(STEP)
             }
         } else { voices.rest(s) }
 

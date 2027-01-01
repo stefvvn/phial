@@ -1,0 +1,42 @@
+/// What the window gives back while nobody uses it. It often stays open behind a game.
+namespace library
+
+/// How long the window must be out of use first: not each time the user looks elsewhere for a moment.
+priv const QUIET: i64 = 30 * clip.SECOND
+
+/// Since when the window is out of use, and whether it has given its memory back since then.
+pub struct Rest { since: i64 = 0, given: bool = false }
+
+/// Whether this is the moment to give memory back. Once each time the window is left, and again after it had work.
+priv fn Rest.due(mut r: Rest, now: i64, used: bool) -> bool {
+    if used || r.since == 0 { r.since = now; r.given = false; return false }
+    if r.given || now - r.since < QUIET { return false }
+    r.given = true
+    true
+}
+
+/// Whether someone looks at the window or something is being done in it.
+priv fn State.used(s: State) -> bool needs { win.Os } {
+    if win.Api.foreground_window() == s.window { return true }
+    let plays = if s.open is .Some(o) { o.playing || o.next.is_some() } else { false }
+    let sample = if s.sample is .Some(p) { p.open.playing } else { false }
+    plays || sample || s.waiting > 0 || s.other_waiting || s.pictures || s.choosing.is_some() || s.exporting.is_some() || s.updating || s.sending() || s.perf.pending
+}
+
+/// The graphics driver alone clears some 50 MB for the window and never looks at most of it again.
+pub fn State.rest(mut s: State) needs { win.Os } { if s.rest.due(s.now, s.used()) { win.give_back() } }
+
+test "memory is given back once each time the window is left, and never while it is used" {
+    let r = Rest {}
+    let s = clip.SECOND
+    assert !r.due(100 * s, false)
+    assert !r.due(129 * s, false)
+    assert r.due(130 * s, false)
+    for t in 131..400i64 { assert !r.due(t * s, false) }
+    // Work starts the wait again, also in the middle of one.
+    assert !r.due(400 * s, true)
+    assert !r.due(420 * s, false)
+    assert !r.due(421 * s, true)
+    assert !r.due(450 * s, false)
+    assert r.due(451 * s, false)
+}

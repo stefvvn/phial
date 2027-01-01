@@ -23,6 +23,11 @@ This repository is public. Keep names, machine paths and keys out of it.
 - What is recorded is as large as the settings say (`win/encoder.blood`). The encoder's ceiling is the bit rate itself: it
   makes up for what a still desktop did not use, and with a higher ceiling a whole game was half as large again. Measure
   that after minutes of a still picture, never with a new encoder, which keeps to the rate either way.
+- There is one keyframe a second, and `Encoder.submit` asks for it by the clock. The encoder's own count (`GOPSize`) is twice
+  as long, so it never comes first: with the same length there were two keyframes in a row every second, which cost
+  6 % of the bit rate and a block of the ring for a single picture.
+- The ring takes about as much memory as it holds (`Track.room` in `clip/ring.blood`). A buffer that grows by itself
+  doubles, so blocks are made and grown by their own rule, and what one did not use is given back when the next starts.
 - An encoder is closed only when it has given its last picture and its threads had time to end (`Encoder.close`). NVIDIA's
   crash the program otherwise. That takes 0.2 s, so it is closed only when the ring starts again or a film is done.
 - A press is answered with a sound at once, before anything is saved.
@@ -79,6 +84,9 @@ This repository is public. Keep names, machine paths and keys out of it.
   one place at a time (`go` in `library/state.blood`), and only the last place asked for counts.
 - The toolkit also calls `draw` only to look what is under the pointer, and passes over most of it. Whatever `draw`
   reports counts only when the header was drawn (`Seen.free`).
+- A window that was not in front for 30 s and has nothing to do gives its memory back once (`library/rest.blood`). The
+  graphics driver keeps some 50 MB for it that is hardly used. Something new that goes on by itself belongs in
+  `State.used`. Never do this in the recorder: what it needs must be there at once.
 - Skimming (`library/skim.blood`) has a player and a task of its own, so the window never waits for it. It holds the
   file open only while the clip is pointed at, and lets go before one is renamed or deleted (`Lens.release`).
 - The preview under Settings > Appearance (`library/preview.blood`) is a clip without a path or a player, drawn with the
@@ -167,7 +175,9 @@ saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.
 
 - Laughter is found by a small neural network, `clip/voice.blood`: EfficientAT's `mn04_as` (MIT), 750 KB. Phial
   fetches it to `%LOCALAPPDATA%\Phial\voice.bin` when the user turns this on, or takes one beside the program, and
-  checks it against `clip.VOICE_MODEL_SHA256`. `python tools/efficientat.py` makes the file.
+  checks it against `clip.VOICE_MODEL_SHA256`. `python tools/efficientat.py` makes the file. Three quarters of each
+  picture it sees were in the last one and are kept (`Spectrogram`), so whatever goes from `Voices.pcm` must go through
+  `Voices.skip`, or be followed by `forget`. A faster layer must give the same numbers to the last bit.
 - Yelling and hyped talk sound like plain speech to it, so `clip/raised.blood` finds those: it learns how loud and
   how high the microphone and voice chat usually are, each for itself, and tells how much of the last 5 s was above
   both. It needs some 5 s of talk first. `python tools/raised_voice.py <recording>` does the same; keep the numbers in both

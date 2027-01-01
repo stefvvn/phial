@@ -97,13 +97,18 @@ pub fn texture_size(texture: u64) -> (u32, u32) needs { Os, std.Unsafe } {
     out
 }
 
+/// How many textures a scaler remembers. A capture hands out three in turn.
+priv const INPUTS: u64 = 4
+/// Where in its `scratch` they are, each with its view.
+priv const VIEWS: u64 = 128
+
 /// Scales pictures of one size to another, centred with black bars when the shapes differ.
 @derive(Copy)
 pub struct Scaler { gpu: Gpu, enumerator: u64, processor: u64, pub in_w: u32, pub in_h: u32, out_w: u32, out_h: u32, scratch: u64 }
 
 /// `yuv` output is BT.709 limited range, for the encoder; otherwise RGB, for the screen.
 pub fn Scaler.open(gpu: Gpu, in_w: u32, in_h: u32, out_w: u32, out_h: u32, fps: u32, yuv: bool) -> Scaler needs { Os, std.Unsafe } fails { Error } {
-    let scratch = zalloc(128)
+    let scratch = zalloc(VIEWS + INPUTS * 16)
     let whole = false
     let enumerator: u64 = 0
     defer {
@@ -143,6 +148,7 @@ pub fn Scaler.open(gpu: Gpu, in_w: u32, in_h: u32, out_w: u32, out_h: u32, fps: 
     let x = (out_w.to_u64() - w) / 2 & 0xffff_fffe
     let y = (out_h.to_u64() - h) / 2 & 0xffff_fffe
     s.rect(ID3D11VideoContext_VideoProcessorSetStreamDestRect, x, y, w, h)
+    s.rect(ID3D11VideoContext_VideoProcessorSetStreamSourceRect, 0, 0, in_w.to_u64(), in_h.to_u64())
     s
 }
 
@@ -168,24 +174,48 @@ pub fn Scaler.target(s: Scaler, texture: u64) -> u64 needs { Os, std.Unsafe } fa
     view_
 }
 
-/// Draws `texture` to `target`, a view from `Scaler.target`.
-pub fn Scaler.draw(s: Scaler, texture: u64, target: u64) needs { Os, std.Unsafe } fails { Error } {
+/// The view `texture` is drawn from. Windows hands out the same few textures again and again, so theirs are kept.
+/// A view holds on to its texture: no other can come to have the same address meanwhile.
+priv fn Scaler.input(s: Scaler, texture: u64) -> u64 needs { Os, std.Unsafe } fails { Error } {
     let d = s.scratch
+    let free = INPUTS
+    for i in 0..INPUTS {
+        let t = rd64(d, VIEWS + i * 16)
+        if t == texture { return rd64(d, VIEWS + i * 16 + 8) }
+        if t == 0 { free = i; break }
+    }
+    if free == INPUTS { s.let_go(); free = 0 }
     for i in 0..4u64 { wr32(d, i * 4, if i == 1 { 1 } else { 0 }) }
     let input: u64 = 0
     let vd = s.gpu.video_device
-    let vc = s.gpu.video_context
     ok(Call.out4(method(vd, ID3D11VideoDevice_CreateVideoProcessorInputView), vd, texture, s.enumerator, d, mut input), "CreateVideoProcessorInputView")?
-    s.rect(ID3D11VideoContext_VideoProcessorSetStreamSourceRect, 0, 0, s.in_w.to_u64(), s.in_h.to_u64())
+    wr64(d, VIEWS + free * 16, texture)
+    wr64(d, VIEWS + free * 16 + 8, input)
+    input
+}
+
+priv fn Scaler.let_go(s: Scaler) needs { Os, std.Unsafe } {
+    for i in 0..INPUTS {
+        release(rd64(s.scratch, VIEWS + i * 16 + 8))
+        wr64(s.scratch, VIEWS + i * 16, 0)
+        wr64(s.scratch, VIEWS + i * 16 + 8, 0)
+    }
+}
+
+/// Draws `texture` to `target`, a view from `Scaler.target`.
+pub fn Scaler.draw(s: Scaler, texture: u64, target: u64) needs { Os, std.Unsafe } fails { Error } {
+    let input = s.input(texture)?
+    let d = s.scratch
+    let vc = s.gpu.video_context
     for i in 0..9u64 { wr64(d, i * 8, 0) }
     wr32(d, 0, 1)
     wr64(d, D3D11_VIDEO_PROCESSOR_STREAM_pInputSurface, input)
     let hr = Call.i5(method(vc, ID3D11VideoContext_VideoProcessorBlt), vc, s.processor, target, 0, 1, d)
-    release(input)
     ok(hr, "VideoProcessorBlt")?
 }
 
 pub fn Scaler.close(s: Scaler) needs { Os, std.Unsafe } {
+    s.let_go()
     release_all([s.processor, s.enumerator])
     free_if(s.scratch)
 }
