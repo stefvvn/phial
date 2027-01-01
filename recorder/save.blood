@@ -232,6 +232,9 @@ priv fn save_screenshot(s: Shared) -> str needs { win.Os, std.Unsafe, std.sys.Fs
     let (target, own) = s.control.with { mut c => (c.target, if c.gpu is .Some(g) { Option<win.Gpu>.Some(g.share()) } else { Option<win.Gpu>.None }) }
     let gpu = if own is .Some(g) { g } else { win.Gpu.open()? }
     defer gpu.close()
+    // Nothing is recorded, and which display was chosen only a device can tell.
+    let (resting, display) = s.control.with { mut c => (c.resting, c.settings.display) }
+    if resting && display != 0 { let chosen = win.monitor_number(gpu, display); if chosen != 0 { target = .Display(chosen) } }
     let source = win.Source.open(gpu, target, 60, false)?
     defer source.close()
     for _ in 0..200 {

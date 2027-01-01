@@ -1106,6 +1106,27 @@ test "Settings shows how things are set in lines that fit, and opens the one tha
     }
 }
 
+test "recording only while a game runs is one press and says what it means, and the header has room for what Phial waits for" {
+    let box = ui.key("window").child("root").child("settings_page").child("settings_0").child("recording").child("box")
+    for wide in [760.0f32, 1120.0] {
+        let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings } }
+        let w = drawn_at(d, [wide, 980.0])
+        let .Some(row) = w.rect_of(box.child("only_games")) else { assert false; return }
+        assert w.rect_of(box.child("only_games_note")).is_none()
+        press_at(mut d, mut w, [row.x + row.w - 30.0, row.y + row.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Set(.OnlyGames)
+        d.s.settings.only_games = true
+        redraw(d, mut w)
+        let .Some(why) = w.rect_of(box.child("only_games_note").child("why")) else { assert false; return }
+        assert why.w > 200.0 && why.x + why.w <= row.x + row.w
+        // The list says it beside the name of the window.
+        let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, recorder: Recorder { running: true, waiting: true, text: "Desktop" } } }
+        let w = drawn_at(d, [wide, 700.0])
+        let .Some(status) = w.rect_of(ui.key("window").child("root").child("header").child("status")) else { assert false; return }
+        assert status.w > 30.0
+    }
+}
+
 test "preset quality still offers HEVC without opening Custom" {
     let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, unfolded: [.Video] } }
     let w = drawn_at(d, [760.0f32, 980.0])

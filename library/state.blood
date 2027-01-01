@@ -22,7 +22,7 @@ pub const TAB_ABOUT: u32 = 7
     Quality { v: u32 }
     /// A welcome quality: 0 Light, 1 Good, 2 Best.
     WelcomeQuality { v: u32 }
-    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, Marks, OpenAfter
+    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, OnlyGames, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
     Sound, Microphone, MicrophoneVolume { v: u32 }, PushToTalk, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice, CrashReports,
     /// A game's own value for one of its switches: 0 as everywhere, 1 on, 2 off. Field 0 record, 1 clips, 2 microphone.
@@ -503,6 +503,8 @@ pub const JOIN_LIST_H: f32 = 240.0
 /// The recorder, as its status page shows it.
 @derive(Eq) pub struct Recorder {
     pub running: bool = false, pub failed: bool = false, pub text: str = ""
+    /// Whether it records nothing until a game runs, as the user wants it.
+    pub waiting: bool = false
     /// One bit for each hotkey another program has.
     pub taken: u64 = 0
     /// What a minute takes now, in megabytes, once there is enough to tell.
@@ -1765,6 +1767,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         }
         .Marks => s.settings.marks = !s.settings.marks
         .OpenAfter => s.settings.open_after = !s.settings.open_after
+        .OnlyGames => s.settings.only_games = !s.settings.only_games
         .AutoRecord => { s.settings.auto_record = !s.settings.auto_record; s.ask_disk(d) }
         .RecordSpace(v) => { s.settings.record_space = v; s.ask_disk(d); s.refresh_storage() }
         .AutoClip => { s.settings.auto_clip = !s.settings.auto_clip; s.want_model(d) }
@@ -2730,6 +2733,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
     if win.Page.open() is .Some(p) {
         r.running = win.recorder_window() != 0
         r.failed = p.get(.State) == win.STATE_FAILED
+        r.waiting = r.running && p.get(.State) == win.STATE_WAITING
         r.taken = p.get(.Taken)
         // It changes all the time, and only the settings show it.
         let held = p.get(.Seconds)

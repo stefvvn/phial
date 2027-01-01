@@ -16,14 +16,18 @@ pub fn sound_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
     // What was said already of each, so a failure that lasts is said once.
     let told = ["", "", ""]
     while !quitting(s) {
+        // No device is open while nothing is recorded, so Windows shows no microphone in use.
+        if resting(s) { let _ = win.Api.wait(s.sound_wake, FOREVER); continue }
         // Clips without sound are better than no clips: try again until it works.
         let failed: Option<win.Error> = try { listen(s, mut told)?; Option<win.Error>.None } catch { win.Error { what, hr } => .Some(win.Error { what, hr }) }
         if failed is .Some(e) {
             tell_once(s, mut told[0], .Sound, "Could not ${e.text()}", s.control.try_with({ mut c => c.source.clone() }) ?? "Desktop")
         } else { told[0] = "" }
-        rest(s, 1000)
+        if !resting(s) { rest(s, 1000) }
     }
 }
+
+priv fn resting(s: Shared) -> bool { s.control.with { mut c => c.resting && !c.quit } }
 
 /// A device that is recorded while `wanted`, reopened when it changes or fails.
 pub struct Input_ { pub output: bool, pub listener: Option<win.Listener> = .None, pub trouble: str = "" }
@@ -134,7 +138,7 @@ priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Un
             if now - checked >= 2 * clip.SECOND {
                 checked = now
                 let (sound, mic, sep, split, device, percent, hearing, stop, ptt, key, now_source) = s.control.with { mut c =>
-                    (c.settings.sound, c.game_settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit, c.settings.push_to_talk, c.settings.talk_key, c.source.clone())
+                    (c.settings.sound, c.game_settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit || c.resting, c.settings.push_to_talk, c.settings.talk_key, c.source.clone())
                 }
                 source = now_source
                 if stop { break }

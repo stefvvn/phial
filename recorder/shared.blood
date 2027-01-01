@@ -99,6 +99,9 @@ pub struct Control {
     pub model_check: u64 = 0
     /// Clips asked for or being written. The ring waits for them before it starts again.
     pub saving: u32 = 0
+    /// Whether nothing is recorded because no game runs (`only_games`). Everything that records is closed then. The
+    /// video task sets it while nothing else is asked for, and takes it back.
+    pub resting: bool = false
 }
 
 pub struct Shared {
@@ -109,6 +112,8 @@ pub struct Shared {
     pub page: win.Page
     /// Set when there is a request to save something, or it is time to quit.
     pub wake: u64
+    /// Set when the video task, which may be waiting for a game, has to look again.
+    pub video_wake: u64
     /// Set when the marks task has to look at the settings again.
     pub marks_wake: u64
     /// Set when the League of Legends task has to look at the game or the settings again.
@@ -152,6 +157,60 @@ pub fn resolve_game(mut c: Control) {
     let next = clip.video_settings(c.settings, c.profile_key, c.profile_name)
     if !same_capture(c.video, next) { c.version += 1 }
     c.video = next
+}
+
+/// Whether the user wants nothing recorded now: no game runs, also not minimized, and nothing was asked for.
+pub fn nothing_to_record(c: Control) -> bool {
+    c.settings.only_games && c.game == 0 && (c.profile_pid == 0 || c.profile_pid == c.refused) && c.reels.len() == 0 && c.saving == 0
+}
+
+/// How long the recording goes on when it finds no game, which may only be between two windows.
+pub const NO_GAME: i64 = 10 * clip.SECOND
+
+/// Whether the recording stops now until there is a game. `busy` is when something was last worth recording. The end of
+/// a game can be clipped for as long as the replay reaches back; after that it holds only the desktop.
+pub fn begin_rest(mut c: Control, now: i64, mut busy: i64, window: i64) -> bool {
+    if !nothing_to_record(c) { busy = now } else if now - busy >= window { c.resting = true }
+    c.resting
+}
+
+/// A clip was asked for. False when nothing is recorded, so that there is nothing to save.
+pub fn begin_clip(mut c: Control) -> bool {
+    if c.resting { return false }
+    c.saving += 1
+    true
+}
+
+test "without a game nothing is recorded, when that is wanted, and the end of a game can still be clipped" {
+    let window = 120 * clip.SECOND
+    let c = Control { settings: clip.Settings {}, target: .Display(0) }
+    let busy: i64 = 0
+    // Not unless the user wants it.
+    assert !begin_rest(mut c, 1000 * clip.SECOND, mut busy, window) && begin_clip(mut c)
+    c.saving = 0
+    c.settings.only_games = true
+    enter_game(mut c, 10, "doom", "DOOM")
+    assert !begin_rest(mut c, 2000 * clip.SECOND, mut busy, window) && busy == 2000 * clip.SECOND
+    // Minimized: its process runs, and what was played must not be lost.
+    c.game = 0
+    assert !begin_rest(mut c, 9000 * clip.SECOND, mut busy, window) && busy == 9000 * clip.SECOND
+    // Closed: its end stays for as long as the replay is.
+    drop_profile(mut c)
+    assert !begin_rest(mut c, 9119 * clip.SECOND, mut busy, window)
+    assert begin_clip(mut c) && !begin_rest(mut c, 9121 * clip.SECOND, mut busy, window)
+    c.saving = 0
+    c.reels.push(Reel { from: 9122 * clip.SECOND })
+    assert !begin_rest(mut c, 9500 * clip.SECOND, mut busy, window)
+    c.reels = []
+    assert !begin_rest(mut c, 9619 * clip.SECOND, mut busy, window) && begin_rest(mut c, 9620 * clip.SECOND, mut busy, window)
+    // Nothing is there to save, so a clip is not waited for.
+    assert !begin_clip(mut c) && c.saving == 0
+    // What the user said is no game does not count as one, also while it runs.
+    c.resting = false
+    enter_game(mut c, 11, "player", "Player")
+    c.game = 0
+    c.refused = 11
+    assert nothing_to_record(c)
 }
 
 /// The game closed: what is recorded now is the desktop, which goes by the global settings.

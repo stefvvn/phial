@@ -102,14 +102,15 @@ pub fn Tray.remove(t: Tray) needs { win.Os } { let _ = win.Api.notify_icon(2, t.
 
 @derive(Copy, Eq) pub enum Choice { Nothing, Library, Update, Clip { seconds: u32 }, Screenshot, Record, Folder, Quit }
 
-/// Shows the menu at the pointer and waits for a choice.
-pub fn Tray.menu(t: Tray, s: clip.Settings, recording: bool) -> Choice needs { win.Os } {
+/// Shows the menu at the pointer and waits for a choice. While Phial is `waiting` for a game there is nothing to clip.
+pub fn Tray.menu(t: Tray, s: clip.Settings, recording: bool, waiting: bool) -> Choice needs { win.Os } {
     let menu = win.Api.create_menu()
     let _ = win.Api.append_menu(menu, 0, 1, win.wide("Open Phial").view_of())
     let _ = win.Api.append_menu(menu, 0, 2, win.wide("Open clips folder").view_of())
     let _ = win.Api.append_menu(menu, 0x800, 0, [0u16])
     for seconds in clip_lengths(s.seconds) {
-        let _ = win.Api.append_menu(menu, 0, 100 + seconds.to_u64(), win.wide("Clip the last ${length(seconds)}${shortcut(s, seconds)}").view_of())
+        // MF_GRAYED
+        let _ = win.Api.append_menu(menu, if waiting { 1 } else { 0 }, 100 + seconds.to_u64(), win.wide("Clip the last ${length(seconds)}${shortcut(s, seconds)}").view_of())
     }
     let _ = win.Api.append_menu(menu, 0, 3, win.wide("Take a screenshot${shortcut(s, 0)}").view_of())
     let _ = win.Api.append_menu(menu, 0, 6, win.wide("${if recording { "Stop recording" } else { "Start recording" }}${record_shortcut(s)}").view_of())
