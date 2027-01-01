@@ -777,6 +777,7 @@ pub struct State {
     pub vial_small: u64 = 0
     pub fetched: u64 = 0
     pub looked: i64 = 0
+    pub rest: Rest = Rest {}
     pub pixels: Vec<u8> = []
     /// Keeps the open clip's player going while the window is busy.
     pub pulse: win.Pulse = win.Pulse {}
@@ -2037,6 +2038,7 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube, l: Lens) needs { win.Os, win.F
     if s.notice.len() > 0 && s.now > s.notice_until { s.notice = ""; s.dirty = true }
     if s.now - s.looked > clip.SECOND / 2 {
         s.looked = s.now
+        s.rest()
         s.keep_cuts()
         s.look_at_recorder(d)
         if s.now - s.awaited > 2 * clip.SECOND { s.awaited = s.now; s.look_for_results(d) }

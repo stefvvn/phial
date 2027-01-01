@@ -48,6 +48,10 @@ pub fn performance_sample() -> SysSample needs { Os, std.Unsafe } {
     SysSample { at: now(), cpus: Api.processors(ALL_GROUPS), recorder, library }
 }
 
+/// Gives Windows back what this program has in memory and does not use just now. Nothing is lost: what is needed again
+/// comes back by itself, which takes a moment. So never in the recorder, and not while the window is used.
+pub fn give_back() needs { Os } { let _ = Api.trim_working_set(Api.current_process(), 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff) }
+
 priv fn read_process(process: u64, pid: u32) -> ProcSample needs { Os, std.Unsafe } {
     if process == 0 { return ProcSample {} }
     let times = zalloc(32)
@@ -60,6 +64,17 @@ priv fn read_process(process: u64, pid: u32) -> ProcSample needs { Os, std.Unsaf
     wr32(counters, 0, MEMORY_COUNTERS.to_u32())
     let memory = if Api.process_memory(process, counters, MEMORY_COUNTERS.to_u32()) != 0 { rd64(counters, WORKING_SET) } else { 0 }
     ProcSample { ok: true, pid, created, cpu, memory }
+}
+
+test "what is given back is no longer in memory, and still there" {
+    provide { std.Unsafe } { provide { Api, Call } {
+        let much = Vec.filled(64_000_000, 7u8)
+        let before = performance_sample().library.memory
+        give_back()
+        let after = performance_sample().library.memory
+        assert before > 64_000_000 && after + 50_000_000 < before
+        for i in 0..64 { assert much[i * 1_000_000] == 7 }
+    } }
 }
 
 test "sampling reads this process's working set and creation time" {

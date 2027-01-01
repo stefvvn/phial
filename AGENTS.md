@@ -84,6 +84,9 @@ This repository is public. Keep names, machine paths and keys out of it.
   one place at a time (`go` in `library/state.blood`), and only the last place asked for counts.
 - The toolkit also calls `draw` only to look what is under the pointer, and passes over most of it. Whatever `draw`
   reports counts only when the header was drawn (`Seen.free`).
+- A window that was not in front for 30 s and has nothing to do gives its memory back once (`library/rest.blood`). The
+  graphics driver keeps some 50 MB for it that is hardly used. Something new that goes on by itself belongs in
+  `State.used`. Never do this in the recorder: what it needs must be there at once.
 - Skimming (`library/skim.blood`) has a player and a task of its own, so the window never waits for it. It holds the
   file open only while the clip is pointed at, and lets go before one is renamed or deleted (`Lens.release`).
 - The preview under Settings > Appearance (`library/preview.blood`) is a clip without a path or a player, drawn with the
