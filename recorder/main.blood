@@ -35,8 +35,10 @@ pub fn main() -> u8 {
             _ => {}
         }
         // One recorder per user. The handle stays open until the process ends.
-        let _ = win.Api.create_mutex(0, 1, win.wide("Local\\PhialRecorder").view_of())
-        if win.Api.last_error() == 183 {
+        let mutex = win.Api.create_mutex(0, 1, win.wide("Local\\PhialRecorder").view_of())
+        let mutex_err = win.Api.last_error()
+        if mutex == 0 { return 1 }
+        if mutex_err == 183 {
             if first != "--background" { open_library("") }
             return 0
         }
@@ -408,11 +410,13 @@ priv fn request(s: Shared, chimes: Chimes, move r: Request) needs { win.Os, std.
         if !s.control.with({ mut c => begin_clip(mut c) }) {
             // No game runs and the user wants nothing recorded then. It sounds like an end, and the window says why.
             sound(s, chimes, .Stop)
-            s.page.set(.Asked, s.page.get(.Asked) + 1)
-            s.page.set_text(.Error, "No game is running, so there was nothing to clip")
-            s.page.set(.Trouble, s.page.get(.Trouble) + 1)
-            s.page.set(.Result, win.RESULT_FAILED)
-            s.page.set(.Request, id)
+            s.control.with { mut c =>
+                s.page.set(.Asked, s.page.get(.Asked) + 1)
+                s.page.set_text(.Error, "No game is running, so there was nothing to clip")
+                s.page.set(.Trouble, s.page.get(.Trouble) + 1)
+                s.page.set(.Result, win.RESULT_FAILED)
+                s.page.set(.Request, id)
+            }
             return
         }
     }

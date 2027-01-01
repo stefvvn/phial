@@ -14,16 +14,17 @@ priv const RESTED: i64 = clip.SECOND * 3 / 20
 priv struct Slide { want: Option<Spot> = .None, news: bool = false, got: Option<(Spot, Vec<u8>)> = .None, held: bool = false, quit: bool = false }
 
 /// Between the window and the task.
-pub struct Lens { slide: std.sync.Mutex<Slide>, wake: u64 }
+pub struct Lens { slide: std.sync.Mutex<Slide>, wake: u64, released: u64 }
 
-pub fn Lens.open() -> Lens needs { win.Os } { Lens { slide: std.sync.Mutex.new(Slide {}), wake: win.Api.create_event(0, 0, 0, 0) } }
+pub fn Lens.open() -> Lens needs { win.Os } { Lens { slide: std.sync.Mutex.new(Slide {}), wake: win.Api.create_event(0, 0, 0, 0), released: win.Api.create_event(0, 0, 0, 0) } }
 
 pub fn Lens.quit(l: Lens) needs { win.Os } { l.slide.with({ mut s => s.quit = true }); let _ = win.Api.set_event(l.wake) }
 
 pub fn Lens.close(move l: Lens) needs { win.Os } {
-    let Lens { slide, wake } = move l
+    let Lens { slide, wake, released } = move l
     let _ = slide.into_inner()
     let _ = win.Api.close(wake)
+    let _ = win.Api.close(released)
 }
 
 /// Wants this picture and none that was wanted before. Without one the file is closed.
@@ -35,7 +36,10 @@ priv fn Lens.want(l: Lens, spot: Option<Spot>) needs { win.Os } {
 /// Lets go of the file, so that it can be renamed or deleted.
 pub fn Lens.release(l: Lens) needs { win.Os } {
     l.want(.None)
-    for _ in 0..200u32 { if !l.slide.with({ mut s => s.held }) { return }; win.Api.sleep(5) }
+    let deadline = win.now() + 5 * clip.SECOND
+    while l.slide.with({ mut s => s.held }) && win.now() < deadline {
+        let _ = win.Api.wait(l.released, 50)
+    }
 }
 
 /// Finds pictures until the window closes.
@@ -52,7 +56,10 @@ pub fn skim(l: Lens) needs { win.Os, win.Notify, std.Unsafe } {
         if quit || news && !same {
             if std.mem.take(mut player) is .Some(p) { p.close() }
             path = ""
-            if quit || spot.is_none() { l.slide.with { mut s => s.held = false } }
+            if quit || spot.is_none() {
+                l.slide.with { mut s => s.held = false }
+                let _ = win.Api.set_event(l.released)
+            }
         }
         if quit { return }
         if !news { let _ = win.Api.wait(l.wake, 60_000); continue }

@@ -43,22 +43,28 @@ pub fn thumbnail(path: str, w: u32, h: u32, clear: bool = false) -> Picture need
 /// Each path with a NUL after it, and one more at the end, as the older shell functions want them.
 priv fn path_list(paths: [str]) -> Vec<u16> {
     let v: Vec<u16> = []
-    for p in paths { for unit in wide(p) { v.push(unit) } }
+    for p in paths {
+        for unit in std.utf16.utf8_to_utf16(p) { if unit != 0 { v.push(unit) } }
+        v.push(0)
+    }
+    if v.len() == 0 { v.push(0) }
     v.push(0)
     v
 }
 
-/// Moves files to the recycle bin.
+/// Moves files to the recycle bin. Returns false if the operation failed or was aborted
+/// (for example if the user declined permanent deletion when the recycle bin could not hold a file).
 pub fn recycle(paths: [str]) -> bool needs { Os, std.Unsafe } {
+    if paths.len() == 0 { return true }
     let list = path_list(paths)
     let from = zalloc(list.len() * 2)
     for i in 0..list.len() { wr16(from, i * 2, list[i]) }
     let op = zalloc(64)
     wr32(op, 8, 3)
     wr64(op, 16, from)
-    // FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
-    wr32(op, 32, 0x454)
-    let done = Api.file_operation(op) == 0
+    // FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING
+    wr32(op, 32, 0x4454)
+    let done = Api.file_operation(op) == 0 && rd32(op, 36) == 0
     Api.mem_free(op)
     Api.mem_free(from)
     done

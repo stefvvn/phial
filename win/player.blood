@@ -4,10 +4,22 @@ namespace win
 
 /// The engine insists on an object to report events to. Phial asks for its state instead, so these
 /// do nothing; they may be called from any thread.
-@c_fn("phial_notify_query") pub fn notify_query(me: u64, _iid: u64, out: u64) -> i32 needs { Api } {
-    // The object keeps its own address in its last field.
-    Api.copy_mem(out, me + 40, 8)
-    0
+@c_fn("phial_notify_query") pub fn notify_query(me: u64, iid: u64, out: u64) -> i32 needs { Api } {
+    let raw: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let _ = Api.copy_out(mut raw, iid, 16)
+    let lo: u64 = 0
+    let hi: u64 = 0
+    for i in 0..8u64 {
+        lo |= raw[i].to_u64() << (i * 8)
+        hi |= raw[8 + i].to_u64() << (i * 8)
+    }
+    // Accept only IUnknown, IAgileObject, and IMFMediaEngineNotify.
+    let yes = (lo == 0 && hi == 0x4600_0000_0000_00c0u64)
+        || (lo == 0x49e0_e9cc_94ea_2b94u64 && hi == 0x905b_8fca_64ee_ffc0u64)
+        || (lo == IID_IMFMediaEngineNotify.lo && hi == IID_IMFMediaEngineNotify.hi)
+    // Field 40 holds `me`; field 48 holds 0.
+    Api.copy_mem(out, me + if yes { 40 } else { 48 }, 8)
+    if yes { 0 } else { -2147467262 }
 }
 @c_fn("phial_notify_count") pub fn notify_count(_me: u64) -> u32 { 1 }
 @c_fn("phial_notify_event") pub fn notify_event(_me: u64, _event: u32, _a: u64, _b: u32) -> i32 { 0 }
@@ -19,7 +31,7 @@ pub shareable extern service Notify {
 }
 
 pub struct Player {
-    gpu: Gpu, engine: u64, manager: u64, target: u64, staging: u64, scratch: u64
+    gpu: Gpu, engine: u64, manager: u64, notify: u64, target: u64, staging: u64, scratch: u64
     pub w: u32, pub h: u32
 }
 
@@ -27,13 +39,30 @@ pub struct Player {
 pub fn Player.open(path: str, w: u32, h: u32) -> Player needs { Os, std.Unsafe, Notify } fails { Error } {
     let _ = Api.mf_startup(MF_VERSION, 1)
     let gpu = Gpu.open()?
-    let token: u32 = 0
+    let whole = false
     let manager: u64 = 0
+    let notify: u64 = 0
+    let attrs: u64 = 0
+    let engine: u64 = 0
+    let target: u64 = 0
+    let staging: u64 = 0
+    defer {
+        if !whole {
+            if engine != 0 { let _ = Call.i0(method(engine, IMFMediaEngine_Shutdown), engine); release(engine) }
+            release(attrs)
+            release(staging)
+            release(target)
+            release(manager)
+            gpu.close()
+            if notify != 0 { Api.mem_free(notify) }
+        }
+    }
+    let token: u32 = 0
     ok(Api.mf_create_dxgi_manager(mut token, mut manager), "MFCreateDXGIDeviceManager")?
     ok(Call.i2(method(manager, IMFDXGIDeviceManager_ResetDevice), manager, gpu.device, token.to_u64()), "share the graphics device")?
 
-    // An object whose methods are at its first field: a table of four functions.
-    let notify = zalloc(48)
+    // An object whose methods are at its first field: a table of four functions, `me` at 40, and 0 at 48.
+    notify = zalloc(56)
     wr64(notify, 0, notify + 8)
     wr64(notify, 8, Notify.query().raw())
     wr64(notify, 16, Notify.count().raw())
@@ -41,27 +70,25 @@ pub fn Player.open(path: str, w: u32, h: u32) -> Player needs { Os, std.Unsafe, 
     wr64(notify, 32, Notify.event().raw())
     wr64(notify, 40, notify)
 
-    let attrs: u64 = 0
     ok(Api.mf_create_attributes(mut attrs, 3), "MFCreateAttributes")?
     let _ = set_unknown(attrs, MF_MEDIA_ENGINE_CALLBACK, notify)
     let _ = set_unknown(attrs, MF_MEDIA_ENGINE_DXGI_MANAGER, manager)
     let _ = set_u32(attrs, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, FORMAT_BGRA)
     let factory_ = create(CLSID_MediaEngineClassFactory, IID_IMFMediaEngineClassFactory, "create a media engine")?
-    let engine: u64 = 0
     let hr = Call.out3(method(factory_, IMFMediaEngineClassFactory_CreateInstance), factory_, 0, attrs, mut engine)
     release(factory_)
     release(attrs)
+    attrs = 0
     ok(hr, "create a media engine")?
     let url = Api.text_new(wide(path).view_of())
     let hr = Call.i1(method(engine, IMFMediaEngine_SetSource), engine, url)
     Api.text_free(url)
     ok(hr, "open the clip")?
-    Player {
-        gpu, engine, manager, w, h
-        target: gpu.texture(w, h, FORMAT_BGRA, BIND_TARGET, false)?
-        staging: gpu.texture(w, h, FORMAT_BGRA, 0, true)?
-        scratch: zalloc(104)
-    }
+    target = gpu.texture(w, h, FORMAT_BGRA, BIND_TARGET, false)?
+    staging = gpu.texture(w, h, FORMAT_BGRA, 0, true)?
+    let scratch = zalloc(104)
+    whole = true
+    Player { gpu, engine, manager, notify, target, staging, scratch, w, h }
 }
 
 /// Where `scratch` says whether a picture is on its way from the graphics card.
@@ -100,6 +127,7 @@ priv fn Player.ask(p: Player) -> bool needs { Os, std.Unsafe } {
     ask_if_late(p.engine, s, 0)
     Api.lock(s + LOCK)
     let new = rd64(s, AGAIN) != 0
+    let tick = rd64(s, TICK)
     wr64(s, AGAIN, 0)
     Api.unlock(s + LOCK)
     if !new { return false }
@@ -107,7 +135,7 @@ priv fn Player.ask(p: Player) -> bool needs { Os, std.Unsafe } {
     wr32(s, 8, p.w)
     wr32(s, 12, p.h)
     if Call.i4(method(p.engine, IMFMediaEngine_TransferVideoFrame), p.engine, p.target, 0, s, 0) < 0 { return false }
-    wr64(s, SENT, rd64(s, TICK))
+    wr64(s, SENT, tick)
     let c = p.gpu.context
     let _ = Call.i2(method(c, ID3D11DeviceContext_CopyResource), c, p.staging, p.target)
     // Without this the card may leave it for later.
@@ -271,7 +299,7 @@ pub fn Player.play(p: Player, on: bool) needs { Os, std.Unsafe } {
 pub fn Player.broken(p: Player) -> bool needs { Os, std.Unsafe } {
     let e: u64 = 0
     let _ = Call.out1(method(p.engine, IMFMediaEngine_GetError), p.engine, mut e)
-    e != 0
+    if e != 0 { release(e); true } else { false }
 }
 
 pub fn Player.close(p: Player) needs { Os, std.Unsafe } {
@@ -281,5 +309,6 @@ pub fn Player.close(p: Player) needs { Os, std.Unsafe } {
     release(p.target)
     release(p.staging)
     p.gpu.close()
+    Api.mem_free(p.notify)
     Api.mem_free(p.scratch)
 }

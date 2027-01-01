@@ -56,7 +56,7 @@ pub fn LocalHttp.open(port: u32) -> Option<LocalHttp> needs { Os, std.Unsafe } {
 }
 
 pub fn LocalHttp.get(h: LocalHttp, path: str) -> Option<str> needs { Os, std.Unsafe } {
-    local_get(h, path, "", 0)
+    local_get(h, path, "", now() + 50_000_000)
 }
 
 fn local_get(h: LocalHttp, path: str, auth: str, deadline: i64) -> Option<str> needs { Os, std.Unsafe } {
@@ -64,16 +64,16 @@ fn local_get(h: LocalHttp, path: str, auth: str, deadline: i64) -> Option<str> n
     let request = Api.http_request(h.connect, wide("GET").view_of(), wide(path).view_of(), 0, 0, 0, 0x80_0000)
     if request == 0 { return .None }
     defer { let _ = Api.http_close(request) }
+    // Always enforce short timeouts and disable cookies, redirects and automatic Windows auth before disabling TLS verification.
+    if Api.http_timeouts(request, 1000, 1000, 1000, 1000) == 0 { return .None }
     // WINHTTP_OPTION_SECURITY_FLAGS: the game signs its certificate itself. This only ever asks 127.0.0.1.
     let flags = zalloc(4)
     defer Api.mem_free(flags)
+    wr32(flags, 0, 7)
+    if Api.http_option(request, 63, flags, 4) == 0 { return .None }
     wr32(flags, 0, 0x3300)
     if Api.http_option(request, 31, flags, 4) == 0 { return .None }
     if auth.len() > 0 {
-        if Api.http_timeouts(request, 1000, 1000, 1000, 1000) == 0 { return .None }
-        // Disable cookies, redirects and automatic authentication before adding the credential.
-        wr32(flags, 0, 7)
-        if Api.http_option(request, 63, flags, 4) == 0 { return .None }
         if Api.http_add_headers(request, wide(auth).view_of(), 0xffff_ffff, 0xa000_0000) == 0 { return .None }
     }
     if Api.http_send(request, 0, 0, 0, 0, 0, 0) == 0 || Api.http_receive(request, 0) == 0 { return .None }
@@ -114,8 +114,8 @@ pub struct Reply { pub status: u32, pub headers: str, pub body: str }
 pub fn Web.open(secure: bool) -> Web needs { Os } {
     // WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY or NO_PROXY
     let session = Api.http_open(wide("Phial").view_of(), if secure { 4 } else { 1 }, 0, 0, 0)
-    // So nothing hangs for ever when the network does.
-    if session != 0 { let _ = Api.http_timeouts(session, 15_000, 15_000, 60_000, 90_000) }
+    // So nothing hangs for ever when the network does (and cancellation completes promptly).
+    if session != 0 { let _ = Api.http_timeouts(session, 15_000, 15_000, 30_000, 30_000) }
     Web { session, secure }
 }
 

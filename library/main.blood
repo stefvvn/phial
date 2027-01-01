@@ -10,17 +10,26 @@ priv fn window_spec(visible: bool) -> ui.app.WindowSpec {
 pub fn main() -> u8 {
     provide { std.Unsafe } { provide { win.Api, win.Call, win.Freeing, win.Notify, Wheel, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         // One window. The mutex lasts until the process ends.
-        let _ = win.Api.create_mutex(0, 1, win.wide("Local\\PhialLibrary").view_of())
+        let mutex = win.Api.create_mutex(0, 1, win.wide("Local\\PhialLibrary").view_of())
+        let mutex_err = win.Api.last_error()
+        if mutex == 0 { return 1 }
         let args = std.os.args()
         let update = args.len() > 0 && args[0] == "--update"
         // A game was closed: the window comes up over what is there.
         let raise = args.len() > 0 && args[0] == "--raise"
-        if win.Api.last_error() == 183 {
-            let hwnd = win.window_titled("BloodUiWindowClass", TITLE)
-            if update { let _ = win.Api.set_prop(hwnd, win.wide(UPDATE).view_of(), 1) }
-            if win.Api.is_iconic(hwnd) != 0 { let _ = win.Api.show_window(hwnd, 9) }
-            let _ = win.Api.set_foreground(hwnd)
-            if raise { win.raise(hwnd) }
+        if mutex_err == 183 {
+            let hwnd: u64 = 0
+            for _ in 0..20u32 {
+                hwnd = win.window_titled("BloodUiWindowClass", TITLE)
+                if hwnd != 0 { break }
+                win.Api.sleep(50)
+            }
+            if hwnd != 0 {
+                if update { let _ = win.Api.set_prop(hwnd, win.wide(UPDATE).view_of(), 1) }
+                if win.Api.is_iconic(hwnd) != 0 { let _ = win.Api.show_window(hwnd, 9) }
+                let _ = win.Api.set_foreground(hwnd)
+                if raise { win.raise(hwnd) }
+            }
             return 0
         }
         win.keep_faults(.Library)

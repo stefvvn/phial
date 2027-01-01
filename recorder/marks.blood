@@ -112,7 +112,7 @@ priv fn address() -> std.sys.SocketAddr { .V4 { ip: std.sys.Ipv4Addr.from_octets
 
 /// Listens until the setting is turned off or the recorder quits.
 priv fn hear_games(s: Shared) needs { win.Os, std.Unsafe, std.sys.Net } fails { std.sys.IoError } {
-    let door = std.sys.Net.listen(address(), std.sys.ListenOptions {})?
+    let door = std.sys.Net.listen(address(), std.sys.ListenOptions { reuse_addr: false })?
     defer close(move door)
     s.control.with { mut c => c.hearing = true }
     defer s.control.with { mut c => c.hearing = false }
@@ -140,6 +140,8 @@ priv fn hear_games(s: Shared) needs { win.Os, std.Unsafe, std.sys.Net } fails { 
         s.page.set(.HeardCs, win.unix_time().to_u64())
         let news = game.hear(text, at)
         let auto_on = s.control.with { mut c =>
+            // Ignore Counter-Strike reports while another game is being followed.
+            if c.phase_pid != 0 && c.phase_key != "cs2" { return false }
             c.place = game.place.clone()
             c.heard = at
             if c.phase_key == "cs2" || c.phase_pid == 0 { c.match_phase = game.phase }

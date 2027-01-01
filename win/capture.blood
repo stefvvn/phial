@@ -28,16 +28,25 @@ pub fn Source.open(gpu: Gpu, target: Target, fps: u32, cursor: bool) -> Source n
     release(interop)
     ok(hr, "capture this window or display")?
     let out = zalloc(64)
+    let whole = false
+    let pool: u64 = 0
+    let session: u64 = 0
+    defer {
+        if !whole {
+            if session != 0 { close_winrt(session) }
+            if pool != 0 { close_winrt(pool) }
+            release(item)
+            Api.mem_free(out)
+        }
+    }
     let _ = Call.i1(method(item, IGraphicsCaptureItem_get_Size), item, out)
     let w = std.num.max(rd32(out, 0), 2)
     let h = std.num.max(rd32(out, 4), 2)
 
     let pools = factory("Windows.Graphics.Capture.Direct3D11CaptureFramePool", IID_IFramePoolStatics2)?
-    let pool: u64 = 0
     let hr = Call.out5(method(pools, IFramePoolStatics2_CreateFreeThreaded), pools, gpu.winrt, FORMAT_BGRA.to_u64(), PICTURES, pair(h, w), mut pool)
     release(pools)
     ok(hr, "create a capture pool")?
-    let session: u64 = 0
     ok(Call.out2(method(pool, IFramePool_CreateCaptureSession), pool, item, mut session), "create a capture session")?
     let s2 = query(session, IID_ICaptureSession2)
     if s2 != 0 { let _ = Call.i1(method(s2, ICaptureSession2_put_IsCursorCaptureEnabled), s2, if cursor { 1 } else { 0 }); release(s2) }
@@ -49,6 +58,7 @@ pub fn Source.open(gpu: Gpu, target: Target, fps: u32, cursor: bool) -> Source n
     let s5 = query(session, IID_ICaptureSession5)
     if s5 != 0 { let _ = Call.i1(method(s5, ICaptureSession5_put_MinUpdateInterval), s5, 10_000_000 * 10 / 32 / fps.to_u64()); release(s5) }
     ok(Call.i0(method(session, ICaptureSession_StartCapture), session), "start capturing")?
+    whole = true
     Source { gpu, item, pool, session, out, w, h }
 }
 

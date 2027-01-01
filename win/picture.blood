@@ -124,9 +124,9 @@ pub fn frame_at(path: str, tick: f64, w: u32, h: u32) -> Option<Vec<u8>> needs {
     let raw = Vec.zeroed_u8(len)
     let _ = Api.copy_out(mut raw.view_of_mut(), rd64(scratch, 136), len)
     let _ = Call.i0(method(buf, IMFMediaBuffer_Unlock), buf)
-    let stride = nv12_stride(len, w.to_u64(), h.to_u64(), 0, named)
+    let .Some(stride) = nv12_stride(len, w.to_u64(), h.to_u64(), 0, named) else { return .None }
     let rows = len * 2 / (stride * 3)
-    if rows < h.to_u64() || stride * rows * 3 / 2 > len { return .None }
+    if rows < h.to_u64() || stride * rows * 3 / 2 != len { return .None }
     let matrix = if mat == 0 { if w >= 1280 || h >= 720 { 1u32 } else { 2u32 } } else { mat }
     .Some(nv12_to_rgba(raw.view_of(), stride, rows, w, h, matrix, rng == 1))
 }

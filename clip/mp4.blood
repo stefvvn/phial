@@ -189,7 +189,8 @@ pub fn notes_box(m: Movie) -> Vec<u8> {
 }
 
 /// A `moov` with that `udta` box after the movie header and every chunk offset moved forward by
-/// its new size, so that it can be written before the frames it points at.
+/// its new size, so that it can be written before the frames it points at. Upgrades 32-bit `stco`
+/// tables to 64-bit `co64` if shifting would cross 4 GiB.
 pub fn moov_first(moov: [u8], m: Movie) -> Vec<u8> {
     if moov.len() < 8 { return moov.to_vec() }
     let udta = notes_box(m)
@@ -200,8 +201,62 @@ pub fn moov_first(moov: [u8], m: Movie) -> Vec<u8> {
     out.push_bytes(moov[4..cut_at])
     out.push_bytes(udta)
     out.push_bytes(moov[cut_at..moov.len()])
+    if stco_overflows(out.view_of(), 8, out.len(), out.len()) {
+        let wide: Vec<u8> = Vec.with_capacity(out.len() + 1024)
+        let b = open_box(mut wide, "moov")
+        upgrade_stco(out.view_of(), 8, out.len(), mut wide)
+        close_box(mut wide, b)
+        out = move wide
+    }
     shift_chunk_offsets(mut out, 8, out.len(), out.len())
     out
+}
+
+/// Whether shifting any 32-bit `stco` offset below `start..end` by `delta` would exceed `u32::MAX`.
+priv fn stco_overflows(o: [u8], start: u64, end: u64, delta: u64) -> bool {
+    let at = start
+    while at + 8 <= end {
+        let size = be32(o, at).to_u64()
+        if size < 8 || size > end - at { break }
+        let kind = std.text.from_utf8_lossy(o[at + 4..at + 8])
+        if kind == "stco" && size >= 16 {
+            let n = be32(o, at + 12).to_u64()
+            for i in 0..n {
+                let pos = at + 16 + i * 4
+                if pos + 4 > at + size { break }
+                if be32(o, pos).to_u64() + delta > 0xffff_ffffu64 { return true }
+            }
+        } else if kind == "trak" || kind == "mdia" || kind == "minf" || kind == "stbl" {
+            if stco_overflows(o, at + 8, at + size, delta) { return true }
+        }
+        at += size
+    }
+    false
+}
+
+/// Rewrites boxes below `start..end` replacing `stco` with `co64` and recalculating enclosing box sizes.
+priv fn upgrade_stco(d: [u8], start: u64, end: u64, mut o: Vec<u8>) {
+    let at = start
+    while at + 8 <= end {
+        let size = be32(d, at).to_u64()
+        if size < 8 || size > end - at { break }
+        let kind = std.text.from_utf8_lossy(d[at + 4..at + 8])
+        if kind == "stco" && size >= 16 {
+            let n = std.num.min(be32(d, at + 12).to_u64(), (size - 16) / 4)
+            let b = open_box(mut o, "co64")
+            o.push_bytes(d[at + 8..at + 12])
+            o.push_u32_be(n.to_u32())
+            for i in 0..n { o.push_u64_be(be32(d, at + 16 + i * 4).to_u64()) }
+            close_box(mut o, b)
+        } else if kind == "trak" || kind == "mdia" || kind == "minf" || kind == "stbl" {
+            let b = open_box(mut o, kind)
+            upgrade_stco(d, at + 8, at + size, mut o)
+            close_box(mut o, b)
+        } else {
+            o.push_bytes(d[at..at + size])
+        }
+        at += size
+    }
 }
 
 /// Adds `delta` to every chunk offset in the tables below `start..end`.
@@ -209,7 +264,7 @@ priv fn shift_chunk_offsets(mut o: Vec<u8>, start: u64, end: u64, delta: u64) {
     let at = start
     while at + 8 <= end {
         let size = be32(o, at).to_u64()
-        if size < 8 || at + size > end { break }
+        if size < 8 || size > end - at { break }
         let kind = std.text.from_utf8_lossy(o[at + 4..at + 8])
         if kind == "stco" {
             let n = be32(o, at + 12).to_u64()
@@ -284,7 +339,7 @@ priv const PLACES: str = "plac"
 /// The marks and the place from the start of a `moov` body, timed from the start of the clip.
 pub fn read_notes(moov: [u8]) -> (Vec<Mark>, str) {
     let marks: Vec<Mark> = []
-    let d = child(child(moov, "udta"), "vial")
+    let d = child(child_in(moov, "udta"), "vial")
     if d.len() < 8 { return (marks, "") }
     let n = be32(d, 4).to_u64()
     if n > 100_000 || d.len() < 8 + n * 8 { return (marks, "") }
@@ -294,28 +349,28 @@ pub fn read_notes(moov: [u8]) -> (Vec<Mark>, str) {
 
 /// Whether this is a recording Phial made of a whole game on its own.
 pub fn read_session(moov: [u8]) -> bool {
-    let d = child(child(moov, "udta"), "sess")
+    let d = child(child_in(moov, "udta"), "sess")
     d.len() > 0 && d[0] == 1
 }
 
 /// The program it is of, or empty.
-pub fn read_program(moov: [u8]) -> str { std.text.from_utf8_lossy(child(child(moov, "udta"), "prog")) }
+pub fn read_program(moov: [u8]) -> str { std.text.from_utf8_lossy(child(child_in(moov, "udta"), "prog")) }
 
 /// How the match went that this is from.
-pub fn read_match(moov: [u8]) -> Option<Summary> { read_summary(child(child(moov, "udta"), SUMMARY)) }
+pub fn read_match(moov: [u8]) -> Option<Summary> { read_summary(child(child_in(moov, "udta"), SUMMARY)) }
 
 /// The dual-channel audio waveform envelope, if present.
-pub fn read_wave_box(moov: [u8]) -> Option<Wave> { read_wave(child(child(moov, "udta"), WAVE_BOX)) }
+pub fn read_wave_box(moov: [u8]) -> Option<Wave> { read_wave(child(child_in(moov, "udta"), WAVE_BOX)) }
 
 /// How the World of Warcraft encounter, Mythic+ run, or Arena match went.
-pub fn read_wow(moov: [u8]) -> Option<WowSummary> { read_wow_summary(child(child(moov, "udta"), WOW_SUMMARY)) }
+pub fn read_wow(moov: [u8]) -> Option<WowSummary> { read_wow_summary(child(child_in(moov, "udta"), WOW_SUMMARY)) }
 
 /// Optional named labels attached to marks, timed in ms from the start of the clip.
-pub fn read_mark_notes(moov: [u8]) -> Vec<MarkNote> { read_notes_json(child(child(moov, "udta"), NOTE_BOX)) }
+pub fn read_mark_notes(moov: [u8]) -> Vec<MarkNote> { read_notes_json(child(child_in(moov, "udta"), NOTE_BOX)) }
 
 /// Why Phial saved this clip on its own, or empty.
 pub fn read_auto(moov: [u8]) -> str {
-    let d = child(child(moov, "udta"), "auto")
+    let d = child(child_in(moov, "udta"), "auto")
     if d.len() >= 10 && d[0] == 2 { return std.text.from_utf8_lossy(d[9..d.len()]) }
     if d.len() >= 2 && d[0] == 1 { return std.text.from_utf8_lossy(d[1..d.len()]) }
     ""
@@ -323,7 +378,7 @@ pub fn read_auto(moov: [u8]) -> str {
 
 /// From when to when the moment itself is, in a clip that Phial saved on its own.
 pub fn read_focus(moov: [u8]) -> Option<(i64, i64)> {
-    let d = child(child(moov, "udta"), "auto")
+    let d = child(child_in(moov, "udta"), "auto")
     if d.len() < 10 || d[0] != 2 { return .None }
     let from = be32(d, 1).to_i64() * MILLISECOND
     let to = be32(d, 5).to_i64() * MILLISECOND
@@ -583,12 +638,13 @@ pub fn audio_entry(mut o: Vec<u8>, s: Stream) {
     o.push_u32_be(s.rate << 16)
     let b = open_box(mut o, "esds")
     zeros(mut o, 4)
-    let n = s.config.len().to_u8()
+    let cfg = s.config[0..std.num.min(s.config.len(), 104)]
+    let n = cfg.len().to_u8()
     o.push_bytes([3u8, 23 + n, 0, 1, 0, 4, 15 + n, 0x40, 0x15, 0, 0, 0])
     o.push_u32_be(256_000)
     o.push_u32_be(192_000)
     o.push_bytes([5u8, n])
-    o.push_bytes(s.config)
+    o.push_bytes(cfg)
     o.push_bytes([6u8, 1, 2])
     close_box(mut o, b)
     close_box(mut o, e)
@@ -600,29 +656,48 @@ pub struct BadMovie { pub why: str }
 
 /// The top-level boxes a file starts with: `(kind, header size, whole size)` of the one in `d`.
 pub fn box_at(d: [u8], at: u64) -> Option<(str, u64, u64)> {
-    if at + 8 > d.len() { return .None }
+    if at > d.len() || d.len() - at < 8 { return .None }
     let size = be32(d, at).to_u64()
     let kind = std.text.from_utf8_lossy(d[at + 4..at + 8])
     if size == 1 {
-        if at + 16 > d.len() { return .None }
-        return .Some((kind, 16, be64(d, at + 8)))
+        if d.len() - at < 16 { return .None }
+        let wide = be64(d, at + 8)
+        if wide < 16 { return .None }
+        return .Some((kind, 16, wide))
     }
     if size < 8 { return .None }
     .Some((kind, 8, size))
 }
 
 /// Numbers of a box; 0 past its end, so that a damaged file is refused and nothing worse.
-pub fn be32(d: [u8], at: u64) -> u32 { if at + 4 > d.len() { return 0 }; d[at].to_u32() << 24 | d[at + 1].to_u32() << 16 | d[at + 2].to_u32() << 8 | d[at + 3].to_u32() }
+pub fn be32(d: [u8], at: u64) -> u32 { if at > d.len() || d.len() - at < 4 { return 0 }; d[at].to_u32() << 24 | d[at + 1].to_u32() << 16 | d[at + 2].to_u32() << 8 | d[at + 3].to_u32() }
 pub fn be64(d: [u8], at: u64) -> u64 { be32(d, at).to_u64() << 32 | be32(d, at + 4).to_u64() }
-priv fn be16(d: [u8], at: u64) -> u32 { if at + 2 > d.len() { return 0 }; d[at].to_u32() << 8 | d[at + 1].to_u32() }
+priv fn be16(d: [u8], at: u64) -> u32 { if at > d.len() || d.len() - at < 2 { return 0 }; d[at].to_u32() << 8 | d[at + 1].to_u32() }
 
 /// The body of the first box at `path` below `d`, or empty.
 priv fn child(d: [u8], kind: str) -> [u8] {
     let at: u64 = 0
     while box_at(d, at) is .Some(b) {
         let (k, head, size) = b
-        if size < head || at + size > d.len() { return d[0..0] }
+        if size < head || size > d.len() - at { return d[0..0] }
         if k == kind { return d[at + head..at + size] }
+        at += size
+    }
+    d[0..0]
+}
+
+/// Like `child`, but returns the available prefix of `kind` when its container extends past `d`
+/// (e.g. a long `udta` box whose trailing `wave` sits past a short header read).
+priv fn child_in(d: [u8], kind: str) -> [u8] {
+    let at: u64 = 0
+    while box_at(d, at) is .Some(b) {
+        let (k, head, size) = b
+        if size < head { return d[0..0] }
+        if k == kind {
+            let end = if size > d.len() - at { d.len() } else { at + size }
+            return d[at + head..end]
+        }
+        if size > d.len() - at { return d[0..0] }
         at += size
     }
     d[0..0]
@@ -632,12 +707,19 @@ priv fn child(d: [u8], kind: str) -> [u8] {
 pub fn parse(moov: [u8]) -> Movie fails { BadMovie } {
     let m = Movie {}
     let mvhd = child(moov, "mvhd")
-    if be32(mvhd, 12) == 0 { fail BadMovie { why: "no movie header" } }
-    m.to = be32(mvhd, 16).to_i64() * TICKS / be32(mvhd, 12).to_i64()
+    if mvhd.len() < 20 || mvhd[0] > 1 { fail BadMovie { why: "no movie header" } }
+    let long_mvhd = mvhd[0] == 1
+    if long_mvhd && mvhd.len() < 32 { fail BadMovie { why: "no movie header" } }
+    let rate = (if long_mvhd { be32(mvhd, 20) } else { be32(mvhd, 12) }).to_i64()
+    if rate == 0 { fail BadMovie { why: "no movie header" } }
+    let dur: u64 = if long_mvhd { be64(mvhd, 24) } else { be32(mvhd, 16).to_u64() }
+    if dur > 0x00ff_ffff_ffff_ffffu64 { fail BadMovie { why: "no movie header" } }
+    let d = dur.to_i64()
+    m.to = d / rate * TICKS + d % rate * TICKS / rate
     let at: u64 = 0
     while box_at(moov, at) is .Some(b) {
         let (kind, head, size) = b
-        if size < head || at + size > moov.len() { break }
+        if size < head || size > moov.len() - at { break }
         if kind == "trak" { m.streams.push(parse_track(moov[at + head..at + size])?) }
         at += size
     }
@@ -663,7 +745,7 @@ pub fn video_frame_seconds(moov: [u8]) -> Option<f64> {
     let at: u64 = 0
     while box_at(moov, at) is .Some(b) {
         let (kind, head, size) = b
-        if size < head || at + size > moov.len() { break }
+        if size < head || size > moov.len() - at { break }
         if kind == "trak" {
             let trak = moov[at + head..at + size]
             let mdia = child(trak, "mdia")
@@ -701,12 +783,12 @@ pub fn video_frame_seconds(moov: [u8]) -> Option<f64> {
 /// the first part of a long `moov` was read. The width and height are fixed-point 16.16 there.
 pub fn video_dimensions(moov: [u8]) -> (u32, u32) {
     let at: u64 = 0
-    while at + 8 <= moov.len() {
+    while at <= moov.len() && moov.len() - at >= 8 {
         let .Some(b) = box_at(moov, at) else { break }
         let (kind, head, size) = b
-        if size < 8 { break }
+        if size < head { break }
         if kind == "trak" {
-            let end = std.num.min(at + size, moov.len())
+            let end = if size > moov.len() - at { moov.len() } else { at + size }
             if at + head <= end {
                 let body = moov[at + head..end]
                 if body.len() >= 8 {
@@ -726,6 +808,7 @@ pub fn video_dimensions(moov: [u8]) -> (u32, u32) {
                 }
             }
         }
+        if size > moov.len() - at { break }
         at += size
     }
     (0, 0)
@@ -863,6 +946,7 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
             while key < keys && be32(stss, 8 + key * 4).to_u64() < next + done + 1 { key += 1 }
             let here = key < keys && be32(stss, 8 + key * 4).to_u64() == next + done + 1
             let after = if here { key + 1 } else { key }
+            while after < keys && be32(stss, 8 + after * 4).to_u64() <= next + done + 1 { after += 1 }
             let end = if after < keys { std.num.min(be32(stss, 8 + after * 4).to_u64() - 1 - next, n) } else { n }
             let part = Chunk { start: c.samples[done].at, samples: c.samples[done..end].to_vec(), bytes: 0, offset, mid: !here }
             for f in part.samples { part.bytes += f.size.to_u64() }
@@ -880,28 +964,33 @@ priv fn parse_track(trak: [u8]) -> Stream fails { BadMovie } {
 priv fn aac_config(esds: [u8]) -> Option<Vec<u8>> {
     if esds.len() < 5 || esds[4] != 3 { return .None }
     let p: u64 = 5
-    while p < esds.len() && esds[p] & 0x80 != 0 { p += 1 }
-    if p >= esds.len() { return .None }
+    let used: u64 = 0
+    while p < esds.len() && esds[p] & 0x80 != 0 && used < 4 { p += 1; used += 1 }
+    if p >= esds.len() || used >= 4 { return .None }
+    if esds.len() - p < 4 { return .None }
     p += 1 + 3
     while p + 1 < esds.len() {
         let tag = esds[p]
         p += 1
         let n: u64 = 0
         let more = true
-        while p < esds.len() && more {
+        let len_bytes: u64 = 0
+        while p < esds.len() && more && len_bytes < 4 {
             let b = esds[p]
             p += 1
+            len_bytes += 1
             n = (n << 7) | (b & 0x7f).to_u64()
             if b & 0x80 == 0 { more = false }
         }
+        if more || len_bytes == 0 { return .None }
         if tag == 4 {
-            if n < 13 || p + 13 > esds.len() { return .None }
+            if n < 13 || esds.len() - p < 13 { return .None }
             p += 13
         } else if tag == 5 {
-            if n == 0 || p + n > esds.len() { return .None }
+            if n == 0 || n > 104 || n > esds.len() - p { return .None }
             return .Some(esds[p..p + n].to_vec())
         } else {
-            if p + n > esds.len() { return .None }
+            if n > esds.len() - p { return .None }
             p += n
         }
     }
@@ -1006,13 +1095,14 @@ priv fn Movie.align(mut m: Movie) {
         if m.streams[si].media != .Audio { continue }
         let chunks = std.mem.take(mut m.streams[si].chunks)
         let rate = m.streams[si].rate.to_i64()
-        // Until when there is sound, in its own samples.
-        let clock = scale(start, rate)
+        if rate <= 0 { continue }
+        // Until when there is sound, in its own samples relative to `start` (never overflowing on long QPC uptimes).
+        let clock: i64 = 0
         let begun = false
         for c in move chunks {
             let c = move c
             let skip: u64 = 0
-            while skip < c.samples.len() && c.samples[skip].at + 1024 * TICKS / 48_000 <= start {
+            while skip < c.samples.len() && c.samples[skip].at + 1024 * TICKS / rate <= start {
                 let size = c.samples[skip].size.to_u64()
                 if c.places.len() == 0 { c.offset += size }
                 c.bytes -= size
@@ -1022,30 +1112,30 @@ priv fn Movie.align(mut m: Movie) {
             c.start = c.samples[skip].at
             if c.places.len() > 0 { c.places = c.places[skip..c.places.len()].to_vec() }
             c.samples = c.samples[skip..c.samples.len()].to_vec()
-            let at = scale(c.start, rate)
+            let at = scale(c.start - start, rate)
             // At the start the picture must not be first; later, whatever is nearest.
-            let missing = std.num.max((at - clock + if begun { 512 } else { 1023 }) / 1024, 0)
+            let missing = std.num.clamp((at - clock + if begun { 512 } else { 1023 }) / 1024, 0, 4_000_000)
             if !begun { clock = at - missing * 1024; begun = true }
-            m.streams[si].quiet(mut clock, missing)
+            m.streams[si].quiet(start, mut clock, missing)
             clock += c.samples.len().to_i64() * 1024
             m.streams[si].chunks.push(move c)
         }
         // The game's and the microphone's own tracks last as long as the clip, also when the microphone was
         // turned off on the way.
         if si >= 2 {
-            let missing = std.num.max((scale(m.to, rate) - clock + 1023) / 1024, 0)
-            m.streams[si].quiet(mut clock, missing)
+            let missing = std.num.clamp((scale(m.to - start, rate) - clock + 1023) / 1024, 0, 4_000_000)
+            m.streams[si].quiet(start, mut clock, missing)
         }
     }
 }
 
-/// Adds `missing` silent frames from `clock` on, which is in the stream's own samples.
-priv fn Stream.quiet(mut s: Stream, mut clock: i64, missing: i64) {
+/// Adds `missing` silent frames from `start + clock` on, where `clock` is in the stream's own samples relative to `start`.
+priv fn Stream.quiet(mut s: Stream, start: i64, mut clock: i64, missing: i64) {
     let rate = s.rate.to_i64()
     let left = missing
     while left > 0 {
         let n = std.num.min(left, QUIET.to_i64())
-        let samples = [Sample { at: (clock + i * 1024) * TICKS / rate, size: 6 } for i in 0..n]
+        let samples = [Sample { at: start + (clock + i * 1024) / rate * TICKS + (clock + i * 1024) % rate * TICKS / rate, size: 6 } for i in 0..n]
         s.chunks.push(Chunk { start: samples[0].at, samples, bytes: n.to_u64() * 6, silent: true })
         clock += n * 1024
         left -= n
@@ -1359,4 +1449,160 @@ test "sound is kept back to the keyframe, though the clip starts later" {
     let m = whole.cut(TICKS * 5 / 2, TICKS * 7 / 2)
     let first = m.streams[1].chunks[0]
     assert !first.silent && first.start <= 2 * TICKS && first.start > 2 * TICKS - 1024 * TICKS / 48_000
+}
+
+test "a short moov prefix keeps the session and notes beside a long waveform" {
+    let m = sample_movie()
+    m.session = true
+    m.place = "Mirage"
+    m.marks = [Mark { at: 2 * TICKS, what: .Kill }]
+    let w = Wave { hz: 4, has_voice: true }
+    for i in 0..2200u64 { w.push((i % 251).to_u8(), ((i * 3) % 251).to_u8()) }
+    m.wave = .Some(w)
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let start = f.2 + v.1
+    let end = start + 1024
+    assert end < f.2 + v.2
+    let prefix = h[start..end]
+    assert read_session(prefix)
+    let (marks, place) = read_notes(prefix)
+    assert place == "Mirage" && marks == [Mark { at: TICKS * 3 / 2, what: .Kill }]
+}
+
+test "a 64-bit box with a size below its header is refused" {
+    let bad: Vec<u8> = []
+    bad.push_u32_be(1)
+    bad.push_str("mdat")
+    bad.push_u64_be(15)
+    assert box_at(bad, 0).is_none()
+    let ok: Vec<u8> = []
+    ok.push_u32_be(1)
+    ok.push_str("mdat")
+    ok.push_u64_be(16)
+    let .Some(b) = box_at(ok, 0) else { assert false; return }
+    assert b.0 == "mdat" && b.1 == 16 && b.2 == 16
+}
+
+test "parse reads a version 1 movie header" {
+    let m = sample_movie()
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let old = h[f.2 + v.1..f.2 + v.2]
+    let traks: Vec<u8> = []
+    let at: u64 = 0
+    while at + 8 <= old.len() {
+        let .Some(b) = box_at(old, at) else { break }
+        if b.0 == "trak" { traks.push_bytes(old[at..at + b.2]) }
+        if b.2 < b.1 { break }
+        at += b.2
+    }
+    let body: Vec<u8> = []
+    let mvhd = open_box(mut body, "mvhd")
+    body.push_u32_be(0x0100_0000)
+    for _ in 0..16 { body.push(0) }
+    body.push_u32_be(90_000)
+    body.push_u64_be(450_000)
+    close_box(mut body, mvhd)
+    body.push_bytes(traks)
+    let back = parse(body.view_of())?
+    assert back.to == 5 * TICKS && back.streams.len() == 2
+    assert back.streams[0].width == 1920 && back.streams[1].config == b"\x11\x90".to_vec()
+}
+
+test "parse reads duplicate and unsorted key frame tables" {
+    let whole = Movie { from: 0, to: 6 * TICKS }
+    whole.streams.push(Stream { media: .Video, width: 1920, height: 1080, config: b"\x01\x64\x00\x29conf".to_vec() })
+    whole.streams[0].chunks.push(Chunk { start: 0, bytes: 360, samples: [Sample { at: k * TICKS / 60, size: 1 } for k in 0..360i64] })
+    let h = whole.header(whole.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(b) = box_at(h, f.2) else { assert false; return }
+    let moov = h[f.2 + b.1..f.2 + b.2].to_vec()
+    let dup = with_keys(moov.view_of(), [1, 1, 1, 121, 121, 241, 241])
+    let back = parse(dup.view_of())?.streams[0]
+    let total: u64 = 0
+    let last: i64 = 0 - 1
+    for c in back.chunks {
+        assert c.samples.len() > 0 && c.start > last
+        total += c.samples.len()
+        last = c.start
+    }
+    assert total == 360 && back.chunks.len() == 3
+    assert back.chunks[0].start == 0 && back.chunks[1].start == 2 * TICKS && back.chunks[2].start == 4 * TICKS
+    let odd = with_keys(moov.view_of(), [241, 241, 1, 1, 121, 121])
+    let other = parse(odd.view_of())?.streams[0]
+    let count: u64 = 0
+    for c in other.chunks { assert c.samples.len() > 0; count += c.samples.len() }
+    assert count == 360
+}
+
+test "AAC configuration refuses overly long descriptor lengths" {
+    let esds: Vec<u8> = [0u8, 0, 0, 0, 3]
+    for _ in 0..5 { esds.push(0x80) }
+    esds.push(0x00)
+    for _ in 0..3 { esds.push(0x00) }
+    esds.push(4); esds.push(13)
+    for _ in 0..13 { esds.push(0) }
+    esds.push(5); esds.push(2); esds.push(0x11); esds.push(0x90)
+    esds.push(6); esds.push(1); esds.push(2)
+    assert aac_config(esds.view_of()).is_none()
+}
+
+test "a cut and align survive timestamps past 250 days" {
+    let base = 250 * 86_400 * TICKS
+    let whole = sample_movie()
+    whole.from += base
+    whole.to += base
+    for si in 0..whole.streams.len() {
+        for ci in 0..whole.streams[si].chunks.len() {
+            whole.streams[si].chunks[ci].start += base
+            for fi in 0..whole.streams[si].chunks[ci].samples.len() {
+                whole.streams[si].chunks[ci].samples[fi].at += base
+            }
+        }
+    }
+    let part = whole.cut(base + TICKS * 5 / 2, base + TICKS * 7 / 2)
+    assert part.from == base + TICKS * 5 / 2 && part.to == base + TICKS * 7 / 2
+    assert part.streams.len() == 2 && part.streams[0].chunks.len() == 2
+    assert part.streams[0].chunks[0].start == base + 2 * TICKS
+    assert part.streams[1].chunks.len() > 0
+    let first = part.streams[1].chunks[0]
+    assert first.start <= base + 2 * TICKS && first.start > base + 2 * TICKS - 1024 * TICKS / 48_000
+    let again = sample_movie()
+    again.from += base
+    again.to += base
+    for si in 0..again.streams.len() {
+        for ci in 0..again.streams[si].chunks.len() {
+            again.streams[si].chunks[ci].start += base
+            for fi in 0..again.streams[si].chunks[ci].samples.len() {
+                again.streams[si].chunks[ci].samples[fi].at += base
+            }
+        }
+    }
+    again.align()
+    assert again.streams[1].chunks.len() > 0
+    let near = again.streams[1].chunks[0].start - base
+    assert near > -1024 * TICKS / 48_000 - 10 && near < 1024 * TICKS / 48_000 + 10
+}
+
+test "a moov put first upgrades chunk offsets past four gigabytes" {
+    let m = sample_movie()
+    m.place = "Mirage"
+    let h = m.header(m.order())
+    let .Some(f) = box_at(h, 0) else { assert false; return }
+    let .Some(v) = box_at(h, f.2) else { assert false; return }
+    let moov = h[f.2..f.2 + v.2].to_vec()
+    let at: u64 = 0
+    for i in 0..moov.len() - 4 {
+        if moov[i] == 's' && moov[i + 1] == 't' && moov[i + 2] == 'c' && moov[i + 3] == 'o' { at = i; break }
+    }
+    assert at > 0
+    moov.put_u32_be(at + 12, 0xffff_ffff)
+    let moved = moov_first(moov.view_of(), m)
+    assert moved.len() > moov.len()
+    let back = parse(moved[8..moved.len()])?
+    assert back.streams[0].chunks[0].offset == 0xffff_ffffu64 + moved.len()
+    assert back.streams[1].chunks[0].offset > moved.len()
 }

@@ -245,16 +245,32 @@ pub fn steam_libraries(vdf: str) -> Vec<str> {
     out
 }
 
-/// The body of an HTTP request once all of it is there.
+/// The body of an HTTP POST request once all of it is there. Refuses cross-origin browser requests
+/// and oversized or malformed `Content-Length` headers.
 pub fn request_body(d: [u8]) -> Option<str> {
     let head: u64 = 0
     while head + 4 <= d.len() && !(d[head] == 13 && d[head + 1] == 10 && d[head + 2] == 13 && d[head + 3] == 10) { head += 1 }
     if head + 4 > d.len() { return .None }
     let top = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[0..head]))
     let bytes: u64 = 0
-    for line in top.split("\r\n") { if line.starts_with("content-length:") { bytes = std.num.parse_u64(line[15..line.len()].trim()) ?? 0 } }
-    if d.len() < head + 4 + bytes { return .None }
-    .Some(std.text.from_utf8_lossy(d[head + 4..head + 4 + bytes]))
+    let first = true
+    for line in top.split("\r\n") {
+        if first {
+            first = false
+            if !line.starts_with("post ") { return .None }
+            continue
+        }
+        if line.starts_with("origin:") || line.starts_with("sec-fetch-site:") { return .None }
+        if line.starts_with("content-length:") {
+            let parsed = try { Option<u64>.Some(std.num.parse_u64(line[15..line.len()].trim())?) } catch { std.Overflow { .. } | std.Malformed { .. } => .None }
+            let .Some(v) = parsed else { return .None }
+            if v > 1_000_000 { return .None }
+            bytes = v
+        }
+    }
+    let body_at = head + 4
+    if d.len() - body_at < bytes { return .None }
+    .Some(std.text.from_utf8_lossy(d[body_at..body_at + bytes]))
 }
 
 priv fn said(who: str, kills: i64, assists: i64, deaths: i64, health: i64, headshots: i64) -> str {
@@ -337,4 +353,12 @@ test "mark notes round-trip through their box and ignore bad input" {
     let empty: Vec<u8> = []
     mark_notes_box([], mut empty)
     assert empty.len() == 0
+}
+
+test "a request is refused when it is not a bounded same-origin POST" {
+    assert request_body(b"POST / HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\nhello").is_none()
+    assert request_body(b"POST / HTTP/1.1\r\nContent-Length: 2000000\r\n\r\nhello").is_none()
+    assert request_body(b"GET / HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello").is_none()
+    assert request_body(b"POST / HTTP/1.1\r\nOrigin: http://example.com\r\nContent-Length: 5\r\n\r\nhello").is_none()
+    assert request_body(b"POST / HTTP/1.1\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 5\r\n\r\nhello").is_none()
 }

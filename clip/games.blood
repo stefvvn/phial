@@ -101,6 +101,20 @@ priv fn is_wow_install(low: str, exe: str) -> bool {
         || low.contains("\\_beta_\\") || low.contains("\\_anniversary_\\")
 }
 
+/// Whether `name` is a Windows reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9),
+/// optionally followed by an extension.
+priv fn reserved_device_name(name: str) -> bool {
+    let base = name.clone()
+    for i in 0..name.len() { if name.byte(i) == '.' { base = name[0..i].clone(); break } }
+    let up = std.text.ascii_upper_str(base.trim())
+    if up == "CON" || up == "PRN" || up == "AUX" || up == "NUL" { return true }
+    if up.len() == 4 && (up.starts_with("COM") || up.starts_with("LPT")) {
+        let d = up.byte(3)
+        return d >= '1' && d <= '9'
+    }
+    false
+}
+
 /// `name` with what Windows refuses in file names taken out.
 pub fn file_name(name: str) -> str {
     let out = ""
@@ -112,7 +126,9 @@ pub fn file_name(name: str) -> str {
     let end = out.trim().len()
     let t = out.trim()
     while end > 0 && (t.byte(end - 1) == '.' || t.byte(end - 1) == ' ') { end -= 1 }
-    if end == 0 { "Clip" } else { t[0..end].clone() }
+    if end == 0 { return "Clip" }
+    let clean = t[0..end].clone()
+    if reserved_device_name(clean) { "_${clean}" } else { clean }
 }
 
 /// The file Phial names for a clip or screenshot of `source` at `stamp`, with `ending` and, from 2, a number.
@@ -154,6 +170,16 @@ test "other programs need Windows' word or a full display" {
 test "file names" {
     assert file_name("Tom Clancy's: Rainbow Six\u{ae} Siege?") == "Tom Clancy's Rainbow Six Siege"
     assert file_name("...") == "Clip"
+}
+
+test "reserved device names are prefixed" {
+    assert file_name("CON") == "_CON"
+    assert file_name("nul") == "_nul"
+    assert file_name("COM1") == "_COM1"
+    assert file_name("LPT9") == "_LPT9"
+    assert file_name("con.txt") == "_con.txt"
+    assert file_name("Console") == "Console"
+    assert file_name("COM10") == "COM10"
 }
 
 test "what the user says is no game is none, whatever its window is called" {

@@ -112,8 +112,10 @@ priv fn upload_asked(ask: Ask) -> Option<str> {
     if ask is .Upload { path, .. } { .Some(path.clone()) } else { .None }
 }
 
-priv fn Shelf.stop_live(mut s: Shelf) needs { win.Os } {
-    if s.live != 0 { win.stop_request(s.live); s.live = 0 }
+priv fn Shelf.stop_live(mut s: Shelf) {
+    // Handle ownership stays on the uploader thread so WinHTTP can never recycle a handle
+    // closed by the UI thread while the uploader is about to call Send/Write/Receive on it.
+    s.live = 0
 }
 
 priv fn Shelf.break_off(mut s: Shelf) needs { win.Os } {
@@ -287,17 +289,19 @@ priv fn Tube.keep(t: Tube, u: Uploader) needs { win.Os, std.Unsafe, std.sys.Fs }
 
 // Talking to Google.
 
-/// Notes the request that is on its way, so it can be broken off. False when it should not be sent,
-/// and then it is closed.
+/// Notes the request that is on its way. False when it should not be sent, and then it is closed.
 priv fn Tube.hold(t: Tube, handle: u64) -> bool needs { win.Os } {
-    t.shelf.with { mut s =>
-        if s.quit || s.halt { win.stop_request(handle); false } else { s.live = handle; true }
+    let keep = t.shelf.with { mut s =>
+        if s.quit || s.halt { false } else { s.live = handle; true }
     }
+    if !keep { win.stop_request(handle) }
+    keep
 }
 
-/// Closes the request, unless whoever broke it off already has.
+/// Closes the request exclusively on the uploader thread so no handle can be recycled under it.
 priv fn Tube.let_go(t: Tube, handle: u64) needs { win.Os } {
-    t.shelf.with { mut s => if s.live == handle { s.stop_live() } }
+    t.shelf.with { mut s => if s.live == handle { s.live = 0 } }
+    win.stop_request(handle)
 }
 
 /// One request and its answer. None when the connection failed or was broken off.
@@ -662,7 +666,7 @@ priv fn Tube.carry(t: Tube, mut u: Uploader, mut p: clip.Unsent) -> End needs { 
     let file = win.Api.create_file(win.wide(p.path).view_of(), 0x8000_0000, 7, 0, 3, 0x0800_0000, 0)
     if file == 0xffff_ffff_ffff_ffff { return .Failed("The clip could not be read.") }
     defer { let _ = win.Api.close(file) }
-    let buf = Vec.zeroed_u8(524_288)
+    let buf = Vec.zeroed_u8(131_072)
     let tries: u64 = 0
     // The most YouTube has said it has.
     let most: u64 = 0

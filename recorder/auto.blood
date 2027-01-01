@@ -158,13 +158,22 @@ priv fn note(s: Shared, m: Option<clip.Mark>) {
     if m is .Some(new) { s.control.with { mut c => clip.add_mark(mut c.marks, new) } }
 }
 
-/// `voice.bin` from where the window puts it, or from beside the program.
+/// `voice.bin` from where the window puts it, or from beside the program. Verified by size and SHA-256.
 priv fn load_voice_model() -> Option<clip.VoiceModel> needs { win.Os, std.Unsafe, std.sys.Fs } {
     for path in [win.model_path(), "${win.folder_of(win.program_path())}\\voice.bin"] {
+        let len = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => continue }
+        if len != clip.VOICE_MODEL_BYTES { continue }
         let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
+        if bytes.len() != clip.VOICE_MODEL_BYTES || hex_of(std.crypto.sha256(bytes.view_of())) != clip.VOICE_MODEL_SHA256 { continue }
         if clip.VoiceModel.load(bytes) is .Some(m) { return .Some(m) }
     }
     .None
+}
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes { out.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
+    out
 }
 
 test "the network says the same as the one it was made from" {

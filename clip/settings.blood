@@ -270,7 +270,7 @@ pub fn Settings.read(text: str) -> Settings {
         if one.program.len() > 0 { clean.push(one) }
     }
     s.profiles = clean
-    s.other_folders = clean_folders("", s.other_folders)
+    s.other_folders = clean_folders(s.folder, s.other_folders)
     move s
 }
 

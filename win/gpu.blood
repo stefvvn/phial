@@ -104,14 +104,22 @@ pub struct Scaler { gpu: Gpu, enumerator: u64, processor: u64, pub in_w: u32, pu
 /// `yuv` output is BT.709 limited range, for the encoder; otherwise RGB, for the screen.
 pub fn Scaler.open(gpu: Gpu, in_w: u32, in_h: u32, out_w: u32, out_h: u32, fps: u32, yuv: bool) -> Scaler needs { Os, std.Unsafe } fails { Error } {
     let scratch = zalloc(128)
+    let whole = false
+    let enumerator: u64 = 0
+    defer {
+        if !whole {
+            release(enumerator)
+            Api.mem_free(scratch)
+        }
+    }
     let fields: [u32; 10] = [0, fps, 1, in_w, in_h, fps, 1, out_w, out_h, 1]
     for i in 0..10u64 { wr32(scratch, i * 4, fields[i]) }
     let vd = gpu.video_device
     let vc = gpu.video_context
-    let enumerator: u64 = 0
     ok(Call.out2(method(vd, ID3D11VideoDevice_CreateVideoProcessorEnumerator), vd, scratch, mut enumerator), "CreateVideoProcessorEnumerator")?
     let processor: u64 = 0
     ok(Call.out3(method(vd, ID3D11VideoDevice_CreateVideoProcessor), vd, enumerator, 0, mut processor), "CreateVideoProcessor")?
+    whole = true
     let s = Scaler { gpu, enumerator, processor, in_w, in_h, out_w, out_h, scratch }
 
     let _ = Call.i3(method(vc, ID3D11VideoContext_VideoProcessorSetStreamFrameFormat), vc, processor, 0, 0)

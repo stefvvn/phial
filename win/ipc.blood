@@ -115,7 +115,7 @@ pub fn Page.close(p: Page) needs { Os } { let _ = Api.unmap_view(p.at) }
 
 pub fn Page.get(p: Page, s: Slot) -> u64 needs { std.Unsafe } { rd64(p.at, slot_at(s)) }
 pub fn Page.set(p: Page, s: Slot, v: u64) needs { std.Unsafe } { wr64(p.at, slot_at(s), v) }
-pub fn Page.text(p: Page, t: Text) -> str needs { Os, std.Unsafe } { narrow_at(p.at + text_at(t)) }
+pub fn Page.text(p: Page, t: Text) -> str needs { Os, std.Unsafe } { narrow_bounded(p.at + text_at(t), TEXT_UNITS) }
 pub fn Page.set_text(p: Page, t: Text, s: str) needs { std.Unsafe } { put_wide(p.at + text_at(t), s, TEXT_UNITS) }
 
 test "writer counters stay past the legacy text regions inside the status page" {

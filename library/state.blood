@@ -2499,9 +2499,7 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
     if new == path { return }
     let taken = try { std.sys.Fs.exists(new)? } catch { std.sys.IoError { .. } => true }
     if taken && std.text.ascii_lower_str(new) != std.text.ascii_lower_str(path) { s.say("There is already a file called ${name}"); return }
-    // The player holds the file open.
     let was_open = if s.open is .Some(o) { o.item.path == path } else { false }
-    if was_open { s.close_clip() }
     let before_tags = s.tags.clone()
     let before_sessions = s.sessions.clone()
     let old_key = s.star_key_of(path)
@@ -2535,6 +2533,8 @@ priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.
         }
         s.sessions = copied
     }
+    // The player holds the file open; close it only once metadata pre-writes succeeded.
+    if was_open { s.close_clip() }
     let starred = s.starred(path)
     // The star is there before the file is, so the recorder never finds one without the other.
     if starred { s.stars.push(new_key.clone()); let _ = win.save_stars(s.stars) }
