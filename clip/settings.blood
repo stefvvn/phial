@@ -16,6 +16,8 @@ pub struct Settings {
     /// What recordings and clips are written as: `hybrid_mp4`, `mp4` or `mkv`. Empty is Phial's own choice. See `Container`.
     pub file_format: str = ""
     pub sound: bool = true
+    /// Programs whose sound stays out of what is heard (`clip/programs.blood`). Empty records everything.
+    pub left_out: Vec<LeftOut> = []
     pub microphone: bool = false
     /// Keep the game and the microphone apart as well, so either can be left out later.
     pub separate_audio: bool = true
@@ -27,6 +29,8 @@ pub struct Settings {
     pub push_to_talk: bool = false
     /// The key held for that, as Windows' virtual-key code; 0 is none chosen.
     pub talk_key: u32 = 0
+    /// Record nothing while no game runs: no replay and no sound, and next to no memory.
+    pub only_games: bool = false
     /// 0 follows the active window; otherwise a display, counting from 1.
     pub display: u32 = 0
     /// Where clips go; empty is `Videos\Phial`.
@@ -230,8 +234,8 @@ pub fn Settings.use_preset(mut s: Settings, preset: Preset) {
     for p in PRESETS { if p.0 == preset { s.height = p.1; s.fps = p.2; s.mbps = p.3 } }
 }
 
-/// 0 Astral, 1 Vial, 2 Elderbloom, 3 Cloud, 4 Séance, 5 Flashpoint, 6 Rimebound, 7 Liberty.
-pub const THEMES: u32 = 8
+/// 0 Astral, 1 Vial, 2 Elderbloom, 3 Cloud, 4 Séance, 5 Flashpoint, 6 Rimebound, 7 Liberty, 8 Watchpoint.
+pub const THEMES: u32 = 9
 
 pub fn Settings.theme(s: Settings) -> u32 {
     if s.vial_style { 1 } else if s.elixir >= 2 && s.elixir < THEMES { s.elixir } else { 0 }
@@ -268,7 +272,8 @@ pub fn Settings.read(text: str) -> Settings {
         if one.program.len() > 0 { clean.push(one) }
     }
     s.profiles = clean
-    s.other_folders = clean_folders("", s.other_folders)
+    s.other_folders = clean_folders(s.folder, s.other_folders)
+    s.left_out = clean_left_out(s.left_out)
     move s
 }
 
@@ -290,6 +295,13 @@ pub fn Settings.megabytes(s: Settings, seconds: u32, display_w: u32, display_h: 
 }
 
 priv const CEILING: u64 = 2200
+
+test "programs that are left out are kept, and older settings have none" {
+    assert Settings.read("{\"sound\":true}").left_out.len() == 0
+    let s = Settings.read("{\"left_out\":[{\"program\":\"Spotify.exe\",\"name\":\"Spotify\"},{}]}")
+    assert s.left_out == [LeftOut { program: "spotify", name: "Spotify" }]
+    assert Settings.read(std.json.encode(s)) == s
+}
 
 test "settings keep defaults for missing fields and refuse silly ones" {
     let s = Settings.read("{\"seconds\":60,\"fps\":1000}")
@@ -415,7 +427,7 @@ test "sizes keep the display's shape" {
 test "themes survive saves and preserve the old classic flag" {
     let s = Settings.read("{}")
     assert s.theme() == 0
-    for theme in [2u32, 1, 3, 4, 5, 6, 7, 0] {
+    for theme in [2u32, 1, 3, 4, 5, 6, 7, 8, 0] {
         s.set_theme(theme)
         let saved = Settings.read(std.json.encode(s))
         assert saved.theme() == theme && saved.vial_style == (theme == 1)

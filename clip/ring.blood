@@ -13,14 +13,33 @@ pub struct Block { pub start: i64, pub data: Vec<u8> = [], pub samples: Vec<Samp
 /// Blocks in time order. `first` numbers the oldest one, so a block keeps its number as others go.
 pub struct Track { pub blocks: std.VecDeque<Block> = std.VecDeque.new(), pub first: u64 = 0, pub total_bytes: u64 = 0 }
 
+/// Moves a block's bytes to a buffer of `room`.
+priv fn Block.resize(mut b: Block, room: u64) {
+    let new: Vec<u8> = Vec.with_capacity(room)
+    new.push_bytes(b.data)
+    b.data = move new
+}
+
 pub fn Track.push(mut t: Track, at: i64, starts_block: bool, bytes: [u8]) {
     if starts_block || t.blocks.is_empty() {
-        // Close to the last block's size, so the new one neither regrows often nor wastes much.
-        let guess = if t.blocks.back() is .Some(b) { b.data.len() + b.data.len() / 8 } else { bytes.len() * 4 }
+        // Close to the size of the last ones, so the new one neither regrows often nor wastes much.
+        let guess = bytes.len() * 4
+        let n = t.blocks.len()
+        if n > 0 { guess = 0 }
+        for i in n - std.num.min(n, 3)..n { if t.blocks.get(i) is .Some(b) { guess = std.num.max(guess, b.data.len() + b.data.len() / 8) } }
+        // What the last one did not need is given back: a minute and more of it is a lot of memory.
+        if t.blocks.pop_back() is .Some(b) {
+            let block = b
+            if block.data.cap() > block.data.len() + block.data.len() / 4 { block.resize(block.data.len()) }
+            t.blocks.push_back(move block)
+        }
         t.blocks.push_back(Block { start: at, data: Vec.with_capacity(guess) })
     }
     if t.blocks.pop_back() is .Some(b) {
         let block = b
+        // By itself it would double.
+        let need = block.data.len() + bytes.len()
+        if need > block.data.cap() { block.resize(need + need / 4) }
         block.data.push_bytes(bytes)
         block.samples.push(Sample { at, size: bytes.len().to_u32() })
         t.blocks.push_back(move block)
@@ -40,6 +59,13 @@ pub fn Track.expire(mut t: Track, oldest: i64) {
 }
 
 pub fn Track.bytes(t: Track) -> u64 { t.total_bytes }
+
+/// The memory the blocks take, with what is not used of it.
+pub fn Track.room(t: Track) -> u64 {
+    let all: u64 = 0
+    for i in 0..t.blocks.len() { if t.blocks.get(i) is .Some(b) { all += b.data.cap() } }
+    all
+}
 
 /// How the video in the buffer was encoded; a new `Format` starts an empty buffer.
 pub struct Format {
@@ -144,7 +170,7 @@ pub fn Ring.reached(r: Ring, at: i64) -> bool { r.newest() >= at && (r.audio.blo
 /// Seconds of video held, up to the window.
 pub fn Ring.seconds(r: Ring) -> u64 {
     let start = if r.video.blocks.front() is .Some(b) { b.start } else { return 0 }
-    (std.num.min(r.newest() - start, r.window) / SECOND).to_u64()
+    (std.num.min(std.num.max(r.newest() - start, 0), r.window) / SECOND).to_u64()
 }
 
 /// Which blocks hold the time from `from` to the newest frame, as `(first, end)` block numbers.
@@ -192,6 +218,34 @@ test "sound reaches back to the keyframe a clip starts at" {
     // Without pictures the sound does not pile up.
     for i in 2000..12_000i64 { r.push_audio(i * SECOND / 100, b"a") }
     assert r.audio.blocks.len() < 70
+}
+
+test "the memory of the blocks is close to what they hold" {
+    let t = Track {}
+    let frame = Vec.zeroed_u8(40_000)
+    let seed: u32 = 12_345
+    let at: i64 = 0
+    for second in 0..60i64 {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5
+        // Quiet and busy seconds, and now and then one of a single picture.
+        let size = 2_000 + (seed % 16_000).to_u64()
+        for i in 0..if second % 7 == 3 { 1i64 } else { 60 } {
+            t.push(at, i == 0, frame[0..if i == 0 { 40_000 } else { size }])
+            at += SECOND / 60
+        }
+    }
+    assert t.bytes() > 20_000_000
+    assert t.room() < t.bytes() * 5 / 4
+    // What was moved is still whole.
+    let held: u64 = 0
+    for i in 0..t.blocks.len() {
+        let .Some(b) = t.blocks.get(i) else { assert false; return }
+        let sizes: u64 = 0
+        for s in b.samples { sizes += s.size.to_u64() }
+        assert sizes == b.data.len()
+        held += sizes
+    }
+    assert held == t.bytes()
 }
 
 test "blocks start on keyframes and expire by age" {

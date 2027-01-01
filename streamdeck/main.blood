@@ -155,8 +155,13 @@ priv fn settle(d: Desk) needs { win.Os, std.Unsafe } {
     let answered: u64 = 0
     let good = false
     if win.Page.open() is .Some(page) {
-        answered = page.get(.Request)
-        good = page.get(.Result) == win.RESULT_SAVED
+        let first = page.get(.Request)
+        let res = page.get(.Result)
+        let second = page.get(.Request)
+        if first == second {
+            answered = first
+            good = res == win.RESULT_SAVED
+        }
         page.close()
     }
     let now = win.now()

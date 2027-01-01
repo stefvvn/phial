@@ -21,6 +21,8 @@ priv struct Voices {
     mix: clip.VoiceMix = clip.VoiceMix {}
     /// Both together, as far as the network has not heard them.
     pcm: Vec<f32> = []
+    /// The picture of it that the network sees. It is told of all that goes from `pcm`, as it keeps what stays.
+    pictures: clip.Spectrogram
     checked: i64 = 0
     told_mic: str = ""
 }
@@ -34,6 +36,7 @@ priv fn Voices.rest(mut v: Voices, s: Shared) needs { win.Os, std.Unsafe } {
     v.chat_raised.rest()
     v.mix.clear()
     v.pcm.clear()
+    v.pictures.forget()
     v.checked = 0
     v.told_mic = ""
 }
@@ -44,6 +47,9 @@ priv fn Voices.check(mut v: Voices, s: Shared, now: i64, recorded: bool, device:
     v.checked = now
     v.mic.check(!recorded, device)
     let program = win.voice_app_pid()
+    // What the user keeps out of clips is not listened to for them either.
+    let left = s.control.with { mut c => c.settings.left_out.clone() }
+    if program != 0 && left.len() > 0 && clip.is_left_out(left.view_of(), clip.program(std.text.ascii_lower_str(win.process_path(program)))) { program = 0 }
     // Also when it failed, so it is tried again.
     if program == v.program && (program == 0 || s.auto.with({ mut f => f.chat.listener.is_some() })) { return }
     v.program = program
@@ -62,16 +68,21 @@ priv fn Voices.hear(mut v: Voices, mic: Option<Vec<f32>>, chat: Vec<f32>, chat_o
     for x in chat { v.mix.chat.push(x) }
     v.mix.drain(mic.is_some(), chat_on, mut v.pcm)
     // Better to miss something than to fall behind.
-    if v.pcm.len() > clip.VOICE_RATE * 4 { v.pcm.drop_front(v.pcm.len() - clip.VOICE_RATE * 4) }
+    if v.pcm.len() > clip.VOICE_RATE * 4 { v.skip(v.pcm.len() - clip.VOICE_RATE * 4) }
     [v.mic_raised.push(one), v.chat_raised.push(chat)]
+}
+
+/// Lets go of the oldest samples.
+priv fn Voices.skip(mut v: Voices, samples: u64) {
+    v.pcm.drop_front(samples)
+    v.pictures.go_on(samples)
 }
 
 pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
     let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
     let engine = clip.AutoClips {}
-    let voices = Voices { mic_raised: clip.RaisedVoice.new(), chat_raised: clip.RaisedVoice.new() }
-    let pictures = clip.Spectrogram.new()
+    let voices = Voices { mic_raised: clip.RaisedVoice.new(), chat_raised: clip.RaisedVoice.new(), pictures: clip.Spectrogram.new() }
     let model: Option<clip.VoiceModel> = .None
     // Which reading of the settings `voice.bin` was last looked for at.
     let looked = Option<u64>.None
@@ -131,9 +142,9 @@ pub fn auto_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe, std.sys.Fs }
                 let part = voices.pcm[0..clip.VOICE_PATCH_SAMPLES]
                 if clip.voice_rms(part) < clip.VOICE_SILENCE_RMS { engine.on_voice_quiet() } else {
                     let after = (voices.pcm.len() - clip.VOICE_PATCH_SAMPLES).to_i64()
-                    note(s, engine.on_voice(now - after * clip.SECOND / clip.VOICE_RATE.to_i64(), net.predict(pictures.patch(part))))
+                    note(s, engine.on_voice(now - after * clip.SECOND / clip.VOICE_RATE.to_i64(), net.predict(voices.pictures.patch(part))))
                 }
-                voices.pcm.drop_front(STEP)
+                voices.skip(STEP)
             }
         } else { voices.rest(s) }
 
@@ -158,13 +169,22 @@ priv fn note(s: Shared, m: Option<clip.Mark>) {
     if m is .Some(new) { s.control.with { mut c => clip.add_mark(mut c.marks, new) } }
 }
 
-/// `voice.bin` from where the window puts it, or from beside the program.
+/// `voice.bin` from where the window puts it, or from beside the program. Verified by size and SHA-256.
 priv fn load_voice_model() -> Option<clip.VoiceModel> needs { win.Os, std.Unsafe, std.sys.Fs } {
     for path in [win.model_path(), "${win.folder_of(win.program_path())}\\voice.bin"] {
+        let len = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => continue }
+        if len != clip.VOICE_MODEL_BYTES { continue }
         let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
+        if bytes.len() != clip.VOICE_MODEL_BYTES || hex_of(std.crypto.sha256(bytes.view_of())) != clip.VOICE_MODEL_SHA256 { continue }
         if clip.VoiceModel.load(bytes) is .Some(m) { return .Some(m) }
     }
     .None
+}
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes { out.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
+    out
 }
 
 test "the network says the same as the one it was made from" {

@@ -1,0 +1,228 @@
+/// Watchpoint's timeline: royal blue in large facets, as the walls behind a hero shooter's menus, a cyan edge along
+/// its foot, and warm facets behind the needle. Everything stands where the clip's own time puts it, so it runs as the
+/// clip plays, stops when it does, and looks the same each time a place is gone to. It is drawn, so it needs no picture.
+namespace library
+
+/// One canvas holds 128 triangles and 256 strokes. A piece of the bar this wide needs fewer than 90 of the first.
+priv const PIECE: f32 = 1024.0
+/// How far each layer goes in a second, in points of a bar that is `TUBE_H` high.
+priv const QUIET_RUN: f64 = 4.0
+priv const LIT_RUN: f64 = 7.0
+priv const MOTE_RUN: f64 = 9.0
+priv const EMBER_STEP: f32 = 25.0
+/// How far behind the needle the last warm facet is.
+priv const EMBER_REACH: f32 = 200.0
+
+/// From 0 to 1, always the same for the same `n`.
+priv fn chance(n: i64) -> f32 {
+    let x = std.f64.sin(n.to_f64() * 127.1 + 31.7) * 43758.5453
+    let whole = x.to_i64().to_f64()
+    (x - if x < whole { whole - 1.0 } else { whole }).to_f32()
+}
+
+/// Which facet is the first at `x`, when they are `step` apart and have run `run`, and where it is from there.
+priv fn first_facet(x: f32, step: f32, run: f64) -> (i64, f32) {
+    let n = std.f64.floor((x.to_f64() + run) / step.to_f64())
+    (n.to_i64(), (n * step.to_f64() - run - x.to_f64()).to_f32())
+}
+
+/// What is behind the needle, `d` from it: orange, coral, violet, indigo, and then only the blue.
+priv const EMBER: [(f32, u32, f32); 7] = [
+    (0.0, 0xfa7a22, 1.0), (36.0, 0xf2621a, 1.0), (70.0, 0xe64a3a, 1.0), (100.0, 0xaa3a8c, 1.0)
+    (128.0, 0x5442c4, 0.92), (158.0, 0x1e54d6, 0.5), (190.0, 0x0a60e2, 0.0)
+]
+
+priv fn ember(d: f32, lift: f32) -> ui.Color {
+    let i: u64 = 1
+    while i + 1 < EMBER.len() && d > EMBER[i].0 { i += 1 }
+    let (low, high) = (EMBER[i - 1], EMBER[i])
+    let p = std.num.clamp((d - low.0) / (high.0 - low.0), 0.0, 1.0)
+    let eased = p * p * (3.0 - 2.0 * p)
+    let ink = blended(low.1, high.1, eased)
+    let lifted = if lift >= 1.0 { blended(ink, 0xffffff, lift - 1.0) } else { blended(ink, 0x000000, 1.0 - lift) }
+    rgb(lifted, low.2 + (high.2 - low.2) * eased)
+}
+
+/// One facet of a row: `side` wide at its foot or its top, in turn, and `tall` high.
+priv fn facet(mut c: ui.canvas.Ctx, up: bool, x: f32, side: f32, top: f32, tall: f32, tip: ui.Color, base: ui.Color) {
+    let (point, foot) = if up { (top, top + tall) } else { (top + tall, top) }
+    c.tri(ui.canvas.Pt { x, y: point }, ui.canvas.Pt { x: x + side / 2.0, y: foot }, ui.canvas.Pt { x: x - side / 2.0, y: foot }, tip, base, base, 0)
+}
+
+/// The blue's facets from `x` on, `w` of them wide, `k` times as large as on the timeline. The parts say how strong
+/// the large facets, the lit ones and the loose squares are.
+priv fn wall(mut v: ui.View<Msg>, key: str, x: f32, w: f32, h: f32, k: f32, seconds: f64, large: f32, lit: f32, motes: f32) {
+    let t = std.num.max(seconds, 0.0) * k.to_f64()
+    let pieces = std.f32.ceil(w / PIECE).to_u64()
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        for i in 0..pieces {
+            let from = i.to_f32() * PIECE
+            let wide = std.num.min(w - from, PIECE)
+            v.row_ix(i, ui.Box { w: .Fixed(wide), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.canvas_static("facets", ui.Size { w: wide, h }) { mut c => paint_wall(mut c, x + from, wide, k, t, large, lit, motes) }
+            }
+        }
+    }
+}
+
+priv fn paint_wall(mut c: ui.canvas.Ctx, x: f32, w: f32, k: f32, t: f64, large: f32, lit: f32, motes: f32) {
+    let step = 47.0 * k
+    let (n, at) = first_facet(x - step, step, t * QUIET_RUN)
+    while at < w + step {
+        let r = chance(n)
+        let ink = if r < 0.5 { rgb(0x021e5c, (0.10 + 0.26 * r) * large) } else { rgb(0x78d6ff, (0.04 + 0.20 * (r - 0.5)) * large) }
+        facet(mut c, n % 2 == 0, at, step * 2.0, -9.0 * k, 60.0 * k, ink, ink)
+        n += 1
+        at += step
+    }
+    step = 32.0 * k
+    let (n2, at2) = first_facet(x - step, step, t * LIT_RUN)
+    while at2 < w + step {
+        let r = chance(n2 + 5000)
+        if r >= 0.62 {
+            let light = (0.10 + 0.5 * (r - 0.62)) * lit
+            let up = n2 % 2 == 0
+            facet(mut c, up, at2, step * 2.0, -3.0 * k, 46.0 * k, rgb(0x96e8ff, 0.0), rgb(0x96e8ff, light))
+            let (point, foot) = if up { (-3.0 * k, 43.0 * k) } else { (43.0 * k, -3.0 * k) }
+            c.line(ui.canvas.Pt { x: at2, y: point }, ui.canvas.Pt { x: at2 + step, y: foot }, ui.canvas.StrokeStyle { ink: rgb(0xbef4ff, light * 1.3), width: 0.8 })
+        }
+        n2 += 1
+        at2 += step
+    }
+    if motes <= 0.0 { return }
+    step = 45.0 * k
+    let (n3, at3) = first_facet(x - step, step, t * MOTE_RUN)
+    while at3 < w + step {
+        let (r, size) = (chance(n3 + 9000), (1.6 + 3.0 * chance(n3 + 11000)) * k)
+        let (left, top) = (at3 + step * r, 36.0 * k * chance(n3 + 13000))
+        let ink = rgb(0xb0f0ff, (0.25 + 0.40 * r) * motes)
+        // Some are only an outline.
+        if chance(n3 + 15000) < 0.35 {
+            let corners = [(left, top), (left + size, top), (left + size, top + size * 1.25), (left, top + size * 1.25), (left, top)]
+            for i in 1..corners.len() { c.line(ui.canvas.Pt { x: corners[i - 1].0, y: corners[i - 1].1 }, ui.canvas.Pt { x: corners[i].0, y: corners[i].1 }, ui.canvas.StrokeStyle { ink, width: 0.6 }) }
+        } else { square(mut c, left, top, size, size * 1.25, ink) }
+        n3 += 1
+        at3 += step
+    }
+}
+
+/// Two triangles, sharp where they meet.
+priv fn square(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) { leaning(mut c, x, y, w, h, 0.0, ink, ink) }
+
+/// A box that leans `lean` to the right, from its own ink at the top to that at its foot.
+priv fn leaning(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, lean: f32, top: ui.Color, foot: ui.Color) {
+    let (a, b) = (ui.canvas.Pt { x: x + lean, y }, ui.canvas.Pt { x: x + w, y })
+    let (p, d) = (ui.canvas.Pt { x: x + w - lean, y: y + h }, ui.canvas.Pt { x, y: y + h })
+    c.tri(a, b, p, top, top, foot, SHARP_LAST)
+    c.tri(a, p, d, top, foot, foot, SHARP_FIRST)
+}
+/// The side from the first corner to the second, and from the last to the first, which another triangle shares.
+priv const SHARP_FIRST: u32 = 8
+priv const SHARP_LAST: u32 = 32
+
+/// The warm facets on the last of `w`, whose left is at `x` on the bar. They are solid, so they lie over each other a
+/// little and nothing shines through.
+priv fn paint_ember(mut c: ui.canvas.Ctx, x: f32, w: f32, needle: f32, t: f64) {
+    let (n, at) = first_facet(x - EMBER_STEP, EMBER_STEP, t * LIT_RUN)
+    while at < w + EMBER_STEP {
+        let r = chance(n + 21000)
+        let ink = ember(needle - at + (r - 0.5) * 30.0, 1.0 + (r - 0.5) * 0.12)
+        facet(mut c, n % 2 == 0, at, EMBER_STEP * 2.0 + 0.8, -0.4, TUBE_H + 0.8, ink, ink)
+        n += 1
+        at += EMBER_STEP
+    }
+}
+
+/// The part of the bar that is kept, `w` wide from `from`, played as far as `at` from there.
+pub fn facets(mut v: ui.View<Msg>, from: f32, w: f32, at: f32, seconds: f64) needs { Skin } {
+    if w < 1.0 { return }
+    let done = std.num.clamp(at, 0.0, w)
+    let day = daylight()
+    // The same wall under a veil: pale beside the day's glass, deep over a picture.
+    let (next, soon) = if day { (0xbbcfe8u32, 0xbcd7f5u32) } else { (0x0d2549u32, 0x0f3059u32) }
+    v.stack("tube", ui.Box { w: .Fixed(w), h: .Fixed(TUBE_H), style: v.style(ui.Style { radius: TUBE_R, clip_children: true, gradient: .Some(ui.Gradient { from: rgb(next, 1.0), to: rgb(soon, 1.0), vertical: true }) }) }) { mut v =>
+        v.decorative()
+        if w - done >= 1.0 {
+            v.row("ahead", ui.Box { h: .Fill }) { mut v =>
+                v.spacer("played", .Fixed(done), .Fill)
+                wall(mut v, "wall", from + done, w - done, TUBE_H, 1.0, seconds, if day { 0.30 } else { 0.22 }, if day { 0.75 } else { 0.35 }, 0.0)
+            }
+        }
+        if done >= 1.0 {
+            v.stack("behind", ui.Box { w: .Fixed(done), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                royal(mut v, done, TUBE_H)
+                wall(mut v, "wall", from, done, TUBE_H, 1.0, seconds, 1.0, 1.0, 0.7)
+                v.col("glow", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                    v.rect("light", ui.Box { h: .Fixed(8.0), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(CYAN, 0.0), to: rgb(CYAN, 0.42), vertical: true }) }) })
+                }
+                let warm = std.num.min(EMBER_REACH + EMBER_STEP, done)
+                v.row("ember", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                    v.canvas_static("facets", ui.Size { w: warm, h: TUBE_H }) { mut c => paint_ember(mut c, from + done - warm, warm, warm, std.num.max(seconds, 0.0)) }
+                }
+                v.col("edge", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(rgb(CYAN, 1.0)) }) }) }
+            }
+        }
+    }
+}
+
+/// The blue the facets lie on, darker at its top.
+priv fn royal(mut v: ui.View<Msg>, w: f32, h: f32) {
+    v.col("royal", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.rect("upper", ui.Box { h: .Fixed(h * 0.55), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0x014fad, 1.0), to: rgb(0x0369d2, 1.0), vertical: true }) }) })
+        v.rect("lower", ui.Box { h: .Fixed(h * 0.45), style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0x0369d2, 1.0), to: rgb(0x0a86ff, 1.0), vertical: true }) }) })
+    }
+}
+
+/// The same wall in the place of a picture.
+pub fn facet_scene(mut v: ui.View<Msg>, w: f32, h: f32, seconds: f64) {
+    v.stack("wall_scene", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.decorative()
+        royal(mut v, w, h)
+        wall(mut v, "wall", 0.0, w, h, h / TUBE_H, seconds, 1.0, 1.0, 0.7)
+    }
+}
+
+/// What is chosen: a leaning blue plate with the cyan edge.
+pub fn plate(mut v: ui.View<Msg>, w: f32, h: f32) {
+    v.canvas_static("plate", ui.Size { w, h }) { mut c =>
+        let lean: f32 = 6.0
+        leaning(mut c, 0.0, 0.0, w, h, lean, rgb(0x0160ae, 1.0), rgb(0x026fd0, 1.0))
+        let edge = lean * 2.0 / h
+        leaning(mut c, 0.0, h - 2.0, w - lean + edge, 2.0, edge, rgb(CYAN, 1.0), rgb(CYAN, 1.0))
+    }
+}
+
+/// How much of a bar of the sound is still ahead, 0 to 1: it changes over a few points as the needle passes.
+pub fn passed(x: f32, needle: f32) -> f32 {
+    let p = std.num.clamp((needle - x) / 7.0 + 0.5, 0.0, 1.0)
+    p * p * (3.0 - 2.0 * p)
+}
+
+test "facets follow the clip's clock and nothing else" {
+    let (n, at) = first_facet(0.0, 47.0, 0.0)
+    assert n == 0 && at == 0.0
+    // A second on they are a little to the left, and the one that left is counted.
+    let (n2, at2) = first_facet(100.0, 47.0, 4.0)
+    assert n2 == 2 && std.f32.abs(at2 + 10.0) < 0.001
+    // Far into a long recording each still has its own place and its own light.
+    let (n3, at3) = first_facet(500.0, 32.0, 3600.0 * 7.0 * 3.0)
+    assert at3 <= 0.0 && at3 > -32.0 && chance(n3) == chance(n3) && chance(n3) != chance(n3 + 1)
+    for i in -40i64..40 { let r = chance(i); assert r >= 0.0 && r < 1.0 }
+}
+
+test "a piece of the bar never has more facets than a canvas holds, wherever the clip is" {
+    for i in 0u64..400 {
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, PIECE, TUBE_H), 0)
+        paint_wall(mut c, i.to_f32() * 13.0, PIECE, 1.0, i.to_f64() * 7.3, 1.0, 1.0, 0.7)
+        assert c.dropped == 0 && c.tri_n > 40 && c.tri_n < 100 && c.n < 120
+        let e = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, EMBER_REACH, TUBE_H), 0)
+        paint_ember(mut e, i.to_f32(), EMBER_REACH + EMBER_STEP, EMBER_REACH, i.to_f64() * 0.37)
+        assert e.dropped == 0 && e.tri_n > 6
+    }
+}
+
+test "the warm part is orange at the needle and gone where it ends" {
+    assert ember(0.0, 1.0) == rgb(0xfa7a22, 1.0) && ember(-20.0, 1.0) == rgb(0xfa7a22, 1.0)
+    assert ember(190.0, 1.0) == rgb(0x0a60e2, 0.0) && ember(400.0, 1.0) == rgb(0x0a60e2, 0.0)
+    assert passed(0.0, 100.0) == 1.0 && passed(100.0, 0.0) == 0.0 && passed(50.0, 50.0) == 0.5
+}

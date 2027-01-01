@@ -7,6 +7,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from game_elixirs import ART, ectoplasm, pixels, seance, flashpoint, rimebound
 from liberty import stencil, streets
+from watchpoint import flask as watchpoint
 from mist import FRAMES, H, W, dust, noise, x, y
 
 
@@ -125,6 +126,8 @@ if __name__ == '__main__':
             fill = Image.fromarray(np.vstack((liquid, liquid[::-1]))).resize((512, 256))
             yield name, flask, loop + asset(name+'_FILL', fill, 'JPEG')
         yield 'LIBERTY', stencil(), asset('LIBERTY_FILL', streets(), 'JPEG')
+        # Its facets are drawn by library/facets.blood.
+        yield 'WATCHPOINT', watchpoint(), ''
 
     for name, flask, textures in with_icons():
         library += textures

@@ -13,6 +13,8 @@ pub fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style {
 /// Draws the window, and says what it shows.
 pub fn draw(s: State, mut v: ui.View<Msg>) -> Seen {
     let theme = s.settings.theme()
+    // What lies over the picture there would be too bright by day.
+    if theme == 8 { return if s.full.on { provide { Skin.Night } { draw_themed(s, mut v) } } else { provide { Skin.Watchpoint } { draw_themed(s, mut v) } } }
     if theme == 2 { provide { Skin.Elderbloom } { draw_themed(s, mut v) } }
     else if theme == 3 { provide { Skin.Cloud } { draw_themed(s, mut v) } }
     else if theme == 4 { provide { Skin.Seance } { draw_themed(s, mut v) } }
@@ -338,7 +340,7 @@ priv const SESSION_UNDO: str = "\u{e7a7}"
 priv const UPLOAD: str = "\u{e898}"
 priv const GAMEPAD: str = "\u{e7fc}"
 priv const GEAR: str = "\u{e713}"
-pub fn gold() -> ui.Color { ui.Color.from_rgb(0xffc24d, 1.0) }
+pub fn gold() -> ui.Color needs { Skin } { ui.Color.from_rgb(if daylight() { 0xb85c00 } else { 0xffc24d }, 1.0) }
 
 priv fn menu_row(mut v: ui.View<Msg>, tall: f32, key: str, label: str, symbol: str, danger: bool, msg: Msg) needs { Skin } {
     let t = look()
@@ -572,7 +574,7 @@ priv fn headline(s: State, from: f32, end: f32, mut v: ui.View<Msg>) -> [f32; 4]
     let start: Vec<Offer> = if r.running { [] } else { [Offer { key: "start", label: "Start Phial", kind: .Blood, msg: .Start }] }
     let last = end - taken(mut v, tail.view_of())
     let start_w = taken(mut v, start.view_of())
-    let says = if !r.running { "Phial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else { "Ready to clip ${r.text}" }
+    let says = r.says()
     let ink = v.style(text_style(13.5, ui.FACE_REGULAR, if good { t.muted } else { t.text }))
     let font = ui.Font.sized(13.5, ui.FACE_REGULAR)
     if s.page == .Clips {
@@ -638,10 +640,20 @@ priv fn offer_builds(s: State, mut to: Vec<Offer>) {
         to.push(Offer { key: "builds", label: if again { "New build" } else if s.mine is .Some(m) { "Build ${build_name(m.pr)}" } else { "Builds" }, kind: if again { .Blood } else { .Glass }, msg: .Go(.Builds) })
     }
     // The page of builds shows how far one is.
-    if s.mine.is_some() || s.page == .Builds { return }
+    if s.mine.is_some() || s.page == .Builds || s.shows_updates() { return }
     let .Some(new) = s.release else { return }
-    let label = if s.updating { "Updating, ${s.fetched * 100 / std.num.max(new.bytes, 1)}%" } else { "Update to ${new.version}" }
-    to.push(Offer { key: "update", label, kind: .Blood, msg: .Update })
+    to.push(Offer { key: "update", label: update_label(s, new), kind: .Blood, msg: .Update })
+}
+
+priv fn update_label(s: State, new: Release) -> str {
+    if s.updating { "Updating, ${std.num.min(s.fetched * 100 / std.num.max(new.bytes, 1), 100)}%" } else { "Update to ${new.version}" }
+}
+
+/// What is said beside the key for updates.
+pub fn update_note(s: State) -> str {
+    if s.updating { return "Phial opens again when it is done" }
+    if s.check_failed || s.checking || s.release.is_none() { return s.checked.clone() }
+    "A new version is ready"
 }
 
 /// The open clip's tags as a small line, and the room they take with the gap before them.
@@ -674,19 +686,48 @@ priv fn facts(item: Item, s: State) -> str {
     out
 }
 
+/// Total bytes on disk of the currently selected items.
+pub fn selected_bytes(s: State) -> u64 {
+    if s.selected.len() == 0 { return 0 }
+    let picked = Map.new<str, bool>()
+    for p in s.selected { picked.insert(p.clone(), true) }
+    let total: u64 = 0
+    for i in s.items {
+        if picked.lookup(i.path) is .Some(_) { total += i.bytes }
+    }
+    total
+}
+
 /// The header while clips are selected.
 priv fn selection(s: State, from: f32, end: f32, mut v: ui.View<Msg>) -> [f32; 4] needs { Skin } {
-    icon_button(mut v, "none", "Stop selecting", "xmark", .SelectNone)
-    v.text("count", "${s.selected.len()} selected", v.style(text_style(15.0, ui.FACE_SEMIBOLD, look().text)))
-    v.space()
+    let t = look()
     let offers: Vec<Offer> = []
     if s.selected.len() < s.items.len() { offers.push(Offer { key: "all", label: "Select all", kind: .Glass, msg: .SelectAll }) }
     offers.push(Offer { key: "star", label: if s.selected.any({ p => !s.starred(p) }) { "Star" } else { "Remove star" }, kind: .Glass, msg: .Star })
     offers.push(Offer { key: "tags", label: "Tags…", kind: .Glass, msg: .Tags })
     offers.push(Offer { key: "copy", label: "Copy", kind: .Glass, msg: .Copy })
     offers.push(Offer { key: "delete", label: "Delete", kind: .Danger, msg: .Delete })
+    let right = end - taken(mut v, offers.view_of())
+    icon_button(mut v, "none", "Stop selecting", "xmark", .SelectNone)
+    let count = "${s.selected.len()} selected"
+    let bytes = selected_bytes(s)
+    let size = if bytes > 0 { size_name(bytes) } else { "" }
+    let room = right - (from + BUTTON_H + APART) - APART
+    let count_w = v.measure_text(count, ui.Font.sized(15.0, ui.FACE_SEMIBOLD))
+    let dot_w = v.measure_text("·", ui.Font.sized(13.0, ui.FACE_REGULAR))
+    let size_w = if size.len() > 0 { v.measure_text(size, ui.Font.sized(13.5, ui.FACE_REGULAR)) } else { 0.0 }
+    let show_size = size.len() > 0 && count_w + 12.0 + dot_w + size_w <= room
+    let sum_w = count_w + 2.0 + if show_size { 12.0 + dot_w + size_w } else { 0.0 }
+    v.row("summary", ui.Box { w: .Fixed(sum_w), h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        v.text("count", count, v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
+        if show_size {
+            v.text("dot", "·", v.style(text_style(13.0, ui.FACE_REGULAR, t.subtle)))
+            v.text("size", size, v.style(text_style(13.5, ui.FACE_REGULAR, t.muted)))
+        }
+    }
+    v.space()
     offer_all(mut v, offers.view_of())
-    [0.0, from, from + BUTTON_H, end - taken(mut v, offers.view_of())]
+    [0.0, from, from + BUTTON_H, right]
 }
 
 /// How to save the first clip.
@@ -725,10 +766,7 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
                     v.text("broken", "Windows cannot play this clip here. HEVC clips need the HEVC Video Extensions from the Microsoft Store.", v.style(text_style(13.0, ui.FACE_REGULAR, t.muted)))
                 }
             } else { still(s, o, room_w, room_h, mut v) }
-            if o.upright is .Some(focus) { upright_layer(o, room_w, room_h, focus, mut v) }
-            if o.cover is .Some(c) { cover_layer(o, c, room_w, room_h, mut v) }
-            // Not while parts are covered: they are in the way at the sides, and lead away from what was drawn.
-            if under && o.cover.is_none() { turners(s, o, mut v) }
+            if daylight() { provide { Skin.Night } { over_picture(s, o, room_w, room_h, under, mut v) } } else { over_picture(s, o, room_w, room_h, under, mut v) }
         }
         if o.item.video {
             v.col("times", ui.Box { gap: 0.0 }) { mut v =>
@@ -744,6 +782,14 @@ priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     else if o.cover.is_some() { v.key(.Escape, ui.Mods {}, .CancelCover) }
     else { v.key(.Escape, ui.Mods {}, if o.details && banded && o.item.summary.is_some() { .MatchDetails } else { .Go(.Clips) }) }
     clip_keys(o, mut v)
+}
+
+/// What lies on an open clip's picture.
+priv fn over_picture(s: State, o: Opened, room_w: f32, room_h: f32, under: bool, mut v: ui.View<Msg>) needs { Skin } {
+    if o.upright is .Some(focus) { upright_layer(o, room_w, room_h, focus, mut v) }
+    if o.cover is .Some(c) { cover_layer(o, c, room_w, room_h, mut v) }
+    // Not while parts are covered: they are in the way at the sides, and lead away from what was drawn.
+    if under && o.cover.is_none() { turners(s, o, mut v) }
 }
 
 priv fn upright_dims(o: Opened) -> (u32, u32) {
@@ -1041,9 +1087,13 @@ pub fn timeline(o: Opened, w: f32, left_edge: f32, mist: [ui.ImageId], mut v: ui
     v.stack("timeline", ui.Box { h: .Fixed(TUBE_H) }) { mut v =>
         v.rect("track", ui.Box { h: .Fill, style: v.style(groove(TUBE_R)) })
         v.on_drag({ e => let at = ui.clamp01(bar.part(e.x - left_edge)); match e.kind { .Start => .Some(.Seek(at)), .Cancel => .None, _ => .Some(.Scrub(at)) } })
-        v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: v.style(stained(TUBE_R)) }) }
-        // It runs as the clip plays.
-        v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); filled(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), o.at, mist) }
+        if watchpoint() {
+            v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); facets(mut v, from, to - from, at + NEEDLE_W / 2.0 - from, o.at) }
+        } else {
+            v.row("kept", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); v.rect("part", ui.Box { w: .Fixed(to - from), h: .Fill, style: v.style(stained(TUBE_R)) }) }
+            // It runs as the clip plays.
+            v.row("played", ui.Box { h: .Fill }) { mut v => v.decorative(); v.spacer("before", .Fixed(from), .Fill); filled(mut v, std.num.max(std.num.min(at + NEEDLE_W / 2.0, to) - from, 0.0), o.at, mist) }
+        }
         if o.wave is .Some(wave) {
             let span_w = std.num.max(w - GRIP_W * 2.0, 0.0)
             v.row("wave", ui.Box { h: .Fill }) { mut v =>
@@ -1054,7 +1104,7 @@ pub fn timeline(o: Opened, w: f32, left_edge: f32, mist: [ui.ImageId], mut v: ui
         }
         if o.hover_at is .Some(part) {
             let hx = std.num.clamp(bar.x(part.to_f64() * o.item.seconds) + NEEDLE_W / 2.0, GRIP_W, std.num.max(w - GRIP_W, GRIP_W))
-            let slit_c = if classic_skin() { rgb(0xffd0c8, 0.72) } else { tint(0xe8d09a, 0xe7c887, 0xe1eaf9, 0.78) }
+            let slit_c = if daylight() { rgb(INK, 0.6) } else if classic_skin() { rgb(0xffd0c8, 0.72) } else { tint(0xe8d09a, 0xe7c887, 0xe1eaf9, 0.78) }
             v.row("scrub", ui.Box { h: .Fill }) { mut v =>
                 v.decorative()
                 v.spacer("before", .Fixed(hx), .Fill)
@@ -1251,6 +1301,31 @@ priv fn video_said(c: clip.Settings) -> str {
     dotted([height_said(c.height), "${c.fps} fps", "${c.mbps} Mbps", if c.hevc { "HEVC" } else { "H.264" }, match c.container() { .Hybrid => "Hybrid MP4", .Classic => "MP4", .Mkv => "MKV" }])
 }
 
+/// What the recorder does now, for the top of the window.
+pub fn Recorder.says(r: Recorder) -> str {
+    if !r.running { "Phial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else if r.waiting { "Waiting for a game" } else { "Ready to clip ${r.text}" }
+}
+
+test "the top of the window says what the recorder does" {
+    let r = Recorder { running: true, text: "Desktop" }
+    assert r.says() == "Ready to clip Desktop"
+    r.waiting = true
+    assert r.says() == "Waiting for a game"
+    // Started by hand, it records the desktop all the same.
+    r.taping = .Some(3)
+    assert r.says() == "Recording Desktop" && (Recorder { waiting: true }).says() == "Phial is off"
+}
+
+/// Whether the desktop is recorded too, and what it means when it is not.
+priv fn only_games(c: clip.Settings, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    switch(mut v, "only_games", "Only record while a game is running", c.only_games, .Set(.OnlyGames))
+    if !c.only_games { return }
+    v.row("only_games_note", ui.Box { h: .Fixed(28.0), pad: ROW }) { mut v =>
+        v.text("why", "Otherwise Phial rests, with the microphone off. What it does not know as a game is not recorded.", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+    }
+}
+
 /// Everything a quality is made of, for those who want it, and how it is encoded and kept.
 priv fn video(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
@@ -1341,6 +1416,24 @@ priv fn size_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// Which programs are in what is heard, under its switch.
+priv fn programs(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let left = s.settings.left_out
+    fold_row(s, .Programs, "programs", "Programs", clip.left_out_said(left.view_of()), false, mut v)
+    if !s.is_open(.Programs) { return }
+    let note = v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))
+    v.col("each", ui.Box { pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+        for p in s.programs {
+            switch(mut v, p.program, fitted(mut v, p.name, 13.5, ui.FACE_REGULAR, rows_w(mut v) - 110.0), !clip.is_left_out(left.view_of(), p.program), .LeaveOut { program: p.program.clone(), name: p.name.clone() })
+        }
+        v.col("notes", ui.Box { pad: ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 0.0 }, gap: 2.0 }) { mut v =>
+            v.text("new", if s.programs.len() == 0 { "Programs appear here once they play something." } else { "Others appear here once they play something. They are recorded until you turn them off." }, note)
+            if left.len() > 0 { v.text("windows", "While one is off, the sounds of Windows itself are not recorded either.", note) }
+        }
+    }
+}
+
 /// Which microphone to record, under its switch.
 priv fn microphones(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
@@ -1415,7 +1508,7 @@ priv fn microphone_volume(mut v: ui.View<Msg>, volume: u32) needs { Skin } {
     v.row("mic_volume", ui.Box { align: .Center, h: .Fixed(42.0), gap: 10.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 76.0, bottom: 0.0 } }) { mut v =>
         v.text("title", "Microphone volume", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
-        volume_bar(mut v, "slider", volume / 2, 150.0, true, { n => .Set(.MicrophoneVolume(n * 2)) })
+        gain_bar(mut v, "slider", volume, 150.0, { n => .Set(.MicrophoneVolume(n)) })
         v.row("percent", ui.Box { w: .Fixed(38.0) }) { mut v => v.text("n", "${volume}%", v.style(text_style(12.5, ui.FACE_REGULAR, t.text))) }
     }
 }
@@ -1819,8 +1912,17 @@ priv fn about_row(s: State, about: str, mut v: ui.View<Msg>) needs { Skin } {
     v.row("row", ui.Box { align: .Center, h: .Fixed(48.0), gap: 8.0, pad: ROW }) { mut v =>
         v.text("title", about, v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
+        if s.mine.is_some() {
+            button(mut v, "builds", "Pick a build", .Glass, .Go(.Builds))
+            return
+        }
+        // The answer comes where it was asked for, and the key that asked then installs what was found.
+        let label = if s.release is .Some(new) { update_label(s, new) } else { "Check for updates" }
+        let others = v.measure_text(about, ui.Font.sized(13.5, ui.FACE_REGULAR)) + button_width(mut v, label) + if s.tries_builds() { button_width(mut v, "Pick a build") + 8.0 } else { 0.0 }
+        let note = update_note(s)
+        if note.len() > 0 { v.text("note", fitted(mut v, note, 12.5, ui.FACE_REGULAR, rows_w(mut v) - others - 32.0), v.style(text_style(12.5, ui.FACE_REGULAR, if s.check_failed { warning() } else { t.muted }))) }
         if s.tries_builds() { button(mut v, "builds", "Pick a build", .Glass, .Go(.Builds)) }
-        if s.mine.is_none() { button(mut v, "check", "Check for updates", .Glass, .Check) }
+        if s.release.is_some() { button(mut v, "update", label, .Blood, .Update) } else { button(mut v, "check", label, .Glass, .Check) }
     }
 }
 
@@ -2071,6 +2173,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 section(mut v, "recording", "Recording", "") { mut v =>
                     quality(s, mut v)
                     choices(mut v, "seconds", "How far back a clip can go", ["30 s", "1 min", "2 min", "3 min", "5 min", "10 min"], [30, 60, 120, 180, 300, 600], c.seconds, { n => .Seconds(n) })
+                    only_games(c, mut v)
                     if s.displays > 1 {
                         let n = std.num.min(s.displays, 4).to_u64() + 1
                         choices(mut v, "display", "Desktop to record", ["Follow me", "1", "2", "3", "4"][0..n], [0u32, 1, 2, 3, 4][0..n], c.display, { n => .Display(n) })
@@ -2141,6 +2244,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             } else if tab == TAB_AUDIO {
                 section(mut v, "sound", "What is recorded", "") { mut v =>
                     switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
+                    if c.sound { programs(s, mut v) }
                     switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone))
                 }
                 if clip.any_microphone(c) {
@@ -2169,7 +2273,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 }
             } else if tab == TAB_LOOK {
                 section(mut v, "look", "Appearance", "") { mut v =>
-                    choices(mut v, "theme", "Color theme", ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound", "Liberty"], [0, 1, 2, 3, 4, 5, 6, 7], c.theme(), { n => .Theme(n) })
+                    choices(mut v, "theme", "Color theme", ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound", "Liberty", "Watchpoint"], [0, 1, 2, 3, 4, 5, 6, 7, 8], c.theme(), { n => .Theme(n) })
                     choices(mut v, "marks_style", "Timeline markers", ["Constellation", "Notches", "Ribbons", "Skyline"], [0, 1, 2, 3], c.mark_style, { n => .MarkStyle(n) })
                 }
                 if s.sample is .Some(p) {
@@ -2273,6 +2377,18 @@ test "marks in one place are named together" {
     let kill = clip.Mark { at: 0, what: .Kill }
     assert group_name([clip.Mark { at: 0, what: .Dragon }]) == "Dragon"
     assert group_name([kill, clip.Mark { at: 1, what: .Laugh }, kill]) == "2 kills, laughter"
+}
+
+test "selected_bytes sums only the selected items" {
+    let a = Item { path: "a.mp4", source: "DOOM", video: true, bytes: 120_000_000, saved: 0, seconds: 30.0, marks: [], place: "", auto: "", focus: .None }
+    let b = Item { path: "b.mp4", source: "DOOM", video: true, bytes: 198_000_000, saved: 0, seconds: 45.0, marks: [], place: "", auto: "", focus: .None }
+    let c = Item { path: "c.png", source: "DOOM", video: false, bytes: 1_500_000, saved: 0, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+    let s = State { host: 0, items: [a, b, c], settings: clip.Settings {} }
+    assert selected_bytes(s) == 0
+    s.selected = ["a.mp4", "b.mp4"]
+    assert selected_bytes(s) == 318_000_000 && size_name(selected_bytes(s)) == "318 MB"
+    s.selected = ["a.mp4", "c.png"]
+    assert selected_bytes(s) == 121_500_000
 }
 
 test "times and sizes read naturally" {

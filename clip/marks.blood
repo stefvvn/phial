@@ -4,7 +4,7 @@
 /// changes. Dota 2 does the same (`dota.blood`). Rocket League has a feed of its own (`rocket.blood`), and League of Legends exposes its Live Client Data API on 127.0.0.1:2999 (`lol.blood`).
 namespace clip
 
-@derive(Copy, Eq) pub enum What {
+@derive(Copy, Eq, std.Json) pub enum What {
     Kill, Headshot, Assist, Death
     /// The user pressed a key for it.
     Own
@@ -21,7 +21,7 @@ namespace clip
 }
 
 /// `at` is on the recording's clock, or from the start of a clip that was read from a file.
-@derive(Copy, Eq) pub struct Mark { pub at: i64, pub what: What }
+@derive(Copy, Eq, std.Json) pub struct Mark { pub at: i64, pub what: What }
 
 /// An optional human-readable label attached to a mark (e.g. a boss name or Mythic+ key outcome).
 /// Stored separately in `moov/udta/note` so `moov/udta/vial` stays unchanged.
@@ -130,6 +130,13 @@ pub fn deaths(marks: [Mark]) -> u64 {
 @derive(std.Json) priv struct Player { steamid: str = "", activity: str = "", match_stats: Stats = Stats {}, state: Now = Now {} }
 @derive(std.Json, Copy) priv struct Stats { kills: i64 = 0, assists: i64 = 0, deaths: i64 = 0 }
 @derive(std.Json, Copy) priv struct Now { health: i64 = -1, round_killhs: i64 = 0 }
+@derive(std.Json) priv struct Auth { token: str = "" }
+@derive(std.Json) priv struct GsiAuth { auth: Auth = Auth {} }
+
+/// The token a game sent with its report, or empty when it sent none or the report is malformed.
+pub fn gsi_auth_token(body: str) -> str {
+    try { std.json.decode<GsiAuth>(body)?.auth.token } catch { std.json.Bad { .. } => "" }
+}
 
 /// The match being played, from one report to the next.
 pub struct Match {
@@ -213,8 +220,12 @@ priv fn place_name(map: str) -> str {
 pub const REPORT_PORT: u16 = 47_625
 
 /// The file that asks the game for reports.
-pub fn report_config() -> str {
-    "\"Phial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.0\"\n\t\"throttle\" \"0.0\"\n\t\"heartbeat\" \"30.0\"\n\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player_id\" \"1\"\n\t\t\"player_state\" \"1\"\n\t\t\"player_match_stats\" \"1\"\n\t}\n}\n"
+pub fn report_config() -> str { report_config_with_token("") }
+
+/// The file that asks the game for reports, with the auth token when there is one.
+pub fn report_config_with_token(token: str) -> str {
+    let auth = if token.len() > 0 { "\t\"auth\"\n\t{\n\t\t\"token\" \"${token}\"\n\t}\n" } else { "" }
+    "\"Phial\"\n{\n\t\"uri\" \"http://127.0.0.1:${REPORT_PORT}\"\n\t\"timeout\" \"1.0\"\n\t\"buffer\" \"0.0\"\n\t\"throttle\" \"0.0\"\n\t\"heartbeat\" \"30.0\"\n${auth}\t\"data\"\n\t{\n\t\t\"provider\" \"1\"\n\t\t\"map\" \"1\"\n\t\t\"player_id\" \"1\"\n\t\t\"player_state\" \"1\"\n\t\t\"player_match_stats\" \"1\"\n\t}\n}\n"
 }
 
 test "CS2 GSI tracks menu, warmup, live, and gameover match phases" {
@@ -245,16 +256,32 @@ pub fn steam_libraries(vdf: str) -> Vec<str> {
     out
 }
 
-/// The body of an HTTP request once all of it is there.
+/// The body of an HTTP POST request once all of it is there. Refuses cross-origin browser requests
+/// and oversized or malformed `Content-Length` headers.
 pub fn request_body(d: [u8]) -> Option<str> {
     let head: u64 = 0
     while head + 4 <= d.len() && !(d[head] == 13 && d[head + 1] == 10 && d[head + 2] == 13 && d[head + 3] == 10) { head += 1 }
     if head + 4 > d.len() { return .None }
     let top = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[0..head]))
     let bytes: u64 = 0
-    for line in top.split("\r\n") { if line.starts_with("content-length:") { bytes = std.num.parse_u64(line[15..line.len()].trim()) ?? 0 } }
-    if d.len() < head + 4 + bytes { return .None }
-    .Some(std.text.from_utf8_lossy(d[head + 4..head + 4 + bytes]))
+    let first = true
+    for line in top.split("\r\n") {
+        if first {
+            first = false
+            if !line.starts_with("post ") { return .None }
+            continue
+        }
+        if line.starts_with("origin:") || line.starts_with("sec-fetch-site:") { return .None }
+        if line.starts_with("content-length:") {
+            let parsed = try { Option<u64>.Some(std.num.parse_u64(line[15..line.len()].trim())?) } catch { std.Overflow { .. } | std.Malformed { .. } => .None }
+            let .Some(v) = parsed else { return .None }
+            if v > 1_000_000 { return .None }
+            bytes = v
+        }
+    }
+    let body_at = head + 4
+    if d.len() - body_at < bytes { return .None }
+    .Some(std.text.from_utf8_lossy(d[body_at..body_at + bytes]))
 }
 
 priv fn said(who: str, kills: i64, assists: i64, deaths: i64, health: i64, headshots: i64) -> str {
@@ -337,4 +364,24 @@ test "mark notes round-trip through their box and ignore bad input" {
     let empty: Vec<u8> = []
     mark_notes_box([], mut empty)
     assert empty.len() == 0
+}
+
+test "reports ask for the auth token and read it back" {
+    let token = "0123456789abcdef0123456789abcdef"
+    assert report_config() == report_config_with_token("")
+    assert report_config().contains("\"data\"") && !report_config().contains("\"auth\"")
+    let with = report_config_with_token(token)
+    assert with.contains("\t\"auth\"\n\t{\n\t\t\"token\" \"${token}\"\n\t}\n")
+    assert with.contains("\"player_match_stats\" \"1\"")
+    assert gsi_auth_token("{\"auth\":{\"token\":\"${token}\"},\"map\":{\"name\":\"de_mirage\"}}") == token
+    assert gsi_auth_token("{\"map\":{}}") == "" && gsi_auth_token("not json") == ""
+    assert gsi_auth_token("{\"auth\":{\"token\":3}}") == ""
+}
+
+test "a request is refused when it is not a bounded same-origin POST" {
+    assert request_body(b"POST / HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\nhello").is_none()
+    assert request_body(b"POST / HTTP/1.1\r\nContent-Length: 2000000\r\n\r\nhello").is_none()
+    assert request_body(b"GET / HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello").is_none()
+    assert request_body(b"POST / HTTP/1.1\r\nOrigin: http://example.com\r\nContent-Length: 5\r\n\r\nhello").is_none()
+    assert request_body(b"POST / HTTP/1.1\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 5\r\n\r\nhello").is_none()
 }

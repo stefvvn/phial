@@ -29,23 +29,23 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                     .Screenshot(_) => save_screenshot(s)?
                 }
             } catch {
-                SaveError { why: w } => { why = w.clone(); if answer.is_some() { s.page.set_text(.Error, w) }; "" }
+                SaveError { why: w } => { why = w.clone(); if answer.is_some() { s.control.with { mut c => s.page.set_text(.Error, w) } }; "" }
                 win.Error { what, hr } => {
                     let w = "Could not ${win.Error { what, hr }.text()}"
                     why = w.clone()
-                    if answer.is_some() { s.page.set_text(.Error, w) }
+                    if answer.is_some() { s.control.with { mut c => s.page.set_text(.Error, w) } }
                     ""
                 }
                 image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
                     let w = "Could not make a PNG"
                     why = w.clone()
-                    if answer.is_some() { s.page.set_text(.Error, w) }
+                    if answer.is_some() { s.control.with { mut c => s.page.set_text(.Error, w) } }
                     ""
                 }
                 std.sys.IoError { .. } => {
                     let w = "Could not write to ${folder(s)}"
                     why = w.clone()
-                    if answer.is_some() { s.page.set_text(.Error, w) }
+                    if answer.is_some() { s.control.with { mut c => s.page.set_text(.Error, w) } }
                     ""
                 }
             }
@@ -62,7 +62,13 @@ pub fn save_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                         let keep: Vec<(u64, str)> = []
                         for p in auto_paths { if p.0 == old_id { victim = p.1.clone() } else { keep.push((p.0, p.1.clone())) } }
                         auto_paths = keep
-                        if victim.len() > 0 { let _ = win.recycle([victim]) }
+                        if victim.len() > 0 {
+                            let saved_stars = win.load_stars()
+                            let saved_tags = win.load_tags()
+                            if lists_read(saved_stars, saved_tags) && !protected(saved_stars ?? [], saved_tags ?? [], clip.star_key(victim)) {
+                                let _ = win.recycle([victim])
+                            }
+                        }
                     }
                     auto_paths.push((id, saved.clone()))
                 }
@@ -232,6 +238,9 @@ priv fn save_screenshot(s: Shared) -> str needs { win.Os, std.Unsafe, std.sys.Fs
     let (target, own) = s.control.with { mut c => (c.target, if c.gpu is .Some(g) { Option<win.Gpu>.Some(g.share()) } else { Option<win.Gpu>.None }) }
     let gpu = if own is .Some(g) { g } else { win.Gpu.open()? }
     defer gpu.close()
+    // Nothing is recorded, and which display was chosen only a device can tell.
+    let (resting, display) = s.control.with { mut c => (c.resting, c.settings.display) }
+    if resting && display != 0 { let chosen = win.monitor_number(gpu, display); if chosen != 0 { target = .Display(chosen) } }
     let source = win.Source.open(gpu, target, 60, false)?
     defer source.close()
     for _ in 0..200 {
@@ -241,7 +250,16 @@ priv fn save_screenshot(s: Shared) -> str needs { win.Os, std.Unsafe, std.sys.Fs
             let rgba = match move pixels { .Ok(p) => p, .Err(e) => fail e }
             let png = image.png_encode(image.Image { w: f.w, h: f.h, pixels: rgba })?
             let path = new_path(s, ".png")?
-            std.sys.Fs.write(path, png)?
+            let part = "${path}.part"
+            let wrote = try {
+                std.sys.Fs.write(part, png)?
+                std.sys.Fs.rename(part, path)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if !wrote {
+                let _ = try { std.sys.Fs.remove(part)?; true } catch { std.sys.IoError { .. } => false }
+                fail SaveError { why: "Could not write to ${folder(s)}" }
+            }
             return path
         }
         win.Api.sleep(10)

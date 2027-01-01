@@ -737,9 +737,9 @@ priv fn full_chip(w: ui.Scene<Msg>, id: ui.Id) {
     assert w.slab.laid.nat[i].w <= r.w + 0.1
 }
 
-test "all eight themes fit and can be picked in Appearance at minimum width" {
+test "all nine themes fit and can be picked in Appearance at minimum width" {
     let track = ui.key("window").child("root").child("settings_page").child("settings_6").child("look").child("box").child("theme").child("track")
-    let labels = ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound", "Liberty"]
+    let labels = ["Astral", "Vial", "Elderbloom", "Cloud", "Séance", "Flashpoint", "Rimebound", "Liberty", "Watchpoint"]
     for i in 0..labels.len() {
         let d = Drawn { s: State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_LOOK } }
         d.s.settings.set_theme(((i + labels.len() - 1) % labels.len()).to_u32())
@@ -756,6 +756,22 @@ test "all eight themes fit and can be picked in Appearance at minimum width" {
         let .Set(.Theme(n)) = d.said[0] else { assert false; return }
         assert n == i.to_u32()
     }
+}
+
+test "Watchpoint's facets fill what is kept up to the needle, also when it is trimmed and in full screen" {
+    for full in [false, true] { for part in [0.0f64, 0.5, 1.0] {
+        let d = on_page(some_clip("a", true), [some_clip("a", true)], full)
+        d.s.settings.set_theme(8)
+        d.s.with_open { mut o => o.from = 4.0; o.to = 16.0; o.at = 4.0 + 12.0 * part }
+        let w = drawn_at(d, [1280.0, 800.0])
+        let page = ui.key("window").child("root").child("clip").child("times")
+        let line = (if full { ui.key("window").child("full").child("over").child("bar").child("controls").child("times") } else { page }).child("timeline")
+        let (.Some(bar), .Some(tube)) = (w.rect_of(line), w.rect_of(line.child("kept").child("tube"))) else { assert false; return }
+        let (.Some(left), .Some(right)) = (w.rect_of(line.child("left").child("grip")), w.rect_of(line.child("right").child("grip"))) else { assert false; return }
+        assert std.f32.abs(tube.x - left.x) < 0.6 && std.f32.abs(tube.x + tube.w - right.x - right.w) < 0.6 && tube.w < bar.w
+        let (.Some(done), .Some(head)) = (w.rect_of(line.child("kept").child("tube").child("behind")), w.rect_of(line.child("head").child("needle"))) else { assert false; return }
+        assert std.f32.abs(done.x - tube.x) < 0.6 && std.f32.abs(done.x + done.w - head.x - NEEDLE_W / 2.0) < 0.6
+    } }
 }
 
 test "the preview of a theme fits, and what is pressed on it is said of the sample" {
@@ -1045,13 +1061,75 @@ test "updates are on a page of their own, which can be picked in the narrowest w
     }
 }
 
+test "an update is offered where it was looked for, and in the header on every other page" {
+    let root = ui.key("window").child("root")
+    let row = root.child("settings_page").child("settings_7").child("about").child("box").child("row")
+    let new = Release { version: "0.10.136", file: "a.nupkg", sha256: "", bytes: 1000, tag: "v0.10.136" }
+    for size in [[760.0f32, 600.0], [1280.0, 800.0]] {
+        for builds in [false, true] {
+            let d = Drawn { s: State { host: 0, version: "0.10.135", settings: clip.Settings { builds }, page: .Settings, settings_tab: TAB_ABOUT } }
+            let w = drawn_at(d, size)
+            assert w.rect_of(row.child("note")).is_none()
+            // Nothing moves while it looks, nor when there is nothing or it fails.
+            let .Some(check) = w.rect_of(row.child("check")) else { assert false; return }
+            let .Some(title) = w.rect_of(row.child("title")) else { assert false; return }
+            for (said, failed) in [("Checking for updates", false), ("Phial is up to date", false), ("Could not get what it needs from objects.githubusercontent.com (HTTP 503)", true)] {
+                d.s.tell_update(said, failed)
+                assert d.s.notice.len() == 0
+                redraw(d, mut w)
+                let .Some(note) = w.rect_of(row.child("note")) else { assert false; return }
+                let .Some(still) = w.rect_of(row.child("check")) else { assert false; return }
+                assert (still.x - check.x).abs() < 0.1 && still.y == check.y && (still.w - check.w).abs() < 0.1
+                assert note.x >= title.x + title.w && note.x + note.w <= check.x
+                if builds { let .Some(pick) = w.rect_of(row.child("builds")) else { assert false; return }; assert note.x + note.w <= pick.x }
+            }
+            // Found: the same place installs it, and the header does not offer it a second time.
+            d.s.release = .Some(new.clone())
+            d.s.tell_update("An update is ready", false)
+            assert update_note(d.s) == "A new version is ready"
+            redraw(d, mut w)
+            assert w.rect_of(row.child("check")).is_none()
+            assert w.rect_of(root.child("header").child("update")).is_none()
+            let .Some(key) = w.rect_of(row.child("update")) else { assert false; return }
+            let .Some(note) = w.rect_of(row.child("note")) else { assert false; return }
+            assert note.x >= title.x + title.w && note.x + note.w <= key.x && key.x + key.w <= size[0] - EDGE
+            press_at(mut d, mut w, [key.x + key.w / 2.0, key.y + key.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .Update
+            d.s.updating = true
+            d.s.fetched = 340
+            assert update_note(d.s) == "Phial opens again when it is done"
+            redraw(d, mut w)
+            let .Some(key) = w.rect_of(row.child("update")) else { assert false; return }
+            let .Some(note) = w.rect_of(row.child("note")) else { assert false; return }
+            assert note.x >= title.x + title.w && note.x + note.w <= key.x
+            d.s.settings_tab = TAB_AUDIO
+            redraw(d, mut w)
+            assert w.rect_of(root.child("header").child("update")).is_some()
+        }
+    }
+}
+
+test "the answer about updates follows who left the page, and is forgotten once it is old" {
+    let s = State { host: 0, settings: clip.Settings {}, page: .Settings, settings_tab: TAB_ABOUT }
+    s.checking = true
+    s.tell_update("Checking for updates", false)
+    s.forget_check()
+    assert update_note(s) == "Checking for updates" && s.notice.len() == 0
+    s.page = .Clips
+    s.checking = false
+    s.tell_update("Could not reach github.com", true)
+    assert s.notice == "Could not reach github.com" && s.check_failed
+    s.forget_check()
+    assert update_note(s).len() == 0 && !s.check_failed
+}
+
 test "Settings shows how things are set in lines that fit, and opens the one that is pressed" {
-    let s = clip.Settings { microphone: true, auto_record: true }
+    let s = clip.Settings { microphone: true, auto_record: true, left_out: [clip.LeftOut { program: "a", name: "A program with a name that is far too long to fit" }, clip.LeftOut { program: "b", name: "Another one that is just as long as the first" }] }
     s.profiles = [clip.Profile { program: "a", name: "A game with a name that is far too long to fit beside anything else", auto_record: .Some(true), auto_limit: .Some(10), seconds: .Some(600), height: .Some(0), fps: .Some(120), mbps: .Some(80), hevc: .Some(true) }]
     let page = ui.key("window").child("root").child("settings_page")
     for wide in [760.0f32, 1120.0] {
         for (tab, section, line, what) in [
-            (TAB_RECORDING, "recording", "video", Fold.Video), (TAB_AUDIO, "voice", "microphone", .Microphone), (TAB_ABOUT, "diagnostics", "details_line", .Details)
+            (TAB_RECORDING, "recording", "video", Fold.Video), (TAB_AUDIO, "voice", "microphone", .Microphone), (TAB_AUDIO, "sound", "programs", .Programs), (TAB_ABOUT, "diagnostics", "details_line", .Details)
         ] {
             let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: tab } }
             let w = drawn_at(d, [wide, 1000.0])
@@ -1087,6 +1165,27 @@ test "Settings shows how things are set in lines that fit, and opens the one tha
         let .Some(open) = w.rect_of(row) else { assert false; return }
         let .Some(gone) = w.rect_of(row.child("gone")) else { assert false; return }
         assert open.y == shut.y && open.h == shut.h && gone.x + gone.w <= wide - EDGE && w.rect_of(row.child("track")).is_some()
+    }
+}
+
+test "recording only while a game runs is one press and says what it means, and the header has room for what Phial waits for" {
+    let box = ui.key("window").child("root").child("settings_page").child("settings_0").child("recording").child("box")
+    for wide in [760.0f32, 1120.0] {
+        let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings } }
+        let w = drawn_at(d, [wide, 980.0])
+        let .Some(row) = w.rect_of(box.child("only_games")) else { assert false; return }
+        assert w.rect_of(box.child("only_games_note")).is_none()
+        press_at(mut d, mut w, [row.x + row.w - 30.0, row.y + row.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Set(.OnlyGames)
+        d.s.settings.only_games = true
+        redraw(d, mut w)
+        let .Some(why) = w.rect_of(box.child("only_games_note").child("why")) else { assert false; return }
+        assert why.w > 200.0 && why.x + why.w <= row.x + row.w
+        // The list says it beside the name of the window.
+        let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, recorder: Recorder { running: true, waiting: true, text: "Desktop" } } }
+        let w = drawn_at(d, [wide, 700.0])
+        let .Some(status) = w.rect_of(ui.key("window").child("root").child("header").child("status")) else { assert false; return }
+        assert status.w > 30.0
     }
 }
 
@@ -1338,6 +1437,77 @@ test "an open clip's tags sit in its header, shortened, without moving what is b
     s.open_tags(paths)
     assert s.tagging.is_none() && s.notice.contains("could not be read") && s.tags.len() == 0
 }
+
+/// Where the knob of a bar to 200 % is for `percent`: its middle is 8 in from the left at 0 %, and as far from the right at 200 %.
+priv fn along(bar: ui.Rect, percent: f32) -> f32 { bar.x + 8.0 + (bar.w - 16.0) * percent / 200.0 }
+
+test "the microphone's volume follows the pointer, rests at 100 % and steps by 1 with the keys" {
+    let id = ui.key("window").child("root").child("settings_page").child("settings_3").child("voice").child("box").child("mic_volume").child("slider")
+    let d = Drawn { s: State { host: 0, settings: clip.Settings { microphone: true, microphone_volume: 60, hotkeys: [] }, page: .Settings, settings_tab: TAB_AUDIO } }
+    let w = drawn_at(d, [760.0f32, 1200.0])
+    let .Some(bar) = w.rect_of(id) else { assert false; return }
+    let y = bar.y + bar.h / 2.0
+    for (at, want) in [(0.0f32, 0u32), (73.0, 73), (91.0, 91), (98.0, 100), (102.5, 100), (117.0, 117), (200.0, 200)] {
+        d.said.clear()
+        w.input_with(mut d, .Down { x: along(bar, 60.0), y }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Move { x: along(bar, at), y }, show_drawn, hear_drawn)
+        w.input_with(mut d, .Up { x: along(bar, at), y }, show_drawn, hear_drawn)
+        assert d.said.len() >= 1
+        let .Set(.MicrophoneVolume(got)) = d.said[d.said.len() - 1] else { assert false; return }
+        assert got == want
+    }
+    d.said.clear()
+    w.input_with(mut d, .Key { key: .Right }, show_drawn, hear_drawn)
+    w.input_with(mut d, .Key { key: .Left }, show_drawn, hear_drawn)
+    assert d.said.len() == 2
+    assert d.said[0] is .Set(.MicrophoneVolume(61))
+    assert d.said[1] is .Set(.MicrophoneVolume(59))
+}
+
+test "each program that plays sound has a switch of its own, which fits and leaves only that one out" {
+    let box = ui.key("window").child("root").child("settings_page").child("settings_3").child("sound").child("box")
+    let long = "A program whose maker gave it a name that is far too long to fit beside a switch in the narrowest window there is"
+    for size in [[760.0f32, 1200.0], [1280.0, 900.0]] {
+        let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [], left_out: [clip.LeftOut { program: "spotify", name: "Spotify" }] }, page: .Settings, settings_tab: TAB_AUDIO } }
+        d.s.meet_programs([win.Sounding { program: "discord", name: "Discord" }, win.Sounding { program: "long", name: long.clone() }])
+        let w = drawn_at(d, size)
+        // Shut, it says so in a line.
+        assert w.rect_of(box.child("each")).is_none()
+        let .Some(line) = w.rect_of(box.child("programs").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [line.x + 40.0, line.y + line.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Unfold { what: .Programs }
+        d.s.unfolded = [.Programs]
+        redraw(d, mut w)
+        for program in ["spotify", "discord", "long"] {
+            let .Some(hit) = w.rect_of(box.child("each").child(program).child("action")) else { assert false; return }
+            assert hit.x >= 0.0 && hit.x + hit.w <= size[0] - EDGE + 0.5
+            d.said.clear()
+            press_at(mut d, mut w, [hit.x + hit.w - 30.0, hit.y + hit.h / 2.0])
+            assert d.said.len() == 1
+            let .LeaveOut { program: got, .. } = d.said[0] else { assert false; return }
+            assert got == program
+        }
+        assert w.rect_of(box.child("each").child("notes").child("windows")).is_some()
+        d.s.settings.left_out = []
+        redraw(d, mut w)
+        assert w.rect_of(box.child("each").child("notes").child("windows")).is_none()
+        // With no sound at all there is nothing to choose.
+        d.s.settings.sound = false
+        redraw(d, mut w)
+        assert w.rect_of(box.child("programs")).is_none() && w.rect_of(box.child("each")).is_none()
+    }
+}
+
+test "programs stay where they are on the list as others come and go" {
+    let s = State { host: 0, settings: clip.Settings { left_out: [clip.LeftOut { program: "zoom", name: "Zoom" }] } }
+    s.meet_programs([win.Sounding { program: "spotify", name: "Spotify" }, win.Sounding { program: "doom", name: "DOOM" }, win.Sounding { program: "zoom", name: "Zoom" }])
+    assert listed_programs(s) == "doom spotify zoom"
+    s.meet_programs([win.Sounding { program: "chess", name: "Chess" }])
+    s.meet_programs([])
+    assert listed_programs(s) == "doom spotify zoom chess"
+}
+
+priv fn listed_programs(s: State) -> str { std.text.join([p.program.clone() for p in s.programs], " ") }
 
 test "push to talk sits under the microphone, and its rows fit with a key or without one" {
     let page = ui.key("window").child("root").child("settings_page")
@@ -3146,4 +3316,45 @@ test "Save a copy opens its rows beside the menu, in the window wherever the men
         press_at(mut d, mut w, [first.x + 40.0, first.y + first.h / 2.0])
         assert d.said.len() == 3 && d.said[2] is .StartUpright
     } } }
+}
+
+test "selection header shows total file size beside the count and never crowds buttons" {
+    let a = some_clip("a.mp4", false)
+    a.bytes = 120_000_000
+    let b = some_clip("b.mp4", false)
+    b.bytes = 198_000_000
+    let c = some_clip("c.png", false)
+    c.video = false
+    c.bytes = 1_500_000
+    let header = ui.key("window").child("root").child("header")
+    let summary = header.child("summary")
+    for theme in 0u32..clip.THEMES {
+        let d = Drawn { s: State {
+            host: 0, scanned: true, items: [a.clone(), b.clone(), c.clone()], all_items: [a.clone(), b.clone(), c.clone()],
+            selected: [a.path.clone(), b.path.clone()], settings: clip.Settings {}
+        } }
+        d.s.settings.set_theme(theme)
+        let w = drawn_at(d, [1120.0, 760.0])
+        let .Some(cnt) = w.rect_of(summary.child("count")) else { assert false; return }
+        let .Some(sz) = w.rect_of(summary.child("size")) else { assert false; return }
+        let .Some(all_btn) = w.rect_of(header.child("all")) else { assert false; return }
+        assert sz.x > cnt.x + cnt.w && sz.x + sz.w < all_btn.x
+    }
+    // Narrow 760 px window with Remove star never overlaps the right buttons.
+    let starred: Vec<str> = [clip.star_key(a.path), clip.star_key(b.path)]
+    let narrow = Drawn { s: State {
+        host: 0, scanned: true, items: [a.clone(), b.clone(), c.clone()], all_items: [a.clone(), b.clone(), c.clone()],
+        selected: [a.path.clone(), b.path.clone()], stars: starred, settings: clip.Settings {}
+    } }
+    let wn = drawn_at(narrow, [760.0, 560.0])
+    let .Some(sum_n) = wn.rect_of(summary) else { assert false; return }
+    let .Some(cnt_n) = wn.rect_of(summary.child("count")) else { assert false; return }
+    let .Some(all_n) = wn.rect_of(header.child("all")) else { assert false; return }
+    assert sum_n.x + sum_n.w <= all_n.x && cnt_n.h < 25.0
+    // Zero-byte items omit the size.
+    let z = some_clip("z.mp4", false)
+    z.bytes = 0
+    let zero = Drawn { s: State { host: 0, scanned: true, items: [z.clone()], all_items: [z.clone()], selected: [z.path.clone()], settings: clip.Settings {} } }
+    let wz = drawn_at(zero, [1120.0, 760.0])
+    assert wz.rect_of(summary.child("count")).is_some() && wz.rect_of(summary.child("size")).is_none()
 }

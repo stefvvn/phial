@@ -1,0 +1,69 @@
+/// What was read of the clips, kept between starts of the window: opening thousands of files takes many seconds, and
+/// they hardly ever change. It is only a copy of what the files say, so whatever is wrong with it, they are read again.
+namespace library
+
+/// `by` is the program that wrote it. Another version may read more of a file, so it starts anew.
+@derive(std.Json) priv struct Kept { by: str = "", items: Vec<Item> = [] }
+
+pub fn kept_path(other: bool) -> str needs { win.Os, std.Unsafe } { "${win.folder_of(win.model_path())}\\${if other { "others.json" } else { "clips.json" }}" }
+
+/// Which build of the window this is: every build has a file of its own size and time.
+pub fn this_build() -> str needs { win.Os, std.sys.Fs } {
+    try { let stat = std.sys.Fs.stat(win.program_path())?; "${stat.len} ${stat.modified.ns}" } catch { std.sys.IoError { .. } => "" }
+}
+
+pub fn load_kept(path: str, by: str) -> Vec<Item> needs { std.sys.Fs } {
+    if by.len() == 0 { return [] }
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return [] }
+    let k = try { std.json.decode<Kept>(text)? } catch { std.json.Bad { .. } => return [] }
+    if k.by == by { k.items } else { [] }
+}
+
+/// Writes what is worth keeping of `now`, when that is not what was there `before`.
+pub fn save_kept(path: str, by: str, before: [Item], now: [Item]) needs { std.sys.Fs } {
+    if by.len() == 0 { return }
+    let (old, new) = (worth_keeping(before), worth_keeping(now))
+    if same_files(old, new) { return }
+    let _ = win.write_whole(path, std.json.encode(Kept { by: by.clone(), items: new }))
+}
+
+/// A video without a length could not be read, maybe only because another program had it open. It is tried again.
+priv fn worth_keeping(all: [Item]) -> Vec<Item> { [i.clone() for i in all if !i.video || i.seconds > 0.0] }
+
+priv fn same_files(a: [Item], b: [Item]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].path != b[i].path || a[i].bytes != b[i].bytes || a[i].saved != b[i].saved { return false } }
+    true
+}
+
+test "what was read of the clips is the same after the next start, and is read again when it may not be true" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_kept")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = "${td.path()}\\kept\\clips.json"
+        let a = Item {
+            path: "C:\\Clips\\Séance\\one.mp4", source: "Séance", video: true, bytes: 5_000_000_000, saved: 1_798_700_000_123_456_789, seconds: 45.016667
+            marks: [clip.Mark { at: 12 * clip.SECOND, what: .Roshan }, clip.Mark { at: 0 - 5, what: .Own }], place: "Mirage", auto: "3 kills", focus: .Some(Span { from: 1.5, to: 2.25 })
+            name: "A \"name\"", taped: true, session: true, summary: .Some(clip.Summary { champion: "Ahri", kills: 11, game_id: 7 }), wow_summary: .None
+            notes: [clip.MarkNote { at_ms: 9, text: "Boss" }], program: "game.exe", w: 2560, h: 1440
+        }
+        let unread = Item { path: "C:\\Clips\\Halo\\two.mp4", source: "Halo", video: true, bytes: 9, saved: 8, seconds: 0.0, marks: [], place: "", auto: "", focus: .None }
+        assert load_kept(path, "1").is_empty()
+        save_kept(path, "1", [], [a.clone(), unread])
+        let back = load_kept(path, "1")
+        assert back.len() == 1
+        let b = back[0]
+        assert b.path == a.path && b.source == a.source && b.video && b.bytes == a.bytes && b.saved == a.saved && b.seconds == a.seconds && b.marks == a.marks
+        assert b.place == a.place && b.auto == a.auto && b.focus == a.focus && b.name == a.name && b.taped && b.session && b.summary == a.summary && b.wow_summary.is_none()
+        assert b.notes == a.notes && b.program == a.program && !b.other && b.w == 2560 && b.h == 1440
+        // Another build of the window, and a file that is damaged.
+        assert load_kept(path, "2").is_empty() && load_kept(path, "").is_empty()
+        assert win.write_whole(path, "{\"by\":\"1\",\"items\":[{\"path\":")
+        assert load_kept(path, "1").is_empty()
+        // Nothing new is not written: the damaged file stays as it is.
+        save_kept(path, "1", back, [a])
+        assert load_kept(path, "1").is_empty()
+        save_kept(path, "1", back, [])
+        assert win.write_whole(path, "{\"by\":\"1\",\"items\":[]}")
+    }
+}

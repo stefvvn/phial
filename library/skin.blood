@@ -14,18 +14,46 @@ pub layer Skin.Flashpoint: Skin { fn theme() -> u32 { 5 } }
 pub layer Skin.Rimebound: Skin { fn theme() -> u32 { 6 } }
 
 pub layer Skin.Liberty: Skin { fn theme() -> u32 { 7 } }
+pub layer Skin.Watchpoint: Skin { fn theme() -> u32 { 8 } }
+/// Watchpoint where it lies over a picture or fills the screen: its colours at night. Never in the settings.
+pub layer Skin.Night: Skin { fn theme() -> u32 { NIGHT } }
+priv const NIGHT: u32 = 100
 
 pub fn liberty() -> bool needs { Skin } { Skin.theme() == 7 }
+/// Watchpoint, by day or by night: flat keys, leaning plates and the facets.
+pub fn watchpoint() -> bool needs { Skin } { Skin.theme() == 8 || Skin.theme() == NIGHT }
+/// The one theme with dark words on light glass.
+pub fn daylight() -> bool needs { Skin } { Skin.theme() == 8 }
 pub fn classic_skin() -> bool needs { Skin } { Skin.theme() == 1 }
 
-/// What the glass of the later themes is mixed from, by `theme - 4`: Séance, Flashpoint, Rimebound, Liberty.
+/// What the glass of the later themes is mixed from, by `theme - 4`: Séance, Flashpoint, Rimebound, Liberty, and last
+/// Watchpoint's night.
 /// From the darkest glass up: backdrop, pane, key, what is on, pale light, and the metal of the rims.
-priv const BREWS: [[u32; 6]; 4] = [
+priv const BREWS: [[u32; 6]; 5] = [
     [0x061314, 0x122d29, 0x21483b, 0x4cc797, 0xd0dfc5, 0xe7c081]
     [0x101112, 0x242426, 0x373534, 0xef7928, 0xd9cfc3, 0xedaa65]
     [0x080f19, 0x14263b, 0x203854, 0x62b1ec, 0xc3d7e8, 0xbbdaee]
     [0x050505, 0x101010, 0x242424, 0xffb022, 0xeeeeee, 0xffb022]
+    [0x0a1122, 0x141d36, 0x25325a, 0x2f8fee, 0xd3e1f4, 0xf58a45]
 ]
+priv fn brew_of(theme: u32) -> [u32; 6] { BREWS[std.num.min(theme - 4, 4).to_u64()] }
+
+/// Watchpoint's own colours: ink, the orange of what matters most, the blue of what is on, and the cyan of its edge.
+pub const INK: u32 = 0x14213a
+priv const ORANGE: u32 = 0xcb4708
+priv const BLUE: u32 = 0x0a66c8
+pub const CYAN: u32 = 0x19e9ff
+/// The thin lines between light panes.
+priv const HAIRLINE: u32 = 0xc3d0e2
+
+/// The colour the light theme has where Astral has `astral`. What is dark there is pale here, and words are ink.
+priv fn sunlit(astral: u32) -> u32 {
+    let (r, g, blue) = ((astral >> 16 & 255).to_f32(), (astral >> 8 & 255).to_f32(), (astral & 255).to_f32())
+    if r > blue { return ORANGE }
+    let light = (r * 0.299 + g * 0.587 + blue * 0.114) / 255.0
+    if light > 0.31 && (blue - r) < blue * 0.35 { return if light > 0.8 { INK } else if light > 0.55 { 0x34455f } else { 0x43546f } }
+    if light < 0.12 { 0xffffff } else if light < 0.21 { 0xe4edf8 } else if light < 0.31 { HAIRLINE } else if light < 0.6 { BLUE } else { INK }
+}
 
 /// `from` to `to` as `part` goes from 0 to 1.
 priv fn blended(from: u32, to: u32, part: f32) -> u32 {
@@ -42,7 +70,8 @@ priv fn blended(from: u32, to: u32, part: f32) -> u32 {
 /// The colour a later theme has where Astral has `astral`: as light as it, from the theme's own glass.
 /// Gold is a rim, so it becomes the theme's metal. Greys stay grey, so words are not the colour of what is on.
 priv fn brewed(theme: u32, astral: u32) -> u32 {
-    let b = BREWS[(theme - 4).to_u64()]
+    if theme == 8 { return sunlit(astral) }
+    let b = brew_of(theme)
     let (r, g, blue) = ((astral >> 16 & 255).to_f32(), (astral >> 8 & 255).to_f32(), (astral & 255).to_f32())
     if r > blue { return b[5] }
     let light = (r * 0.299 + g * 0.587 + blue * 0.114) / 255.0
@@ -69,6 +98,8 @@ priv const FILL_IMAGE: ui.ImageId = ui.ImageId { raw: 256 }
 /// Gives the window the repeating texture it is drawn with for the chosen elixir.
 /// Calling again replaces slot 256 in place so switching themes updates live.
 pub fn load_fill(host: u64, theme: u32) needs { ui.WindowHost } {
+    // Watchpoint is drawn, not laid with a picture.
+    if theme == 8 { return }
     let i = try {
         if theme == 2 { image.decode(ELDER_FILL[..], image.Caps {})? }
         else if theme == 3 { image.decode(CLOUD_FILL[..], image.Caps {})? }
@@ -84,11 +115,21 @@ pub fn load_fill(host: u64, theme: u32) needs { ui.WindowHost } {
 // ---- Colours ----------------------------------------------------------------------------------
 
 /// The behind of the window at its top, which the title bar has too.
-pub fn top_ink(theme: u32) -> u32 { if theme >= 4 { BREWS[(theme - 4).to_u64()][1] } else if theme == 2 { 0x102921 } else if theme == 3 { 0x212b42 } else if theme == 1 { 0x1b0b0e } else { 0x0d1428 } }
+pub fn top_ink(theme: u32) -> u32 { if theme == 8 { 0xfbfdff } else if theme >= 4 { brew_of(theme)[1] } else if theme == 2 { 0x102921 } else if theme == 3 { 0x212b42 } else if theme == 1 { 0x1b0b0e } else { 0x0d1428 } }
 
 pub fn rgb(hex: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
 
+/// Words that are pointed at. On what is filled they stay white.
+pub fn bright(filled: bool) -> ui.Color needs { Skin } { rgb(if daylight() && !filled { 0x0a1730 } else { 0xffffff }, 1.0) }
+
+/// Words and signs on what is on.
+pub fn lit_ink() -> ui.Color needs { Skin } { if watchpoint() { rgb(0xffffff, 1.0) } else { look().text } }
+
 pub fn look() -> ui.Theme needs { Skin } {
+    if daylight() { return ui.Theme {
+        bg: rgb(0xe6edf6, 1.0), surface: rgb(0xffffff, 1.0), border: rgb(HAIRLINE, 1.0)
+        text: rgb(INK, 1.0), muted: rgb(0x34455f, 1.0), subtle: rgb(0x43546f, 1.0), accent: rgb(ORANGE, 1.0)
+    } }
     if liberty() { return ui.Theme {
         bg: rgb(0x050505, 1.0), surface: rgb(0x101010, 1.0), border: rgb(0x353535, 1.0)
         text: rgb(0xeeeeee, 1.0), muted: rgb(0xbbbbbb, 1.0), subtle: rgb(0x999999, 1.0), accent: rgb(0xffb022, 1.0)
@@ -107,24 +148,25 @@ pub fn look() -> ui.Theme needs { Skin } {
 }
 
 /// What is dangerous, and what went wrong.
-pub fn warning() -> ui.Color { rgb(0xff8078, 1.0) }
+pub fn warning() -> ui.Color needs { Skin } { rgb(if daylight() { 0xb51f2c } else { 0xff8078 }, 1.0) }
 
 /// Soft warm gold for notices like a disk-clamped recording cap.
-pub fn warn_gold() -> ui.Color { rgb(0xe8bd6c, 1.0) }
+pub fn warn_gold() -> ui.Color needs { Skin } { rgb(if daylight() { 0x8a5200 } else { 0xe8bd6c }, 1.0) }
 
 /// Headroom meter segment colours matching both Astral and classic Vial themes.
 pub fn meter_other() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x473035, 1.0) } else { tint(0x283659, 0x294637, 0x3d4b64, 1.0) } }
 pub fn meter_auto() -> ui.Color needs { Skin } { if classic_skin() { rgb(0xd61f2c, 1.0) } else { tint(0x4c7dff, 0x7ecf69, 0xd4e3fa, 1.0) } }
 pub fn meter_headroom() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x8e3a42, 0.55) } else { tint(0x3a62c9, 0x468953, 0x839bb9, 0.45) } }
-pub fn meter_floor() -> ui.Color { rgb(0xe8bd6c, 0.35) }
+pub fn meter_floor() -> ui.Color needs { Skin } { warn_gold().with_alpha(0.35) }
 
 /// Theme-matched helpers for views outside `skin.blood`.
 pub fn row_hover() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x47292e, 1.0) } else { tint(0x1e2d52, 0x234932, 0x374764, 1.0) } }
-pub fn card_bg() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x100a0b, 1.0) } else { tint(0x090e1c, 0x091d16, 0x10192a, 1.0) } }
-pub fn stage_bg() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x030102, 1.0) } else { tint(0x020409, 0x020906, 0x050811, 1.0) } }
+pub fn card_bg() -> ui.Color needs { Skin } { if daylight() { rgb(0xeaf1f9, 1.0) } else if classic_skin() { rgb(0x100a0b, 1.0) } else { tint(0x090e1c, 0x091d16, 0x10192a, 1.0) } }
+/// Behind an open clip's picture, dark in every theme.
+pub fn stage_bg() -> ui.Color needs { Skin } { if watchpoint() { rgb(0x0d1424, 1.0) } else if classic_skin() { rgb(0x030102, 1.0) } else { tint(0x020409, 0x020906, 0x050811, 1.0) } }
 pub fn badge_bg() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x22161a, 1.0) } else { tint(0x121a30, 0x142f24, 0x27334a, 1.0) } }
 pub fn badge_border() -> ui.Color needs { Skin } { if classic_skin() { rgb(0x523439, 1.0) } else { tint(0x2f4370, 0x386146, 0x52627f, 1.0) } }
-pub fn dusk_night() -> u32 needs { Skin } { if classic_skin() { 0x0a0506 } else if Skin.theme() == 2 { 0x04100c } else if Skin.theme() == 3 { 0x090f1e } else if Skin.theme() >= 4 { brewed(Skin.theme(), 0x050812) } else { 0x050812 } }
+pub fn dusk_night() -> u32 needs { Skin } { if watchpoint() { 0x0b1226 } else if classic_skin() { 0x0a0506 } else if Skin.theme() == 2 { 0x04100c } else if Skin.theme() == 3 { 0x090f1e } else if Skin.theme() >= 4 { brewed(Skin.theme(), 0x050812) } else { 0x050812 } }
 pub fn face_ring() -> ui.Color needs { Skin } { if classic_skin() { rgb(0xffe2dc, 0.35) } else { tint(0xc8dcff, 0xc5efbd, 0xe4f1ff, 0.35) } }
 pub fn tag_border() -> ui.Color needs { Skin } { if classic_skin() { rgb(0xffe2dc, 0.24) } else { tint(0xc8dcff, 0xc5efbd, 0xe4f1ff, 0.26) } }
 
@@ -148,6 +190,7 @@ pub fn gold_tag_style() -> ui.Style needs { Skin } {
 
 /// Subtle Astral/Vial texture shimmer tucked inside the nocturnal dusk shadow of a card.
 pub fn dusk_shimmer(mut v: ui.View<Msg>, w: f32, h: f32) needs { Skin } {
+    if watchpoint() { return }
     let band_h = std.num.max(h * 0.42, 36.0)
     let night = dusk_night()
     v.col("shimmer_pos", ui.Box { h: .Fill, justify: .End }) { mut v =>
@@ -174,7 +217,7 @@ priv const REACH: u64 = 8
 
 /// A small glow around what is drawn next to it: call it first in a stack that is `w` by `h`.
 pub fn halo(mut v: ui.View<Msg>, w: f32, h: f32, radius: f32) needs { Skin } {
-    if liberty() { return }
+    if liberty() || watchpoint() { return }
     let glow = accent_light()
     for i in 0..REACH {
         // Thin at its edge and thicker inwards, as light falls off.
@@ -186,6 +229,7 @@ pub fn halo(mut v: ui.View<Msg>, w: f32, h: f32, radius: f32) needs { Skin } {
 
 priv fn accent_light() -> ui.Color needs { Skin } {
     if liberty() { return look().accent }
+    if watchpoint() { return rgb(CYAN, 1.0) }
     if classic_skin() { rgb(0xe8202e, 1.0) } else { tint(0x6b9aff, 0x96e67b, 0xe4efff, 1.0) }
 }
 
@@ -193,6 +237,7 @@ priv fn accent_light() -> ui.Color needs { Skin } {
 
 /// Dark glass: brighter where light falls on its upper edge.
 pub fn glass(radius: f32) -> ui.Style needs { Skin } {
+    if watchpoint() { return ui.Style { radius: std.num.min(radius, 4.0), bg: .Some(look().surface), border_w: 1.0, border: .Some(look().border) } }
     if liberty() { return ui.Style { radius: 2.0, bg: .Some(look().surface), border_w: 1.0, border: .Some(look().border) } }
     if classic_skin() {
         ui.Style {
@@ -209,6 +254,13 @@ pub fn glass(radius: f32) -> ui.Style needs { Skin } {
 
 /// The same, for what can be pressed.
 priv fn key_glass(radius: f32) -> ui.Style needs { Skin } {
+    if watchpoint() {
+        let (up, down, rim) = if daylight() { (0xfff7f2u32, 0xffe9ddu32, 0xb4c3d9u32) } else { (0x31416fu32, 0x141d36u32, 0x46578au32) }
+        return ui.Style {
+            hover_bg: .Some(rgb(up, 1.0)), pressed_bg: .Some(rgb(down, 1.0)), hover_border: .Some(rgb(0xf06414, 1.0))
+            ..ui.Style { bg: .Some(rgb(if daylight() { 0xffffff } else { 0x1e2948 }, 1.0)), border: .Some(rgb(rim, 1.0)), ..glass(radius) }
+        }
+    }
     if liberty() { return ui.Style {
         bg: .Some(rgb(0x242424, 1.0)), hover_bg: .Some(rgb(0x383838, 1.0)), pressed_bg: .Some(look().bg)
         border: .Some(rgb(0x444444, 1.0)), hover_border: .Some(look().accent), ..glass(radius)
@@ -241,6 +293,7 @@ priv fn clear_glass(radius: f32) -> ui.Style needs { Skin } {
 
 /// The glass over a clip's picture.
 pub fn slide(radius: f32, chosen: bool, under: bool) -> ui.Style needs { Skin } {
+    if watchpoint() { return ui.Style { radius, border_w: if chosen { 3.0 } else if under { 2.0 } else { 1.0 }, border: .Some(if chosen { rgb(0xf06414, 1.0) } else if under { rgb(0x2f8fee, 1.0) } else { rgb(INK, 0.35) }) } }
     if liberty() { return ui.Style { radius, border_w: if chosen { 2.0 } else { 1.0 }, border: .Some(if chosen { look().accent } else if under { look().text } else { look().border }) } }
     let border = if classic_skin() {
         if chosen { rgb(0xff3a40, 1.0) } else if under { rgb(0xff8a82, 0.8) } else { rgb(0xffd0c8, 0.17) }
@@ -255,10 +308,18 @@ pub fn slide(radius: f32, chosen: bool, under: bool) -> ui.Style needs { Skin } 
 }
 
 /// The shadow of what is drawn next to it. Call it first in a stack.
-pub fn shade(mut v: ui.View<Msg>, radius: f32) { v.rect("shade", ui.Box { h: .Fill, style: v.style(ui.Style { radius, bg: .Some(rgb(0x000000, 1.0)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.75 }) }) }
+pub fn shade(mut v: ui.View<Msg>, radius: f32) needs { Skin } { v.rect("shade", ui.Box { h: .Fill, style: v.style(ui.Style { radius, bg: .Some(rgb(if watchpoint() { 0x0d1424 } else { 0x000000 }, 1.0)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: if watchpoint() { 0.22 } else { 0.75 } }) }) }
+
+/// The round box of something in a list that is not chosen.
+pub fn tick_well(under: bool) -> ui.Color needs { Skin } { if daylight() { rgb(if under { 0xfff0e6 } else { 0xffffff }, 1.0) } else { rgb(0x000000, if under { 0.55 } else { 0.35 }) } }
 
 /// Cut into the glass, for what slides or is chosen in it.
 pub fn groove(radius: f32) -> ui.Style needs { Skin } {
+    if watchpoint() {
+        let (top, foot, rim) = if daylight() { (0xc9d5e5u32, 0xdbe4f0u32, 0xaebfd6u32) } else { (0x0a1122u32, 0x141d36u32, 0x3a4a78u32) }
+        // What slides in it is as round as the bar of a clip is, and a line to type in is a key's shape.
+        return ui.Style { radius: if radius == 8.0 { 4.0 } else { radius }, gradient: .Some(ui.Gradient { from: rgb(top, 1.0), to: rgb(foot, 1.0), vertical: true }), border_w: 1.0, border: .Some(rgb(rim, 1.0)) }
+    }
     if liberty() { return ui.Style { radius: if radius == SWITCH_H / 2.0 { radius } else { 2.0 }, bg: .Some(rgb(0x191919, 1.0)), border_w: 1.0, border: .Some(look().border) } }
     if classic_skin() {
         ui.Style { radius, gradient: .Some(ui.Gradient { from: rgb(0x050203, 1.0), to: rgb(0x170e10, 1.0), vertical: true }), border_w: 1.0, border: .Some(rgb(0x36242a, 1.0)) }
@@ -269,6 +330,7 @@ pub fn groove(radius: f32) -> ui.Style needs { Skin } {
 
 /// What lies over the page: menus, questions and notices.
 pub fn sheet(radius: f32) -> ui.Style needs { Skin } {
+    if watchpoint() { return ui.Style { overlay: true, blocks_input: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if daylight() { 0.25 } else { 0.6 }, ..glass(radius) } }
     if liberty() { return ui.Style { overlay: true, blocks_input: true, shadow_blur: 12.0, shadow_alpha: 0.7, ..glass(radius) } }
     if classic_skin() {
         ui.Style {
@@ -285,7 +347,7 @@ pub fn sheet(radius: f32) -> ui.Style needs { Skin } {
 
 /// A bead of polished glass, `size` across: what is held on a slider or a switch.
 priv fn bead(mut v: ui.View<Msg>, key: str, size: f32, style: ui.Style) needs { Skin } {
-    if liberty() { v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: v.style(ui.Style { corners: .Circle, bg: .Some(rgb(0xffffff, 1.0)), ..style }) }); return }
+    if liberty() || watchpoint() { v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: v.style(ui.Style { corners: .Circle, bg: .Some(rgb(0xffffff, 1.0)), border_w: if daylight() { 1.0 } else { 0.0 }, border: .Some(rgb(0x7f93b3, 1.0)), ..style }) }); return }
     let classic = classic_skin()
     let around = v.style(ui.Style { corners: .Circle, bg: .Some(if classic { rgb(0x8d7a77, 1.0) } else { tint(0x6f7f9e, 0x739279, 0x465772, 1.0) }), shadow_blur: 5.0, shadow_dy: 1.5, shadow_alpha: 0.7, ..style })
     let face = v.style(ui.Style { corners: .Circle, gradient: .Some(ui.Gradient { from: if classic { rgb(0xfffaf7, 1.0) } else { rgb(0xfffaf0, 1.0) }, to: if classic { rgb(0xb09d99, 1.0) } else { tint(0xb0b8cc, 0xabc7aa, 0xb8cee9, 1.0) }, vertical: true, rim_alpha: 0.7 }), border_w: 1.0 })
@@ -308,6 +370,10 @@ priv fn blood_in(mut v: ui.View<Msg>, key: str, w: f32, h: f32, corners: ui.Corn
     if w <= 0.0 { return }
     if liberty() {
         v.rect(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { radius: if h == SWITCH_H { corners.tl } else { std.num.min(2.0, corners.tl) }, bg: .Some(look().accent) }) })
+        return
+    }
+    if watchpoint() {
+        v.rect(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { radii: .Some(corners), gradient: .Some(ui.Gradient { from: rgb(0x0160ae, 1.0), to: rgb(0x0a7ae6, 1.0), vertical: true }) }) })
         return
     }
     let classic = classic_skin()
@@ -379,12 +445,14 @@ pub fn quiet_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) needs {
 
 /// A button as wide as it is told, for one whose words change.
 pub fn wide_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: f32, msg: Msg) needs { Skin } {
-    if liberty() && kind == .Blood {
+    if (liberty() || watchpoint()) && kind == .Blood {
         v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
-            let hit = v.style(ui.Style {
-                font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), radius: 2.0
-                color: .Some(look().bg), bg: .Some(look().accent), hover_bg: .Some(rgb(0xffc355, 1.0)), pressed_bg: .Some(rgb(0xdb8e08, 1.0))
-            })
+            let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
+            let hit = v.style(if watchpoint() { ui.Style {
+                font, radius: 4.0, color: .Some(rgb(0xffffff, 1.0)), bg: .Some(rgb(ORANGE, 1.0)), hover_bg: .Some(rgb(0xb83f05, 1.0)), pressed_bg: .Some(rgb(0x9c3403, 1.0))
+            } } else { ui.Style {
+                font, radius: 2.0, color: .Some(look().bg), bg: .Some(look().accent), hover_bg: .Some(rgb(0xffc355, 1.0)), pressed_bg: .Some(rgb(0xdb8e08, 1.0))
+            } })
             v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
         }
         return
@@ -398,7 +466,7 @@ pub fn wide_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: f32
             shadowed_label(mut v, label, button_font())
         } else {
             let hit = v.style(ui.Style {
-                font: button_font(), color: .Some(if kind == .Danger { warning() } else { look().text }), hover_color: .Some(rgb(0xffffff, 1.0))
+                font: button_font(), color: .Some(if kind == .Danger { warning() } else if kind == .Lit { lit_ink() } else { look().text }), hover_color: .Some(if kind == .Danger && daylight() { warning() } else { bright(kind != .Glass) })
                 ..if kind == .Blood { over_blood(8.0) } else if kind == .Lit { lit_glass(8.0) } else { key_glass(8.0) }
             })
             v.button_box("hit", label, .Fill, .Fill, hit, msg.clone())
@@ -409,6 +477,7 @@ pub fn wide_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: f32
 
 /// Glass that is lit from within, for what is on. It has no glow around it: that is for what matters most.
 priv fn lit_glass(radius: f32) -> ui.Style needs { Skin } {
+    if watchpoint() { return ui.Style { bg: .Some(rgb(0x0160ae, 1.0)), hover_bg: .Some(rgb(0x0270c8, 1.0)), pressed_bg: .Some(rgb(0x014f90, 1.0)), border: .Some(rgb(0x014f90, 1.0)), hover_border: .Some(rgb(CYAN, 1.0)), ..key_glass(radius) } }
     if liberty() { return ui.Style { bg: .Some(rgb(0x392909, 1.0)), border: .Some(look().accent), ..key_glass(radius) } }
     if classic_skin() {
         ui.Style { bg: .Some(rgb(0x4a141c, 1.0)), hover_bg: .Some(rgb(0x611c26, 1.0)), pressed_bg: .Some(rgb(0x340d13, 1.0)), border: .Some(rgb(0xe8464e, 0.7)), hover_border: .Some(rgb(0xff8a82, 0.85)), ..key_glass(radius) }
@@ -450,7 +519,7 @@ pub fn switches(mut v: ui.View<Msg>, all: [Switch], icons: bool) needs { Skin } 
                     v.describe_switch(x.on)
                     v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
-                        v.text("glyph", x.glyph, v.style(text_style(15.0, ICONS, if x.on { t.text } else { t.subtle })))
+                        v.text("glyph", x.glyph, v.style(text_style(15.0, ICONS, if x.on { lit_ink() } else { t.subtle })))
                     }
                     if x.on { lit_line(mut v) }
                 }
@@ -467,7 +536,7 @@ pub fn switches(mut v: ui.View<Msg>, all: [Switch], icons: bool) needs { Skin } 
                 let own = switch_width(mut v, x) - own_less
                 v.stack(x.key, ui.Box { w: .Fixed(own), h: .Fill }) { mut v =>
                     let hit = v.style(ui.Style {
-                        font: button_font(), color: .Some(if x.on { t.text } else { t.subtle }), hover_color: .Some(rgb(0xffffff, 1.0))
+                        font: button_font(), color: .Some(if x.on { lit_ink() } else { t.subtle }), hover_color: .Some(bright(x.on))
                         ..if x.on { lit_glass(6.0) } else { ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()) } }
                     })
                     v.button_box("hit", x.label, .Fill, .Fill, hit, x.msg.clone())
@@ -482,6 +551,7 @@ pub fn switches(mut v: ui.View<Msg>, all: [Switch], icons: bool) needs { Skin } 
 
 /// What the pointer does to the filled button.
 priv fn over_blood(radius: f32) -> ui.Style needs { Skin } {
+    if watchpoint() { return ui.Style { radius: std.num.min(radius, 4.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x2f8fee, 0.16)), pressed_bg: .Some(rgb(INK, 0.16)) } }
     if liberty() { return ui.Style { radius: 2.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0xffffff, 0.18)), pressed_bg: .Some(rgb(0x000000, 0.18)) } }
     if classic_skin() {
         ui.Style { radius, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0xff8078, 0.09)), pressed_bg: .Some(rgb(0x20000a, 0.35)) }
@@ -504,7 +574,9 @@ pub fn record_key(mut v: ui.View<Msg>, label: str, on: bool, msg: Msg) needs { S
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
             v.decorative()
             v.stack("bead", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0) }) { mut v =>
-                v.rect("face", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Circle, gradient: .Some(if classic {
+                v.rect("face", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Circle, gradient: .Some(if watchpoint() {
+                    ui.Gradient { from: rgb(0xf06414, 1.0), to: rgb(0xd94f0a, 1.0), vertical: true }
+                } else if classic {
                     ui.Gradient { from: rgb(0xff7068, 1.0), to: rgb(0xa80c1a, 1.0), vertical: true }
                 } else {
                     ui.Gradient { from: tint(0x8cb4ff, 0xb0ef83, 0xeaf2ff, 1.0), to: tint(0x2452cc, 0x36894d, 0x91a6c1, 1.0), vertical: true }
@@ -596,7 +668,9 @@ pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEst
     let gap: f32 = if est.kind == .Overflow { 8.0 } else { 9.0 }
     let w = lbl_w + sub_w + sep_w + gap * (if est.kind == .Overflow { 2.0 } else { 1.0 }) + 24.0
     let fill_w = std.num.clamp(est.fill, 0.0, 1.0) * w
+    let day = daylight()
     let sub_c = match est.kind {
+        _ if day => look().muted
         .Instant => rgb(0xf5d896, 1.0)
         .Distill => if classic_skin() { rgb(0xffe0dc, 1.0) } else { tint(0xd6e6ff, 0xe0f7d8, 0xeaf6ff, 1.0) }
         .Overflow => rgb(0xf0cd86, 1.0)
@@ -605,13 +679,14 @@ pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEst
         v.style(ui.Style { clip_children: true, ..key_glass(8.0) })
     } else {
         let border_c = match est.kind {
+            _ if day => rgb(0xb4c3d9, 1.0)
             .Instant => tint(0xe0c284, 0xd8b879, 0xd4dfef, 0.42)
             _ => if classic_skin() { rgb(0xff9c94, 0.48) } else { tint(0x9ec4ff, 0xb4efaa, 0xecf6ff, 0.48) }
         }
         let outer_bg = if classic_skin() { rgb(0x160c0e, 1.0) } else { tint(0x0a1020, 0x061610, 0x111b2c, 1.0) }
         v.style(ui.Style {
-            radius: 8.0, clip_children: true, bg: .Some(outer_bg), border_w: 1.0, border: .Some(border_c)
-            glass: .Surface, glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 7.0, glow: 0.02, sheen: 0.4, corner: 0.35, wash: 0.04 })
+            radius: if watchpoint() { 4.0 } else { 8.0 }, clip_children: true, bg: .Some(outer_bg), border_w: 1.0, border: .Some(border_c)
+            glass: .Surface, glass_rim: if watchpoint() { .None } else { .Some(ui.GlassRim { width: 1.0, glow_spread: 7.0, glow: 0.02, sheen: 0.4, corner: 0.35, wash: 0.04 }) }
         })
     }
     let sep_c = if classic_skin() { rgb(0xffc4bc, 0.22) } else { tint(0xe0c284, 0xd8b879, 0xd4dfef, 0.24) }
@@ -631,7 +706,8 @@ pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEst
                 .Distill => if fill_w >= 2.0 {
                     v.row("liq", ui.Box { h: .Fill }) { mut v =>
                         v.decorative()
-                        v.stack("calm", ui.Box { w: .Fixed(fill_w), h: .Fill, style: v.style(ui.Style { opacity: if Skin.theme() == 3 { 0.31 } else { 0.6 } }) }) { mut v => blood_under_text(mut v, "elixir", fill_w, BUTTON_H, 8.0, 0.0) }
+                        if day { v.rect("calm", ui.Box { w: .Fixed(fill_w), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(0xc4ddfb, 1.0)) }) }) }
+                        else { v.stack("calm", ui.Box { w: .Fixed(fill_w), h: .Fill, style: v.style(ui.Style { opacity: if Skin.theme() == 3 { 0.31 } else { 0.6 } }) }) { mut v => blood_under_text(mut v, "elixir", fill_w, BUTTON_H, 8.0, 0.0) } }
                     }
                 }
                 .Overflow => {}
@@ -641,7 +717,7 @@ pub fn discord_vessel_button(mut v: ui.View<Msg>, key: str, est: clip.DiscordEst
             v.row("words", ui.Box { h: .Fill, align: .Center, gap, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                 v.decorative()
                 v.row("lbl_box", ui.Box { w: .Fixed(lbl_w), align: .Center }) { mut v =>
-                    v.text("lbl", "Discord", v.style(ui.Style { font: main_font, color: .Some(if est.kind == .Overflow { look().text } else { rgb(0xffffff, 1.0) }) }))
+                    v.text("lbl", "Discord", v.style(ui.Style { font: main_font, color: .Some(if day || est.kind == .Overflow { look().text } else { rgb(0xffffff, 1.0) }) }))
                 }
                 if est.kind == .Overflow {
                     v.rect("sep", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(sep_c) }) })
@@ -660,18 +736,27 @@ priv const CHIP_H: f32 = 26.0
 /// Choices side by side in a groove. The one at `pick` is filled.
 pub fn chips(mut v: ui.View<Msg>, labels: [str], pick: u64, choose: |u64| -> Msg) needs { Skin } {
     let classic = classic_skin()
-    let font = ui.Font.aligned(12.5, if liberty() { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
-    let track = v.style(if liberty() { ui.Style { pad: ui.Insets.all(3.0) } } else { ui.Style { pad: ui.Insets.all(3.0), ..groove(10.0) } })
-    // An eight-choice row adds 12 points to each label. The default button insets
+    let font = ui.Font.aligned(12.5, if liberty() || watchpoint() { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
+    let track = v.style(if liberty() || watchpoint() { ui.Style { pad: ui.Insets.all(3.0) } } else { ui.Style { pad: ui.Insets.all(3.0), ..groove(10.0) } })
+    // A row of many adds 10 to 12 points to each label. The default button insets
     // would take 16 of them and make Windows shorten even a label that fits.
     let label_pad = ui.Insets.xy(4.0, 0.0)
+    // Nine themes fit beside their title in the narrowest window. A plate leans, so its corners are nearer to the words.
+    let room: f32 = if labels.len() >= 9 { 10.0 } else if labels.len() < 8 { 20.0 } else if watchpoint() { 14.0 } else { 12.0 }
     let idle_hover = if classic { rgb(0x3a2529, 1.0) } else { tint(0x1d2b4e, 0x214c33, 0x435574, 1.0) }
     v.row("track", ui.Box { w: .Hug, h: .Hug, gap: 2.0, style: track }) { mut v =>
         for i in 0..labels.len() {
             let on = i == pick
-            let w = v.measure_text(labels[i], font) + if labels.len() >= 8 { 12.0 } else { 20.0 }
+            let w = v.measure_text(labels[i], font) + room
             v.stack(labels[i], ui.Box { w: .Fixed(w), h: .Fixed(CHIP_H) }) { mut v =>
-                if liberty() {
+                if watchpoint() {
+                    if on { plate(mut v, w, CHIP_H) }
+                    let hit = v.style(ui.Style {
+                        font, pad: label_pad, radius: 4.0, color: .Some(if on { rgb(0xffffff, 1.0) } else { look().muted }), hover_color: .Some(bright(on))
+                        bg: .Some(ui.Color.clear()), hover_bg: .Some(if on { ui.Color.clear() } else { rgb(0x2f8fee, 0.14) })
+                    })
+                    v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
+                } else if liberty() {
                     let hit = v.style(ui.Style {
                         font, pad: label_pad, color: .Some(if on { look().accent } else { look().muted })
                         hover_color: .Some(rgb(0xffffff, 1.0)), bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x242424, 1.0))
@@ -706,7 +791,9 @@ pub fn radio_row(mut v: ui.View<Msg>, key: str, label: str, selected: bool, msg:
     let classic = classic_skin()
     let t = look()
     let ring = t.subtle.with_alpha(0.80)
-    let active = if classic {
+    let active = if watchpoint() {
+        ui.Gradient { from: rgb(0x0a7ae6, 1.0), to: rgb(0x0160ae, 1.0), vertical: true }
+    } else if classic {
         ui.Gradient { from: rgb(0xe82432, 1.0), to: rgb(0xa80c1a, 1.0), vertical: true }
     } else {
         ui.Gradient { from: tint(0x6b9aff, 0x96e67b, 0xe4efff, 1.0), to: tint(0x2856d6, 0x307946, 0x879eba, 1.0), vertical: true }
@@ -715,7 +802,7 @@ pub fn radio_row(mut v: ui.View<Msg>, key: str, label: str, selected: bool, msg:
     v.stack(key, ui.Box { h: .Fixed(RADIO_ROW_H) }) { mut v =>
         let action_st = v.style(ui.Style {
             font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-            color: .Some(t.text), hover_color: .Some(rgb(0xffffff, 1.0))
+            color: .Some(t.text), hover_color: .Some(bright(false))
             pad: ui.Insets { left: RADIO_SIZE + RADIO_GAP, top: 6.0, right: 8.0, bottom: 6.0 }
             bg: .Some(ui.Color.clear())
         })
@@ -777,34 +864,28 @@ pub fn switch(mut v: ui.View<Msg>, key: str, label: str, on: bool, msg: Msg) nee
 
 /// A sound level, from 0 % to 200 % in steps of 5.
 pub fn level_bar(mut v: ui.View<Msg>, key: str, label: str, now: u32, w: f32, change: |u32| -> Msg) needs { Skin } {
-    let spec = ui.kit.SliderSpec { min: 0.0, max: 200.0, step: 5.0, width: w, disabled: false }
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(24.0) }) { mut v =>
-        let at = now.to_f32() / 200.0 * (w - 16.0)
-        v.stack("face", ui.Box { h: .Fill }) { mut v =>
-            v.decorative()
-            v.col("track", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 8.0 } }) { mut v =>
-                v.stack("groove", ui.Box { h: .Fixed(8.0), style: v.style(groove(4.0)) }) { mut v =>
-                    if now > 0 { blood(mut v, "blood", at + 8.0, 8.0, 4.0, 90.0) }
-                }
-            }
-            v.row("held", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: at, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => bead(mut v, "bead", 16.0, ui.Style {}) }
-        }
-        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()) })
-        v.button_box("action", label, .Fill, .Fill, hit, change(ui.kit.slider_step_by(now.to_f32(), 1, spec).to_u32()))
-        v.describe_u64(0u8, now.to_u64())
-        v.on_drag({ e =>
-            let next = ui.kit.slider_from_ratio((e.x - e.rect.x - 8.0) / std.num.max(e.rect.w - 16.0, 1.0), spec).to_u32()
-            if e.kind is .Cancel || next == now { .None } else { .Some(change(next)) }
-        })
-        for (k, by) in [(ui.KeyIn.Left, -1i64), (ui.KeyIn.Down, -1), (ui.KeyIn.Right, 1), (ui.KeyIn.Up, 1)] { v.on_key(k, ui.Mods {}, change(ui.kit.slider_step_by(now.to_f32(), by, spec).to_u32())) }
-    }
+    sound_bar(mut v, key, label, now, true, ui.kit.SliderSpec { min: 0.0, max: 200.0, step: 5.0, width: w, disabled: false }, change)
 }
 
 /// A volume, from 0 to 100 in steps of 5.
 pub fn volume_bar(mut v: ui.View<Msg>, key: str, now: u32, w: f32, on: bool, change: |u32| -> Msg) needs { Skin } {
-    let spec = ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 5.0, width: w, disabled: !on }
+    sound_bar(mut v, key, "Volume", now, on, ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 5.0, width: w, disabled: !on }, change)
+}
+
+/// How loud a microphone is, from 0 % to 200 % and as fine as the pointer goes. An arrow key is 1 %.
+pub fn gain_bar(mut v: ui.View<Msg>, key: str, now: u32, w: f32, change: |u32| -> Msg) needs { Skin } {
+    sound_bar(mut v, key, "Volume", now, true, ui.kit.SliderSpec { min: 0.0, max: 200.0, step: 1.0, width: w, disabled: false }, change)
+}
+
+/// Where a pull of a bar ends. One without steps to speak of holds on to 100 %, which is hard to hit otherwise.
+pub fn pulled_to(at: u32, spec: ui.kit.SliderSpec) -> u32 {
+    if spec.step < 5.0 && spec.max > 100.0 && at >= 97 && at <= 103 { 100 } else { at }
+}
+
+priv fn sound_bar(mut v: ui.View<Msg>, key: str, label: str, now: u32, on: bool, spec: ui.kit.SliderSpec, change: |u32| -> Msg) needs { Skin } {
+    let w = spec.width
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(24.0), style: v.style(ui.Style { opacity: if on { 1.0 } else { 0.4 } }) }) { mut v =>
-        let at = now.to_f32() / 100.0 * (w - 16.0)
+        let at = now.to_f32() / spec.max * (w - 16.0)
         v.stack("face", ui.Box { h: .Fill }) { mut v =>
             v.decorative()
             v.col("track", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 8.0 } }) { mut v =>
@@ -816,10 +897,10 @@ pub fn volume_bar(mut v: ui.View<Msg>, key: str, now: u32, w: f32, on: bool, cha
         }
         if on {
             let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()) })
-            v.button_box("action", "Volume", .Fill, .Fill, hit, change(ui.kit.slider_step_by(now.to_f32(), 1, spec).to_u32()))
+            v.button_box("action", label, .Fill, .Fill, hit, change(ui.kit.slider_step_by(now.to_f32(), 1, spec).to_u32()))
             v.describe_u64(0u8, now.to_u64())
             v.on_drag({ e =>
-                let next = ui.kit.slider_from_ratio((e.x - e.rect.x - 8.0) / std.num.max(e.rect.w - 16.0, 1.0), spec).to_u32()
+                let next = pulled_to(ui.kit.slider_from_ratio((e.x - e.rect.x - 8.0) / std.num.max(e.rect.w - 16.0, 1.0), spec).to_u32(), spec)
                 if e.kind is .Cancel || next == now { .None } else { .Some(change(next)) }
             })
             for (k, by) in [(ui.KeyIn.Left, -1i64), (ui.KeyIn.Down, -1), (ui.KeyIn.Right, 1), (ui.KeyIn.Up, 1)] { v.on_key(k, ui.Mods {}, change(ui.kit.slider_step_by(now.to_f32(), by, spec).to_u32())) }
@@ -834,8 +915,8 @@ pub fn keycap(mut v: ui.View<Msg>, label: str, waiting: bool, msg: Msg) needs { 
     let w = v.measure_text(label, font) + 24.0
     v.stack("keys", ui.Box { w: .Fixed(w), h: .Fixed(34.0) }) { mut v =>
         if waiting { halo(mut v, w, 34.0, 8.0) }
-        if liberty() {
-            let hit = v.style(ui.Style { font, color: .Some(if waiting { look().accent } else { look().text }), ..key_glass(2.0) })
+        if liberty() || watchpoint() {
+            let hit = v.style(ui.Style { font, color: .Some(if waiting { look().accent } else { look().text }), ..key_glass(if liberty() { 2.0 } else { 4.0 }) })
             v.button_box("hit", label, .Fill, .Fixed(30.0), hit, msg.clone())
             return
         }
@@ -852,7 +933,7 @@ pub fn keycap(mut v: ui.View<Msg>, label: str, waiting: bool, msg: Msg) needs { 
 /// A line to type in, `w` wide, which says `hint` while it is empty.
 pub fn typing(mut v: ui.View<Msg>, key: str, hint: str, text: ui.TextField, w: ui.Sizing, h: f32, send: |move ui.FieldChange| -> Msg) needs { Skin } {
     let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
-    v.stack(key, ui.Box { w, h: .Fixed(h), style: v.style(groove(8.0)) }) { mut v =>
+    v.stack(key, ui.Box { w, h: .Fixed(h), style: v.style(if daylight() { ui.Style { border: .Some(rgb(0xaebfd6, 1.0)), ..glass(4.0) } } else { groove(8.0) }) }) { mut v =>
         let ink = if text.value.len() == 0 { look().subtle } else { look().text }
         let style = v.style(ui.Style { font, color: .Some(ink), radius: 8.0, bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(11.0, (h - 18.0) / 2.0) })
         v.text_field("text", hint, text, ui.FieldSpec { h: .Fixed(h), font: .Some(font), style }, { move c => send(move c) })
@@ -866,6 +947,11 @@ priv const DUSK: f32 = 340.0
 
 /// Behind everything: near black, with a soft tinted light somewhere above.
 pub fn backdrop(mut v: ui.View<Msg>) needs { Skin } {
+    if daylight() {
+        v.rect("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(top_ink(8), 1.0), to: look().bg, vertical: true }) }) })
+        v.decorative()
+        return
+    }
     let top = top_ink(Skin.theme())
     v.col("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(look().bg) }) }) { mut v =>
         v.decorative()
@@ -875,7 +961,7 @@ pub fn backdrop(mut v: ui.View<Msg>) needs { Skin } {
 
 /// The light on the upper edge of a sheet `w` wide. Call it first in it.
 pub fn edge(mut v: ui.View<Msg>, w: f32) needs { Skin } {
-    if liberty() { return }
+    if liberty() || watchpoint() { return }
     let rim = if classic_skin() { rgb(0xffd8d2, 0.28) } else { tint(0xe8d09a, 0xe7c887, 0xe1eaf9, 0.30) }
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(9.0, 0.0, w - 18.0, 1.0), fill: rim })
 }
@@ -889,7 +975,7 @@ pub fn question(mut v: ui.View<Msg>, title: str, no: Msg, body: |mut ui.View<Msg
 
 /// The same over a panel `w` wide, for a question that holds a list.
 pub fn question_width(mut v: ui.View<Msg>, w: f32, title: str, no: Msg, body: |mut ui.View<Msg>| -> ()) needs { Skin } {
-    let scrim = if classic_skin() { rgb(0x050102, 0.72) } else { tint(0x02040a, 0x030a05, 0x060c14, 0.74) }
+    let scrim = if daylight() { rgb(INK, 0.42) } else if classic_skin() { rgb(0x050102, 0.72) } else { tint(0x02040a, 0x030a05, 0x060c14, 0.74) }
     v.stack("question", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(scrim) }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(no.clone())
@@ -1039,6 +1125,7 @@ pub fn waveform(mut v: ui.View<Msg>, w: clip.Wave, span_w: f32, from_x: f32, to_
     if samples.len() == 0 { return }
     let classic = classic_skin()
     let has_voice = w.has_voice
+    if watchpoint() { sound_bars(mut v, samples, w.has_voice, span_w, from_x, to_x, at_x, keep_game, keep_voice); return }
     // In Séance the sound hangs in the smoke, above the rooftops.
     let mid = if Skin.theme() == 4 { 15.0 } else { TUBE_H / 2.0 }
     let max_half = mid - if Skin.theme() == 4 { 3.0 } else { 5.0 }
@@ -1080,8 +1167,48 @@ pub fn waveform(mut v: ui.View<Msg>, w: clip.Wave, span_w: f32, from_x: f32, to_
     }
 }
 
+/// The sound over Watchpoint's facets: white where it was played, with a fine shadow, and ink on what is pale. Each bar
+/// changes over a few points while the needle passes, so it is worked out anew as the clip plays.
+priv fn sound_bars(mut v: ui.View<Msg>, samples: [(u8, u8)], has_voice: bool, span_w: f32, from_x: f32, to_x: f32, at_x: f32, keep_game: bool, keep_voice: bool) needs { Skin } {
+    let mid = TUBE_H / 2.0
+    let step = span_w / samples.len().to_f32()
+    let day = daylight()
+    v.stack("bars", ui.Box { w: .Fixed(span_w), h: .Fixed(TUBE_H) }) { mut v =>
+        for layer in 0u64..3 {
+            let voice = layer == 2
+            if voice && !has_voice { continue }
+            v.canvas_static(["shadow", "game", "voice"][layer], ui.Size { w: span_w, h: TUBE_H }) { mut c =>
+                let kept = if voice { keep_voice } else { keep_game }
+                for i in 0..samples.len() {
+                    let part = (if voice { samples[i].1 } else { samples[i].0 }).to_f32() / 255.0
+                    if part <= 0.02 { continue }
+                    let x = (i.to_f32() + 0.5) * step
+                    let done = if x < from_x { 0.0f32 } else { passed(x, at_x) }
+                    let inside = x >= from_x && x <= to_x
+                    let half = std.num.max(part * 15.0 * if voice { 0.85 } else { 1.0 }, 1.1)
+                    let off: f32 = if layer == 0 { 0.8 } else { 0.0 }
+                    let (fresh, dim) = if day { (if voice { 0xa83c00u32 } else { 0x1a3462u32 }, 0.82f32) } else { (if voice { 0xf5b077u32 } else { 0xcfe4ffu32 }, 0.5f32) }
+                    let ink = if layer == 0 { rgb(0x021c54, 0.5 * done) }
+                        else if !inside { rgb(if day { 0x2c4870 } else { 0xcfe4ff }, 0.2) }
+                        else { rgb(blended(fresh, if voice { 0xffe3b8 } else { 0xffffff }, done), dim + (0.96 - dim) * done) }
+                    if layer == 0 && (done <= 0.0 || !inside) { continue }
+                    c.line(ui.canvas.Pt { x: x + off, y: mid - half + off }, ui.canvas.Pt { x: x + off, y: mid + half + off }, ui.canvas.StrokeStyle { ink: if kept { ink } else { ink.with_alpha(0.14) }, width: std.num.clamp(step * 0.55, 1.5, 2.2) })
+                }
+            }
+        }
+    }
+}
+
 /// Where the clip is.
 pub fn needle(mut v: ui.View<Msg>) needs { Skin } {
+    if watchpoint() {
+        v.stack("needle", ui.Box { w: .Fixed(NEEDLE_W), h: .Fill }) { mut v =>
+            let (line, rim) = if daylight() { (INK, 0xffffffu32) } else { (0xffffffu32, INK) }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-1.0, 0.0, NEEDLE_W + 2.0, TUBE_H), fill: rgb(rim, 1.0) })
+            v.rect("line", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(line, 1.0)) }) })
+        }
+        return
+    }
     let ink = if classic_skin() { rgb(0xfff4f0, 1.0) } else { rgb(0xf2f6ff, 1.0) }
     v.stack("needle", ui.Box { w: .Fixed(NEEDLE_W), h: .Fill }) { mut v =>
         v.rect("line", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink) }) })
@@ -1090,6 +1217,14 @@ pub fn needle(mut v: ui.View<Msg>) needs { Skin } {
 
 /// The cap at an end, which trims the clip.
 pub fn grip(mut v: ui.View<Msg>, left: bool) needs { Skin } {
+    if watchpoint() {
+        let radii = if left { ui.CornerRadii { tl: TUBE_R, tr: 0.0, br: 0.0, bl: TUBE_R } } else { ui.CornerRadii { tl: 0.0, tr: TUBE_R, br: TUBE_R, bl: 0.0 } }
+        let cap = v.style(ui.Style { radii: .Some(radii), bg: .Some(rgb(0xf06414, 1.0)), hover_bg: .Some(rgb(0xff8136, 1.0)), pressed_bg: .Some(rgb(0xd94f0a, 1.0)) })
+        v.stack("grip", ui.Box { w: .Fixed(GRIP_W), h: .Fill, style: cap }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 2.0, 14.0), pin_x: .Center, pin_y: .Center, radius: 1.0, fill: rgb(0xffffff, 1.0) })
+        }
+        return
+    }
     if liberty() {
         let cap = v.style(ui.Style { radius: 2.0, bg: .Some(look().accent), hover_bg: .Some(rgb(0xffcb65, 1.0)) })
         v.stack("grip", ui.Box { w: .Fixed(GRIP_W), h: .Fill, style: cap }) { mut v =>
@@ -1119,6 +1254,29 @@ test "Astral and Vial skins provide distinct palettes and valid textures" {
     assert a.w == 512 && a.h == 256 && b.w == 512 && b.h == 256
 }
 
+/// How much lighter one colour is than the other, as WCAG has it: words need 4.5.
+priv fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (a.r * 0.2126 + a.g * 0.7152 + a.b * 0.0722, b.r * 0.2126 + b.g * 0.7152 + b.b * 0.0722)
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+
+test "what Watchpoint says can be read, on its light glass and on what is filled" {
+    provide { Skin.Watchpoint } {
+        let t = look()
+        for ground in [t.surface, t.bg, rgb(top_ink(8), 1.0), card_bg(), badge_bg(), row_hover()] {
+            for ink in [t.text, t.muted, t.subtle, warning(), warn_gold(), win_ink(), loss_ink(), bright(false)] { assert contrast(ink, ground) >= 4.5 }
+        }
+        for filled in [ORANGE, 0xb83f05, 0x0160ae, 0x026fd0] { assert contrast(bright(true), rgb(filled, 1.0)) >= 4.5 && contrast(lit_ink(), rgb(filled, 1.0)) >= 4.5 }
+        assert contrast(t.text, rgb(0xc4ddfb, 1.0)) >= 4.5 && contrast(t.muted, rgb(0xc4ddfb, 1.0)) >= 4.5
+        // Signs are larger, and need less.
+        for what in [clip.What.Kill, .Own, .Baron, .Laugh, .Assist, .Death] { assert contrast(mark_ink(what), t.bg) >= 3.0 }
+    }
+    // Over a picture and in full screen it is light on dark, as everything else.
+    let night = provide { Skin.Night } { look() }
+    assert contrast(night.text, night.bg) >= 10.0 && contrast(night.muted, night.surface) >= 4.5
+    provide { Skin.Night } { assert watchpoint() && !daylight() && contrast(warning(), look().surface) >= 4.5 }
+}
+
 priv fn check_elixir(bytes: [u8], height: u64, width: u64 = MIST_WIDTH) {
     let sheet = try { image.decode(bytes, image.Caps {})? } catch {
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { assert false; return }
@@ -1142,8 +1300,8 @@ test "the game themes have distinct palettes and complete textures" {
     let looks = [provide { Skin.Liberty } { look() }, provide { Skin.Astral } { look() }, provide { Skin.Seance } { look() }, provide { Skin.Flashpoint } { look() }, provide { Skin.Rimebound } { look() }]
     for i in 0..looks.len() { for j in 0..i { assert looks[i].bg != looks[j].bg && looks[i].accent != looks[j].accent && looks[i].muted != looks[i].accent } }
     // The backdrop, what is on, and the rims are what the theme names. White stays white.
-    for theme in 4u32..clip.THEMES {
-        let b = BREWS[(theme - 4).to_u64()]
+    for theme in [4u32, 5, 6, 7, NIGHT] {
+        let b = brew_of(theme)
         assert brewed(theme, 0xe0c284) == b[5] && brewed(theme, 0xffffff) == 0xffffff && top_ink(theme) == b[1]
     }
     assert blended(0x000000, 0xff8040, 0.0) == 0 && blended(0x000000, 0xff8040, 1.0) == 0xff8040

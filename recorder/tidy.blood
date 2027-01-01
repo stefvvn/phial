@@ -69,12 +69,15 @@ priv fn listed(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { try { s
 priv fn of_session(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move file)
+    let size = std.sys.Fs.size(file)?
     let at: u64 = 0
-    if clip.mkv_about(read_part(file, 0, 65_536)?) is .Some(a) { at = a.index }
+    if clip.is_mkv(path) { if clip.mkv_about(read_part(file, 0, 65_536)?) is .Some(a) { at = a.index } }
     for _ in 0..8 {
+        if at >= size { return false }
         let .Some(b) = clip.box_at(read_part(file, at, 16)?, 0) else { return false }
-        // What Phial knows comes before the tracks.
-        if b.0 == "moov" { let head = read_part(file, at, 1024)?; return head.len() > b.1 && clip.read_session(head[b.1..head.len()]) }
+        if b.2 < b.1 || b.2 > size - at { return false }
+        // What Phial knows comes before the tracks, with `sess` first inside `udta`.
+        if b.0 == "moov" { let head = read_part(file, at, 2048)?; return head.len() > b.1 && clip.read_moov_meta(head[b.1..head.len()]).session }
         at += b.2
     }
     false
@@ -89,4 +92,23 @@ test "a tagged recording is kept, and nothing goes when the tags cannot be read"
     // An unreadable tags file is None: no file can be deleted then.
     assert lists_read(.Some([]), .None) == false && lists_read(.None, .Some([])) == false
     assert lists_read(.Some([]), .Some([])) && lists_read(.Some(["a"]), .Some(tags))
+}
+
+test "a session recording is recognised past a long waveform in its header" {
+    provide { std.sys.Host } {
+        let td = try { std.r#test.TempDir.with_prefix("phial_tidy")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let m = clip.Movie {}
+        m.session = true
+        let w = clip.Wave { hz: 4, has_voice: true }
+        for i in 0..500u64 { w.push(i.to_u8(), (i + 1).to_u8()) }
+        m.wave = .Some(w)
+        let path = "${td.path()}\\session.mp4"
+        std.sys.Fs.write(path.clone(), m.header(m.order()))?
+        assert of_session(path.clone())?
+        m.session = false
+        let other = "${td.path()}\\clip.mp4"
+        std.sys.Fs.write(other.clone(), m.header(m.order()))?
+        assert !of_session(other)?
+    }
 }

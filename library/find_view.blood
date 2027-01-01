@@ -209,13 +209,13 @@ priv fn tags_body(t: Tagging, s: State, mut v: ui.View<Msg>) -> ui.Id needs { Sk
                         let w = v.measure_text(tag, font) + 22.0
                         v.stack("tag_${i}", ui.Box { w: .Fixed(w), h: .Fixed(TAG_CHIP_H) }) { mut v =>
                             let surface = if on { lit_glass(7.0) } else { key_glass(7.0) }
-                            let ink = if on || part { look().text } else { look().muted }
-                            let hit = v.style(ui.Style { font, color: .Some(ink), hover_color: .Some(rgb(0xffffff, 1.0)), ..surface })
+                            let ink = if on { lit_ink() } else if part { look().text } else { look().muted }
+                            let hit = v.style(ui.Style { font, color: .Some(ink), hover_color: .Some(bright(on)), ..surface })
                             v.button_box("hit", tag.clone(), .Fill, .Fill, hit, .Tag { word: tag })
                             if on || part {
                                 v.col(if on { "lit" } else { "part" }, ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
                                     v.decorative()
-                                    v.rect("line", ui.Box { w: .Fixed(if on { 14.0 } else { 7.0 }), h: .Fixed(2.0), style: v.style(ui.Style { radius: 1.0, bg: .Some(look().accent) }) })
+                                    v.rect("line", ui.Box { w: .Fixed(if on { 14.0 } else { 7.0 }), h: .Fixed(2.0), style: v.style(ui.Style { radius: 1.0, bg: .Some(if on && watchpoint() { rgb(CYAN, 1.0) } else { look().accent }) }) })
                                 }
                             }
                         }

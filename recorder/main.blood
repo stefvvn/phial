@@ -35,8 +35,10 @@ pub fn main() -> u8 {
             _ => {}
         }
         // One recorder per user. The handle stays open until the process ends.
-        let _ = win.Api.create_mutex(0, 1, win.wide("Local\\PhialRecorder").view_of())
-        if win.Api.last_error() == 183 {
+        let mutex = win.Api.create_mutex(0, 1, win.wide("Local\\PhialRecorder").view_of())
+        let mutex_err = win.Api.last_error()
+        if mutex == 0 { return 1 }
+        if mutex_err == 183 {
             if first != "--background" { open_library("") }
             return 0
         }
@@ -103,12 +105,14 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
     set_autostart(settings.autostart)
     let resolved = clip.effective_named(settings, "", "")
     let s = Shared {
-        control: std.sync.Mutex.new(Control { settings: settings.clone(), video: clip.video_settings(settings.clone(), "", ""), target: .Display(win.primary_monitor()), game_settings: resolved })
+        control: std.sync.Mutex.new(Control { settings: settings.clone(), video: clip.video_settings(settings.clone(), "", ""), target: .Display(win.primary_monitor()), game_settings: resolved, resting: settings.only_games })
         ring: std.sync.Mutex.new(clip.Ring {})
         wave: std.sync.Mutex.new(clip.WaveRing {})
         auto: std.sync.Mutex.new(AutoFeed {})
+        programs: std.sync.Mutex.new([])
         page
         wake: win.Api.create_event(0, 0, 0, 0)
+        video_wake: win.Api.create_event(0, 0, 0, 0)
         marks_wake: win.Api.create_event(0, 0, 0, 0)
         lol_wake: win.Api.create_event(0, 0, 0, 0)
         wow_wake: win.Api.create_event(0, 0, 0, 0)
@@ -116,12 +120,13 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         tape_wake: win.Api.create_event(0, 0, 0, 0)
         sound_wake: win.Api.create_event(0, 0, 0, 0)
         auto_wake: win.Api.create_event(0, 0, 0, 0)
+        programs_wake: win.Api.create_event(0, 0, 0, 0)
         troubles: std.sync.Mutex.new([])
         trouble_wake: win.Api.create_event(0, 0, 0, 0)
     }
     let hwnd = create_window()
     if show_library { open_library("") }
-    scope(max_concurrency = 11) {
+    scope(max_concurrency = 12) {
         let video = fork { video_task(s) }
         let sound = fork { sound_task(s) }
         let save = fork { save_task(s) }
@@ -132,16 +137,20 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         let auto = fork { auto_task(s) }
         let tape = fork { tape_task(s) }
         let troubles = fork { trouble_task(s) }
+        let programs = fork { programs_task(s) }
         messages(s, hwnd)
         let _ = roll(s, 2)
         s.control.with { mut c => c.quit = true }
         let _ = win.Api.set_event(s.wake)
+        let _ = win.Api.set_event(s.video_wake)
+        let _ = win.Api.set_event(s.sound_wake)
         let _ = win.Api.set_event(s.tape_wake)
         let _ = win.Api.set_event(s.lol_wake)
         let _ = win.Api.set_event(s.wow_wake)
         let _ = win.Api.set_event(s.rocket_wake)
         let _ = win.Api.set_event(s.auto_wake)
         let _ = win.Api.set_event(s.trouble_wake)
+        let _ = win.Api.set_event(s.programs_wake)
         wake_marks(s)
         video.join_ok()
         sound.join_ok()
@@ -153,13 +162,15 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         auto.join_ok()
         tape.join_ok()
         troubles.join_ok()
+        programs.join_ok()
         keep_troubles(s)
     }
-    let Shared { control, ring, wave, auto, troubles, .. } = move s
+    let Shared { control, ring, wave, auto, programs, troubles, .. } = move s
     let _ = control.into_inner()
     let _ = ring.into_inner()
     let _ = wave.into_inner()
     let _ = auto.into_inner()
+    let _ = programs.into_inner()
     let _ = troubles.into_inner()
     0
 }
@@ -232,6 +243,8 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 }
                 if marks { wake_marks(s); let _ = win.Api.set_event(s.lol_wake); let _ = win.Api.set_event(s.wow_wake); let _ = win.Api.set_event(s.rocket_wake) }
                 let _ = win.Api.set_event(s.auto_wake)
+                let _ = win.Api.set_event(s.video_wake)
+                let _ = win.Api.set_event(s.programs_wake)
                 shown = tray.follow(s, shown)
             }
             win.ASK_KEYS => {
@@ -253,7 +266,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 if what == CLICK { open_library("") }
                 if what == RIGHT_CLICK {
                     let recording = s.page.get(.Recording) != 0
-                    match tray.menu(s.control.with({ mut c => c.video.clone() }), recording) {
+                    match tray.menu(s.control.with({ mut c => c.video.clone() }), recording, s.page.get(.State) == win.STATE_WAITING) {
                         .Library => open_library("")
                         .Update => open_library("--update")
                         .Clip(seconds) => request(s, chimes, .Clip { id: 0, seconds, at: win.now() })
@@ -293,6 +306,7 @@ priv fn Tray.follow(t: Tray, s: Shared, shown: (str, Face, u32)) -> (str, Face, 
     let theme = s.control.with({ mut c => c.settings.theme() })
     let now = if s.page.get(.State) == win.STATE_FAILED { ("Phial: ${s.page.text(.Error)}", Face.Failed, theme) }
         else if s.page.get(.Recording) != 0 { ("Phial is recording ${source}", Face.Recording, theme) }
+        else if s.page.get(.State) == win.STATE_WAITING { ("Phial is waiting for a game", Face.Ready, theme) }
         else { ("Phial is ready to clip ${source}", Face.Ready, theme) }
     if now != shown { t.show(now.0, now.1, now.2, false) }
     now
@@ -335,7 +349,7 @@ priv fn roll(s: Shared, what: u64) -> Option<bool> needs { win.Os, std.Unsafe } 
             .Some(wanted)
         }
     }
-    if done.is_some() { let _ = win.Api.set_event(s.tape_wake) }
+    if done.is_some() { let _ = win.Api.set_event(s.tape_wake); let _ = win.Api.set_event(s.video_wake) }
     done
 }
 
@@ -399,11 +413,24 @@ priv fn sound(s: Shared, chimes: Chimes, which: Sound) needs { win.Os, std.Unsaf
 
 /// Answers with a sound, then leaves the work to the save task.
 priv fn request(s: Shared, chimes: Chimes, move r: Request) needs { win.Os, std.Unsafe } {
+    if r is .Clip { id, .. } {
+        if !s.control.with({ mut c => begin_clip(mut c) }) {
+            // No game runs and the user wants nothing recorded then. It sounds like an end, and the window says why.
+            sound(s, chimes, .Stop)
+            s.control.with { mut c =>
+                s.page.set(.Asked, s.page.get(.Asked) + 1)
+                s.page.set_text(.Error, "No game is running, so there was nothing to clip")
+                s.page.set(.Trouble, s.page.get(.Trouble) + 1)
+                s.page.set(.Result, win.RESULT_FAILED)
+                s.page.set(.Request, id)
+            }
+            return
+        }
+    }
     sound(s, chimes, if r is .Screenshot(_) { .Screenshot } else { .Clip })
     if r is .Clip { seconds, at, .. } {
         s.page.set(.Asked, s.page.get(.Asked) + 1)
         let from = at - seconds.to_i64() * clip.SECOND
-        s.control.with { mut c => c.saving += 1 }
         s.ring.with { mut g => g.keep(from) }
         let _ = s.auto.try_with { mut f => f.own.push((from, at)) }
         let _ = win.Api.set_event(s.auto_wake)

@@ -311,69 +311,13 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
     let t = look()
     let item = s.items[k]
     let h = w * 9.0 / 16.0
-    let chosen = s.selected.any({ p => p == item.path })
     let selecting = s.selected.len() > 0
-    let starred = s.starred(item.path)
-    let played = item.played()
-    let wow_played = if played.is_none() { item.wow_played() } else { Option<clip.WowSummary>.None }
-    let kills = if item.video { clip.kills(item.marks) } else { 0 }
-    let hs = if item.video { clip.headshots(item.marks) } else { 0 }
-    let goals = if item.video { clip.goals(item.marks) } else { 0 }
-    let did = if kills > 0 { counted(kills, "kill") } else if goals > 0 { counted(goals, "goal") } else { "" }
-    let cs_card = item.video && played.is_none() && wow_played.is_none() && !clip.is_lol(item.source) && (item.place.len() > 0 && (item.taped || did.len() > 0))
-    let auto_card = item.video && played.is_none() && wow_played.is_none() && !cs_card && item.auto.len() > 0
-    let shown = item.path.clone()
-    if played is .Some(m) { let art = wide_art(m); if !s.art(art).is_none() { shown = art } }
-    let frame = v.style(ui.Style { radius: CARD_R, bg: .Some(card_bg()), clip_children: true })
     let under = false
     v.col_ix(k, ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
         under = v.hover_within(v.scope_id())
-        let skims = under && s.skimmed.spot.path == item.path
         v.on_click(if selecting { .Toggle(k) } else { .Open(k) })
-        v.stack("picture", ui.Box { h: .Fixed(h) }) { mut v =>
-            if chosen { halo(mut v, w, h, CARD_R) } else { shade(mut v, CARD_R) }
-            v.stack("frame", ui.Box { h: .Fill, style: frame }) { mut v =>
-                if skims { skim_face(s.skimmed, item.seconds, w, h, mut v); return }
-                for th in s.thumbs {
-                    if th.path != shown || th.image.is_none() { continue }
-                    let (iw, ih) = contain(th.w, th.h, w, h)
-                    v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("image", ui.Size { w: iw, h: ih }, th.image) }
-                }
-                if played is .Some(m) { dusk(mut v, m, w, h) }
-                else if wow_played is .Some(wm) { wow_dusk(mut v, wm, w, h) }
-                else if cs_card { card_dusk(mut v, w, h, false) }
-                else if auto_card { card_dusk(mut v, w, h, true) }
-            }
-            v.rect("slide", ui.Box { h: .Fill, style: v.style(slide(CARD_R, chosen, under)) })
-            v.decorative()
-            if skims {
-                v.row("corner", ui.Box { h: .Fill, align: .End, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v => v.space(); tag(mut v, "length", "${clock(s.skimmed.spot.at)} / ${clock(item.seconds)}") }
-            } else if item.video {
-                v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
-                    if played is .Some(m) { verdict(mut v, m); v.space(); tag(mut v, "length", clock(item.seconds)); return }
-                    if wow_played is .Some(wm) { wow_verdict(mut v, wm); v.space(); tag(mut v, "length", clock(item.seconds)); return }
-                    if cs_card { cs_verdict(mut v, item.place, did, hs); v.space(); tag(mut v, "length", clock(item.seconds)); return }
-                    if auto_card {
-                        // Without a name, the heading says why.
-                        gold_tag(mut v, "auto", if item.name.len() > 0 { "Auto · ${item.auto}" } else { "Auto" })
-                        v.space()
-                        tag(mut v, "length", clock(item.seconds))
-                        return
-                    }
-                    if item.summary is .Some(m) { let _ = face(s, m, 28.0, 7.0, face_ring(), mut v) }
-                    // Cap non-verdict pills to at most 2 so narrow 250 px cards never pile up.
-                    let shown_tags: u64 = 0
-                    if did.len() > 0 { tag(mut v, "kills", did); shown_tags += 1 }
-                    let own = clip.own_marks(item.marks)
-                    if own > 0 && shown_tags < 2 { tag(mut v, "own", counted(own, "marker")); shown_tags += 1 }
-                    if item.taped && shown_tags < 2 { tag(mut v, "taped", "Recording") }
-                    v.space()
-                    tag(mut v, "length", clock(item.seconds))
-                }
-            }
-            if under || starred { v.row("stars", ui.Box { h: .Fill, align: .Start, pad: ui.Insets.all(8.0) }) { mut v => v.space(); star_box(k, starred, mut v) } }
-            if under || selecting { v.col("mark", ui.Box { h: .Fill, pad: ui.Insets.all(8.0) }) { mut v => tick_box(k, chosen, mut v) } }
-        }
+        // What is on a picture is light on dark by day too.
+        if daylight() { provide { Skin.Night } { card_picture(s, k, w, h, under, mut v) } } else { card_picture(s, k, w, h, under, mut v) }
         v.row("words", ui.Box { h: .Fixed(18.0), gap: 8.0 }) { mut v =>
             let when = "${time_name(item.saved, s.zone)}, ${size_name(item.bytes)}"
             let left = w - v.measure_text(when, ui.Font.sized(12.0, ui.FACE_REGULAR)) - 12.0
@@ -391,6 +335,70 @@ priv fn card(s: State, k: u64, w: f32, mut v: ui.View<Msg>) -> bool needs { Skin
         _ => .Pass
     } })
     under
+}
+
+/// The picture of a clip, and what is said on it.
+priv fn card_picture(s: State, k: u64, w: f32, h: f32, under: bool, mut v: ui.View<Msg>) needs { Skin } {
+    let item = s.items[k]
+    let selecting = s.selected.len() > 0
+    let chosen = s.selected.any({ p => p == item.path })
+    let starred = s.starred(item.path)
+    let played = item.played()
+    let wow_played = if played.is_none() { item.wow_played() } else { Option<clip.WowSummary>.None }
+    let kills = if item.video { clip.kills(item.marks) } else { 0 }
+    let hs = if item.video { clip.headshots(item.marks) } else { 0 }
+    let goals = if item.video { clip.goals(item.marks) } else { 0 }
+    let did = if kills > 0 { counted(kills, "kill") } else if goals > 0 { counted(goals, "goal") } else { "" }
+    let cs_card = item.video && played.is_none() && wow_played.is_none() && !clip.is_lol(item.source) && (item.place.len() > 0 && (item.taped || did.len() > 0))
+    let auto_card = item.video && played.is_none() && wow_played.is_none() && !cs_card && item.auto.len() > 0
+    let shown = item.path.clone()
+    if played is .Some(m) { let art = wide_art(m); if !s.art(art).is_none() { shown = art } }
+    let frame = v.style(ui.Style { radius: CARD_R, bg: .Some(card_bg()), clip_children: true })
+    let skims = under && s.skimmed.spot.path == item.path
+    v.stack("picture", ui.Box { h: .Fixed(h) }) { mut v =>
+        if chosen { halo(mut v, w, h, CARD_R) } else { shade(mut v, CARD_R) }
+        v.stack("frame", ui.Box { h: .Fill, style: frame }) { mut v =>
+            if skims { skim_face(s.skimmed, item.seconds, w, h, mut v); return }
+            for th in s.thumbs {
+                if th.path != shown || th.image.is_none() { continue }
+                let (iw, ih) = contain(th.w, th.h, w, h)
+                v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("image", ui.Size { w: iw, h: ih }, th.image) }
+            }
+            if played is .Some(m) { dusk(mut v, m, w, h) }
+            else if wow_played is .Some(wm) { wow_dusk(mut v, wm, w, h) }
+            else if cs_card { card_dusk(mut v, w, h, false) }
+            else if auto_card { card_dusk(mut v, w, h, true) }
+        }
+        v.rect("slide", ui.Box { h: .Fill, style: v.style(slide(CARD_R, chosen, under)) })
+        v.decorative()
+        if skims {
+            v.row("corner", ui.Box { h: .Fill, align: .End, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v => v.space(); tag(mut v, "length", "${clock(s.skimmed.spot.at)} / ${clock(item.seconds)}") }
+        } else if item.video {
+            v.row("corner", ui.Box { h: .Fill, align: .End, gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
+                if played is .Some(m) { verdict(mut v, m); v.space(); tag(mut v, "length", clock(item.seconds)); return }
+                if wow_played is .Some(wm) { wow_verdict(mut v, wm); v.space(); tag(mut v, "length", clock(item.seconds)); return }
+                if cs_card { cs_verdict(mut v, item.place, did, hs); v.space(); tag(mut v, "length", clock(item.seconds)); return }
+                if auto_card {
+                    // Without a name, the heading says why.
+                    gold_tag(mut v, "auto", if item.name.len() > 0 { "Auto · ${item.auto}" } else { "Auto" })
+                    v.space()
+                    tag(mut v, "length", clock(item.seconds))
+                    return
+                }
+                if item.summary is .Some(m) { let _ = face(s, m, 28.0, 7.0, face_ring(), mut v) }
+                // Cap non-verdict pills to at most 2 so narrow 250 px cards never pile up.
+                let shown_tags: u64 = 0
+                if did.len() > 0 { tag(mut v, "kills", did); shown_tags += 1 }
+                let own = clip.own_marks(item.marks)
+                if own > 0 && shown_tags < 2 { tag(mut v, "own", counted(own, "marker")); shown_tags += 1 }
+                if item.taped && shown_tags < 2 { tag(mut v, "taped", "Recording") }
+                v.space()
+                tag(mut v, "length", clock(item.seconds))
+            }
+        }
+        if under || starred { v.row("stars", ui.Box { h: .Fill, align: .Start, pad: ui.Insets.all(8.0) }) { mut v => v.space(); star_box(k, starred, mut v) } }
+        if under || selecting { v.col("mark", ui.Box { h: .Fill, pad: ui.Insets.all(8.0) }) { mut v => tick_box(k, chosen, mut v) } }
+    }
 }
 
 /// A clip's picture at the place that is pointed at, over a line that says where that is.
@@ -423,7 +431,7 @@ priv fn gold_tag(mut v: ui.View<Msg>, key: str, text: str) needs { Skin } {
 }
 
 /// The star in a clip's other corner, which keeps it.
-priv fn star_box(k: u64, on: bool, mut v: ui.View<Msg>) {
+priv fn star_box(k: u64, on: bool, mut v: ui.View<Msg>) needs { Skin } {
     v.stack("star", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
         let back = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), corners: .Circle, bg: .Some(ui.Color.from_rgb(0x000000, 0.55)), hover_bg: .Some(ui.Color.from_rgb(0x000000, 0.8)) })
         v.button_box("hit", if on { "Remove star" } else { "Star" }, .Fill, .Fill, back, .StarOne(k))

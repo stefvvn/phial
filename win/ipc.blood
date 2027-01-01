@@ -64,6 +64,8 @@ pub fn ask(message: u32, id: u64, arg: u64) -> bool needs { Os } {
     HeardDota, HeardRocket
     /// `QUIET_KNOWN` in a recorder that keeps those two, and a bit for each game that runs and says nothing.
     Quiet
+    /// Seqlock counters for the three text regions, kept after all older slots.
+    SourceSeq, ErrorSeq, FileSeq
 }
 
 pub const WOW_LOG_MISSING: u64 = 1
@@ -78,6 +80,8 @@ pub fn heard_kept(mark: u64) -> bool { mark == HEARD_TIMES }
 pub const STATE_STARTING: u64 = 0
 pub const STATE_RECORDING: u64 = 1
 pub const STATE_FAILED: u64 = 2
+/// Nothing is recorded until a game runs, as the user wants it (`only_games`).
+pub const STATE_WAITING: u64 = 3
 pub const RESULT_SAVED: u64 = 1
 pub const RESULT_FAILED: u64 = 2
 
@@ -90,8 +94,13 @@ priv const TEXT_UNITS: u64 = 512
 
 priv fn text_at(t: Text) -> u64 { TEXT_AT + TEXT_UNITS * 2 * match t { .Source => 0, .Error => 1, .File => 2 } }
 priv fn slot_at(s: Slot) -> u64 {
-    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13, .WowLog => 14, .WriterStarted => 448, .WriterBytes => 449, .WriterPhase => 450, .Repaired => 451, .Unfinished => 452, .VideoEpoch => 453, .VideoAt => 454, .Pictures => 455, .Repeats => 456, .Payload => 457, .ReplaySeconds => 458, .Asked => 459, .Troubles => 460, .HeardCs => 461, .HeardLol => 462, .HeardWow => 463, .HeardTimes => 464, .HeardDota => 465, .HeardRocket => 466, .Quiet => 467 }
+    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13, .WowLog => 14, .WriterStarted => 448, .WriterBytes => 449, .WriterPhase => 450, .Repaired => 451, .Unfinished => 452, .VideoEpoch => 453, .VideoAt => 454, .Pictures => 455, .Repeats => 456, .Payload => 457, .ReplaySeconds => 458, .Asked => 459, .Troubles => 460, .HeardCs => 461, .HeardLol => 462, .HeardWow => 463, .HeardTimes => 464, .HeardDota => 465, .HeardRocket => 466, .Quiet => 467, .SourceSeq => 468, .ErrorSeq => 469, .FileSeq => 470 }
 }
+priv fn seq_slot(t: Text) -> Slot {
+    match t { .Source => .SourceSeq, .Error => .ErrorSeq, .File => .FileSeq }
+}
+priv fn seq_off(t: Text) -> u64 { slot_at(seq_slot(t)) }
+priv fn fence() { std.sync.fence(std.sync.Ordering.SeqCst) }
 
 /// Makes the page; the recorder does this once.
 pub fn Page.create() -> Page needs { Os } fails { Error } {
@@ -113,8 +122,36 @@ pub fn Page.close(p: Page) needs { Os } { let _ = Api.unmap_view(p.at) }
 
 pub fn Page.get(p: Page, s: Slot) -> u64 needs { std.Unsafe } { rd64(p.at, slot_at(s)) }
 pub fn Page.set(p: Page, s: Slot, v: u64) needs { std.Unsafe } { wr64(p.at, slot_at(s), v) }
-pub fn Page.text(p: Page, t: Text) -> str needs { Os, std.Unsafe } { narrow_at(p.at + text_at(t)) }
-pub fn Page.set_text(p: Page, t: Text, s: str) needs { std.Unsafe } { put_wide(p.at + text_at(t), s, TEXT_UNITS) }
+pub fn Page.text(p: Page, t: Text) -> str needs { Os, std.Unsafe } {
+    let off = seq_off(t)
+    let at = p.at + text_at(t)
+    let tries: u64 = 0
+    while tries < 8 {
+        tries += 1
+        let s1 = rd64(p.at, off)
+        // An odd counter means a write is in progress; an older recorder leaves it 0.
+        if s1 % 2 != 0 {
+            Api.sleep(0)
+            continue
+        }
+        fence()
+        let out = narrow_bounded(at, TEXT_UNITS)
+        fence()
+        let s2 = rd64(p.at, off)
+        if s1 == s2 { return out }
+    }
+    narrow_bounded(at, TEXT_UNITS)
+}
+pub fn Page.set_text(p: Page, t: Text, s: str) needs { std.Unsafe } {
+    let off = seq_off(t)
+    let s0 = rd64(p.at, off)
+    let odd = if s0 % 2 == 0 { s0 + 1 } else { s0 + 2 }
+    wr64(p.at, off, odd)
+    fence()
+    put_wide(p.at + text_at(t), s, TEXT_UNITS)
+    fence()
+    wr64(p.at, off, odd + 1)
+}
 
 test "writer counters stay past the legacy text regions inside the status page" {
     assert slot_at(.WowLog) == 112
@@ -128,4 +165,31 @@ test "last-heard times sit after Troubles and an old recorder keeps none" {
     assert slot_at(.HeardCs) == slot_at(.Troubles) + 8 && slot_at(.HeardLol) == slot_at(.HeardCs) + 8
     assert slot_at(.HeardWow) == slot_at(.HeardLol) + 8 && slot_at(.HeardTimes) == slot_at(.HeardWow) + 8 && slot_at(.HeardTimes) + 8 <= 4096
     assert !heard_kept(0) && heard_kept(HEARD_TIMES) && !heard_kept(2)
+}
+
+test "text seqlocks sit after Quiet inside the page and keep older readers working" {
+    assert slot_at(.SourceSeq) == 468 * 8 && slot_at(.ErrorSeq) == 469 * 8 && slot_at(.FileSeq) == 470 * 8
+    assert slot_at(.FileSeq) + 8 <= 4096
+    provide { std.Unsafe } { provide { Api, Call } {
+        let p = Page { at: zalloc(4096) }
+        defer Api.mem_free(p.at)
+        // A recorder that predates the sequence counters leaves them at 0 and is still read.
+        put_wide(p.at + text_at(.Source), "old", TEXT_UNITS)
+        assert p.text(.Source) == "old"
+        assert rd64(p.at, slot_at(.SourceSeq)) == 0
+        p.set_text(.Source, "hello")
+        assert p.text(.Source) == "hello"
+        assert rd64(p.at, slot_at(.SourceSeq)) == 2
+        p.set_text(.Source, "again")
+        assert p.text(.Source) == "again"
+        assert rd64(p.at, slot_at(.SourceSeq)) == 4
+        // Each text has its own counter.
+        p.set_text(.Error, "bad")
+        assert p.text(.Error) == "bad" && rd64(p.at, slot_at(.ErrorSeq)) == 2
+        assert rd64(p.at, slot_at(.SourceSeq)) == 4 && rd64(p.at, slot_at(.FileSeq)) == 0
+        // A writer that stopped halfway leaves an odd counter; the read still ends.
+        put_wide(p.at + text_at(.File), "half", TEXT_UNITS)
+        wr64(p.at, slot_at(.FileSeq), 5)
+        assert p.text(.File) == "half"
+    } }
 }

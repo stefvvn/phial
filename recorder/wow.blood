@@ -29,11 +29,14 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
 
     while !quitting(s) {
         let (marks_on, auto_rec, pid, path, auto_on, voice_on) = s.control.with { mut c =>
-            let eff = c.game_settings
+            let eff = clip.effective_named(c.settings, "wow", "World of Warcraft")
             (c.settings.marks, eff.auto_record, c.game, c.game_path.clone(), eff.auto_clip && c.settings.auto_events, eff.auto_clip && c.settings.auto_voice)
         }
         let on = marks_on || auto_rec
-        if !on || !clip.is_wow(path) {
+        let wow_front = clip.is_wow(path)
+        // Keep tailing while WoW's process is still running (e.g. minimized or alt-tabbed).
+        let still_running = !wow_front && active_pid != 0 && active_dir.len() > 0 && win.runs(active_pid)
+        if !on || (!wow_front && !still_running) {
             game.reset()
             active_pid = 0
             active_dir = ""
@@ -47,17 +50,18 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             continue
         }
         // WoW auto-record waits for combat-log encounters/M+/Arena; users can still record manually anytime.
-        s.control.with { mut c => c.match_phase = game.phase }
+        s.control.with { mut c => if c.phase_key == "wow" { c.match_phase = game.phase } }
 
-        let dir = clip.wow_logs_dir(path)
+        let dir = if wow_front { clip.wow_logs_dir(path) } else { active_dir.clone() }
         if dir.len() == 0 {
             let _ = win.Api.wait(s.wow_wake, 1000)
             continue
         }
 
-        if pid != active_pid || dir != active_dir {
+        let target_pid = if wow_front { pid } else { active_pid }
+        if target_pid != active_pid || dir != active_dir {
             game.reset()
-            active_pid = pid
+            active_pid = target_pid
             active_dir = dir.clone()
             wow_started = win.now()
             last_scan = wow_started
@@ -95,7 +99,8 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                     let text = std.text.from_utf8_lossy(t.bytes.view_of())
                     let (news, highs) = game.hear(text, at)
                     let notes = game.take_notes()
-                    s.control.with { mut c =>
+                    let active = s.control.with { mut c =>
+                        if c.phase_key != "wow" { return false }
                         if game.place.len() > 0 { c.place = game.place.clone() }
                         c.heard = at
                         c.match_phase = game.phase
@@ -105,8 +110,9 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                             for m in news { clip.add_mark(mut c.marks, m) }
                             for n in notes { clip.add_mark_note(mut c.notes, n) }
                         }
+                        true
                     }
-                    if (auto_on || voice_on) && highs.len() > 0 || voice_on && news.len() > 0 {
+                    if active && ((auto_on || voice_on) && highs.len() > 0 || voice_on && news.len() > 0) {
                         let _ = s.auto.try_with { mut f =>
                             if voice_on { for m in news { f.wow_marks.push(m) } }
                             for h in highs { f.wow_highs.push(h) }
@@ -114,8 +120,8 @@ pub fn wow_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
                         let _ = win.Api.set_event(s.auto_wake)
                     }
                 } else if game.place.len() > 0 {
-                    // WoW logs go silent between pulls; keep `place` alive while WoW is still running.
-                    s.control.with { mut c => c.heard = at }
+                    // WoW logs go silent between pulls; keep `place` alive while WoW is still the followed game.
+                    s.control.with { mut c => if c.phase_key == "wow" { c.heard = at } }
                 }
             }
         }

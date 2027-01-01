@@ -22,11 +22,12 @@ pub fn Pulse.open() -> Pulse needs { Os } { Pulse { at: zalloc(32), wake: Api.cr
 
 /// After the task has ended.
 pub fn Pulse.close(p: Pulse) needs { Os } {
-    Api.mem_free(p.at)
-    let _ = Api.close(p.wake)
+    if p.at != 0 { Api.mem_free(p.at) }
+    if p.wake != 0 { let _ = Api.close(p.wake) }
 }
 
 pub fn Pulse.quit(p: Pulse) needs { Os, std.Unsafe } {
+    if p.at == 0 { return }
     Api.lock(p.at)
     wr64(p.at, QUIT, 1)
     Api.unlock(p.at)
@@ -53,8 +54,9 @@ pub fn Pulse.beat(p: Pulse) needs { Os, std.Unsafe } {
     let _ = Api.co_initialize(0, 0)
     // It is short, and late is too late.
     let _ = Api.thread_priority(Api.current_thread(), 1)
-    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, falling back to a standard timer if unavailable.
     let timer = Api.create_timer(0, 0, 2, 0x1f_0003)
+    if timer == 0 { timer = Api.create_timer(0, 0, 0, 0x1f_0003) }
     loop {
         Api.lock(p.at)
         let engine = rd64(p.at, ENGINE)
@@ -64,15 +66,19 @@ pub fn Pulse.beat(p: Pulse) needs { Os, std.Unsafe } {
         Api.unlock(p.at)
         if quit { break }
         if plays {
-            let wait: i64 = 0 - EVERY
-            let _ = Api.set_timer(timer, mut wait, 0, 0, 0, 0)
-            let _ = Api.wait(timer, 100)
+            if timer != 0 {
+                let wait: i64 = 0 - EVERY
+                let _ = Api.set_timer(timer, mut wait, 0, 0, 0, 0)
+                let _ = Api.wait(timer, 100)
+            } else {
+                Api.sleep(4)
+            }
         } else {
             // One that is paused is not in a hurry, and the window asks when it plays again.
             let _ = Api.wait(p.wake, if engine != 0 { 50 } else { 60_000 })
         }
     }
-    let _ = Api.close(timer)
+    if timer != 0 { let _ = Api.close(timer) }
 }
 
 test "the task ends when it is told to, with a window that is busy with it" {

@@ -80,8 +80,8 @@ priv fn moment_row(r: Recapping, s: State, i: u64, room: f32, mut v: ui.View<Msg
         let ring = v.style(ui.Style {
             font: ui.Font.sized(0.0, 0u8), corners: .Circle, border_w: 1.5
             border: .Some(t.subtle.with_alpha(if on { 1.0 } else { 0.8 }))
-            bg: .Some(if on { t.accent } else { rgb(0x000000, 0.35) })
-            hover_bg: .Some(if on { t.accent } else { rgb(0x000000, 0.55) })
+            bg: .Some(if on { t.accent } else { tick_well(false) })
+            hover_bg: .Some(if on { t.accent } else { tick_well(true) })
         })
         v.stack("check", ui.Box { w: .Fixed(check_w), h: .Fixed(check_w) }) { mut v =>
             v.button_box("hit", if on { "Leave out" } else { "Keep" }, .Fill, .Fill, ring, .RecapToggle { key: key.clone() })

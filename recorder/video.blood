@@ -17,12 +17,16 @@ pub fn video_task(s: Shared) needs { win.Os, std.Unsafe } {
     let failed: i64 = 0
     let told_card = ""
     while !quitting(s) {
+        if s.control.with({ mut c => c.resting = c.resting || nothing_to_record(c); c.resting }) {
+            wait_for_game(s)
+            if quitting(s) { break }
+            // What it found is recorded now: nobody else knows of the game yet, so to ask again would be to wait again.
+        }
         let why = try { record(s, mut told_card)?; "" } catch { win.Error { what, hr } => win.Error { what, hr }.text() }
         if why.len() > 0 {
             let text = "Could not ${why}"
-            s.page.set_text(.Error, text.clone())
+            let game = s.control.try_with({ mut c => s.page.set_text(.Error, text.clone()); c.source.clone() }) ?? "Desktop"
             s.page.set(.State, win.STATE_FAILED)
-            let game = s.control.try_with({ mut c => c.source.clone() }) ?? "Desktop"
             let now = win.now()
             if now - failed > 60 * clip.SECOND { told = "" }
             failed = now
@@ -30,6 +34,42 @@ pub fn video_task(s: Shared) needs { win.Os, std.Unsafe } {
             rest(s, 3000)
         }
     }
+}
+
+/// Waits until a game runs, or something else is to be recorded. Nothing is open meanwhile: no device, no encoder and
+/// no replay. It only looks which window is in use, as `record` does.
+priv fn wait_for_game(s: Shared) needs { win.Os, std.Unsafe } {
+    s.ring.with { mut r => r.reset(clip.Format {}, 0) }
+    s.page.set_text(.Source, "Desktop")
+    for slot in [win.Slot.Game, .Seconds, .Bytes, .VideoAt] { s.page.set(slot, 0) }
+    s.page.set(.State, win.STATE_WAITING)
+    let games = win.GameList {}
+    let chooser = Chooser { display: win.primary_monitor() }
+    let seen = win.Seen { hwnd: 0, monitor: 0 }
+    let examined: i64 = 0
+    let scanned: i64 = 0
+    loop {
+        let at = win.now()
+        let (go, refused) = s.control.with { mut c =>
+            // For screenshots.
+            c.target = chooser.target()
+            (c.quit || !nothing_to_record(c), c.settings.not_games.clone())
+        }
+        if go { break }
+        if refused != games.refused { games.refused = refused; seen = win.Seen { hwnd: 0, monitor: 0 } }
+        let front = win.Api.foreground_window()
+        if front != 0 && (front != seen.hwnd || at - examined > 2 * clip.SECOND) { seen = win.look_at_cached(front, mut games, at); examined = at }
+        if seen.game.is_some() { break }
+        if at - scanned >= 2 * clip.SECOND {
+            scanned = at
+            if win.find_game_window(mut games, at, 0).is_some() { break }
+        }
+        if front != 0 { chooser.update(at, seen, false, 0) }
+        let _ = win.Api.wait(s.video_wake, (LOOK / 10_000).to_u32())
+    }
+    s.control.with { mut c => c.resting = false }
+    let _ = win.Api.set_event(s.sound_wake)
+    let _ = win.Api.set_event(s.programs_wake)
 }
 
 /// A source and the scaler that fits it.
@@ -96,6 +136,9 @@ priv fn record(s: Shared, mut told_card: str) needs { win.Os, std.Unsafe } fails
     let examined: i64 = 0
     let bg_scan: i64 = 0
     let games = win.GameList {}
+    // When there was last something worth recording, with `only_games`.
+    let window = settings.seconds.to_i64() * clip.SECOND
+    let busy = start - window + std.num.min(NO_GAME, window)
     let drawn = false
     let last: Option<u64> = .None
     let sent: i64 = 0
@@ -125,7 +168,7 @@ priv fn record(s: Shared, mut told_card: str) needs { win.Os, std.Unsafe } fails
                 let seen_control = s.control.try_with { mut c =>
                     // A minimized game that closed leaves the desktop with the global settings.
                     if c.profile_pid != 0 && c.game != c.profile_pid && !win.runs(c.profile_pid) { drop_profile(mut c) }
-                    (c.version != version, c.quit, c.settings.not_games.clone(), c.reels.len() > 0, c.saving > 0)
+                    (c.version != version, c.quit || begin_rest(mut c, at, mut busy, window), c.settings.not_games.clone(), c.reels.len() > 0, c.saving > 0)
                 }
                 if seen_control is .Some(state) {
                     looked = at
@@ -145,7 +188,9 @@ priv fn record(s: Shared, mut told_card: str) needs { win.Os, std.Unsafe } fails
                         // Looked at again, as what is in front may be a game now, or none.
                         seen = win.Seen { hwnd: 0, monitor: 0 }
                         let gone = if chooser.game is .Some(g) { if clip.is_refused(games.refused, g.path, g.name) { Option<u32>.Some(g.pid) } else { Option<u32>.None } } else { Option<u32>.None }
-                        if gone is .Some(pid) { chooser.game = .None; s.control.with { mut c => c.refused = pid } }
+                        if gone is .Some(pid) {
+                            if s.control.try_with({ mut c => c.refused = pid; true }) ?? false { chooser.game = .None }
+                        }
                     }
                     let front = win.Api.foreground_window()
                     // Windows change size and title, so look again now and then even at the same one.
@@ -180,14 +225,10 @@ priv fn record(s: Shared, mut told_card: str) needs { win.Os, std.Unsafe } fails
                     let want = chooser.target()
                     if chooser.game is .Some(g) { if g.hwnd == blank { want = .Display(g.monitor) } }
                     if current != .Some(want) || input.is_none() {
-                        if std.mem.take(mut input) is .Some(old) { old.close() }
-                        current = .Some(want)
                         let name = if chooser.game is .Some(g) { g.name.clone() } else { "Desktop" }
                         let path = if chooser.game is .Some(g) { g.path.clone() } else { "" }
                         let pid: u32 = if chooser.game is .Some(g) { g.pid } else { 0 }
-                        s.page.set_text(.Source, name)
-                        s.page.set(.Game, if chooser.game.is_some() { 1 } else { 0 })
-                        s.control.with { mut c =>
+                        let updated = s.control.try_with { mut c =>
                             if c.source != name { c.place = "" }
                             if c.game != pid {
                                 if pid != 0 {
@@ -207,15 +248,22 @@ priv fn record(s: Shared, mut told_card: str) needs { win.Os, std.Unsafe } fails
                             if pid != 0 { c.refused = 0 }
                             c.game_path = path.clone()
                             clip.add_turn(mut c.turns, at, chooser.game.is_some())
+                            true
+                        } ?? false
+                        if updated {
+                            if std.mem.take(mut input) is .Some(old) { old.close() }
+                            current = .Some(want)
+                            s.page.set_text(.Source, name)
+                            s.page.set(.Game, if chooser.game.is_some() { 1 } else { 0 })
+                            let _ = win.Api.set_event(s.lol_wake)
+                            let _ = win.Api.set_event(s.wow_wake)
+                            let _ = win.Api.set_event(s.rocket_wake)
+                            let _ = win.Api.set_event(s.auto_wake)
+                            // The timer that looks after recordings, now rather than when it is due.
+                            let _ = win.Api.post_message(win.recorder_window(), 0x113, 1, 0)
+                            // A window can vanish between being seen and being captured: try again soon.
+                            input = try { .Some(Input { source: win.Source.open(gpu, want, settings.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
                         }
-                        let _ = win.Api.set_event(s.lol_wake)
-                        let _ = win.Api.set_event(s.wow_wake)
-                        let _ = win.Api.set_event(s.rocket_wake)
-                        let _ = win.Api.set_event(s.auto_wake)
-                        // The timer that looks after recordings, now rather than when it is due.
-                        let _ = win.Api.post_message(win.recorder_window(), 0x113, 1, 0)
-                        // A window can vanish between being seen and being captured: try again soon.
-                        input = try { .Some(Input { source: win.Source.open(gpu, want, settings.fps, true)?, opened: at }) } catch { win.Error { .. } => .None }
                     }
                     let _ = s.ring.try_with { mut r => s.page.set(.Seconds, r.seconds()); s.page.set(.Bytes, r.video.bytes() + r.audio.bytes() + r.game_audio.bytes() + r.mic_audio.bytes()) }
                     // Mark the snapshot in progress. Readers skip an incomplete update.
@@ -247,12 +295,12 @@ priv fn record(s: Shared, mut told_card: str) needs { win.Os, std.Unsafe } fails
                         if !fits {
                             i.drop_scaler()
                             let sc = win.Scaler.open(gpu, f.w, f.h, w, h, settings.fps, true)?
-                            for t in encoder.surfaces() { i.targets.push(sc.target(t)?) }
                             i.scaler = .Some(sc)
+                            for t in encoder.surfaces() { i.targets.push(sc.target(t)?) }
                         }
                         if i.scaler is .Some(sc) { sc.draw(f.texture, i.targets[encoder.next()])?; drawn = true }
                         false
-                    } catch { win.Error { .. } => true }
+                    } catch { win.Error { .. } => { i.drop_scaler(); true } }
                     f.close()
                     if trouble && gpu.lost() { i.close(); fail win.Error { what: "keep using the graphics card, which was reset", hr: 0x887a_0005u32 } }
                 } else if i.pictures == 0 {

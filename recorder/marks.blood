@@ -73,11 +73,12 @@ pub fn marks_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net
 
 /// Puts the file that asks for reports in each game's folder, or takes it away. True when there is
 /// such a game. A game reads it when it starts.
-pub fn ask_games(on: bool) -> bool needs { win.Os, std.sys.Fs } {
+pub fn ask_games(on: bool) -> bool needs { win.Os, std.Unsafe, std.sys.Fs } {
     let found = false
+    let token = if on { win.gsi_token() } else { "" }
     for library in steam_folders() {
-        for game in REPORTING { if ask_game("${library}\\steamapps\\common\\${game}", "", clip.report_config(), on) { found = true } }
-        if ask_game("${library}\\steamapps\\common\\${DOTA_CFG}", "\\gamestate_integration", clip.dota_config(), on) { found = true }
+        for game in REPORTING { if ask_game("${library}\\steamapps\\common\\${game}", "", clip.report_config_with_token(token), on) { found = true } }
+        if ask_game("${library}\\steamapps\\common\\${DOTA_CFG}", "\\gamestate_integration", clip.dota_config_with_token(token), on) { found = true }
     }
     found
 }
@@ -111,11 +112,12 @@ pub fn steam_folders() -> Vec<str> needs { win.Os, std.sys.Fs } {
 priv fn address() -> std.sys.SocketAddr { .V4 { ip: std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port: clip.REPORT_PORT } }
 
 /// Listens until the setting is turned off or the recorder quits.
-priv fn hear_games(s: Shared) needs { win.Os, std.Unsafe, std.sys.Net } fails { std.sys.IoError } {
-    let door = std.sys.Net.listen(address(), std.sys.ListenOptions {})?
+priv fn hear_games(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    let door = std.sys.Net.listen(address(), std.sys.ListenOptions { reuse_addr: false })?
     defer close(move door)
     s.control.with { mut c => c.hearing = true }
     defer s.control.with { mut c => c.hearing = false }
+    let token = win.gsi_token()
     let game = clip.Match {}
     let dota = clip.DotaMatch {}
     loop {
@@ -124,6 +126,7 @@ priv fn hear_games(s: Shared) needs { win.Os, std.Unsafe, std.sys.Net } fails { 
         defer close(move caller)
         if s.control.with({ mut c => c.quit || !clip.wants_game_listener(c.settings) }) { return }
         let .Some(text) = report(caller) else { continue }
+        if token.len() > 0 && clip.gsi_auth_token(text) != token { continue }
         if clip.from_dota(text) {
             s.page.set(.HeardDota, win.unix_time().to_u64())
             let (marks, highs) = dota.hear(text, at)
@@ -140,6 +143,8 @@ priv fn hear_games(s: Shared) needs { win.Os, std.Unsafe, std.sys.Net } fails { 
         s.page.set(.HeardCs, win.unix_time().to_u64())
         let news = game.hear(text, at)
         let auto_on = s.control.with { mut c =>
+            // Ignore Counter-Strike reports while another game is being followed.
+            if c.phase_pid != 0 && c.phase_key != "cs2" { return false }
             c.place = game.place.clone()
             c.heard = at
             if c.phase_key == "cs2" || c.phase_pid == 0 { c.match_phase = game.phase }

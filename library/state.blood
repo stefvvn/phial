@@ -14,7 +14,7 @@ pub const TAB_LOOK: u32 = 6
 pub const TAB_ABOUT: u32 = 7
 
 /// What Settings keeps folded under one line until it is asked for.
-@derive(Copy, Eq) pub enum Fold { Hotkey { index: u64 }, Video, Microphone, Profile { index: u64 }, Details, Report }
+@derive(Copy, Eq) pub enum Fold { Hotkey { index: u64 }, Video, Microphone, Programs, Profile { index: u64 }, Details, Report }
 
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
@@ -22,7 +22,7 @@ pub const TAB_ABOUT: u32 = 7
     Quality { v: u32 }
     /// A welcome quality: 0 Light, 1 Good, 2 Best.
     WelcomeQuality { v: u32 }
-    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, Marks, OpenAfter
+    Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, OnlyGames, Marks, OpenAfter
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
     Sound, Microphone, MicrophoneVolume { v: u32 }, PushToTalk, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice, CrashReports,
     /// A game's own value for one of its switches: 0 as everywhere, 1 on, 2 off. Field 0 record, 1 clips, 2 microphone.
@@ -257,6 +257,8 @@ pub enum Msg {
     AddKey
     /// Records the microphone at this place in the list, or Windows' default.
     PickMicrophone { index: Option<u64> }
+    /// Leaves a program's sound out of clips, or records it again.
+    LeaveOut { program: str, name: str }
     PickFolder
     /// Asks for another folder whose videos are listed, or takes one off the list.
     AddOtherFolder
@@ -452,7 +454,7 @@ pub struct Tagging { pub paths: Vec<str> = [], pub field: ui.TextField = ui.Text
 
 /// The session the clip at an index is in: its place among sessions, its range, and whether it was
 /// changed by hand or has a session before it of the same game.
-priv struct SessionPlace { pub at: u64 = 0, pub first: u64 = 0, pub end: u64 = 0, pub game: str = "", pub edited: bool = false, pub older_same: bool = false }
+struct SessionPlace { pub at: u64 = 0, pub first: u64 = 0, pub end: u64 = 0, pub game: str = "", pub edited: bool = false, pub older_same: bool = false }
 
 /// The recap panel of one day: what it can hold, what the length chose, and what is left out.
 pub struct Recapping {
@@ -503,6 +505,8 @@ pub const JOIN_LIST_H: f32 = 240.0
 /// The recorder, as its status page shows it.
 @derive(Eq) pub struct Recorder {
     pub running: bool = false, pub failed: bool = false, pub text: str = ""
+    /// Whether it records nothing until a game runs, as the user wants it.
+    pub waiting: bool = false
     /// One bit for each hotkey another program has.
     pub taken: u64 = 0
     /// What a minute takes now, in megabytes, once there is enough to tell.
@@ -592,7 +596,7 @@ pub struct State {
     pub mist: Vec<ui.ImageId> = []
     pub host: u64
     /// The bottle in the header, indexed by Settings.theme().
-    pub crests: [ui.ImageId; 8] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
+    pub crests: [ui.ImageId; 9] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()]
     /// One of the screen's pixels, or two of a fine one's, in points.
     pub hair: f32 = 1.0
     /// Whether the window fills the screen.
@@ -696,6 +700,8 @@ pub struct State {
     /// Whether the games that can be given settings of their own are listed.
     pub adding_profile: bool = false
     pub microphones: Vec<win.Microphone> = []
+    /// The programs that played sound since the window was opened, and those that are left out.
+    pub programs: Vec<win.Sounding> = []
     /// Local graphics adapters for the Selected GPU control, in DXGI's order.
     pub adapters: Vec<win.Adapter> = []
     /// Total physical memory, when the welcome page asks for it.
@@ -748,6 +754,10 @@ pub struct State {
     /// When they were last looked up.
     pub listed: i64 = 0
     pub updating: bool = false
+    /// Whether the user waits for a look for updates, and what came of it. Said beside the key that asks for it.
+    pub checking: bool = false
+    pub checked: str = ""
+    pub check_failed: bool = false
     /// Whether an update should be installed as soon as it is found.
     pub eager: bool = false
     /// Whether the voice model is there, or on its way.
@@ -760,13 +770,14 @@ pub struct State {
     pub elder_small: u64 = 0
     pub cloud_big: u64 = 0
     pub cloud_small: u64 = 0
-    /// Of Séance, Flashpoint, Rimebound and Liberty.
-    pub games_big: [u64; 4] = [0, 0, 0, 0]
-    pub games_small: [u64; 4] = [0, 0, 0, 0]
+    /// Of Séance, Flashpoint, Rimebound, Liberty and Watchpoint.
+    pub games_big: [u64; 5] = [0, 0, 0, 0, 0]
+    pub games_small: [u64; 5] = [0, 0, 0, 0, 0]
     pub vial_big: u64 = 0
     pub vial_small: u64 = 0
     pub fetched: u64 = 0
     pub looked: i64 = 0
+    pub rest: Rest = Rest {}
     pub pixels: Vec<u8> = []
     /// Keeps the open clip's player going while the window is busy.
     pub pulse: win.Pulse = win.Pulse {}
@@ -949,236 +960,10 @@ pub fn State.profile_game(s: State, item: Item) -> Option<(str, str)> {
     .None
 }
 
-/// The most clips joined into one video at once.
-pub const JOIN_MOST: u64 = clip.RECAP_MOST
-
-/// Why this many clips cannot be joined, if they cannot.
-pub fn join_notice(count: u64) -> Option<str> {
-    if count > JOIN_MOST { .Some("At most 50 clips can be joined") } else { .None }
-}
-
-/// Why the join panel cannot join what is left, or empty when it can.
-pub fn join_why(count: u64) -> str {
-    if count == 0 { return "No clips are left" }
-    if count == 1 { return "Only one clip is left" }
-    if join_notice(count) is .Some(why) { return why }
-    ""
-}
-
-/// How long one row of the join panel is, from what is kept of its clip.
-pub fn join_length(row: JoinRow) -> f64 { std.num.max(row.to - row.from, 0.0) }
-
-/// Roughly how large one row's part of the joined file will be.
-pub fn join_estimate(row: JoinRow) -> u64 {
-    if row.seconds <= 0.0 { return row.bytes }
-    let share = std.num.clamp(join_length(row) / row.seconds, 0.0, 1.0)
-    (row.bytes.to_f64() * share).to_u64()
-}
-
-/// The whole length of the joined parts, and roughly how large the file will be.
-pub fn join_total(rows: [JoinRow]) -> f64 {
-    let total: f64 = 0.0
-    for row in rows { total += join_length(row) }
-    total
-}
-
-/// Videos of the same size are mostly copied as they are; of different ones, all are made anew at the rate for that.
-pub fn join_bytes(rows: [JoinRow]) -> u64 {
-    if rows.len() > 1 && rows.any({ r => r.w != rows[0].w || r.h != rows[0].h }) && !rows.any({ r => r.w == 0 || r.h == 0 }) {
-        let (w, h) = clip.join_canvas([(r.w, r.h) for r in rows].view_of())
-        let bps = clip.join_video_bps(w, h, 60).to_u64() + clip.UPRIGHT_AUDIO_BPS.to_u64()
-        return (bps.to_f64() * join_total(rows) / 8.0).to_u64()
-    }
-    let total: u64 = 0
-    for row in rows { total += join_estimate(row) }
-    total
-}
-
-/// The selected clips that are videos, oldest saved first. Screenshots are left out.
-pub fn State.join_items(s: State) -> Vec<Item> {
-    let paths = s.targets()
-    let out: Vec<Item> = []
-    for i in s.all_items {
-        if i.video && paths.any({ p => p == i.path }) && !out.any({ x => x.path == i.path }) { out.push(i.clone()) }
-    }
-    out.sort_by_key({ i => i.saved })
-    out
-}
-
-pub fn State.join_count(s: State) -> u64 { s.join_items().len() }
-
-/// The parts of the selected videos to join, oldest saved first, each with its kept trim.
-pub fn State.join_parts(s: State) -> Vec<JoinPart> {
-    let out: Vec<JoinPart> = []
-    for item in s.join_items() {
-        let (from, to) = cut_of(s.cuts, item.path, item.seconds) ?? (0.0, item.seconds)
-        out.push(JoinPart { path: item.path.clone(), from, to })
-    }
-    out
-}
-
-/// The selected clips that are videos, in list order, with screenshots left out.
-pub fn State.smaller_items(s: State) -> Vec<Item> {
-    let paths = s.targets()
-    let out: Vec<Item> = []
-    for i in s.all_items {
-        if i.video && paths.any({ p => p == i.path }) && !out.any({ x => x.path == i.path }) { out.push(i.clone()) }
-    }
-    out
-}
-
-pub fn State.smaller_count(s: State) -> u64 { s.smaller_items().len() }
-
 /// Whether something is asked or typed over the page. The keys of what is behind it are off meanwhile.
 pub fn State.asks(s: State) -> bool {
     s.doomed.len() > 0 || s.naming.is_some() || s.tagging.is_some() || s.recapping.is_some() || s.joining.is_some() || s.choosing_highlights.is_some()
         || s.asking_smaller.is_some() || s.asking_slow.is_some() || s.asking_levels.is_some() || s.upload_asks()
-}
-
-/// What the window says when a copy or a joined clip was made, of `count` clips.
-priv fn export_made(kind: ExportKind, bytes: u64, count: u64) -> str {
-    let size = size_name(bytes)
-    match kind {
-        .Discord => "Exported for Discord (${size})"
-        .Smaller => "Saved the smaller copy (${size})"
-        .Upright => "Saved the upright clip (${size})"
-        .Cover => "Saved the covered copy (${size})"
-        .Slow => "Saved the slow copy (${size})"
-        .Levels => "Saved the sound levels copy (${size})"
-        .Recap => "Saved the recap (${size})"
-        .Join => "Joined ${count} clips (${size})"
-    }
-}
-
-priv fn export_stopped(kind: ExportKind) -> str {
-    match kind {
-        .Discord => "Discord export cancelled"
-        .Smaller => "Making smaller cancelled"
-        .Upright => "Saving upright clip cancelled"
-        .Cover => "Saving covered copy cancelled"
-        .Slow => "Slow motion cancelled"
-        .Levels => "Sound levels cancelled"
-        .Recap => "Recap cancelled"
-        .Join => "Join cancelled"
-    }
-}
-
-/// What the window says when making smaller copies ends.
-pub fn smaller_report(made: u64, total: u64, saved: u64, failed: u64, first_why: str) -> str {
-    if made == 0 && failed == 1 && first_why.len() > 0 { return first_why.clone() }
-    let text = if made == 0 { "No smaller copies made" }
-        else if made == 1 && total == 1 { "Saved the smaller copy, ${size_name(saved)} smaller" }
-        else { "Made ${made} of ${total} smaller, ${size_name(saved)} smaller" }
-    if failed > 0 && first_why.len() > 0 { text = "${text} · ${failed} not made: ${first_why}" }
-    else if failed > 0 { text = "${text} · ${failed} not made" }
-    text
-}
-
-/// Opens the question that asks how much smaller the chosen videos should be made.
-priv fn State.open_smaller(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let items = s.smaller_items()
-    if items.len() == 0 { return }
-    let parts: Vec<SmallerPart> = Vec.with_capacity(items.len())
-    let sources: Vec<clip.SmallerSource> = Vec.with_capacity(items.len())
-    let total: u64 = 0
-    for item in items {
-        let folder = s.save_folder(item)
-        parts.push(SmallerPart { path: item.path.clone(), bytes: item.bytes, seconds: item.seconds, folder })
-        sources.push(clip.SmallerSource {
-            bytes: item.bytes, seconds: item.seconds, w: item.w, h: item.h, fps: 60,
-            audio_bps: clip.SMALLER_AUDIO_BPS
-        })
-        total += item.bytes
-    }
-    let offers = clip.smaller_offers_1080p(sources.view_of())
-    s.asking_smaller = .Some(SmallerAsk { parts, sources, total_bytes: total, choice: .Half, offers_1080p: offers })
-    s.pause()
-    s.dirty = true
-}
-
-/// Starts making the smaller copies the question asked for, if there is room on the disk for
-/// them with a gigabyte to spare.
-priv fn State.start_smaller(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let .Some(taken) = std.mem.take(mut s.asking_smaller) else { return }
-    let a = move taken
-    if a.parts.len() == 0 { return }
-    let choice = a.choice
-    let need = clip.smaller_total(a.sources.view_of(), choice)
-    let folders: Vec<str> = []
-    for i in 0..a.parts.len() {
-        let dir = if a.parts[i].folder.len() > 0 { a.parts[i].folder.clone() } else { win.folder_of(a.parts[i].path.clone()) }
-        if !folders.any({ f => f == dir }) { folders.push(dir) }
-    }
-    for dir in folders {
-        if !clip.smaller_room(win.room(dir), need) {
-            s.say("Not enough free space to make smaller copies")
-            return
-        }
-    }
-    let title = ""
-    for i in s.all_items { if i.path == a.parts[0].path { title = i.heading() } }
-    if title.len() == 0 { title = clip.stem_of(a.parts[0].path.clone()) }
-    let count = a.parts.len().to_u32()
-    d.begin_export()
-    d.add(.Smaller { parts: a.parts, choice })
-    s.waiting += 1
-    s.exporting = .Some(ExportWork { title, kind: .Smaller, at: if count > 1 { 1 } else { 0 }, total: count })
-    s.dirty = true
-}
-
-/// Opens the question that asks at what speed to slow the open clip's trimmed part.
-priv fn State.open_slow(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let .Some(o) = s.open else { return }
-    if !o.item.video { return }
-    let key = slow_start(o.item.path.clone(), o.from)
-    s.asking_slow = .Some(SlowAsk {
-        path: o.item.path.clone(), from: o.from, to: o.to, key_from: key
-        fps: clip.usual_rate(o.frame_sec), choice: .Half
-        folder: s.save_folder(o.item), title: o.item.heading()
-    })
-    s.pause()
-    s.dirty = true
-}
-
-/// Starts saving the slowed copy the question asked for in the worker.
-priv fn State.start_slow(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let .Some(taken) = std.mem.take(mut s.asking_slow) else { return }
-    let a = move taken
-    if a.path.len() == 0 { return }
-    d.begin_export()
-    d.add(.Slow { path: a.path, from: a.from, to: a.to, choice: a.choice, folder: a.folder })
-    s.waiting += 1
-    s.exporting = .Some(ExportWork { title: a.title, kind: .Slow })
-    s.dirty = true
-}
-
-/// Opens the question that asks how loud to make the game and microphone in the trimmed part.
-priv fn State.open_levels(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let .Some(o) = s.open else { return }
-    if !o.item.video || !o.multi_audio { return }
-    s.asking_levels = .Some(LevelsAsk {
-        path: o.item.path.clone(), from: o.from, to: o.to
-        // One that is off is not heard, so it begins at nothing.
-        levels: clip.Levels { game: if o.keep_game { clip.LEVEL_DEFAULT } else { 0 }, voice: if o.keep_voice { clip.LEVEL_DEFAULT } else { 0 } }
-        folder: s.save_folder(o.item), title: o.item.heading()
-    })
-    s.pause()
-    s.dirty = true
-}
-
-/// Starts saving the sound levels copy the question asked for in the worker.
-priv fn State.start_levels(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let .Some(taken) = std.mem.take(mut s.asking_levels) else { return }
-    let a = move taken
-    if a.path.len() == 0 || a.levels.unchanged() { return }
-    d.begin_export()
-    d.add(.Levels { path: a.path, from: a.from, to: a.to, levels: a.levels, folder: a.folder })
-    s.waiting += 1
-    s.exporting = .Some(ExportWork { title: a.title, kind: .Levels })
-    s.dirty = true
 }
 
 pub const PROFILE_GAMES_MOST: u64 = 8
@@ -1298,6 +1083,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
+            s.forget_check()
             if s.page == .Performance { s.leave_performance() }
             let last = if s.open is .Some(o) { o.item.path.clone() } else { "" }
             s.close_clip()
@@ -1375,7 +1161,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
-        .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.unfolded = []; s.settings_tab = std.num.min(tab, TAB_ABOUT); s.keep_sample() }
+        .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.unfolded = []; s.forget_check(); s.settings_tab = std.num.min(tab, TAB_ABOUT); s.keep_sample(); if s.settings_tab == TAB_AUDIO { s.listen() } }
         .Unfold { what } => s.toggle_fold(what)
         .Known { index } => s.known_open = if s.known_open == .Some(index) { .None } else { .Some(index) }
         .Trim => {
@@ -1606,6 +1392,10 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             if s.page == .Settings { s.unfold(.Hotkey { index: s.settings.hotkeys.len() - 1 }) }
             s.start_choosing(.Hotkey { index: s.settings.hotkeys.len() - 1 })
         }
+        .LeaveOut { program, name } => {
+            clip.turn_left_out(mut s.settings.left_out, program, name)
+            s.save_settings()
+        }
         .PickMicrophone(index) => {
             s.settings.microphone_id = if index is .Some(i) { if i < s.microphones.len() { s.microphones[i].id.clone() } else { "" } } else { "" }
             s.save_settings()
@@ -1661,8 +1451,8 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.reload_troubles()
             s.say(if win.copy_text(diagnostic_summary(s)) { "Diagnostics copied" } else { "Could not copy diagnostics. Try again." })
         }
-        .Check => { d.add(.Check { asked: true }); s.waiting += 1; s.say("Checking for updates") }
-        .Update => if !s.updating { if s.release is .Some(r) { d.add(.Fetch { release: r.clone() }); s.updating = true; s.waiting += 1 } }
+        .Check => if !s.checking && !s.updating { d.add(.Check { asked: true }); s.waiting += 1; s.checking = true; s.tell_update("Checking for updates", false) }
+        .Update => if !s.updating { if s.release is .Some(r) { d.add(.Fetch { release: r.clone() }); s.updating = true; s.checked = ""; s.check_failed = false; s.waiting += 1 } }
         .FetchModel => s.want_model(d)
         .Search(change) => {
             let before = s.narrow.words.value.clone()
@@ -1730,8 +1520,8 @@ pub fn State.load_window_icons(mut s: State) needs { win.Os } {
     s.elder_small = win.icon_from_png(ELDER_SMALL, small)
     s.cloud_big = win.icon_from_png(CLOUD_BIG, big)
     s.cloud_small = win.icon_from_png(CLOUD_SMALL, small)
-    s.games_big = [win.icon_from_png(SEANCE_BIG, big), win.icon_from_png(FLASHPOINT_BIG, big), win.icon_from_png(RIMEBOUND_BIG, big), win.icon_from_png(LIBERTY_BIG, big)]
-    s.games_small = [win.icon_from_png(SEANCE_SMALL, small), win.icon_from_png(FLASHPOINT_SMALL, small), win.icon_from_png(RIMEBOUND_SMALL, small), win.icon_from_png(LIBERTY_SMALL, small)]
+    s.games_big = [win.icon_from_png(SEANCE_BIG, big), win.icon_from_png(FLASHPOINT_BIG, big), win.icon_from_png(RIMEBOUND_BIG, big), win.icon_from_png(LIBERTY_BIG, big), win.icon_from_png(WATCHPOINT_BIG, big)]
+    s.games_small = [win.icon_from_png(SEANCE_SMALL, small), win.icon_from_png(FLASHPOINT_SMALL, small), win.icon_from_png(RIMEBOUND_SMALL, small), win.icon_from_png(LIBERTY_SMALL, small), win.icon_from_png(WATCHPOINT_SMALL, small)]
     s.vial_big = win.icon_from_png(VIAL_WIN_BIG, big)
     s.vial_small = win.icon_from_png(VIAL_WIN_SMALL, small)
 }
@@ -1765,6 +1555,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
         }
         .Marks => s.settings.marks = !s.settings.marks
         .OpenAfter => s.settings.open_after = !s.settings.open_after
+        .OnlyGames => s.settings.only_games = !s.settings.only_games
         .AutoRecord => { s.settings.auto_record = !s.settings.auto_record; s.ask_disk(d) }
         .RecordSpace(v) => { s.settings.record_space = v; s.ask_disk(d); s.refresh_storage() }
         .AutoClip => { s.settings.auto_clip = !s.settings.auto_clip; s.want_model(d) }
@@ -1861,71 +1652,9 @@ priv fn State.change_profile(mut s: State, index: u64, change: |mut clip.Profile
     s.settings.profiles[index] = p
 }
 
-/// Shows the clips of another folder as well. True when it is a folder that can be added.
-priv fn State.add_folder(mut s: State, d: Desk, folder: str) -> bool needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    let why = clip.folder_add(s.folder(), s.settings.other_folders.view_of(), folder.clone())
-    if why != .Accepted { s.say(clip.folder_refusal(why)); return false }
-    s.settings.other_folders.push(clip.tidy_folder(folder))
-    s.save_settings()
-    s.say("Added the folder.")
-    s.ask_others(d)
-    true
-}
-
-/// Deletes what the user agreed to.
-priv fn State.delete(mut s: State, d: Desk) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    let doomed = std.mem.take(mut s.doomed)
-    if doomed.len() == 0 { return }
-    // The clip after an open one takes its place, or the one before it.
-    let next = Option<Item>.None
-    let here = Option<Item>.None
-    if s.page == .Clip { if s.open is .Some(o) {
-        here = .Some(o.item.clone())
-        for forward in [true, false] { if next.is_none() { if beside(s.items, o.item, forward, s.full.on) is .Some(k) { next = .Some(s.items[k].clone()) } } }
-    } }
-    // The player holds the file open.
-    if next.is_some() { s.shut_clip() } else { s.close_clip() }
-    if next.is_none() { s.page = .Clips }
-    s.selected = []
-    let said = if doomed.len() == 1 { "Moved to the recycle bin" } else { "Moved ${doomed.len()} files to the recycle bin" }
-    let went = win.recycle(doomed)
-    // Of several, some may have gone and some not. What is known of a file stays as long as the file does.
-    let lost: Vec<str> = [p.clone() for p in doomed if went || !still_there(p)]
-    s.forget_gone(lost)
-    s.say(if went { said } else if doomed.len() == 1 { "Could not delete it" } else { "Could not delete all of them" })
-    if (if went { next } else if next.is_some() { here } else { Option<Item>.None }) is .Some(i) { s.open_item(d, i, true) }
-    s.rescan(d)
-}
-
-priv fn still_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true } }
-
-/// Drops what was kept about files that are no longer there: trims, stars, tags, sessions and answers.
-priv fn State.forget_gone(mut s: State, gone: [str]) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    if gone.len() == 0 { return }
-    for p in gone { note_cut(mut s.cuts, p, 0.0, 0.0, 0.0) }
-    save_cuts(s.cuts)
-    let keys: Vec<str> = [s.star_key_of(p) for p in gone]
-    if s.stars.any({ k => keys.any({ g => g == k }) }) { s.stars = [k.clone() for k in s.stars if !keys.any({ g => g == k })]; let _ = win.save_stars(s.stars) }
-    if s.tags_ok && s.tags.any({ c => keys.any({ k => k == c.key }) }) {
-        s.tags = clip.remove_keys(s.tags, keys)
-        let _ = win.save_tags(s.tags)
-    }
-    if s.sessions_ok && s.sessions.any({ e => keys.any({ k => k == e.key }) }) {
-        s.sessions = clip.pass_session_edits(plays_for(s, s.all_items), s.sessions, keys)
-        let _ = win.save_sessions(s.sessions)
-    }
-    if s.picks_ok && s.picks.any({ p => keys.any({ k => k == p.key }) }) {
-        s.picks = clip.forget_pick_keys(s.picks, keys)
-        let _ = win.save_picks(s.picks)
-    }
-    s.own_items = [i.clone() for i in s.own_items if !gone.any({ p => p == i.path })]
-    s.other_items = [i.clone() for i in s.other_items if !gone.any({ p => p == i.path })]
-    s.join_drop(gone)
-}
-
-/// Has the timeline's pictures for the theme, before anything is drawn with them. Vial and Liberty use static tiles.
+/// Has the timeline's pictures for the theme, before anything is drawn with them. Vial and Liberty use static tiles, and Watchpoint is drawn.
 pub fn State.ready_mist(mut s: State) needs { ui.WindowHost } {
-    if s.host != 0 && !s.settings.vial_style && s.settings.theme() != 7 && s.mist.is_empty() { s.mist = load_mist(s.host, s.settings.theme()) }
+    if s.host != 0 && !s.settings.vial_style && s.settings.theme() < 7 && s.mist.is_empty() { s.mist = load_mist(s.host, s.settings.theme()) }
 }
 
 pub fn State.with_open(mut s: State, f: |mut Opened| -> ()) {
@@ -2083,7 +1812,7 @@ fn State.save_settings(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
     if win.save_settings(s.settings.clone()) { let _ = win.ask(win.ASK_RELOAD, 0, 0) } else { s.say("Could not save the settings") }
 }
 
-priv fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
+fn State.rescan(mut s: State, d: Desk) needs { win.Os, std.Unsafe } { d.add(.Scan { folder: s.folder() }); s.waiting += 1 }
 
 /// Keeps only the other folders in `kept` in the list's other clips and their counts.
 priv fn State.keep_other_folders(mut s: State, kept: [str]) {
@@ -2092,7 +1821,7 @@ priv fn State.keep_other_folders(mut s: State, kept: [str]) {
 }
 
 /// Asks the other-folder task to look again, making this answer the one that counts.
-priv fn State.ask_others(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.WindowHost } {
+fn State.ask_others(mut s: State, d: Desk) needs { win.Os, std.Unsafe, ui.WindowHost } {
     s.other_seq += 1
     s.other_waiting = s.settings.other_folders.len() > 0
     if s.settings.other_folders.len() == 0 {
@@ -2181,7 +1910,7 @@ pub fn State.apply_filter(mut s: State) {
 
 /// Works out the sessions of the clips that are shown. What the user decided is about all clips, so
 /// in a narrowed list two are in one session only when they are in the whole one.
-priv fn State.group_list(mut s: State) {
+fn State.group_list(mut s: State) {
     let shown = plays_for(s, s.items)
     s.evenings = if s.narrow.any() && s.sessions.len() > 0 {
         clip.evenings_with(shown, clip.shown_session_edits(plays_for(s, s.all_items), s.sessions, shown))
@@ -2190,7 +1919,7 @@ priv fn State.group_list(mut s: State) {
 }
 
 /// The session the clip at `index` is in, or nothing when it is not in the list.
-priv fn State.session_place(s: State, index: u64) -> Option<SessionPlace> {
+fn State.session_place(s: State, index: u64) -> Option<SessionPlace> {
     if index >= s.items.len() { return .None }
     let made: Vec<clip.Evening> = if s.evenings.len() == 0 { clip.evenings_with(plays_for(s, s.items), s.sessions) } else { [] }
     let groups: [clip.Evening] = if s.evenings.len() > 0 { s.evenings } else { made }
@@ -2224,383 +1953,6 @@ priv fn State.look_again(mut s: State) {
     s.asked = .None
 }
 
-/// Gives these a star, or takes it from them when all have one.
-priv fn State.star(mut s: State, paths: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    if paths.len() == 0 { return }
-    let all = true
-    for p in paths { if !s.starred(p) { all = false } }
-    let before = s.stars.clone()
-    let keys: Vec<str> = [s.star_key_of(p) for p in paths]
-    let left: Vec<str> = [k.clone() for k in s.stars if !keys.any({ g => g == k })]
-    if !all { for k in keys { left.push(k.clone()) } }
-    s.stars = left
-    // The recorder deletes what has no star.
-    if !win.save_stars(s.stars) { s.stars = before; s.say("Could not save the star"); return }
-    s.stars_ok = true
-    if s.narrow.sort == .Starred || s.narrow.going {
-        s.apply_filter()
-        s.asked = .None
-        s.selected = [p.clone() for p in s.selected if s.items.any({ i => i.path == p })]
-    } else {
-        s.refresh_storage()
-    }
-    s.refresh_recap_days()
-}
-
-/// What is said when the tags file could not be read.
-pub const TAGS_UNREAD: str = "Your tags could not be read, so Phial will not change them."
-
-/// What is said when the reaction picks file could not be read.
-pub const PICKS_UNREAD: str = "Your reaction picks could not be read, so Phial will not change them."
-
-/// Records what the user said of an auto clip saved for a reaction. Nothing about the clip changes.
-priv fn State.pick(mut s: State, path: str, good: bool) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    if !s.picks_ok { s.say(PICKS_UNREAD); return }
-    let kind = Option<clip.Reaction>.None
-    for i in s.all_items { if i.path == path { kind = clip.reaction_of(i.auto) } }
-    if kind.is_none() { for i in s.items { if i.path == path { kind = clip.reaction_of(i.auto) } } }
-    let .Some(k) = kind else { return }
-    let before = s.picks.clone()
-    s.picks = clip.choose_pick(s.picks, s.star_key_of(path), k, good, win.unix_time())
-    if !win.save_picks(s.picks) {
-        s.picks = before
-        s.say("Could not save your pick")
-    }
-}
-
-/// What is said when the session changes file could not be read.
-pub const SESSIONS_UNREAD: str = "Your session changes could not be read, so Phial will not change them."
-
-/// Opens the tags panel for these clips, unless the tags file could not be read.
-pub fn State.open_tags(mut s: State, paths: Vec<str>) {
-    if paths.len() == 0 { return }
-    if !s.tags_ok { s.say(TAGS_UNREAD); return }
-    s.tagging = .Some(Tagging { paths: paths.clone() })
-}
-
-priv fn State.item_index(s: State, path: str) -> Option<u64> {
-    for i in 0..s.items.len() { if s.items[i].path == path { return .Some(i) } }
-    .None
-}
-
-/// Writes the decisions, and keeps them only when they were saved.
-priv fn State.save_session_edits(mut s: State, next: Vec<clip.SessionEdit>, failed: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    if !win.save_sessions(next) { s.say(failed); return }
-    s.sessions = next.clone()
-    s.group_list()
-}
-
-priv fn State.session_split(mut s: State, targets: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    if targets.len() != 1 { return }
-    let path = targets[0].clone()
-    let .Some(index) = s.item_index(path.clone()) else { return }
-    let .Some(place) = s.session_place(index) else { return }
-    if index + 1 >= place.end { return }
-    if !s.sessions_ok { s.say(SESSIONS_UNREAD); return }
-    let key = s.star_key_of(path)
-    s.save_session_edits(clip.set_session_edit(s.sessions, key, true), "Could not save the session changes")
-}
-
-priv fn State.session_join(mut s: State, targets: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    if targets.len() != 1 { return }
-    let path = targets[0].clone()
-    let .Some(index) = s.item_index(path) else { return }
-    let .Some(place) = s.session_place(index) else { return }
-    if !place.older_same || place.end >= s.items.len() { return }
-    if !s.sessions_ok { s.say(SESSIONS_UNREAD); return }
-    let start_path = s.items[place.end - 1].path.clone()
-    let key = s.star_key_of(start_path)
-    s.save_session_edits(clip.set_session_edit(s.sessions, key, false), "Could not save the session changes")
-}
-
-priv fn State.session_undo(mut s: State, targets: Vec<str>) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    if targets.len() != 1 { return }
-    let path = targets[0].clone()
-    let .Some(index) = s.item_index(path) else { return }
-    let .Some(place) = s.session_place(index) else { return }
-    if !place.edited { return }
-    if !s.sessions_ok { s.say(SESSIONS_UNREAD); return }
-    let keys: Vec<str> = []
-    for i in place.first..place.end { keys.push(s.star_key_of(s.items[i].path.clone())) }
-    // The clip just newer can have started this session off from its own.
-    if place.first > 0 {
-        let newer = s.star_key_of(s.items[place.first - 1].path.clone())
-        if clip.session_edit_at(s.sessions, newer.clone()) is .Some(true) { keys.push(newer) }
-    }
-    let next = clip.remove_session_edits(s.sessions, keys)
-    if next.len() == s.sessions.len() { return }
-    s.save_session_edits(next, "Could not save the session changes")
-}
-
-/// What the recap needs to know of each clip in the list, without opening any file.
-priv fn State.recap_sources(s: State, with_heading: bool) -> Vec<clip.RecapSource> {
-    let out: Vec<clip.RecapSource> = Vec.with_capacity(s.all_items.len())
-    for i in s.all_items {
-        let trim = cut_of(s.cuts, i.path, i.seconds)
-        let heading = if with_heading { i.heading() } else { "" }
-        out.push(clip.RecapSource {
-            path: i.path.clone(), source: i.source.clone(), video: i.video, saved: i.saved, seconds: i.seconds
-            marks: i.marks.clone(), taped: i.taped, other: i.other, heading, starred: s.starred(i.path), trim
-        })
-    }
-    out
-}
-
-/// Works out which days have at least two moments, cheaply, whenever the list changes.
-pub fn State.refresh_recap_days(mut s: State) {
-    let src = s.recap_sources(false)
-    s.recap_days = clip.days_with_recap(src.view_of(), s.zone)
-}
-
-/// Opens the recap panel of a day, working out its moments from what the list already knows.
-priv fn State.open_recap(mut s: State, day: i64) {
-    let src = s.recap_sources(true)
-    let all = clip.day_moments(src.view_of(), s.zone, day)
-    if all.len() < 2 { s.refresh_recap_days(); return }
-    let chosen = clip.recap_choose(all.view_of(), 1)
-    s.recapping = .Some(Recapping { day, length: 1, all, chosen })
-}
-
-priv fn State.recap_length(mut s: State, choice: u32) {
-    let .Some(open) = std.mem.take(mut s.recapping) else { return }
-    let r = move open
-    r.length = std.num.min(choice, 3)
-    r.chosen = clip.recap_choose(r.all.view_of(), r.length)
-    r.scroll = 0.0
-    s.recapping = .Some(move r)
-}
-
-priv fn State.recap_toggle(mut s: State, key: str) {
-    let .Some(open) = std.mem.take(mut s.recapping) else { return }
-    let r = move open
-    if r.off.any({ k => k == key }) {
-        r.off = [k.clone() for k in r.off if k != key]
-    } else { r.off.push(key.clone()) }
-    s.recapping = .Some(move r)
-}
-
-priv fn State.recap_scroll(mut s: State, by: f32) {
-    let .Some(open) = std.mem.take(mut s.recapping) else { return }
-    let r = move open
-    let total = r.chosen.len().to_f32() * RECAP_ROW_H
-    let most = std.num.max(total - RECAP_LIST_H, 0.0)
-    r.scroll = std.num.clamp(r.scroll + by, 0.0, most)
-    s.recapping = .Some(move r)
-}
-
-/// Saves the chosen moments of the open recap as `Recap <yyyy-mm-dd>.mp4` in `Recap` under
-/// Phial's own clips folder, through the join export and its strip.
-priv fn State.start_recap(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let .Some(open) = std.mem.take(mut s.recapping) else { return }
-    let r = move open
-    let parts: Vec<JoinPart> = Vec.with_capacity(r.chosen.len())
-    for m in r.chosen {
-        let key = clip.moment_key(m.clone())
-        if r.off.any({ k => k == key }) { continue }
-        parts.push(JoinPart { path: m.path.clone(), from: m.from.to_f64() / 10_000_000.0, to: m.to.to_f64() / 10_000_000.0 })
-    }
-    if parts.len() < 2 {
-        s.recapping = .Some(move r)
-        s.say("Choose at least two moments to save a recap")
-        return
-    }
-    let folder = "${s.folder()}\\Recap"
-    let name = "Recap ${clip.date_name(r.day)}"
-    let title = clip.recap_title(r.day, day_of(s.today, s.zone))
-    d.begin_export()
-    d.add(.Join { parts, folder, name: name.clone() })
-    s.waiting += 1
-    s.exporting = .Some(ExportWork { title, kind: .Recap })
-}
-
-priv fn State.add_tag(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let .Some(open) = std.mem.take(mut s.tagging) else { return }
-    let t = move open
-    if !s.tags_ok {
-        t.said = TAGS_UNREAD.clone()
-        s.tagging = .Some(move t)
-        return
-    }
-    let before = s.tags.clone()
-    let next: Option<Vec<clip.TagClip>> = .None
-    let why = ""
-    try { next = .Some(clip.add_tag(s.tags, s.keys_of(t.paths), t.field.value)?) } catch {
-        clip.TagIssue.Empty => why = clip.TagIssue.Empty.why()
-        clip.TagIssue.Long => why = clip.TagIssue.Long.why()
-        clip.TagIssue.Comma => why = clip.TagIssue.Comma.why()
-        clip.TagIssue.ClipFull => why = clip.TagIssue.ClipFull.why()
-        clip.TagIssue.AllFull => why = clip.TagIssue.AllFull.why()
-    }
-    if why.len() > 0 {
-        t.said = why
-        s.tagging = .Some(move t)
-        return
-    }
-    let .Some(added) = move next else { s.tagging = .Some(move t); return }
-    s.tags = move added
-    if !win.save_tags(s.tags) {
-        s.tags = before
-        t.said = "Could not save the tags."
-        s.tagging = .Some(move t)
-        return
-    }
-    t.field.set("")
-    t.said = ""
-    s.tagging = .Some(move t)
-    if s.narrow.tag.len() > 0 || s.narrow.going { s.apply_filter() }
-}
-
-priv fn State.toggle_tag(mut s: State, word: str) needs { win.Os, std.Unsafe, std.sys.Fs } {
-    let .Some(open) = std.mem.take(mut s.tagging) else { return }
-    let t = move open
-    if !s.tags_ok {
-        t.said = TAGS_UNREAD.clone()
-        s.tagging = .Some(move t)
-        return
-    }
-    let before = s.tags.clone()
-    let next: Option<Vec<clip.TagClip>> = .None
-    let why = ""
-    try { next = .Some(clip.toggle_tag(s.tags, s.keys_of(t.paths), word)?) } catch {
-        clip.TagIssue.Empty => why = clip.TagIssue.Empty.why()
-        clip.TagIssue.Long => why = clip.TagIssue.Long.why()
-        clip.TagIssue.Comma => why = clip.TagIssue.Comma.why()
-        clip.TagIssue.ClipFull => why = clip.TagIssue.ClipFull.why()
-        clip.TagIssue.AllFull => why = clip.TagIssue.AllFull.why()
-    }
-    if why.len() > 0 {
-        t.said = why
-        s.tagging = .Some(move t)
-        return
-    }
-    let .Some(changed) = move next else { s.tagging = .Some(move t); return }
-    s.tags = move changed
-    if !win.save_tags(s.tags) {
-        s.tags = before
-        t.said = "Could not save the tags."
-        s.tagging = .Some(move t)
-        return
-    }
-    t.said = ""
-    s.tagging = .Some(move t)
-    if s.narrow.tag.len() > 0 || s.narrow.going { s.apply_filter() }
-}
-
-/// Gives a file another name in its folder.
-priv fn State.rename(mut s: State, d: Desk, path: str, wanted: str) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    if wanted.trim().len() == 0 { return }
-    let name = clip.file_name(wanted)
-    let ending = path[path.len() - 4..path.len()].clone()
-    let new = "${win.folder_of(path)}\\${name}${ending}"
-    if new == path { return }
-    let taken = try { std.sys.Fs.exists(new)? } catch { std.sys.IoError { .. } => true }
-    if taken && std.text.ascii_lower_str(new) != std.text.ascii_lower_str(path) { s.say("There is already a file called ${name}"); return }
-    // The player holds the file open.
-    let was_open = if s.open is .Some(o) { o.item.path == path } else { false }
-    if was_open { s.close_clip() }
-    let before_tags = s.tags.clone()
-    let before_sessions = s.sessions.clone()
-    let old_key = s.star_key_of(path)
-    let new_key = s.star_key_of(new)
-    let moved_tags = s.tags_ok && old_key != new_key && clip.tags_for_key(s.tags, old_key).len() > 0
-    let moved_sessions = s.sessions_ok && old_key != new_key && clip.session_edit_at(s.sessions, old_key).is_some()
-    // The tags are under the new name before the file is, so the recorder never finds it without.
-    if moved_tags {
-        let copied = clip.copy_tags(s.tags, old_key, new_key)
-        if !win.save_tags(copied) { s.say("Could not save the tags"); return }
-        s.tags = copied
-    }
-    let before_picks = s.picks.clone()
-    let moved_picks = s.picks_ok && old_key != new_key && clip.pick_for_key(s.picks, old_key).is_some()
-    if moved_picks {
-        let copied = clip.copy_pick_key(s.picks, old_key, new_key)
-        if !win.save_picks(copied) {
-            if moved_tags { s.tags = before_tags; let _ = win.save_tags(s.tags) }
-            s.say("Could not save your pick")
-            return
-        }
-        s.picks = copied
-    }
-    if moved_sessions {
-        let copied = clip.copy_session_edits(s.sessions, old_key, new_key)
-        if !win.save_sessions(copied) {
-            if moved_tags { s.tags = before_tags; let _ = win.save_tags(s.tags) }
-            if moved_picks { s.picks = before_picks; let _ = win.save_picks(s.picks) }
-            s.say("Could not save the session changes")
-            return
-        }
-        s.sessions = copied
-    }
-    let starred = s.starred(path)
-    // The star is there before the file is, so the recorder never finds one without the other.
-    if starred { s.stars.push(new_key.clone()); let _ = win.save_stars(s.stars) }
-    let done = try { std.sys.Fs.rename(path, new)?; true } catch { std.sys.IoError { .. } => false }
-    let now = if done { new.clone() } else { path.clone() }
-    if moved_tags {
-        if done {
-            s.tags = clip.remove_keys(s.tags, [old_key.clone()])
-            let _ = win.save_tags(s.tags)
-        } else {
-            s.tags = before_tags
-            let _ = win.save_tags(s.tags)
-        }
-    }
-    if moved_picks {
-        if done {
-            s.picks = clip.drop_pick_key(s.picks, old_key)
-            let _ = win.save_picks(s.picks)
-        } else {
-            s.picks = before_picks
-            let _ = win.save_picks(s.picks)
-        }
-    }
-    if moved_sessions && !done {
-        s.sessions = before_sessions
-        let _ = win.save_sessions(s.sessions)
-    } else if moved_sessions {
-        s.sessions = clip.remove_session_edits(s.sessions, [old_key.clone()])
-    }
-    if starred {
-        let gone = if done { old_key.clone() } else { new_key.clone() }
-        let kept = if done { new_key.clone() } else { old_key.clone() }
-        // Only its case may have changed.
-        if gone != kept { s.stars = [k.clone() for k in s.stars if k != gone]; let _ = win.save_stars(s.stars) }
-    }
-    if done {
-        for i in 0..s.all_items.len() {
-            if s.all_items[i].path == path { s.all_items[i].path = new.clone(); s.all_items[i].name = clip.own_name(s.all_items[i].source, clip.stem_of(new)) }
-        }
-        for i in 0..s.own_items.len() {
-            if s.own_items[i].path == path { s.own_items[i].path = new.clone(); s.own_items[i].name = clip.own_name(s.own_items[i].source, clip.stem_of(new)) }
-        }
-        for i in 0..s.other_items.len() {
-            if s.other_items[i].path == path { s.other_items[i].path = new.clone(); s.other_items[i].name = clip.own_name(s.other_items[i].source, clip.stem_of(new)) }
-        }
-        for i in 0..s.thumbs.len() { if s.thumbs[i].path == path { s.thumbs[i].path = new.clone() } }
-        for i in 0..s.cuts.len() { if s.cuts[i].path == path { s.cuts[i].path = new.clone(); s.cut_changed = true } }
-        for i in 0..s.selected.len() { if s.selected[i] == path { s.selected[i] = new.clone() } }
-        if moved_sessions {
-            let _ = win.save_sessions(s.sessions)
-        }
-        s.prune_join()
-        s.apply_filter()
-        // Trying again is about the file under its new name.
-        if std.mem.take(mut s.uploading) is .Some(open) {
-            let u = move open
-            if u.path == path { u.path = new.clone() }
-            s.uploading = .Some(move u)
-        }
-        s.rescan(d)
-    } else { s.say("Could not rename it. Another program may have it open.") }
-    if was_open {
-        // It may no longer be among those that are shown.
-        let item = Option<Item>.None
-        for i in s.all_items { if i.path == now { item = .Some(i.clone()) } }
-        if item is .Some(i) { s.open_item(d, i, false) } else { s.page = .Clips }
-    }
-}
-
 /// Downloads the voice model if auto clips need it and it is not there.
 priv fn State.want_model(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
     if !clip.any_auto_clip(s.settings) || !s.settings.auto_voice || s.model_loading { return }
@@ -2627,6 +1979,20 @@ pub fn State.made_again(s: State) -> bool {
     s.builds.any({ b => b.pr == m.pr && newer(b.release.version, s.version) })
 }
 
+/// Whether the page is shown that has the key that looks for updates.
+pub fn State.shows_updates(s: State) -> bool { s.page == .Settings && !s.connect && s.settings_tab == TAB_ABOUT }
+
+/// Says how it goes with an update: beside its key when that is on show, and as a message on every other page.
+pub fn State.tell_update(mut s: State, text: str, failed: bool) {
+    s.checked = text.clone()
+    s.check_failed = failed
+    s.dirty = true
+    if !s.shows_updates() { s.say(text) }
+}
+
+/// An answer is old once the page was left. One that is still to come is not.
+pub fn State.forget_check(mut s: State) { if !s.checking { s.checked = ""; s.check_failed = false } }
+
 /// Installs the newest release if there is one, as the tray's menu asks for.
 pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
     // From a dev build there is more than one way to go.
@@ -2635,7 +2001,8 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
     s.eager = true
     d.add(.Check { asked: true })
     s.waiting += 1
-    s.say("Checking for updates")
+    s.checking = true
+    s.tell_update("Checking for updates", false)
 }
 
 /// How long the window may sleep when nobody touches it, in milliseconds.
@@ -2671,6 +2038,7 @@ pub fn State.tick(mut s: State, d: Desk, t: Tube, l: Lens) needs { win.Os, win.F
     if s.notice.len() > 0 && s.now > s.notice_until { s.notice = ""; s.dirty = true }
     if s.now - s.looked > clip.SECOND / 2 {
         s.looked = s.now
+        s.rest()
         s.keep_cuts()
         s.look_at_recorder(d)
         if s.now - s.awaited > 2 * clip.SECOND { s.awaited = s.now; s.look_for_results(d) }
@@ -2722,6 +2090,19 @@ priv fn State.listen(mut s: State) needs { win.Os, std.Unsafe } {
     s.listened = s.now
     let found = win.microphones()
     if found != s.microphones { s.microphones = found; s.dirty = true }
+    if s.settings_tab == TAB_AUDIO && !s.connect { s.meet_programs(win.sounding_programs(s.programs.view_of())) }
+}
+
+/// Puts programs on the list that are not there yet. None leaves it or moves, so that no row goes from under the pointer.
+pub fn State.meet_programs(mut s: State, now: [win.Sounding]) {
+    let new: Vec<win.Sounding> = []
+    for o in s.settings.left_out { new.push(win.Sounding { program: o.program.clone(), name: o.name.clone() }) }
+    for p in now { if !new.any({ n => n.program == p.program }) { new.push(p.clone()) } }
+    new = [n.clone() for n in new if !s.programs.any({ p => p.program == n.program })]
+    if new.len() == 0 { return }
+    new.sort_by_key({ n => std.text.ascii_lower_str(n.name) })
+    for n in new { s.programs.push(n.clone()) }
+    s.dirty = true
 }
 
 priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {
@@ -2730,6 +2111,7 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
     if win.Page.open() is .Some(p) {
         r.running = win.recorder_window() != 0
         r.failed = p.get(.State) == win.STATE_FAILED
+        r.waiting = r.running && p.get(.State) == win.STATE_WAITING
         r.taken = p.get(.Taken)
         // It changes all the time, and only the settings show it.
         let held = p.get(.Seconds)
@@ -2949,7 +2331,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             }
         }
         .Checked { release, asked } => {
-            if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Phial is up to date" }) }
+            if asked { s.checking = false; s.tell_update(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Phial is up to date" }, false) }
             // Not in the place of one that is being fetched.
             if !s.updating { s.release = release }
             if s.eager && s.release.is_some() { s.messages.push(.Update) }
@@ -2967,7 +2349,8 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             let _ = win.ask(win.ASK_RELOAD, 0, 0)
         }
         .ModelFailed(why) => { s.model_loading = false; s.say(why) }
-        .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => { o.trimming = false; o.saving_highlights = false } }); s.say(why) }
+        .UpdateFailed(why) => { s.updating = false; s.eager = false; s.checking = false; s.tell_update(why, true) }
+        .Failed(why) => { s.with_open({ mut o => { o.trimming = false; o.saving_highlights = false } }); s.say(why) }
     }
 }
 
@@ -3002,175 +2385,13 @@ priv fn State.request_pictures(mut s: State, d: Desk, near: Vec<str>) needs { wi
     d.want(wanted)
 }
 
-/// Works out the open recording's moments again after its marks or length changed, keeping what
-/// the user changed and letting new moments start as Phial chose them.
-priv fn State.recompute_open_highlights(mut s: State) {
-    let none = false
-    s.with_open { mut o =>
-        let next = if o.item.taped { clip.candidates(o.item.marks, (o.item.seconds * 10_000_000.0).to_i64()) } else { [] }
-        o.reconcile_highlights(next)
-        none = o.highlight_candidates.len() == 0
-    }
-    s.dirty = true
-    if none { s.choosing_highlights = .None }
-    else if std.mem.take(mut s.choosing_highlights) is .Some(open) {
-        let panel = move open
-        let total = if s.open is .Some(o) { o.highlight_candidates.len().to_f32() * PICK_ROW_H } else { 0.0 }
-        let most = std.num.max(total - PICK_LIST_H, 0.0)
-        panel.scroll = std.num.clamp(panel.scroll, 0.0, most)
-        s.choosing_highlights = .Some(move panel)
-    }
-}
-
-/// Takes the newest marks and length the list has for a clip that is open: a recording that is
-/// still growing, or one whose marks came later. Returns whether anything it uses changed.
-pub fn State.refresh_open_item(mut s: State, item: Item) -> bool {
-    let changed = false
-    s.with_open { mut o =>
-        // The list does not know how long every file is. The player does.
-        let seconds = if item.seconds > 0.0 { item.seconds } else { o.item.seconds }
-        if o.item.path == item.path && (o.item.marks != item.marks || o.item.seconds != seconds || o.item.taped != item.taped) {
-            o.item.marks = item.marks.clone()
-            // What was whole stays whole.
-            if std.f64.abs(o.to - o.item.seconds) < 0.05 { o.to = seconds }
-            o.item.seconds = seconds
-            o.item.taped = item.taped
-            changed = true
-        }
-    }
-    if changed { s.recompute_open_highlights() }
-    changed
-}
-
-priv fn State.open_highlights_panel(mut s: State) {
-    if s.open is .Some(o) {
-        if o.item.taped && o.highlight_candidates.len() > 0 {
-            s.choosing_highlights = .Some(HighlightPanel {})
-        }
-    }
-}
-
-priv fn State.pick_highlight(mut s: State, from: i64) {
-    if s.choosing_highlights.is_none() { return }
-    let hit = false
-    let moved = false
-    s.with_open { mut o =>
-        for i in 0..o.highlight_candidates.len() {
-            if o.highlight_candidates[i].from == from && i < o.highlight_picked.len() {
-                hit = true
-                o.highlight_picked[i] = !o.highlight_picked[i]
-                let before = o.highlights.clone()
-                o.highlights = clip.chosen_ranges(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
-                moved = before != o.highlights
-                if moved && o.highlighting {
-                    o.highlighting = false
-                    o.highlight_arrived = false
-                }
-                break
-            }
-        }
-    }
-    if hit { s.dirty = true }
-}
-
-priv fn State.pick_highlight_choice(mut s: State) {
-    if s.choosing_highlights.is_none() { return }
-    s.with_open { mut o =>
-        let next: Vec<bool> = []
-        for c in o.highlight_candidates { next.push(c.phial) }
-        let before = o.highlights.clone()
-        o.highlight_picked = next
-        o.highlights = clip.chosen_ranges(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
-        if before != o.highlights && o.highlighting {
-            o.highlighting = false
-            o.highlight_arrived = false
-        }
-    }
-    s.dirty = true
-}
-
-priv fn State.pick_highlight_time(mut s: State, from: i64) needs { win.Os, std.Unsafe } {
-    if s.choosing_highlights.is_none() { return }
-    let found = if s.open is .Some(o) {
-        o.highlight_candidates.any({ c => c.from == from })
-    } else { false }
-    if !found { return }
-    s.choosing_highlights = .None
-    s.playback(Msg.Jump { at: (from.to_f64() / 10_000_000.0).to_f32() })
-}
-
-priv fn State.pick_highlight_scroll(mut s: State, by: f32) {
-    if std.mem.take(mut s.choosing_highlights) is .Some(p) {
-        let total = if s.open is .Some(o) { o.highlight_candidates.len().to_f32() * PICK_ROW_H } else { 0.0 }
-        let most = std.num.max(total - PICK_LIST_H, 0.0)
-        p.scroll = std.num.clamp(p.scroll + by, 0.0, most)
-        s.choosing_highlights = .Some(move p)
-    }
-}
-
-/// Saves the chosen moments of the open recording, if any, and closes the choose panel once the
-/// save is started.
-priv fn State.pick_highlight_save(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
-    if s.choosing_highlights.is_none() { return }
-    let path = if s.open is .Some(o) {
-        if o.highlights.len() == 0 { return }
-        o.item.path.clone()
-    } else { return }
-    if s.start_save_highlights(d, path) { s.choosing_highlights = .None }
-}
-
-/// Closes the choose panel and watches the chosen moments, if any.
-priv fn State.pick_highlight_watch(mut s: State) needs { win.Os, std.Unsafe } {
-    if s.choosing_highlights.is_none() { return }
-    let any = if s.open is .Some(o) { o.highlights.len() > 0 } else { false }
-    if !any { return }
-    s.choosing_highlights = .None
-    s.with_open { mut o => { o.highlighting = false; o.highlight_arrived = false } }
-    s.playback(Msg.Highlights)
-}
-
-/// Saves highlights as one new clip beside it. For an open recording it uses the chosen moments;
-/// for one in the list it uses Phial's choice.
-priv fn State.start_save_highlights(mut s: State, d: Desk, path: str) -> bool needs { win.Os, std.Unsafe } {
-    let same = s.open is .Some(o) && o.item.path == path
-    let busy = if s.open is .Some(o) { same && o.saving_highlights } else { false }
-    let found = Option<Item>.None
-    for i in s.all_items { if i.path == path { found = .Some(i.clone()) } }
-    if !busy && found is .Some(item) {
-        let length = (item.seconds * 10_000_000.0).to_i64()
-        let ranges = if same { if s.open is .Some(o) { o.highlights.clone() } else { [] } } else if item.taped { clip.highlights(item.marks, length) } else { [] }
-        if ranges.len() > 0 {
-            let keep_game = if s.open is .Some(o) && same { o.keep_game } else { true }
-            let keep_voice = if s.open is .Some(o) && same { o.keep_voice } else { true }
-            d.add(.SaveHighlights { path: path.clone(), ranges, keep_game, keep_voice })
-            s.waiting += 1
-            if same { s.with_open({ mut o => o.saving_highlights = true }) }
-            return true
-        }
-    }
-    false
-}
-
-/// Works out what the open recording's chosen moments are now, keeping the user's changes.
-priv fn Opened.reconcile_highlights(mut o: Opened, next: Vec<clip.HighlightCandidate>) {
-    let picked = clip.carry_picks(o.highlight_candidates.view_of(), o.highlight_picked.view_of(), next.view_of())
-    let ranges = clip.chosen_ranges(next.view_of(), picked.view_of())
-    if ranges != o.highlights && o.highlighting {
-        o.highlighting = false
-        o.highlight_arrived = false
-    }
-    o.highlight_candidates = next.clone()
-    o.highlight_picked = picked
-    o.highlights = ranges
-}
-
 priv fn State.open_clip(mut s: State, d: Desk, index: u64) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     let item = s.items[index].clone()
     s.open_item(d, item, false)
 }
 
 /// Opens a clip on its page, or with `stay` where the one before it was: it may fill the screen.
-priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     if stay { s.shut_clip() } else { s.close_clip() }
     let o = Opened { to: item.seconds, item: item.clone() }
     if item.taped {
@@ -3179,7 +2400,7 @@ priv fn State.open_item(mut s: State, d: Desk, item: Item, stay: bool) needs { w
     if item.taped && item.summary is .Some(live) { o.item.summary = .Some(enriched_summary(live)) }
     o.band = first_band_height(o.item)
     if cut_of(s.cuts, item.path, item.seconds) is .Some(c) { o.from = c.0; o.to = c.1; o.at = c.0 }
-    else if item.focus is .Some((a, b)) {
+    else if item.focus is .Some(Span { from: a, to: b }) {
         if a >= 0.0 && b > a + 0.5 && b <= item.seconds + 0.05 {
             o.from = a
             o.to = std.num.min(b, item.seconds)
@@ -3313,7 +2534,7 @@ pub fn State.close_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui
 }
 
 /// The same, but what comes next may fill the screen too.
-priv fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
+fn State.shut_clip(mut s: State) needs { win.Os, std.Unsafe, std.sys.Fs, ui.WindowHost } {
     s.filtering = false
     s.choosing_game = false
     s.choosing_tag = false
@@ -3440,7 +2661,7 @@ priv fn resume_at(at: f64, clock: f64, times: u32) -> Option<f64> {
 
 /// Sends the player to this second of the clip. While it is on its way to another this waits, and only the last one
 /// counts: one that is sent somewhere else again and again, as when the timeline is dragged along, arrives nowhere.
-priv fn go(mut o: Opened, at: f64) needs { win.Os, std.Unsafe } {
+fn go(mut o: Opened, at: f64) needs { win.Os, std.Unsafe } {
     let there = at + o.lead
     if o.player is .Some(p) { if p.seeking() { o.next = .Some(there) } else { o.next = .None; p.seek(there) } }
 }
@@ -3579,390 +2800,6 @@ priv fn State.step_moment(mut s: State, forward: bool) needs { win.Os, std.Unsaf
     s.with_open({ mut o => o.landed = std.mem.take(mut landed); o.went = went })
 }
 
-/// Computes a `span`-second trim window centered on `at`, clamped within `[0, length]`.
-priv fn frame_window(at: f64, length: f64, span: f64) -> (f64, f64) {
-    if length <= span { return (0.0, length) }
-    let from = std.num.clamp(at - span / 2.0, 0.0, length - span)
-    (from, std.num.min(from + span, length))
-}
-
-/// Starts a background "Copy for Discord" export for the open clip or selected grid video.
-/// When the currently open selection is too long for the Discord cap, frames a clean 30-second
-/// window around the playhead instead of failing so the user can tweak or export in one click.
-priv fn State.start_discord(mut s: State, d: Desk, targets: Vec<str>) needs { win.Os, std.Unsafe } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let limit_mb = s.discord_limit()
-    if s.page == .Clip {
-        let quick_frame = Option<(str, f64, f64, f64, f64)>.None
-        if s.open is .Some(o) {
-            if !o.item.video { s.say("Screenshots can be copied directly"); return }
-            if live_discord_estimate(s, o).kind == .Overflow {
-                let (a, b) = frame_window(o.at, o.item.seconds, 30.0)
-                quick_frame = .Some((o.item.path.clone(), a, b, o.item.seconds, o.at))
-            } else {
-                d.begin_export()
-                d.add(.Discord {
-                    path: o.item.path.clone(), from: o.from, to: o.to
-                    keep_game: o.keep_game, keep_voice: o.keep_voice, limit_mb
-                })
-                s.waiting += 1
-                s.exporting = .Some(ExportWork { title: o.item.heading(), kind: .Discord })
-                return
-            }
-        }
-        if quick_frame is .Some((path, a, b, whole, at)) {
-            s.with_open { mut o =>
-                o.from = a
-                o.to = b
-                o.framed = true
-                if o.at < a || o.at > b {
-                    o.at = a
-                    go(mut o, a)
-                }
-            }
-            note_cut(mut s.cuts, path, a, b, whole)
-            s.cut_changed = true
-            s.say("Framed 30 s around ${clock(at)} — press Discord again to export")
-            return
-        }
-    }
-    if targets.len() != 1 { return }
-    let path = targets[0].clone()
-    for item in s.all_items {
-        if item.path == path && item.video {
-            let (from, to) = cut_of(s.cuts, item.path, item.seconds) ?? (0.0, item.seconds)
-            d.begin_export()
-            d.add(.Discord { path: item.path.clone(), from, to, keep_game: true, keep_voice: true, limit_mb })
-            s.waiting += 1
-            s.exporting = .Some(ExportWork { title: item.heading(), kind: .Discord })
-            return
-        }
-    }
-}
-
-/// Opens the panel that lists the selected videos in the order they will be joined, oldest
-/// saved first, with what is kept of each.
-priv fn State.open_join(mut s: State) {
-    let items = s.join_items()
-    if items.len() < 2 { return }
-    let rows: Vec<JoinRow> = Vec.with_capacity(items.len())
-    for item in items {
-        let (from, to) = cut_of(s.cuts, item.path, item.seconds) ?? (0.0, item.seconds)
-        rows.push(JoinRow {
-            path: item.path.clone(), heading: item.heading(), game: item.source.clone()
-            from, to, bytes: item.bytes, seconds: item.seconds, w: item.w, h: item.h
-        })
-    }
-    s.joining = .Some(Joining { rows: rows.clone(), first: rows })
-    s.dirty = true
-}
-
-/// Drops rows of the join panel whose clip is no longer in the list, also from the first order.
-/// A clip that is gone is left out and never replaced by another.
-priv fn State.prune_join(mut s: State) {
-    let .Some(open) = std.mem.take(mut s.joining) else { return }
-    let j = move open
-    let rows: Vec<JoinRow> = []
-    for row in j.rows {
-        if s.all_items.any({ i => i.path == row.path && i.video }) { rows.push(row.clone()) }
-    }
-    let first: Vec<JoinRow> = []
-    for row in j.first {
-        if s.all_items.any({ i => i.path == row.path && i.video }) { first.push(row.clone()) }
-    }
-    j.rows = rows
-    j.first = first
-    s.joining = .Some(move j)
-}
-
-/// Drops these paths from the join panel, for clips that were deleted.
-priv fn State.join_drop(mut s: State, gone: [str]) {
-    let .Some(open) = std.mem.take(mut s.joining) else { return }
-    let j = move open
-    let rows: Vec<JoinRow> = []
-    for row in j.rows { if !gone.any({ p => p == row.path }) { rows.push(row.clone()) } }
-    let first: Vec<JoinRow> = []
-    for row in j.first { if !gone.any({ p => p == row.path }) { first.push(row.clone()) } }
-    j.rows = rows
-    j.first = first
-    s.joining = .Some(move j)
-}
-
-/// The parts of the rows that are still in the list, in their order.
-pub fn State.join_selected_parts(s: State, rows: [JoinRow]) -> Vec<JoinPart> {
-    let out: Vec<JoinPart> = Vec.with_capacity(rows.len())
-    for row in rows {
-        if s.all_items.any({ i => i.path == row.path && i.video }) {
-            out.push(JoinPart { path: row.path.clone(), from: row.from, to: row.to })
-        }
-    }
-    out
-}
-
-/// Moves one row of the join panel up or down by one place.
-priv fn State.join_move(mut s: State, path: str, up: bool) {
-    let .Some(open) = std.mem.take(mut s.joining) else { return }
-    let j = move open
-    let at = Option<u64>.None
-    for i in 0..j.rows.len() { if j.rows[i].path == path { at = .Some(i) } }
-    if at is .Some(i) {
-        if up && i > 0 {
-            let row = j.rows[i].clone()
-            j.rows[i] = j.rows[i - 1].clone()
-            j.rows[i - 1] = row
-        } else if !up && i + 1 < j.rows.len() {
-            let row = j.rows[i].clone()
-            j.rows[i] = j.rows[i + 1].clone()
-            j.rows[i + 1] = row
-        }
-    }
-    s.joining = .Some(move j)
-}
-
-/// Leaves one row out of the join panel; it is no longer shown.
-priv fn State.join_leave(mut s: State, path: str) {
-    let .Some(open) = std.mem.take(mut s.joining) else { return }
-    let j = move open
-    let left: Vec<JoinRow> = []
-    for row in j.rows { if row.path != path { left.push(row.clone()) } }
-    j.rows = left
-    let most = std.num.max(j.rows.len().to_f32() * JOIN_ROW_H - JOIN_LIST_H, 0.0)
-    j.scroll = std.num.clamp(j.scroll, 0.0, most)
-    s.joining = .Some(move j)
-}
-
-/// Turns the order of the join panel around.
-priv fn State.join_reverse(mut s: State) {
-    let .Some(open) = std.mem.take(mut s.joining) else { return }
-    let j = move open
-    let flipped: Vec<JoinRow> = Vec.with_capacity(j.rows.len())
-    let k = j.rows.len()
-    while k > 0 { k -= 1; flipped.push(j.rows[k].clone()) }
-    j.rows = flipped
-    s.joining = .Some(move j)
-}
-
-/// Brings back every clip of the join panel in the first order, oldest saved first.
-priv fn State.join_again(mut s: State) {
-    let .Some(open) = std.mem.take(mut s.joining) else { return }
-    let j = move open
-    j.rows = j.first.clone()
-    j.scroll = 0.0
-    s.joining = .Some(move j)
-}
-
-priv fn State.join_scroll(mut s: State, by: f32) {
-    let .Some(open) = std.mem.take(mut s.joining) else { return }
-    let j = move open
-    let total = j.rows.len().to_f32() * JOIN_ROW_H
-    let most = std.num.max(total - JOIN_LIST_H, 0.0)
-    j.scroll = std.num.clamp(j.scroll + by, 0.0, most)
-    s.joining = .Some(move j)
-}
-
-/// Starts joining what is left in the join panel, in the order it shows, into one new video
-/// beside the first of them.
-priv fn State.start_join(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    s.prune_join()
-    let .Some(open) = std.mem.take(mut s.joining) else { return }
-    let j = move open
-    let parts = s.join_selected_parts(j.rows.view_of())
-    let count = parts.len()
-    let why = join_why(count)
-    if why.len() > 0 {
-        s.joining = .Some(move j)
-        s.say(why)
-        return
-    }
-    let first_path = parts[0].path
-    let first = Option<Item>.None
-    for i in s.all_items { if i.path == first_path { first = .Some(i.clone()) } }
-    let .Some(item) = first else { s.joining = .Some(move j); return }
-    d.begin_export()
-    let folder = s.save_folder(item)
-    d.add(.Join { parts, folder, name: "" })
-    s.waiting += 1
-    s.exporting = .Some(ExportWork { title: "Join ${count} clips", kind: .Join })
-    s.dirty = true
-}
-
-/// Opens the clip in upright mode when it is not open, and shows the frame on its page.
-priv fn State.start_upright(mut s: State, d: Desk, targets: Vec<str>) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    if targets.len() != 1 { return }
-    let path = targets[0].clone()
-    let item = Option<Item>.None
-    if s.page == .Clip {
-        if s.open is .Some(o) { if o.item.path == path && o.item.video { item = .Some(o.item.clone()) } }
-    } else {
-        for i in s.all_items { if i.path == path && i.video { item = .Some(i.clone()) } }
-    }
-    let .Some(found) = item else { return }
-    let same = if s.open is .Some(o) { o.item.path == path } else { false }
-    if !same {
-        s.open_item(d, found, false)
-        s.opened = path.clone()
-    }
-    s.with_open({ mut o => { o.cover = .None; o.upright = .Some(0.5); o.upright_whole = false } })
-    s.dirty = true
-}
-
-/// Starts a covered part at this place, or does nothing when there are already four.
-priv fn Covers.begin(mut c: Covers, x: f32, y: f32) {
-    if c.boxes.len() >= clip.COVER_MOST { return }
-    let bx = std.num.clamp(x, 0.0, 1.0)
-    let by = std.num.clamp(y, 0.0, 1.0)
-    let started = clip.Cover.at(bx, by)
-    let index = c.boxes.len()
-    c.boxes.push(started)
-    c.grab = .Some(CoverStart { grip: .Draw, index, sx: bx, sy: by, from: started })
-}
-
-/// Begins dragging a part that is already there.
-priv fn Covers.grab(mut c: Covers, index: u64, grip: CoverGrip) {
-    if index < c.boxes.len() {
-        c.grab = .Some(CoverStart { grip, index, sx: 0.0, sy: 0.0, from: c.boxes[index] })
-    }
-}
-
-/// Moves, resizes or draws the part being dragged by this much of the picture.
-priv fn Covers.drag(mut c: Covers, dx: f32, dy: f32) {
-    if c.grab is .Some(g) {
-        if g.index < c.boxes.len() {
-            let next = match g.grip {
-                .Draw => clip.Cover.dragged(g.sx, g.sy, g.sx + dx, g.sy + dy)
-                .Move => g.from.moved(dx, dy)
-                .Resize => g.from.resized(g.from.w + dx, g.from.h + dy)
-            }
-            c.boxes[g.index] = next
-        }
-    }
-}
-
-priv fn Covers.done(mut c: Covers) { c.grab = .None }
-
-/// Ends a drag without keeping it: a part just begun goes away, and one moved or resized goes back.
-priv fn Covers.abort(mut c: Covers) {
-    if c.grab is .Some(g) {
-        if g.grip == .Draw {
-            if g.index < c.boxes.len() { let _ = try { c.boxes.remove(g.index)?; true } catch { std.NotFound { .. } => false } }
-        } else if g.index < c.boxes.len() {
-            c.boxes[g.index] = g.from
-        }
-        c.grab = .None
-    }
-}
-
-priv fn Covers.remove(mut c: Covers, index: u64) {
-    if index < c.boxes.len() { let _ = try { c.boxes.remove(index)?; true } catch { std.NotFound { .. } => false } }
-    c.grab = .None
-}
-
-/// Does the same for covering parts of a clip with black rectangles.
-priv fn State.start_cover(mut s: State, d: Desk, targets: Vec<str>) needs { win.Os, win.Notify, std.Unsafe, std.sys.Fs, ui.WindowHost } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    if s.full.on { return }
-    if targets.len() != 1 { return }
-    let path = targets[0].clone()
-    let item = Option<Item>.None
-    if s.page == .Clip {
-        if s.open is .Some(o) { if o.item.path == path && o.item.video { item = .Some(o.item.clone()) } }
-    } else {
-        for i in s.all_items { if i.path == path && i.video { item = .Some(i.clone()) } }
-    }
-    let .Some(found) = item else { return }
-    let same = if s.open is .Some(o) { o.item.path == path } else { false }
-    if !same {
-        s.open_item(d, found, false)
-        s.opened = path.clone()
-    }
-    s.with_open({ mut o => { o.upright = .None; o.upright_whole = false; o.cover = .Some(Covers {}) } })
-    s.dirty = true
-}
-
-/// Starts saving the open clip with its covered parts black between the trim grips, with the sounds kept.
-priv fn State.save_cover(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let job = Option<(str, f64, f64, bool, bool, Vec<clip.Cover>, str, [u32; 2], str)>.None
-    if s.open is .Some(o) {
-        if o.item.video {
-            if o.cover is .Some(c) {
-                if c.boxes.len() > 0 {
-                    job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, c.boxes.clone(), o.item.heading(), o.whole, s.save_folder(o.item)))
-                }
-            }
-        }
-    }
-    let .Some((path, from, to, keep_game, keep_voice, boxes, title, seen, folder)) = job else { return }
-    d.begin_export()
-    d.add(.Cover { path, from, to, keep_game, keep_voice, boxes, seen, folder })
-    s.waiting += 1
-    s.exporting = .Some(ExportWork { title, kind: .Cover })
-    s.with_open({ mut o => o.cover = .None })
-    s.dirty = true
-}
-
-/// What a picture save works from now: the file, the time of the picture the player last read out,
-/// the film's own size, the folder and the game. Nothing before a picture was read out.
-priv fn State.picture_job(s: State) -> Option<(str, f64, [u32; 2], str, str)> needs { win.Os, std.Unsafe } {
-    if s.open is .Some(o) {
-        if o.item.video && !o.broken {
-            if o.player is .Some(p) {
-                if p.shown() is .Some(tick) {
-                    return .Some((o.item.path.clone(), tick, o.whole, s.picture_folder(o.item.clone()), o.item.source.clone()))
-                }
-            }
-        }
-    }
-    .None
-}
-
-/// Saves the picture on show: the time is that of the picture the player last read out, not the
-/// needle, nor where a seek that has not arrived is headed. Waits for the first picture if none was shown yet.
-priv fn State.request_picture(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    if s.open is .Some(o) {
-        if !o.item.video { return }
-        if o.broken { s.say("Could not read the picture"); return }
-    } else { return }
-    if s.picture_job().is_some() { s.start_picture(d) }
-    else { s.with_open({ mut o => o.save_picture = true }) }
-}
-
-priv fn State.start_picture(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
-    let job = s.picture_job()
-    if job is .Some(j) {
-        let (path, tick, seen, folder, source) = j
-        d.add(.Picture { path, tick, seen, folder, source })
-        s.waiting += 1
-        s.with_open({ mut o => o.save_picture = false })
-        s.dirty = true
-    }
-}
-
-/// Starts saving the open clip upright between the trim grips, with the sounds that are kept.
-priv fn State.save_upright(mut s: State, d: Desk) needs { win.Os, std.Unsafe } {
-    if s.exporting.is_some() { s.say("Another clip is already being saved"); return }
-    let job = Option<(str, f64, f64, bool, bool, f32, clip.UprightMode, str, [u32; 2], str)>.None
-    if s.open is .Some(o) {
-        if o.item.video {
-            if o.upright is .Some(focus) {
-                let (w, h) = if o.whole[0] > 0 && o.whole[1] > 0 { (o.whole[0], o.whole[1]) } else { (o.w, o.h) }
-                let mode = if o.upright_whole && clip.upright_whole_offered(w, h) { clip.UprightMode.Whole } else { clip.UprightMode.Fill }
-                job = .Some((o.item.path.clone(), o.from, o.to, o.keep_game, o.keep_voice, focus, mode, o.item.heading(), o.whole, s.save_folder(o.item)))
-            }
-        }
-    }
-    let .Some((path, from, to, keep_game, keep_voice, focus, mode, title, seen, folder)) = job else { return }
-    d.begin_export()
-    d.add(.Upright { path, from, to, keep_game, keep_voice, focus, mode, seen, folder })
-    s.waiting += 1
-    s.exporting = .Some(ExportWork { title, kind: .Upright })
-    s.with_open({ mut o => { o.upright = .None; o.upright_whole = false } })
-    s.dirty = true
-}
-
 /// Cycles playback speed on button click: 1x -> 0.5x -> 0.25x -> 2x -> 1x.
 pub fn next_speed(now: u32) -> u32 {
     match now { 100 => 50, 50 => 25, 25 => 200, _ => 100 }
@@ -3988,192 +2825,10 @@ test "playback speed cycles and steps cleanly" {
     assert speed_label(25) == "0.25×" && speed_label(50) == "0.5×" && speed_label(100) == "1×" && speed_label(200) == "2×"
 }
 
-test "join takes selected videos oldest saved first and leaves screenshots out" {
-    let s = State { host: 0, settings: clip.Settings {} }
-    let a = profile_item("a.mp4", "DOOM", "")
-    a.saved = 300
-    let b = profile_item("b.MKV", "DOOM", "")
-    b.saved = 100
-    let shot = profile_item("c.png", "DOOM", "")
-    shot.saved = 200
-    shot.video = false
-    s.all_items = [a.clone(), b.clone(), shot.clone()]
-    s.selected = ["a.mp4", "c.png", "b.MKV"]
-    let items = s.join_items()
-    assert items.len() == 2 && items[0].path == "b.MKV" && items[1].path == "a.mp4"
-    assert s.join_count() == 2
-    assert join_notice(50).is_none() && join_notice(51) == .Some("At most 50 clips can be joined")
-    s.selected = ["a.mp4", "c.png"]
-    assert s.join_items().len() == 1
-    // The kept trim of a clip is used when it has one.
-    s.selected = ["a.mp4", "b.MKV"]
-    a.seconds = 10.0
-    s.all_items = [a, b, shot]
-    s.cuts = [Cut { path: "a.mp4", from: 1.5, to: 4.0 }]
-    let parts = s.join_parts()
-    assert parts.len() == 2 && parts[0].path == "b.MKV" && parts[0].from == 0.0 && parts[0].to == 1.0
-    assert parts[1].path == "a.mp4" && parts[1].from == 1.5 && parts[1].to == 4.0
-}
-
-test "the join panel moves, leaves out, turns around and starts over" {
-    let s = State { host: 0, settings: clip.Settings {} }
-    let a = profile_item("a.mp4", "DOOM", "")
-    a.saved = 300; a.seconds = 10.0; a.bytes = 1000; a.name = "Third"
-    let b = profile_item("b.mkv", "Halo", "")
-    b.saved = 100; b.seconds = 20.0; b.bytes = 2000; b.name = "First"
-    let c = profile_item("c.mp4", "Halo", "")
-    c.saved = 200; c.seconds = 30.0; c.bytes = 3000; c.name = "Second"
-    s.all_items = [a.clone(), b.clone(), c.clone()]
-    s.selected = ["a.mp4", "b.mkv", "c.mp4"]
-    s.cuts = [Cut { path: "a.mp4", from: 1.5, to: 4.0 }]
-    s.open_join()
-    let .Some(j) = s.joining else { assert false; return }
-    assert j.rows.len() == 3
-    assert j.rows[0].path == "b.mkv" && j.rows[1].path == "c.mp4" && j.rows[2].path == "a.mp4"
-    assert j.rows[2].heading == "Third" && j.rows[2].game == "DOOM"
-    assert j.rows[2].from == 1.5 && j.rows[2].to == 4.0 && join_length(j.rows[2]) == 2.5
-    assert std.f64.abs(join_total(j.rows.view_of()) - 52.5) < 0.0001
-    assert join_bytes(j.rows.view_of()) == 5250
-    // Of different sizes: made anew for the canvas they share, whatever the files take.
-    let two = [JoinRow { path: "a", heading: "", game: "", to: 10.0, bytes: 1, seconds: 10.0, w: 1920, h: 1080 }, JoinRow { path: "b", heading: "", game: "", to: 10.0, bytes: 1, seconds: 10.0, w: 1280, h: 720 }]
-    let (cw, ch) = clip.join_canvas([(1920u32, 1080u32), (1280, 720)])
-    assert join_bytes(two) == (clip.join_video_bps(cw, ch, 60).to_u64() + clip.UPRIGHT_AUDIO_BPS.to_u64()) * 20 / 8
-    assert join_why(3) == "" && join_why(1) == "Only one clip is left" && join_why(0) == "No clips are left"
-    assert join_why(51) == "At most 50 clips can be joined"
-    s.join_move("b.mkv", false)
-    let .Some(j2) = s.joining else { assert false; return }
-    assert j2.rows[0].path == "c.mp4" && j2.rows[1].path == "b.mkv" && j2.rows[2].path == "a.mp4"
-    s.join_move("b.mkv", true)
-    let .Some(j3) = s.joining else { assert false; return }
-    assert j3.rows[0].path == "b.mkv" && j3.rows[1].path == "c.mp4"
-    s.join_move("b.mkv", true)
-    let .Some(j4) = s.joining else { assert false; return }
-    assert j4.rows[0].path == "b.mkv"
-    s.join_leave("c.mp4")
-    let .Some(j5) = s.joining else { assert false; return }
-    assert j5.rows.len() == 2 && !j5.rows.any({ r => r.path == "c.mp4" })
-    s.join_reverse()
-    let .Some(j6) = s.joining else { assert false; return }
-    assert j6.rows[0].path == "a.mp4" && j6.rows[1].path == "b.mkv"
-    s.join_again()
-    let .Some(j7) = s.joining else { assert false; return }
-    assert j7.rows.len() == 3
-    assert j7.rows[0].path == "b.mkv" && j7.rows[1].path == "c.mp4" && j7.rows[2].path == "a.mp4"
-    s.join_leave("b.mkv")
-    let .Some(j8) = s.joining else { assert false; return }
-    let parts = s.join_selected_parts(j8.rows.view_of())
-    assert parts.len() == 2 && parts[0].path == "c.mp4" && parts[1].path == "a.mp4"
-    assert parts[1].from == 1.5 && parts[1].to == 4.0
-    let many: Vec<JoinRow> = [JoinRow { path: "x${i}.mp4", heading: "x", game: "DOOM" } for i in 0..60u64]
-    s.joining = .Some(Joining { rows: many.clone(), first: many })
-    s.join_scroll(10_000.0)
-    let .Some(j9) = s.joining else { assert false; return }
-    assert j9.scroll == 60.0 * JOIN_ROW_H - JOIN_LIST_H
-    s.join_scroll(-10_000.0)
-    let .Some(j10) = s.joining else { assert false; return }
-    assert j10.scroll == 0.0
-    s.joining = .None
-}
-
-test "a clip gone from the list leaves the join panel and is never replaced" {
-    let s = State { host: 0, settings: clip.Settings {} }
-    let a = profile_item("a.mp4", "DOOM", "")
-    a.saved = 100; a.seconds = 10.0
-    let b = profile_item("b.mp4", "DOOM", "")
-    b.saved = 200; b.seconds = 10.0
-    let c = profile_item("c.mp4", "DOOM", "")
-    c.saved = 300; c.seconds = 10.0
-    s.all_items = [a.clone(), b.clone(), c.clone()]
-    s.selected = ["a.mp4", "b.mp4", "c.mp4"]
-    s.open_join()
-    // b is gone in a rescan: the rows keep their paths, so c does not take b's place.
-    s.all_items = [a.clone(), c.clone()]
-    s.prune_join()
-    let .Some(j) = s.joining else { assert false; return }
-    assert j.rows.len() == 2 && j.rows[0].path == "a.mp4" && j.rows[1].path == "c.mp4"
-    assert j.first.len() == 2 && !j.first.any({ r => r.path == "b.mp4" })
-    let parts = s.join_selected_parts(j.rows.view_of())
-    assert parts.len() == 2 && parts[0].path == "a.mp4" && parts[1].path == "c.mp4"
-    // A renamed clip leaves too, and Start over does not bring back either.
-    let a2 = profile_item("a2.mp4", "DOOM", "")
-    a2.saved = 100; a2.seconds = 10.0
-    s.all_items = [a2, c.clone()]
-    s.prune_join()
-    let .Some(j2) = s.joining else { assert false; return }
-    assert j2.rows.len() == 1 && j2.rows[0].path == "c.mp4" && join_why(j2.rows.len()).len() > 0
-    s.join_again()
-    let .Some(j3) = s.joining else { assert false; return }
-    assert j3.rows.len() == 1 && j3.rows[0].path == "c.mp4"
-    // Deleted clips leave at once as well.
-    s.join_drop(["c.mp4"])
-    let .Some(j4) = s.joining else { assert false; return }
-    assert j4.rows.len() == 0 && j4.first.len() == 0
-}
-
-test "making smaller takes videos and leaves screenshots out" {
-    let s = State { host: 0, settings: clip.Settings {} }
-    let a = profile_item("a.mp4", "DOOM", "")
-    let shot = profile_item("b.png", "DOOM", "")
-    shot.video = false
-    let c = profile_item("c.mkv", "DOOM", "")
-    s.all_items = [c.clone(), a.clone(), shot.clone()]
-    s.selected = ["a.mp4", "b.png", "c.mkv"]
-    let got = s.smaller_items()
-    assert got.len() == 2 && got[0].path == "c.mkv" && got[1].path == "a.mp4" && s.smaller_count() == 2
-    s.selected = ["b.png"]
-    assert s.smaller_items().len() == 0 && s.smaller_count() == 0
-    assert smaller_report(0, 1, 0, 1, "Already as small as it gets") == "Already as small as it gets"
-    let one = smaller_report(1, 1, 350_000_000, 0, "")
-    assert one.contains("Saved the smaller copy") && one.contains("350 MB smaller")
-    let some = smaller_report(1, 2, 350_000_000, 1, "Already as small as it gets")
-    assert some.contains("Made 1 of 2 smaller") && some.contains("1 not made: Already as small as it gets")
-    let none = smaller_report(0, 2, 0, 2, "Could not read the size of this clip")
-    assert none.contains("No smaller copies made") && none.contains("2 not made: Could not read the size of this clip")
-}
-
 test "a clip goes on when the player takes it to be over too soon" {
     assert resume_at(0.9, 166.0, 0) == .Some(1.2) && resume_at(0.9, 166.0, 8).is_none()
     // It is over.
     assert resume_at(165.9, 166.0, 0).is_none() && resume_at(166.0, 166.0, 0).is_none()
-}
-
-test "quick-frame window centers around playhead and clamps to clip bounds" {
-    assert frame_window(100.0, 600.0, 30.0) == (85.0, 115.0)
-    assert frame_window(5.0, 600.0, 30.0) == (0.0, 30.0)
-    assert frame_window(595.0, 600.0, 30.0) == (570.0, 600.0)
-    assert frame_window(8.0, 20.0, 30.0) == (0.0, 20.0)
-}
-
-test "the recap of a day opens from what the list knows and its choice changes what it chooses" {
-    let day: i64 = 20_644
-    let base = day * 86_400_000_000_000
-    let a = profile_item("DOOM\\a.mp4", "DOOM", "")
-    let b = profile_item("DOOM\\b.mp4", "DOOM", "")
-    let c = profile_item("DOOM\\c.mp4", "DOOM", "")
-    a.saved = base + 1_000_000_000; a.seconds = 20.0
-    b.saved = base + 2_000_000_000; b.seconds = 20.0
-    c.saved = base + 3_000_000_000; c.seconds = 20.0
-    let s = State { host: 0, scanned: true, today: base, zone: 0, all_items: [a.clone(), b.clone(), c.clone()], items: [a, b, c], settings: clip.Settings {} }
-    s.refresh_recap_days()
-    assert s.recap_days == [day]
-    s.open_recap(day)
-    let .Some(r) = s.recapping else { assert false; return }
-    assert r.day == day && r.length == 1 && r.all.len() == 3 && r.chosen.len() == 3
-    let key = clip.moment_key(r.chosen[0].clone())
-    s.recap_toggle(key.clone())
-    let .Some(r2) = s.recapping else { assert false; return }
-    assert r2.off.len() == 1 && r2.off[0] == key
-    s.recap_toggle(key)
-    let .Some(r3) = s.recapping else { assert false; return }
-    assert r3.off.len() == 0
-    s.recap_length(0)
-    let .Some(r4) = s.recapping else { assert false; return }
-    assert r4.length == 0 && r4.chosen.len() == 3
-    s.recap_scroll(1000.0)
-    let .Some(r5) = s.recapping else { assert false; return }
-    assert r5.scroll == 0.0
-    s.recapping = .None
-    assert s.recapping.is_none()
 }
 
 test "a request or a saved clip tells the welcome page the recorder heard it" {
@@ -4196,7 +2851,7 @@ test "an older recorder or none leaves the last-heard line out, and a new one ke
     assert heard == (Option<u64>.Some(1), Option<u64>.Some(2), Option<u64>.Some(3))
 }
 
-priv fn profile_item(move path: str, move source: str, move program: str) -> Item {
+fn profile_item(move path: str, move source: str, move program: str) -> Item {
     Item { path, source, program, video: true, bytes: 1, saved: 0, seconds: 1.0, marks: [], place: "", auto: "", focus: .None }
 }
 
@@ -4221,46 +2876,6 @@ test "a game for a profile is keyed by program, or known from the game itself, n
     s.all_items = [doom.clone(), other, profile_item("d.mp4", "Desktop", "")]
     s.settings.profiles = [clip.Profile { program: "doom2", name: "DOOM" }]
     assert s.profile_games() == [("doom", "DOOM")]
-}
-
-test "covered parts are drawn, moved, resized, removed and at most four" {
-    let c = Covers {}
-    c.begin(0.2, 0.3)
-    assert c.boxes.len() == 1 && c.boxes[0].w == clip.COVER_MIN && c.grab.is_some()
-    c.drag(0.4, 0.2)
-    assert std.f32.abs(c.boxes[0].x - 0.2) < 0.0001 && std.f32.abs(c.boxes[0].y - 0.3) < 0.0001
-    assert std.f32.abs(c.boxes[0].w - 0.4) < 0.0001 && std.f32.abs(c.boxes[0].h - 0.2) < 0.0001
-    c.done()
-    assert c.grab.is_none()
-    // Moving keeps its size and stays inside the picture.
-    c.grab(0, .Move)
-    c.drag(0.8, 0.8)
-    assert std.f32.abs(c.boxes[0].x - 0.6) < 0.0001 && std.f32.abs(c.boxes[0].y - 0.8) < 0.0001
-    assert std.f32.abs(c.boxes[0].w - 0.4) < 0.0001 && std.f32.abs(c.boxes[0].h - 0.2) < 0.0001
-    c.abort()
-    assert std.f32.abs(c.boxes[0].x - 0.2) < 0.0001 && std.f32.abs(c.boxes[0].y - 0.3) < 0.0001
-    // Resizing grows from the upper left corner and stops at 2 % and at the picture's edge.
-    c.grab(0, .Resize)
-    c.drag(0.3, -1.0)
-    assert std.f32.abs(c.boxes[0].w - 0.7) < 0.0001 && c.boxes[0].h == clip.COVER_MIN
-    c.abort()
-    // A fifth part is not begun, and a new one can be drawn again after one is removed.
-    for i in 0..4u64 {
-        c.begin(0.1 + i.to_f32() * 0.2, 0.1)
-        c.drag(0.1, 0.1)
-        c.done()
-    }
-    assert c.boxes.len() == 4
-    c.begin(0.05, 0.05)
-    assert c.boxes.len() == 4 && c.grab.is_none()
-    c.remove(1)
-    assert c.boxes.len() == 3
-    c.begin(0.05, 0.05)
-    c.drag(0.1, 0.1)
-    c.done()
-    assert c.boxes.len() == 4
-    c.abort()
-    assert c.boxes.len() == 4
 }
 
 priv fn session_item(name: str, minutes: i64, auto: str) -> Item {
@@ -4363,80 +2978,4 @@ test "the going list is worked out again when a star, tag or rename makes one sa
     assert off.items.len() == 0
     let .Some(st2) = off.storage else { assert false; return }
     assert st2.going.len() == 0
-}
-
-test "the choose panel picks, resets, and keeps a change when marks come later" {
-    let marks: Vec<clip.Mark> = []
-    for s in [20i64, 46, 80, 110, 140, 170] { marks.push(clip.Mark { at: s * clip.SECOND, what: .Baron }) }
-    marks.push(clip.Mark { at: 250 * clip.SECOND, what: .Kill })
-    let item = Item { path: "C:\\Clips\\DOOM\\run.mp4", source: "DOOM", video: true, bytes: 1, saved: 0, seconds: 300.0, marks, place: "", auto: "", focus: .None, taped: true }
-    let o = Opened { to: item.seconds, item: item.clone() }
-    o.reconcile_highlights(clip.candidates(item.marks.view_of(), (item.seconds * 10_000_000.0).to_i64()))
-    let s = State { host: 0, page: .Clip, open: .Some(o), items: [item.clone()], all_items: [item.clone()], settings: clip.Settings {} }
-    let base = if s.open is .Some(o) { o.highlights.clone() } else { [] }
-    assert base == clip.highlights(item.marks.view_of(), (item.seconds * 10_000_000.0).to_i64())
-    if s.open is .Some(o) {
-        assert o.highlight_candidates.len() == 7
-        assert clip.matches_phial(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
-    }
-    s.open_highlights_panel()
-    assert s.choosing_highlights.is_some()
-    // The kill that did not fit the budget can be chosen, and a chosen baron can be left out.
-    s.pick_highlight(240 * clip.SECOND)
-    s.pick_highlight(10 * clip.SECOND)
-    if s.open is .Some(o) {
-        assert o.highlights.len() == 6 && o.highlights.any({ h => h.why == "Kill" && h.from == 240 * clip.SECOND })
-        assert !clip.matches_phial(o.highlight_candidates.view_of(), o.highlight_picked.view_of())
-    }
-    // Phial's choice puts them back to how the recording opened.
-    s.pick_highlight_choice()
-    if s.open is .Some(o) { assert o.highlights == base && clip.matches_phial(o.highlight_candidates.view_of(), o.highlight_picked.view_of()) }
-    // Change two choices, then marks come later and the recording grew.
-    s.pick_highlight(240 * clip.SECOND)
-    s.pick_highlight(10 * clip.SECOND)
-    let late = item.clone()
-    late.seconds = 300.0
-    late.marks = item.marks.clone()
-    late.marks.push(clip.Mark { at: 280 * clip.SECOND, what: .Own })
-    assert s.refresh_open_item(late.clone())
-    if s.open is .Some(o) {
-        assert o.highlight_candidates.len() == 8
-        assert o.highlight_picked[0] == false && o.highlight_picked[6] == true && o.highlight_picked[7] == true
-        assert o.highlights.any({ h => h.from == 240 * clip.SECOND && h.why == "Kill" })
-        assert !o.highlights.any({ h => h.from == 10 * clip.SECOND })
-        assert o.highlights.any({ h => h.from == 270 * clip.SECOND && h.why == "Your mark" })
-    }
-    assert !s.refresh_open_item(late.clone())
-    let grown = late.clone()
-    grown.seconds = 320.0
-    grown.marks.push(clip.Mark { at: 315 * clip.SECOND, what: .Own })
-    assert s.refresh_open_item(grown.clone())
-    if s.open is .Some(o) {
-        // The two changes are kept, and the new moment starts as Phial chose it.
-        assert o.highlight_picked[0] == false && o.highlight_picked[6] == true && o.highlight_picked[8] == true
-    }
-    s.pick_highlight_choice()
-    if s.open is .Some(o) {
-        assert o.highlights == clip.highlights(grown.marks.view_of(), (grown.seconds * 10_000_000.0).to_i64())
-    }
-    s.choosing_highlights = .None
-    assert !s.choosing_highlights.is_some()
-    // A recording whose length grows keeps the change on a moment that is still there, even as its end moves.
-    let growing = Item { path: "C:\\Clips\\DOOM\\still.mp4", source: "DOOM", video: true, bytes: 1, saved: 0, seconds: 100.0, marks: [clip.Mark { at: 20 * clip.SECOND, what: .Baron }, clip.Mark { at: 98 * clip.SECOND, what: .Own }], place: "", auto: "", focus: .None, taped: true }
-    let go = Opened { to: growing.seconds, item: growing.clone() }
-    go.reconcile_highlights(clip.candidates(growing.marks.view_of(), (growing.seconds * 10_000_000.0).to_i64()))
-    let gs = State { host: 0, page: .Clip, open: .Some(go), items: [growing.clone()], all_items: [growing.clone()], settings: clip.Settings {} }
-    gs.open_highlights_panel()
-    gs.pick_highlight(88 * clip.SECOND)
-    let longer = growing.clone()
-    longer.seconds = 120.0
-    assert gs.refresh_open_item(longer.clone())
-    if gs.open is .Some(o) { assert o.to == 120.0 }
-    // A list that does not know the length changes nothing.
-    longer.seconds = 0.0
-    assert !gs.refresh_open_item(longer)
-    if gs.open is .Some(o) {
-        assert o.highlight_candidates.len() == 2 && o.highlight_candidates[1].from == 88 * clip.SECOND && o.highlight_candidates[1].to == 103 * clip.SECOND
-        assert o.highlight_picked[1] == false && o.highlights.len() == 1 && o.highlights[0].why == "Baron"
-    }
 }

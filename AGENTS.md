@@ -20,6 +20,16 @@ This repository is public. Keep names, machine paths and keys out of it.
 - Recording never stutters: not while a clip is saved, not in a game that uses the whole computer. The
   video task never waits for a lock (`try_with`, and what did not fit waits its turn). Check with
   `python tools/smooth.py` and again with as many busy processes as the processor has cores.
+- What is recorded is as large as the settings say (`win/encoder.blood`). The encoder's ceiling is the bit rate itself: it
+  makes up for what a still desktop did not use, and with a higher ceiling a whole game was half as large again. Measure
+  that after minutes of a still picture, never with a new encoder, which keeps to the rate either way.
+- There is one keyframe a second, and `Encoder.submit` asks for it by the clock. The encoder's own count (`GOPSize`) is twice
+  as long, so it never comes first: with the same length there were two keyframes in a row every second, which cost
+  6 % of the bit rate and a block of the ring for a single picture.
+- The ring takes about as much memory as it holds (`Track.room` in `clip/ring.blood`). A buffer that grows by itself
+  doubles, so blocks are made and grown by their own rule, and what one did not use is given back when the next starts.
+- An encoder is closed only when it has given its last picture and its threads had time to end (`Encoder.close`). NVIDIA's
+  crash the program otherwise. That takes 0.2 s, so it is closed only when the ring starts again or a film is done.
 - A press is answered with a sound at once, before anything is saved.
 - Phial's own sounds are not in clips (`Echo` in `win/audio.blood`). They are nearly notes, so under a note or music they
   fit about as well a little off their place: what the game played until then is taken out of both first (`habits`).
@@ -74,6 +84,9 @@ This repository is public. Keep names, machine paths and keys out of it.
   one place at a time (`go` in `library/state.blood`), and only the last place asked for counts.
 - The toolkit also calls `draw` only to look what is under the pointer, and passes over most of it. Whatever `draw`
   reports counts only when the header was drawn (`Seen.free`).
+- A window that was not in front for 30 s and has nothing to do gives its memory back once (`library/rest.blood`). The
+  graphics driver keeps some 50 MB for it that is hardly used. Something new that goes on by itself belongs in
+  `State.used`. Never do this in the recorder: what it needs must be there at once.
 - Skimming (`library/skim.blood`) has a player and a task of its own, so the window never waits for it. It holds the
   file open only while the clip is pointed at, and lets go before one is renamed or deleted (`Lens.release`).
 - The preview under Settings > Appearance (`library/preview.blood`) is a clip without a path or a player, drawn with the
@@ -83,9 +96,15 @@ This repository is public. Keep names, machine paths and keys out of it.
   recorder finishes and files away every `Phial <time>.mp4.part` it finds at its start.
 - Whatever is asked over a page goes in `State.asks`, or the keys of the page behind it still work.
 - The list of clips draws and loads pictures only for what is on show, so it is as quick with thousands.
+- What was read of the videos is kept for the next start of the window in `clips.json` and `others.json` in
+  `%LOCALAPPDATA%\Phial` (`library/kept.blood`), so only new and changed files are opened. It is a copy and never the only
+  place of anything: another build of the window, a damaged file or a video with another size or time is read again.
+- Watchpoint is light, so no colour of words may be fixed: `bright`, `lit_ink`, `warning` and `gold` in place of white, red and
+  gold. What lies on a picture or fills the screen is drawn with `Skin.Night` in its place (`card_picture`, `over_picture`,
+  `draw`), which is never in the settings.
 - Look: Astral by default (deep midnight `#060912`, sapphire `#4c7dff` accents), with Elderbloom (forest glass and pollen),
   Cloud (white milk and silver), Séance (green smoke over an occult city, brass), Flashpoint (graphite smoke and copper sparks),
-  Rimebound (still blue ice), Liberty (black, amber and a street map) and classic Vial (near-black red) under Settings > Appearance. Glow stays small and only on what is on or matters
+  Rimebound (still blue ice), Liberty (black, amber and a street map), Watchpoint (the light one: white, ink, orange and blue facets) and classic Vial (near-black red) under Settings > Appearance. Glow stays small and only on what is on or matters
   most: wide halos band and look cheap. Nothing moves by itself, so an idle window is not redrawn. The default icon
   is a faceted crystal phial; the classic icon is a slim vial with a black cap.
 
@@ -94,7 +113,7 @@ This repository is public. Keep names, machine paths and keys out of it.
 | `clip` | Pure code with tests: the ring of encoded video, recordings, H.264/HEVC units, MP4, settings, what counts as a game |
 | `win` | Win32, COM and WinRT from Blood. `sdk.blood` is generated by `tools/slots.c` |
 | `recorder` | `Phial.exe`: always running; captures, encodes, saves, and sits by the clock |
-| `library` | `PhialLibrary.exe`: the window. Its eight themes live in `skin.blood`; its pages are in `view.blood`, searching and naming in `find_view.blood`, the signs on the timeline in `signs.blood`, the top of the window in `top.blood`, a clip in full screen in `full.blood`, the keys under a clip in `controls.blood`, what a key says when it is pointed at in `tips.blood`, the sample a theme is shown on in `preview.blood`. `drawn.blood` tests what is drawn and pressed without opening a window |
+| `library` | `PhialLibrary.exe`: the window. Its nine themes live in `skin.blood`, Watchpoint's timeline in `facets.blood`; its pages are in `view.blood`, searching and naming in `find_view.blood`, the signs on the timeline in `signs.blood`, the top of the window in `top.blood`, a clip in full screen in `full.blood`, the keys under a clip in `controls.blood`, what a key says when it is pointed at in `tips.blood`, the sample a theme is shown on in `preview.blood`. `drawn.blood` tests what is drawn and pressed without opening a window |
 | `streamdeck` | `PhialDeck.exe` and the manifest: the Stream Deck plugin |
 | `site` | Landing page (`site/public` and the WebGL2 Blood scene in `site/room`; still the legacy Vial scene until redesigned) |
 
@@ -112,8 +131,9 @@ The programs talk through window messages and a page of shared memory (`win/ipc.
 plugin can be older than the app, so keep the message numbers and the page's layout as they are; add at the end.
 
 Kills and deaths come from the games themselves (`clip/marks.blood`, `clip/lol.blood`, `clip/wow.blood`). For Counter-Strike the
-recorder puts `gamestate_integration_phial.cfg` in the game's `cfg` folder and listens on 127.0.0.1, port 47625
-(`recorder/marks.blood`); to try it without the game, post reports like those in the tests of `clip/marks.blood`. League of Legends
+recorder puts `gamestate_integration_phial.cfg` in the game's `cfg` folder (with a persisted per-install `"auth"` token from
+`gsi.token` beside `settings.json`, `win.gsi_token`) and listens on 127.0.0.1, port 47625
+(`recorder/marks.blood`); to try it without the game, post reports like those in the tests of `clip/marks.blood` with that token in `"auth":{"token":"..."}`. League of Legends
 is asked at `https://127.0.0.1:2999/liveclientdata/allgamedata` while a match is on (`recorder/lol.blood`), and also
 tells of dragons, Baron, towers, inhibitors and the end. World of Warcraft is followed by tailing `Logs\WoWCombatLog*.txt`
 beside the running game (`recorder/wow.blood`) in Retail format, for boss kills and wipes, Mythic+, Arena, deaths and PvP kills.
@@ -155,7 +175,9 @@ saved is in `moov/udta/auto`. Nothing that is heard leaves the computer.
 
 - Laughter is found by a small neural network, `clip/voice.blood`: EfficientAT's `mn04_as` (MIT), 750 KB. Phial
   fetches it to `%LOCALAPPDATA%\Phial\voice.bin` when the user turns this on, or takes one beside the program, and
-  checks it against `clip.VOICE_MODEL_SHA256`. `python tools/efficientat.py` makes the file.
+  checks it against `clip.VOICE_MODEL_SHA256`. `python tools/efficientat.py` makes the file. Three quarters of each
+  picture it sees were in the last one and are kept (`Spectrogram`), so whatever goes from `Voices.pcm` must go through
+  `Voices.skip`, or be followed by `forget`. A faster layer must give the same numbers to the last bit.
 - Yelling and hyped talk sound like plain speech to it, so `clip/raised.blood` finds those: it learns how loud and
   how high the microphone and voice chat usually are, each for itself, and tells how much of the last 5 s was above
   both. It needs some 5 s of talk first. `python tools/raised_voice.py <recording>` does the same; keep the numbers in both
@@ -176,6 +198,15 @@ heard only while that key is down and for 200 ms after: `clip/talk.blood` opens 
 over 60 ms, and the recorder passes the microphone through it before mixing, for the waveform and for what auto clips
 hear. The sound task reads the one key with `GetAsyncKeyState` as often as it comes by anyway, so no key is taken from
 the game. A press counts from the look before it (`Talk.glance`), as the sound since then is still to come.
+
+Programs can be left out of "Record what you hear" (`left_out` in the settings, `clip/programs.blood`, Settings > Audio).
+With none left out the output is recorded as a whole, as before. Otherwise every other program has a listener of its own
+(`recorder/programs.blood`), as Windows gives the sound of everything or of one process with all it started.
+`programs_to_hear` picks the processes: each is heard once, and one that would bring a program that is left out is passed
+over. Its task looks every 250 ms which programs have sound on the output Windows uses, and opens and closes the listeners;
+the sound task takes what they heard every 8 ms with `try_with`, and looks for no `Echo`, as Phial's recorder is never one
+of them. Windows' own sounds belong to no process and are missing then, which the page says. When one cannot be opened it
+is a failure to tell, never a reason to record everything. Voice chat that is left out is not heard by auto clips either.
 
 Settings > Games has "What Phial knows of your games": one row each for League of Legends, Counter-Strike 2,
 Dota 2, Rocket League, World of Warcraft and every other game, with what is marked, what a recording follows and what it needs in the pure
@@ -209,6 +240,15 @@ recording is open or a clip is being saved (`Control.saving`): the change waits 
 holds only what the ring holds since then. The tray menu, `longest` for auto clips, the shared page's `ReplaySeconds`
 and the library's performance and diagnostics use the replay length in force. On the game's page the new rows sit in
 a group "Quality", each has a way back to Default, and the clip size estimate uses the values in force.
+
+With "Only record while a game is running" (`only_games` in the settings, off at first) nothing is open while no game runs:
+no graphics device, encoder, replay, microphone or sound (`Control.resting`, `wait_for_game` in `recorder/video.blood`,
+`resting` in `recorder/sound.blood`). The video task then only looks which window is in use, four times a second. A
+minimized game still counts, as its process runs (`nothing_to_record` in `recorder/shared.blood`), and after a game is
+closed the recording goes on for as long as the replay reaches back, so its end can be clipped. Starting a recording by
+hand wakes it on the desktop too, and screenshots open a device of their own. A clip asked for while it rests makes the
+sound of an end, fails for who waits for an answer, and the window says why (`begin_clip`); it is no failure to keep in
+`troubles.json`. The shared page says `STATE_WAITING`.
 
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike, Dota 2 and Rocket League follow live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
@@ -339,7 +379,7 @@ the picture.
 - `blood build recorder.main -o out/Phial.exe --release`, then `python tools/finish.py out/Phial.exe Phial 0.1.0`.
   Without the second step the program has a console and no icon.
 - Icons: `assets/render/astral.png` & `astral-cutout.png` (and classic `scene.png` & `cutout.png` from `tools/vial.py`), then
-  `python tools/icon.py` cuts every icon (`assets/phial.ico`, tray, Stream Deck, and `recorder/icons.blood` + `library/icons.blood`), and `python tools/skin.py` makes the Astral energy and blood textures (`library/pictures.blood`). Regenerate the Astral timeline loop with `uv run --with numpy --with pillow python tools/mist.py` (writes `library/mist.blood`). Regenerate the loops, fills and icons of the themes after Astral and Vial with `uv run --with numpy --with pillow python tools/elixirs.py`; Séance, Flashpoint and Rimebound are painted in `tools/game_elixirs.py`, from the bottles, skyline and ice in `assets/render`. Liberty uses a scrolling street panorama and stencil bottle in `tools/liberty.py`, with no mist frames. Sounds: `python tools/sound.py`, which names its CC0 sources.
+  `python tools/icon.py` cuts every icon (`assets/phial.ico`, tray, Stream Deck, and `recorder/icons.blood` + `library/icons.blood`), and `python tools/skin.py` makes the Astral energy and blood textures (`library/pictures.blood`). Regenerate the Astral timeline loop with `uv run --with numpy --with pillow python tools/mist.py` (writes `library/mist.blood`). Regenerate the loops, fills and icons of the themes after Astral and Vial with `uv run --with numpy --with pillow python tools/elixirs.py`; Séance, Flashpoint and Rimebound are painted in `tools/game_elixirs.py`, from the bottles, skyline and ice in `assets/render`. Liberty uses a scrolling street panorama and stencil bottle in `tools/liberty.py`, with no mist frames. Watchpoint has only a bottle, `tools/watchpoint.py`. Sounds: `python tools/sound.py`, which names its CC0 sources.
 - The site: `bash site/build.sh`, serve `site/public`, look, then `vercel deploy --prod` in `site`. `/?still` draws one moment
   without the words.
 - Built with Blood 0.0.21. It is before 1.0 and changes often; expect to fix things when moving to a newer one.

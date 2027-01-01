@@ -220,6 +220,21 @@ pub fn Listener.open_own() -> Listener needs { Os, Opened, std.Unsafe } fails { 
 
 /// Records only what one program plays, with the programs it started.
 pub fn Listener.open_process(pid: u32) -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
+    Listener.open_program(pid, Surround {})?
+}
+
+/// The same for clips. On headsets that call themselves 7.1 speakers it is heard as `Listener.open` does, as a game is
+/// far too quiet in the stereo Windows makes of that.
+pub fn Listener.open_process_full(pid: u32) -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
+    let ways = Surround {}
+    let device = pick_device(true, "")?
+    let client: u64 = 0
+    if Call.guid_ctx_out(method(device, IMMDevice_Activate), device, [IID_IAudioClient], 0x17, 0, mut client) >= 0 { ways = surround(client) }
+    release_all([client, device])
+    Listener.open_program(pid, ways)?
+}
+
+priv fn Listener.open_program(pid: u32, ways: Surround) -> Listener needs { Os, Opened, std.Unsafe } fails { Error } {
     // Never freed, because Windows may still be holding it.
     let handler = listening_object(Opened.done().raw())
     // A PROPVARIANT with a VT_BLOB: process loopback, this process, include it.
@@ -231,22 +246,36 @@ pub fn Listener.open_process(pid: u32) -> Listener needs { Os, Opened, std.Unsaf
     wr32(params, 24, 1)
     wr32(params, 28, pid)
     let operation: u64 = 0
-    ok(Api.activate_audio(wide("VAD\\Process_Loopback"), [IID_IAudioClient], params, handler, mut operation), "listen to a program's audio")?
+    let hr = Api.activate_audio(wide("VAD\\Process_Loopback"), [IID_IAudioClient], params, handler, mut operation)
+    if hr < 0 { Api.mem_free(handler) }
+    ok(hr, "listen to a program's audio")?
     defer release(operation)
     let client: u64 = 0
     for _ in 0..100 {
         wr32(params, 40, 0x8000_000e)
-        let _ = Call.i2(method(operation, 3), operation, params + 40, params + 32)
+        let r = Call.i2(method(operation, 3), operation, params + 40, params + 32)
         client = rd64(params, 32)
         if client != 0 { break }
+        if r >= 0 {
+            let act_hr = rd32(params, 40).to_i32()
+            if act_hr < 0 && act_hr.to_u32() != 0x8000_000eu32 { fail Error { what: "listen to a program's audio", hr: act_hr.to_u32() } }
+        }
         Api.sleep(10)
     }
-    listen_to(some(client, "listen to a program's audio")?, "", true, Surround {})?
+    listen_to(some(client, "listen to a program's audio")?, "", true, ways)?
 }
 
 /// Starts recording. `loopback` is what an output plays.
 priv fn listen_to(client: u64, id: str, loopback: bool, wanted: Surround) -> Listener needs { Os, std.Unsafe } fails { Error } {
     let scratch = zalloc(64)
+    let whole = false
+    let capture: u64 = 0
+    defer {
+        if !whole {
+            release_all([capture, client])
+            free_if(scratch)
+        }
+    }
     let flags: u64 = 0x8800_0000 | if loopback { 0x20000 } else { 0 }
     let s = wanted
     describe(s, scratch)
@@ -257,11 +286,10 @@ priv fn listen_to(client: u64, id: str, loopback: bool, wanted: Surround) -> Lis
         describe(s, scratch)
         hr = Call.i6(method(client, IAudioClient_Initialize), client, 0, flags, 5_000_000, 0, scratch, 0)
     }
-    if hr < 0 { release(client) }
     ok(hr, "listen to the audio device")?
-    let capture: u64 = 0
     ok(Call.guid_out(method(client, IAudioClient_GetService), client, [IID_IAudioCaptureClient], mut capture), "read from the audio device")?
     ok(Call.i0(method(client, IAudioClient_Start), client), "start the audio device")?
+    whole = true
     Listener { client, capture, scratch, device: id.clone(), ways: s.ways() }
 }
 
@@ -282,20 +310,22 @@ priv fn describe(s: Surround, scratch: u64) needs { std.Unsafe } {
         wr32(scratch, 20, s.places)
         wr64(scratch, 24, 0x0010_0000_0000_0003u64)
         wr64(scratch, 32, 0x719b_3800_aa00_0080u64)
+    } else {
+        // Clear `cbSize` so a fallback from surround to stereo does not leave stale `22`.
+        wr16(scratch, 16, 0)
     }
 }
 
 pub fn Listener.close(l: Listener) needs { Os, std.Unsafe } {
     let _ = Call.i0(method(l.client, IAudioClient_Stop), l.client)
-    release(l.capture)
-    release(l.client)
+    release_all([l.capture, l.client])
     if l.volume != 0 {
         // It returns once nobody is told any more.
         let _ = Call.i1(method(l.volume, IAudioEndpointVolume_UnregisterControlChangeNotify), l.volume, l.news)
-        Api.mem_free(l.news)
+        free_if(l.news)
         release(l.volume)
     }
-    Api.mem_free(l.scratch)
+    free_if(l.scratch)
 }
 
 /// Sound waiting to be encoded: interleaved stereo from sample `start` of the clock on.
@@ -740,8 +770,16 @@ pub const AAC_CONFIG: [u8; 2] = [0x11, 0x90]
 
 pub fn Aac.open() -> Aac needs { Os, std.Unsafe } fails { Error } {
     let mft = create(CLSID_AACMFTEncoder, IID_IMFTransform, "open the AAC encoder")?
-    let input = media_type()?
-    let out = media_type()?
+    let whole = false
+    let input: u64 = 0
+    let out: u64 = 0
+    defer {
+        if !whole {
+            release_all([out, input, mft])
+        }
+    }
+    input = media_type()?
+    out = media_type()?
     for t in [input, out] {
         let _ = set_guid(t, MF_MT_MAJOR_TYPE, MFMediaType_Audio)
         let _ = set_u32(t, MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
@@ -756,8 +794,11 @@ pub fn Aac.open() -> Aac needs { Os, std.Unsafe } fails { Error } {
     ok(Call.i3(method(mft, IMFTransform_SetInputType), mft, 0, input, 0), "set the AAC encoder's input")?
     ok(Call.i3(method(mft, IMFTransform_SetOutputType), mft, 0, out, 0), "set the AAC encoder's output")?
     release(input)
+    input = 0
     release(out)
+    out = 0
     let _ = Call.i2(method(mft, IMFTransform_ProcessMessage), mft, 0x1000_0000, 0)
+    whole = true
     Aac { mft, scratch: zalloc(128) }
 }
 
@@ -766,6 +807,7 @@ pub fn Aac.encode(a: Aac, at: i64, pcm: Vec<u8>) -> Vec<Packet> needs { Os, std.
     let b = a.scratch
     let buffer: u64 = 0
     ok(Api.mf_create_buffer(pcm.len().to_u32(), mut buffer), "MFCreateMemoryBuffer")?
+    defer release(buffer)
     ok(Call.i3(method(buffer, IMFMediaBuffer_Lock), buffer, b, 0, 0), "write sound")?
     let _ = Api.copy_in(rd64(b, 0), pcm, pcm.len())
     let _ = Call.i0(method(buffer, IMFMediaBuffer_Unlock), buffer)
@@ -773,7 +815,6 @@ pub fn Aac.encode(a: Aac, at: i64, pcm: Vec<u8>) -> Vec<Packet> needs { Os, std.
     let sample: u64 = 0
     ok(Api.mf_create_sample(mut sample), "MFCreateSample")?
     let _ = Call.i1(method(sample, IMFSample_AddBuffer), sample, buffer)
-    release(buffer)
     let _ = Call.i1(method(sample, IMFSample_SetSampleTime), sample, at.to_u64())
     let _ = Call.i1(method(sample, IMFSample_SetSampleDuration), sample, 213_333)
     let hr = Call.i3(method(a.mft, IMFTransform_ProcessInput), a.mft, 0, sample, 0)
@@ -785,25 +826,29 @@ pub fn Aac.encode(a: Aac, at: i64, pcm: Vec<u8>) -> Vec<Packet> needs { Os, std.
         let room: u64 = 0
         ok(Api.mf_create_buffer(8192, mut room), "MFCreateMemoryBuffer")?
         let out: u64 = 0
-        ok(Api.mf_create_sample(mut out), "MFCreateSample")?
+        let shr = Api.mf_create_sample(mut out)
+        if shr < 0 { release(room) }
+        ok(shr, "MFCreateSample")?
         let _ = Call.i1(method(out, IMFSample_AddBuffer), out, room)
         release(room)
         for i in 0..5u64 { wr64(b, i * 8, 0) }
         wr64(b, 8, out)
         let hr = Call.i4(method(a.mft, IMFTransform_ProcessOutput), a.mft, 0, 1, b, b + 32)
+        let extra = rd64(b, 24)
+        if extra != 0 { release(extra) }
         if hr.to_u32() == E_NEED_MORE_INPUT { release(out); break }
         if hr < 0 { release(out) }
         ok(hr, "take encoded sound")?
         let _ = Call.i1(method(out, IMFSample_GetSampleTime), out, b + 40)
         let time = rd64(b, 40).to_i64()
-        let bytes = sample_bytes(out, b + 48)?
+        let bytes = try { sample_bytes(out, b + 48)? } catch { Error { what, hr } => { release(out); fail Error { what, hr } } }
         release(out)
         done.push(Packet { at: time, key: true, bytes })
     }
     move done
 }
 
-pub fn Aac.close(a: Aac) needs { Os, std.Unsafe } { release(a.mft); Api.mem_free(a.scratch) }
+pub fn Aac.close(a: Aac) needs { Os, std.Unsafe } { release(a.mft); free_if(a.scratch) }
 
 test "a sound of Phial's own is found among others and taken out" {
     let sound: Vec<f32> = []

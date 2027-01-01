@@ -16,14 +16,18 @@ pub fn sound_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
     // What was said already of each, so a failure that lasts is said once.
     let told = ["", "", ""]
     while !quitting(s) {
+        // No device is open while nothing is recorded, so Windows shows no microphone in use.
+        if resting(s) { let _ = win.Api.wait(s.sound_wake, FOREVER); continue }
         // Clips without sound are better than no clips: try again until it works.
         let failed: Option<win.Error> = try { listen(s, mut told)?; Option<win.Error>.None } catch { win.Error { what, hr } => .Some(win.Error { what, hr }) }
         if failed is .Some(e) {
             tell_once(s, mut told[0], .Sound, "Could not ${e.text()}", s.control.try_with({ mut c => c.source.clone() }) ?? "Desktop")
         } else { told[0] = "" }
-        rest(s, 1000)
+        if !resting(s) { rest(s, 1000) }
     }
 }
+
+priv fn resting(s: Shared) -> bool { s.control.with { mut c => c.resting && !c.quit } }
 
 /// A device that is recorded while `wanted`, reopened when it changes or fails.
 pub struct Input_ { pub output: bool, pub listener: Option<win.Listener> = .None, pub trouble: str = "" }
@@ -110,6 +114,8 @@ priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Un
     // What Phial plays itself, which does not belong in clips.
     let own: Option<win.Listener> = .None
     let echo = win.Echo {}
+    // Whether programs are recorded one by one, as some are left out. Phial's own sounds are in none of them.
+    let apart = false
     let start_now = win.now()
     let game_mix = win.Mix.new(start_now)
     let mic_mix = win.Mix.new(start_now)
@@ -133,8 +139,8 @@ priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Un
             let now = win.now()
             if now - checked >= 2 * clip.SECOND {
                 checked = now
-                let (sound, mic, sep, split, device, percent, hearing, stop, ptt, key, now_source) = s.control.with { mut c =>
-                    (c.settings.sound, c.game_settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit, c.settings.push_to_talk, c.settings.talk_key, c.source.clone())
+                let (sound, mic, sep, split, device, percent, hearing, stop, ptt, key, now_source, one_by_one) = s.control.with { mut c =>
+                    (c.settings.sound, c.game_settings.microphone, c.settings.separate_audio, c.split, c.settings.microphone_id.clone(), c.settings.microphone_volume, c.hearing_voices, c.quit || c.resting, c.settings.push_to_talk, c.settings.talk_key, c.source.clone(), by_program(c.settings))
                 }
                 source = now_source
                 if stop { break }
@@ -148,9 +154,9 @@ priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Un
                 mic_wanted = percent.to_f32() / 100.0
                 if !listens { ear.heard.clear() }
                 let want_sep = sound && mic && sep || split
-                if want_sep && game_enc.is_none() {
-                    game_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None }
-                    mic_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None }
+                if want_sep && (game_enc.is_none() || mic_enc.is_none()) {
+                    if game_enc.is_none() { game_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None } }
+                    if mic_enc.is_none() { mic_enc = try { .Some(win.Aac.open()?) } catch { win.Error { .. } => .None } }
                 } else if !want_sep {
                     if std.mem.take(mut game_enc) is .Some(e) { e.close() }
                     if std.mem.take(mut mic_enc) is .Some(e) { e.close() }
@@ -158,15 +164,22 @@ priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Un
                     done_mic.clear()
                 }
                 separate = want_sep && game_enc.is_some() && mic_enc.is_some()
-                output.check(sound, "")
+                apart = one_by_one
+                output.check(sound && !apart, "")
                 tell_once(s, mut told[1], .Sound, output.trouble, source)
                 microphone.check(mic, device)
                 tell_once(s, mut told[2], .Sound, microphone.trouble, source)
-                if own.is_none() && sound { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
+                if apart && own.is_some() {
+                    if std.mem.take(mut own) is .Some(l) { l.close() }
+                    echo = win.Echo {}
+                }
+                if own.is_none() && sound && !apart { own = try { .Some(win.Listener.open_own()?) } catch { win.Error { .. } => .None } }
             }
             let gating = push_to_talk && talk_key != 0
             if gating { talk.glance(now, win.key_held(talk_key)) }
             output.drain(mut game_mix)
+            // What does not fit now is still there in 8 ms.
+            if apart { let _ = s.programs.try_with { mut all => hear_programs(mut all, mut game_mix) } }
             if listens {
                 if gating { microphone.drain_heard_talk(mut mic_mix, mut ear, mut talk) }
                 else { microphone.drain_heard(mut mic_mix, mut ear) }
@@ -209,6 +222,7 @@ priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Un
                     wave_bucket = bucket
                     wave_g_peak = 0.0
                     wave_m_peak = 0.0
+                    wave_has_voice = false
                 }
                 if g_peak > wave_g_peak { wave_g_peak = g_peak }
                 if m_peak > wave_m_peak { wave_m_peak = m_peak }
@@ -235,9 +249,10 @@ priv fn listen(s: Shared, mut told: [str; 3]) needs { win.Os, win.Opened, std.Un
                     done_wave.clear()
                 }
             }
-            // Windows keeps what Phial plays for a moment only.
-            if win.now() < lively || echo.busy() {
-                let wait: i64 = -40_000
+            // Windows keeps what one program plays for a moment only, Phial's own sounds too.
+            let soon = win.now() < lively || echo.busy()
+            if soon || apart {
+                let wait: i64 = if soon { -40_000 } else { -80_000 }
                 let _ = win.Api.set_timer(timer, mut wait, 0, 0, 0, 0)
                 let _ = win.Api.wait(timer, 100)
             } else if win.Api.wait(s.sound_wake, 50) == 0 { lively = win.now() + clip.SECOND / 2 }

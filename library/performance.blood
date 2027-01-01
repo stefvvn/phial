@@ -41,7 +41,7 @@ pub struct PerfStatus {
     pub error: str = "",
 }
 
-@derive(Copy, Eq) pub enum CaptureKind { Offline, Starting, Buffering, Ready, Recording, Failed }
+@derive(Copy, Eq) pub enum CaptureKind { Offline, Starting, Waiting, Buffering, Ready, Recording, Failed }
 
 /// Everything the detail page draws, taken once (plus a second sample one second later for rates).
 pub struct PerfSnapshot {
@@ -93,9 +93,10 @@ pub struct Perf {
 
 priv const PERF_MAX_GAP: i64 = 5 * clip.SECOND
 priv const DISK_STALE: i64 = 15 * clip.SECOND
-priv const PERF_ROW_H: f32 = 66.0
-priv const PERF_ROW_NARROW_H: f32 = 86.0
-priv const PERF_LABEL_W: f32 = 150.0
+priv const PERF_MAX_W: f32 = 720.0
+priv const PERF_ROW_H: f32 = 48.0
+priv const PERF_ROW_NARROW_H: f32 = 66.0
+priv const PERF_LABEL_W: f32 = 122.0
 
 /// Settings as the forecast needs them.
 pub fn perf_config(s: clip.Settings, screen_w: u32, screen_h: u32) -> PerfConfig {
@@ -275,6 +276,10 @@ pub fn build_snapshot(base: PerfStatus, follow: Option<PerfStatus>, sb: win.SysS
             r.capture_title = "Buffering · ${source}"
             r.capture_detail = format
         }
+    } else if current.state == win.STATE_WAITING {
+        r.kind = .Waiting
+        r.capture_title = "Waiting for a game"
+        r.capture_detail = "Nothing is recorded until one runs, as set under Recording."
     } else if current.source.len() == 0 && current.width == 0 && current.height == 0 {
         r.kind = .Starting
         r.capture_title = "Starting"
@@ -289,6 +294,9 @@ pub fn build_snapshot(base: PerfStatus, follow: Option<PerfStatus>, sb: win.SysS
     if !active {
         r.replay_title = "No replay status"
         r.replay_detail = "Phial is off."
+    } else if r.kind == .Waiting {
+        r.replay_title = "No replay while no game runs"
+        r.replay_detail = "It starts with the next game."
     } else {
         r.replay_title = "${current.replay_seconds} s ready of ${c.seconds} s"
         let bytes = if current.replay_bytes == 0 { "No encoded bytes yet" } else { "${size_name(current.replay_bytes)} encoded video and audio (summed tracks)" }
@@ -580,25 +588,66 @@ pub fn performance_link(mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
-priv fn perf_row(mut v: ui.View<Msg>, key: str, inner: f32, narrow: bool, label: str, primary: str, secondary: str) needs { Skin } {
+priv fn perf_rule(mut v: ui.View<Msg>, key: str) needs { Skin } {
     let t = look()
-    let panel = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0), ..glass(12.0) })
+    let ink = if daylight() { t.border.with_alpha(0.75) } else { t.border.with_alpha(0.55) }
+    v.row(key, ui.Box { h: .Fixed(1.0), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ink) }) })
+    }
+}
+
+priv fn capture_dot(kind: CaptureKind) -> ui.Color needs { Skin } {
+    let t = look()
+    match kind {
+        .Ready => meter_auto()
+        .Recording | .Failed => warning()
+        .Waiting | .Buffering | .Starting => warn_gold()
+        .Offline => t.subtle
+    }
+}
+
+priv fn capture_row(mut v: ui.View<Msg>, inner: f32, snap: PerfSnapshot) needs { Skin } {
+    let t = look()
+    let room = std.num.max(inner - 32.0 - 18.0, 80.0)
+    let dot = v.style(ui.Style { radius: 4.0, bg: .Some(capture_dot(snap.kind)) })
+    v.row("capture", ui.Box { h: .Fixed(52.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+        v.col("words", ui.Box { w: .Fixed(room), h: .Fixed(38.0), gap: 2.0, justify: .Center }) { mut v =>
+            v.text("primary", fitted(mut v, snap.capture_title, 13.5, ui.FACE_SEMIBOLD, room), v.style(text_style(13.5, ui.FACE_SEMIBOLD, t.text)))
+            v.text("secondary", fitted(mut v, snap.capture_detail, 12.0, ui.FACE_REGULAR, room), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+        }
+    }
+}
+
+priv fn perf_row(mut v: ui.View<Msg>, key: str, inner: f32, narrow: bool, label: str, primary: str, secondary: str, meter: Option<f32>) needs { Skin } {
+    let t = look()
+    let bar_w: f32 = if !narrow && meter.is_some() { 72.0 } else { 0.0 }
+    let bar_gap: f32 = if bar_w > 0.0 { 12.0 } else { 0.0 }
     if narrow {
         let room = std.num.max(inner - 32.0, 80.0)
-        v.col(key, ui.Box { h: .Fixed(PERF_ROW_NARROW_H), gap: 2.0, justify: .Center, style: panel }) { mut v =>
-            v.text("label", fitted(mut v, label, 11.5, ui.FACE_SEMIBOLD, room), v.style(text_style(11.5, ui.FACE_SEMIBOLD, t.subtle)))
-            v.text("primary", fitted(mut v, primary, 13.5, ui.FACE_MEDIUM, room), v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
-            v.text("secondary", fitted(mut v, secondary, 12.0, ui.FACE_REGULAR, room), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+        v.col(key, ui.Box { h: .Fixed(PERF_ROW_NARROW_H), gap: 1.0, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            v.text("label", fitted(mut v, label, 11.5, ui.FACE_MEDIUM, room), v.style(text_style(11.5, ui.FACE_MEDIUM, t.subtle)))
+            v.text("primary", fitted(mut v, primary, 13.0, ui.FACE_MEDIUM, room), v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+            v.text("secondary", fitted(mut v, secondary, 11.5, ui.FACE_REGULAR, room), v.style(text_style(11.5, ui.FACE_REGULAR, t.muted)))
         }
     } else {
-        let room = std.num.max(inner - 32.0 - PERF_LABEL_W - 12.0, 80.0)
-        v.row(key, ui.Box { h: .Fixed(PERF_ROW_H), align: .Center, gap: 12.0, style: panel }) { mut v =>
+        let room = std.num.max(inner - 32.0 - PERF_LABEL_W - 12.0 - bar_w - bar_gap, 80.0)
+        v.row(key, ui.Box { h: .Fixed(PERF_ROW_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             v.row("label_box", ui.Box { w: .Fixed(PERF_LABEL_W) }) { mut v =>
-                v.text("label", fitted(mut v, label, 12.0, ui.FACE_SEMIBOLD, PERF_LABEL_W - 4.0), v.style(text_style(12.0, ui.FACE_SEMIBOLD, t.subtle)))
+                v.text("label", fitted(mut v, label, 12.0, ui.FACE_MEDIUM, PERF_LABEL_W - 4.0), v.style(text_style(12.0, ui.FACE_MEDIUM, t.subtle)))
             }
-            v.col("words", ui.Box { h: .Fixed(46.0), gap: 3.0, justify: .Center }) { mut v =>
-                v.text("primary", fitted(mut v, primary, 13.5, ui.FACE_MEDIUM, room), v.style(text_style(13.5, ui.FACE_MEDIUM, t.text)))
-                v.text("secondary", fitted(mut v, secondary, 12.0, ui.FACE_REGULAR, room), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+            v.col("words", ui.Box { w: .Fixed(room), h: .Fixed(38.0), gap: 2.0, justify: .Center }) { mut v =>
+                v.text("primary", fitted(mut v, primary, 13.0, ui.FACE_MEDIUM, room), v.style(text_style(13.0, ui.FACE_MEDIUM, t.text)))
+                v.text("secondary", fitted(mut v, secondary, 11.5, ui.FACE_REGULAR, room), v.style(text_style(11.5, ui.FACE_REGULAR, t.muted)))
+            }
+            if meter is .Some(part) {
+                let fill = std.num.clamp(part, 0.0, 1.0) * bar_w
+                v.stack("meter", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0) }) { mut v =>
+                    v.rect("track", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: v.style(ui.Style { radius: 2.5, bg: .Some(meter_other()) }) })
+                    if fill >= 1.0 {
+                        v.rect("fill", ui.Box { w: .Fixed(fill), h: .Fixed(5.0), style: v.style(ui.Style { radius: 2.5, bg: .Some(meter_auto()) }) })
+                    }
+                }
             }
         }
     }
@@ -664,68 +713,81 @@ priv fn troubles_section(s: State, inner: f32, mut v: ui.View<Msg>) needs { Skin
     }
 }
 
-/// Full-width detail page under Settings > Recording > Performance.
+/// Compact detail page under Settings > Recording > Performance.
 pub fn performance(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
-    let side = EDGE
-    let under: f32 = if s.uploading.is_some() { 40.0 + STRIP_ROOM } else { 40.0 }
-    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 4.0, right: side, bottom: under } })
+    let side = std.num.max((v.width() - PERF_MAX_W) / 2.0, EDGE)
+    let under: f32 = if s.uploading.is_some() { 32.0 + STRIP_ROOM } else { 32.0 }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 2.0, right: side, bottom: under } })
     let inner = std.num.max(v.width() - side * 2.0, 160.0)
-    let narrow = inner < 760.0
+    let narrow = inner < 560.0
+    let sheet = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), ..glass(12.0) })
     v.col("performance_page", ui.Box { h: .Fill }) { mut v =>
-        v.scroll("performance", ui.Box { h: .Fill, gap: 16.0, style: pad }) { mut v =>
+        v.scroll("performance", ui.Box { h: .Fill, gap: 10.0, style: pad }) { mut v =>
             if s.perf.snapshot is .Some(snap) {
                 let notice = warning_text(snap, snap.config, s.disk)
                 let failure = snap.failure.len() > 0
                 let action = warning_opens_recording(snap, snap.config, s.disk)
-                v.row("top", ui.Box { align: .Center, h: .Fixed(52.0), gap: 12.0 }) { mut v =>
-                    v.col("when", ui.Box { gap: 3.0 }) { mut v =>
+                v.row("top", ui.Box { align: .Center, h: .Fixed(44.0), gap: 10.0 }) { mut v =>
+                    let keys_w = button_width(mut v, if s.perf.measuring { "Stop" } else { "Measure 60 s" }) + if s.perf.measuring { 0.0 } else { button_width(mut v, "Refresh") + 10.0 }
+                    let head_room = std.num.max(inner - keys_w - 16.0, 120.0)
+                    v.col("when", ui.Box { w: .Fixed(head_room), gap: 2.0 }) { mut v =>
                         v.text("title", "Performance snapshot", v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
-                        v.text("stamp", if snap.stamp.len() > 0 { "Taken ${snap.stamp}" } else { "No timestamp" }, v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+                        let stamp = if snap.stamp.len() > 0 { "Taken ${snap.stamp} · 1 s interval" } else { "Two readings, 1 s apart" }
+                        v.text("stamp", fitted(mut v, stamp, 12.0, ui.FACE_REGULAR, head_room), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
                     }
                     v.space()
                     button(mut v, "measure", if s.perf.measuring { "Stop" } else { "Measure 60 s" }, .Glass, .MeasurePerformance)
                     if !s.perf.measuring { button(mut v, "refresh", "Refresh", .Blood, .RefreshPerformance) }
                 }
-                if s.perf.measuring || s.perf.history.len() > 0 { history_view(s.perf, inner, mut v) }
-                let drive = drive_lines(snap.config, s.disk, s.disk_at, s.now, s.disk_waiting, s.disk_stars_missing, s.disk_tags_missing)
-                perf_row(mut v, "capture", inner, narrow, "Capture", snap.capture_title, snap.capture_detail)
-                // The warning slot keeps its height so a late disk reply never moves the rows below it.
                 if notice.len() > 0 {
                     let ink = if failure { warning() } else { warn_gold() }
-                    let panel = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 }, radius: 10.0, border_w: 1.0, border: .Some(ink), bg: .Some(badge_bg()) })
-                    v.row("performance_warning", ui.Box { h: .Fixed(48.0), align: .Center, gap: 10.0, style: panel }) { mut v =>
-                        let room = std.num.max(inner - 32.0 - if action { button_width(mut v, "Open Recording") + 10.0 } else { 0.0 }, 80.0)
+                    let panel = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 }, radius: 10.0, border_w: 1.0, border: .Some(ink), bg: .Some(badge_bg()) })
+                    v.row("performance_warning", ui.Box { h: .Fixed(42.0), align: .Center, gap: 10.0, style: panel }) { mut v =>
+                        let room = std.num.max(inner - 28.0 - if action { button_width(mut v, "Open Recording") + 10.0 } else { 0.0 }, 80.0)
                         v.text("text", fitted(mut v, notice, 12.5, ui.FACE_MEDIUM, room), v.style(text_style(12.5, ui.FACE_MEDIUM, ink)))
                         v.space()
                         if action { button(mut v, "open_recording", "Open Recording", .Glass, .Go(.Settings)) }
                     }
-                } else {
-                    v.row("performance_warning", ui.Box { h: .Fixed(48.0), align: .Center, pad: ROW }) { mut v =>
-                        v.text("hint", "Refresh takes two readings one second apart.", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
-                    }
                 }
+                if s.perf.measuring || s.perf.history.len() > 0 { history_view(s.perf, inner, mut v) }
                 troubles_section(s, inner, mut v)
-                perf_row(mut v, "replay", inner, narrow, "Replay", snap.replay_title, snap.replay_detail)
-                perf_row(mut v, "memory", inner, narrow, "Memory", snap.memory_title, snap.memory_detail)
-                perf_row(mut v, "processing", inner, narrow, "Processing", snap.cpu_title, snap.cpu_detail)
-                perf_row(mut v, "delivery", inner, narrow, "Delivery", snap.delivery_title, snap.delivery_detail)
-                perf_row(mut v, "writer", inner, narrow, "File writer", snap.writer_title, snap.writer_detail)
-                perf_row(mut v, "drive", inner, narrow, "Recording drive", drive.0, drive.1)
-                perf_row(mut v, "estimate", inner, narrow, "Target estimate", snap.estimate_title, snap.estimate_detail)
-                if s.last_export is .Some(e) {
-                    perf_row(mut v, "export", inner, narrow, "Last Discord export", e.title, e.detail)
+                let drive = drive_lines(snap.config, s.disk, s.disk_at, s.now, s.disk_waiting, s.disk_stars_missing, s.disk_tags_missing)
+                let replay_meter: Option<f32> = if snap.status.available && snap.status.running && snap.kind != .Waiting && snap.kind != .Offline && snap.config.seconds > 0 {
+                    .Some(snap.status.replay_seconds.to_f32() / snap.config.seconds.to_f32())
+                } else { .None }
+                v.col("live", ui.Box { style: sheet }) { mut v =>
+                    capture_row(mut v, inner, snap)
+                    perf_rule(mut v, "rule_capture")
+                    perf_row(mut v, "replay", inner, narrow, "Replay", snap.replay_title, snap.replay_detail, replay_meter)
+                    perf_rule(mut v, "rule_replay")
+                    perf_row(mut v, "memory", inner, narrow, "Memory", snap.memory_title, snap.memory_detail, .None)
+                    perf_rule(mut v, "rule_memory")
+                    perf_row(mut v, "processing", inner, narrow, "Processing", snap.cpu_title, snap.cpu_detail, .None)
+                    perf_rule(mut v, "rule_processing")
+                    perf_row(mut v, "delivery", inner, narrow, "Delivery", snap.delivery_title, snap.delivery_detail, .None)
+                }
+                v.col("storage", ui.Box { style: sheet }) { mut v =>
+                    perf_row(mut v, "writer", inner, narrow, "File writer", snap.writer_title, snap.writer_detail, .None)
+                    perf_rule(mut v, "rule_writer")
+                    perf_row(mut v, "drive", inner, narrow, "Recording drive", drive.0, drive.1, .None)
+                    perf_rule(mut v, "rule_drive")
+                    perf_row(mut v, "estimate", inner, narrow, "Target estimate", snap.estimate_title, snap.estimate_detail, .None)
+                    if s.last_export is .Some(e) {
+                        perf_rule(mut v, "rule_export")
+                        perf_row(mut v, "export", inner, narrow, "Last Discord export", e.title, e.detail, .None)
+                    }
                 }
                 let note = "The recorder supplies the active resolution. Codec and target FPS reflect your settings."
                 let lines = wrapped(mut v, note, 11.5, inner)
                 for i in 0..lines.len() {
-                    v.row_ix(i, ui.Box { h: .Fixed(18.0) }) { mut v =>
+                    v.row_ix(i, ui.Box { h: .Fixed(16.0) }) { mut v =>
                         v.text("note", lines[i], v.style(text_style(11.5, ui.FACE_REGULAR, t.subtle)))
                     }
                 }
             } else {
-                let panel = v.style(ui.Style { pad: ui.Insets.all(22.0), ..glass(14.0) })
-                v.col("empty", ui.Box { h: .Fixed(150.0), gap: 10.0, align: .Center, justify: .Center, style: panel }) { mut v =>
+                let panel = v.style(ui.Style { pad: ui.Insets.all(20.0), ..glass(12.0) })
+                v.col("empty", ui.Box { h: .Fixed(136.0), gap: 10.0, align: .Center, justify: .Center, style: panel }) { mut v =>
                     v.text("title", "No snapshot yet", v.style(text_style(15.0, ui.FACE_SEMIBOLD, t.text)))
                     v.text("note", "Press Refresh to take one.", v.style(text_style(12.5, ui.FACE_REGULAR, t.muted)))
                     button(mut v, "refresh", "Refresh", .Blood, .RefreshPerformance)
@@ -778,6 +840,9 @@ test "duration words and snapshot capture states are honest" {
     let starting = PerfStatus { available: true, running: true, state: win.STATE_STARTING }
     let start = build_snapshot(starting, .None, sys, .None, c, false, "", false, 10 * clip.SECOND)
     assert start.kind == .Starting && start.capture_title == "Starting"
+    let waiting = PerfStatus { available: true, running: true, state: win.STATE_WAITING, source: "Desktop", width: 2560, height: 1440 }
+    let wait = build_snapshot(waiting, .None, sys, .None, c, false, "", false, 10 * clip.SECOND)
+    assert wait.kind == .Waiting && wait.capture_title == "Waiting for a game" && wait.replay_title == "No replay while no game runs" && wait.failure.len() == 0
     let failed = PerfStatus { available: true, running: true, state: win.STATE_FAILED, failed: true, error: "encoder stopped" }
     let fail = build_snapshot(failed, .None, sys, .None, c, false, "", false, 10 * clip.SECOND)
     assert fail.kind == .Failed && fail.failure.contains("encoder stopped") && warning_text(fail, c, .None).contains("encoder stopped")
@@ -1025,17 +1090,30 @@ test "what went wrong shows none, one and five at 760 and 1120, with Show all, C
     }
 }
 
-test "the performance page fits every theme, keeps stable rows and returns to Recording" {
+test "the performance page fits every theme, stays compact and centered, and returns to Recording" {
     let snap = perf_test_snapshot()
     for theme in 0u32..clip.THEMES {
         let d = PerfDrawn { s: State { host: 0, settings: clip.Settings { hotkeys: [] }, page: .Performance, perf: Perf { snapshot: .Some(snap.clone()), active: true } } }
         d.s.settings.set_theme(theme)
-        let w = perf_scene(d, [760.0, 1250.0])
+        let w = perf_scene(d, [760.0, 760.0])
         let list = ui.key("window").child("root").child("performance_page").child("performance")
-        for key in ["capture", "replay", "memory", "processing", "delivery", "drive", "estimate"] {
-            let .Some(r) = w.rect_of(list.child(key)) else { assert false; return }
+        let live = list.child("live")
+        let storage = list.child("storage")
+        for key in ["capture", "replay", "memory", "processing", "delivery"] {
+            let .Some(r) = w.rect_of(live.child(key)) else { assert false; return }
             assert r.w > 100.0 && r.x >= EDGE - 0.5 && r.x + r.w <= 760.0 - EDGE + 0.5
         }
+        for key in ["writer", "drive", "estimate"] {
+            let .Some(r) = w.rect_of(storage.child(key)) else { assert false; return }
+            assert r.w > 100.0 && r.x >= EDGE - 0.5 && r.x + r.w <= 760.0 - EDGE + 0.5
+        }
+        // Fits comfortably inside a 760 px tall window without scrolling.
+        let .Some(est) = w.rect_of(storage.child("estimate")) else { assert false; return }
+        assert est.y + est.h < 680.0
+        // Stays centered at PERF_MAX_W on wide screens instead of stretching across the whole window.
+        let wide = perf_scene(d, [1400.0, 860.0])
+        let .Some(box_) = wide.rect_of(live) else { assert false; return }
+        assert box_.w <= PERF_MAX_W + 1.0 && box_.x > 300.0
         let .Some(top) = w.rect_of(list.child("top").child("refresh").child("hit")) else { assert false; return }
         perf_press(mut d, mut w, [top.x + top.w / 2.0, top.y + top.h / 2.0])
         assert d.said.len() == 1 && d.said[0] is .RefreshPerformance
