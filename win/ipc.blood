@@ -78,6 +78,8 @@ pub fn heard_kept(mark: u64) -> bool { mark == HEARD_TIMES }
 pub const STATE_STARTING: u64 = 0
 pub const STATE_RECORDING: u64 = 1
 pub const STATE_FAILED: u64 = 2
+/// Nothing is recorded until a game runs, as the user wants it (`only_games`).
+pub const STATE_WAITING: u64 = 3
 pub const RESULT_SAVED: u64 = 1
 pub const RESULT_FAILED: u64 = 2
 

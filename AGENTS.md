@@ -221,6 +221,15 @@ holds only what the ring holds since then. The tray menu, `longest` for auto cli
 and the library's performance and diagnostics use the replay length in force. On the game's page the new rows sit in
 a group "Quality", each has a way back to Default, and the clip size estimate uses the values in force.
 
+With "Only record while a game is running" (`only_games` in the settings, off at first) nothing is open while no game runs:
+no graphics device, encoder, replay, microphone or sound (`Control.resting`, `wait_for_game` in `recorder/video.blood`,
+`resting` in `recorder/sound.blood`). The video task then only looks which window is in use, four times a second. A
+minimized game still counts, as its process runs (`nothing_to_record` in `recorder/shared.blood`), and after a game is
+closed the recording goes on for as long as the replay reaches back, so its end can be clipped. Starting a recording by
+hand wakes it on the desktop too, and screenshots open a device of their own. A clip asked for while it rests makes the
+sound of an end, fails for who waits for an answer, and the window says why (`begin_clip`); it is no failure to keep in
+`troubles.json`. The shared page says `STATE_WAITING`.
+
 With "Record every game" (`auto_record`, off at first) Phial makes such a recording of each game on its own, from
 its start until it is closed (League follows the game executable, Counter-Strike, Dota 2 and Rocket League follow live matches and WoW follows logged encounters, Mythic+ and Arena) (`clip/session.blood`, `follow_game` in `recorder/main.blood`).
 A game that closes within 10 s was a launcher's splash and leaves no file, but it is shown as recording from the first

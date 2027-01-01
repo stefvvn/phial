@@ -41,7 +41,7 @@ pub struct PerfStatus {
     pub error: str = "",
 }
 
-@derive(Copy, Eq) pub enum CaptureKind { Offline, Starting, Buffering, Ready, Recording, Failed }
+@derive(Copy, Eq) pub enum CaptureKind { Offline, Starting, Waiting, Buffering, Ready, Recording, Failed }
 
 /// Everything the detail page draws, taken once (plus a second sample one second later for rates).
 pub struct PerfSnapshot {
@@ -275,6 +275,10 @@ pub fn build_snapshot(base: PerfStatus, follow: Option<PerfStatus>, sb: win.SysS
             r.capture_title = "Buffering · ${source}"
             r.capture_detail = format
         }
+    } else if current.state == win.STATE_WAITING {
+        r.kind = .Waiting
+        r.capture_title = "Waiting for a game"
+        r.capture_detail = "Nothing is recorded until one runs, as set under Recording."
     } else if current.source.len() == 0 && current.width == 0 && current.height == 0 {
         r.kind = .Starting
         r.capture_title = "Starting"
@@ -289,6 +293,9 @@ pub fn build_snapshot(base: PerfStatus, follow: Option<PerfStatus>, sb: win.SysS
     if !active {
         r.replay_title = "No replay status"
         r.replay_detail = "Phial is off."
+    } else if r.kind == .Waiting {
+        r.replay_title = "No replay while no game runs"
+        r.replay_detail = "It starts with the next game."
     } else {
         r.replay_title = "${current.replay_seconds} s ready of ${c.seconds} s"
         let bytes = if current.replay_bytes == 0 { "No encoded bytes yet" } else { "${size_name(current.replay_bytes)} encoded video and audio (summed tracks)" }
@@ -778,6 +785,9 @@ test "duration words and snapshot capture states are honest" {
     let starting = PerfStatus { available: true, running: true, state: win.STATE_STARTING }
     let start = build_snapshot(starting, .None, sys, .None, c, false, "", false, 10 * clip.SECOND)
     assert start.kind == .Starting && start.capture_title == "Starting"
+    let waiting = PerfStatus { available: true, running: true, state: win.STATE_WAITING, source: "Desktop", width: 2560, height: 1440 }
+    let wait = build_snapshot(waiting, .None, sys, .None, c, false, "", false, 10 * clip.SECOND)
+    assert wait.kind == .Waiting && wait.capture_title == "Waiting for a game" && wait.replay_title == "No replay while no game runs" && wait.failure.len() == 0
     let failed = PerfStatus { available: true, running: true, state: win.STATE_FAILED, failed: true, error: "encoder stopped" }
     let fail = build_snapshot(failed, .None, sys, .None, c, false, "", false, 10 * clip.SECOND)
     assert fail.kind == .Failed && fail.failure.contains("encoder stopped") && warning_text(fail, c, .None).contains("encoder stopped")

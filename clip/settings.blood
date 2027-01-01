@@ -27,6 +27,8 @@ pub struct Settings {
     pub push_to_talk: bool = false
     /// The key held for that, as Windows' virtual-key code; 0 is none chosen.
     pub talk_key: u32 = 0
+    /// Record nothing while no game runs: no replay and no sound, and next to no memory.
+    pub only_games: bool = false
     /// 0 follows the active window; otherwise a display, counting from 1.
     pub display: u32 = 0
     /// Where clips go; empty is `Videos\Phial`.

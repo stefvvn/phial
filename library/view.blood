@@ -574,7 +574,7 @@ priv fn headline(s: State, from: f32, end: f32, mut v: ui.View<Msg>) -> [f32; 4]
     let start: Vec<Offer> = if r.running { [] } else { [Offer { key: "start", label: "Start Phial", kind: .Blood, msg: .Start }] }
     let last = end - taken(mut v, tail.view_of())
     let start_w = taken(mut v, start.view_of())
-    let says = if !r.running { "Phial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else { "Ready to clip ${r.text}" }
+    let says = r.says()
     let ink = v.style(text_style(13.5, ui.FACE_REGULAR, if good { t.muted } else { t.text }))
     let font = ui.Font.sized(13.5, ui.FACE_REGULAR)
     if s.page == .Clips {
@@ -1260,6 +1260,31 @@ priv fn quality(s: State, mut v: ui.View<Msg>) needs { Skin } {
 /// `1080p · 60 fps · 15 Mbps · H.264 · Hybrid MP4`
 priv fn video_said(c: clip.Settings) -> str {
     dotted([height_said(c.height), "${c.fps} fps", "${c.mbps} Mbps", if c.hevc { "HEVC" } else { "H.264" }, match c.container() { .Hybrid => "Hybrid MP4", .Classic => "MP4", .Mkv => "MKV" }])
+}
+
+/// What the recorder does now, for the top of the window.
+pub fn Recorder.says(r: Recorder) -> str {
+    if !r.running { "Phial is off" } else if r.failed { r.text.clone() } else if r.text.len() == 0 { "Starting" } else if r.taping.is_some() { "Recording ${r.text}" } else if r.waiting { "Waiting for a game" } else { "Ready to clip ${r.text}" }
+}
+
+test "the top of the window says what the recorder does" {
+    let r = Recorder { running: true, text: "Desktop" }
+    assert r.says() == "Ready to clip Desktop"
+    r.waiting = true
+    assert r.says() == "Waiting for a game"
+    // Started by hand, it records the desktop all the same.
+    r.taping = .Some(3)
+    assert r.says() == "Recording Desktop" && (Recorder { waiting: true }).says() == "Phial is off"
+}
+
+/// Whether the desktop is recorded too, and what it means when it is not.
+priv fn only_games(c: clip.Settings, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    switch(mut v, "only_games", "Only record while a game is running", c.only_games, .Set(.OnlyGames))
+    if !c.only_games { return }
+    v.row("only_games_note", ui.Box { h: .Fixed(28.0), pad: ROW }) { mut v =>
+        v.text("why", "Otherwise Phial rests, with the microphone off. What it does not know as a game is not recorded.", v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
+    }
 }
 
 /// Everything a quality is made of, for those who want it, and how it is encoded and kept.
@@ -2082,6 +2107,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
                 section(mut v, "recording", "Recording", "") { mut v =>
                     quality(s, mut v)
                     choices(mut v, "seconds", "How far back a clip can go", ["30 s", "1 min", "2 min", "3 min", "5 min", "10 min"], [30, 60, 120, 180, 300, 600], c.seconds, { n => .Seconds(n) })
+                    only_games(c, mut v)
                     if s.displays > 1 {
                         let n = std.num.min(s.displays, 4).to_u64() + 1
                         choices(mut v, "display", "Desktop to record", ["Follow me", "1", "2", "3", "4"][0..n], [0u32, 1, 2, 3, 4][0..n], c.display, { n => .Display(n) })
