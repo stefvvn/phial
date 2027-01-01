@@ -1480,7 +1480,7 @@ priv fn microphone_volume(mut v: ui.View<Msg>, volume: u32) needs { Skin } {
     v.row("mic_volume", ui.Box { align: .Center, h: .Fixed(42.0), gap: 10.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 76.0, bottom: 0.0 } }) { mut v =>
         v.text("title", "Microphone volume", v.style(text_style(13.5, ui.FACE_REGULAR, t.text)))
         v.space()
-        volume_bar(mut v, "slider", volume / 2, 150.0, true, { n => .Set(.MicrophoneVolume(n * 2)) })
+        gain_bar(mut v, "slider", volume, 150.0, { n => .Set(.MicrophoneVolume(n)) })
         v.row("percent", ui.Box { w: .Fixed(38.0) }) { mut v => v.text("n", "${volume}%", v.style(text_style(12.5, ui.FACE_REGULAR, t.text))) }
     }
 }
