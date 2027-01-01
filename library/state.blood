@@ -14,7 +14,7 @@ pub const TAB_LOOK: u32 = 6
 pub const TAB_ABOUT: u32 = 7
 
 /// What Settings keeps folded under one line until it is asked for.
-@derive(Copy, Eq) pub enum Fold { Hotkey { index: u64 }, Video, Microphone, Profile { index: u64 }, Details, Report }
+@derive(Copy, Eq) pub enum Fold { Hotkey { index: u64 }, Video, Microphone, Programs, Profile { index: u64 }, Details, Report }
 
 /// A setting and its new value.
 @derive(Copy, Eq) pub enum Change {
@@ -257,6 +257,8 @@ pub enum Msg {
     AddKey
     /// Records the microphone at this place in the list, or Windows' default.
     PickMicrophone { index: Option<u64> }
+    /// Leaves a program's sound out of clips, or records it again.
+    LeaveOut { program: str, name: str }
     PickFolder
     /// Asks for another folder whose videos are listed, or takes one off the list.
     AddOtherFolder
@@ -698,6 +700,8 @@ pub struct State {
     /// Whether the games that can be given settings of their own are listed.
     pub adding_profile: bool = false
     pub microphones: Vec<win.Microphone> = []
+    /// The programs that played sound since the window was opened, and those that are left out.
+    pub programs: Vec<win.Sounding> = []
     /// Local graphics adapters for the Selected GPU control, in DXGI's order.
     pub adapters: Vec<win.Adapter> = []
     /// Total physical memory, when the welcome page asks for it.
@@ -1151,7 +1155,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
-        .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.unfolded = []; s.settings_tab = std.num.min(tab, TAB_ABOUT); s.keep_sample() }
+        .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.unfolded = []; s.settings_tab = std.num.min(tab, TAB_ABOUT); s.keep_sample(); if s.settings_tab == TAB_AUDIO { s.listen() } }
         .Unfold { what } => s.toggle_fold(what)
         .Known { index } => s.known_open = if s.known_open == .Some(index) { .None } else { .Some(index) }
         .Trim => {
@@ -1381,6 +1385,10 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.settings.hotkeys.push(clip.Hotkey { seconds })
             if s.page == .Settings { s.unfold(.Hotkey { index: s.settings.hotkeys.len() - 1 }) }
             s.start_choosing(.Hotkey { index: s.settings.hotkeys.len() - 1 })
+        }
+        .LeaveOut { program, name } => {
+            clip.turn_left_out(mut s.settings.left_out, program, name)
+            s.save_settings()
         }
         .PickMicrophone(index) => {
             s.settings.microphone_id = if index is .Some(i) { if i < s.microphones.len() { s.microphones[i].id.clone() } else { "" } } else { "" }
@@ -2060,6 +2068,19 @@ priv fn State.listen(mut s: State) needs { win.Os, std.Unsafe } {
     s.listened = s.now
     let found = win.microphones()
     if found != s.microphones { s.microphones = found; s.dirty = true }
+    if s.settings_tab == TAB_AUDIO && !s.connect { s.meet_programs(win.sounding_programs(s.programs.view_of())) }
+}
+
+/// Puts programs on the list that are not there yet. None leaves it or moves, so that no row goes from under the pointer.
+pub fn State.meet_programs(mut s: State, now: [win.Sounding]) {
+    let new: Vec<win.Sounding> = []
+    for o in s.settings.left_out { new.push(win.Sounding { program: o.program.clone(), name: o.name.clone() }) }
+    for p in now { if !new.any({ n => n.program == p.program }) { new.push(p.clone()) } }
+    new = [n.clone() for n in new if !s.programs.any({ p => p.program == n.program })]
+    if new.len() == 0 { return }
+    new.sort_by_key({ n => std.text.ascii_lower_str(n.name) })
+    for n in new { s.programs.push(n.clone()) }
+    s.dirty = true
 }
 
 priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs } {

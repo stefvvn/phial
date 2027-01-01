@@ -1,0 +1,98 @@
+/// Records programs one by one while the user leaves some out (`left_out` in the settings). Windows gives the sound of
+/// everything or of one process with all it started, so there is a listener for each program that is wanted.
+///
+/// This task finds the programs and opens and closes the listeners, which takes some 20 ms each. The sound task only
+/// takes what they heard, and never waits for it.
+namespace recorder
+
+/// One program that is listened to. The sound task says when it stopped working.
+pub struct Heard { pub pid: u32, pub listener: win.Listener, pub failed: bool = false }
+
+/// Adds what the programs played to `mix`.
+pub fn hear_programs(mut all: Vec<Heard>, mut mix: win.Mix) needs { win.Os, std.Unsafe } {
+    for i in 0..all.len() {
+        if all[i].failed { continue }
+        all[i].failed = try { all[i].listener.drain(mut mix)?; false } catch { win.Error { .. } => true }
+    }
+}
+
+/// Whether programs are recorded one by one. The sound of everything is not recorded then.
+pub fn by_program(c: clip.Settings) -> bool { c.sound && c.left_out.len() > 0 }
+
+priv fn same(a: [u32], b: [u32]) -> bool {
+    if a.len() != b.len() { return false }
+    for x in a { if !b.any({ y => x == y }) { return false } }
+    true
+}
+
+pub fn programs_task(s: Shared) needs { win.Os, win.Opened, std.Unsafe } {
+    let _ = win.Api.co_initialize(0, 0)
+    // What was there to hear when the listeners were last seen to, and when one could not be opened.
+    let known: Vec<u32> = []
+    let left: Vec<clip.LeftOut> = []
+    let missed: i64 = 0
+    let told = ""
+    while !quitting(s) {
+        let (on, left_out, game, source) = s.control.with { mut c => (by_program(c.settings) && !c.resting && !c.quit, c.settings.left_out.clone(), c.game, c.source.clone()) }
+        if !on {
+            if s.programs.with({ mut all => all.len() > 0 }) {
+                // The sound task goes back to the sound of everything within 2 seconds, and needs these until then.
+                if win.Api.wait(s.programs_wake, 3000) == 0 { continue }
+                swap(s, [], [])
+            }
+            known.clear()
+            left.clear()
+            missed = 0
+            tell_once(s, mut told, .Sound, "", source)
+            let _ = win.Api.wait(s.programs_wake, FOREVER)
+            continue
+        }
+        let now = win.now()
+        let pids = win.sounding()
+        // The game is listened to before its first sound, so that nothing of that is lost.
+        if game != 0 && !pids.any({ p => p == game }) { pids.push(game) }
+        let broken = s.programs.with { mut all => all.any({ h => h.failed }) }
+        // Looking at every process takes longer, so that is done only when something changed.
+        if broken || !same(known.view_of(), pids.view_of()) || left != left_out || missed > 0 && now - missed > 2 * clip.SECOND {
+            let again = missed > 0
+            missed = 0
+            let hear = clip.programs_to_hear(win.running(), pids.view_of(), left_out.view_of(), win.Api.process_id())
+            let have = s.programs.with { mut all => [h.pid for h in all if !h.failed] }
+            let new: Vec<Heard> = []
+            let why = ""
+            for pid in hear {
+                if have.any({ h => h == pid }) { continue }
+                let got = try { Option<win.Listener>.Some(win.Listener.open_process_full(pid)?) } catch { win.Error { what, hr } => { why = (win.Error { what, hr }).text(); .None } }
+                if move got is .Some(l) { new.push(Heard { pid, listener: move l }) } else { missed = now }
+            }
+            swap(s, hear.view_of(), move new)
+            // One that just ended cannot be opened either, so it is said when it failed twice.
+            if missed == 0 || again { tell_once(s, mut told, .Sound, if why.len() > 0 { "Could not ${why}" } else { "" }, source) }
+            known = pids
+            left = left_out
+        }
+        let _ = win.Api.wait(s.programs_wake, 250)
+    }
+    swap(s, [], [])
+}
+
+/// Keeps the listeners of `hear` that work, adds `new`, and closes the rest once the sound task cannot see them.
+priv fn swap(s: Shared, hear: [u32], move new: Vec<Heard>) needs { win.Os, std.Unsafe } {
+    let more = move new
+    let gone: Vec<Heard> = []
+    s.programs.with { mut all =>
+        let old = std.mem.take(mut all)
+        for h in move old { if h.failed || !hear.any({ p => p == h.pid }) { gone.push(move h) } else { all.push(move h) } }
+        let fresh = std.mem.take(mut more)
+        for h in move fresh { all.push(move h) }
+    }
+    for i in 0..gone.len() { gone[i].listener.close() }
+}
+
+test "programs are recorded one by one only while sound is on and one is left out" {
+    let one = clip.LeftOut { program: "spotify", name: "Spotify" }
+    assert !by_program(clip.Settings {})
+    assert by_program(clip.Settings { left_out: [one.clone()] })
+    assert !by_program(clip.Settings { sound: false, left_out: [one.clone()] })
+    assert same([1, 2, 3], [3, 1, 2]) && !same([1, 2], [1, 3]) && !same([1], [1, 2])
+}

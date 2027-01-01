@@ -1062,12 +1062,12 @@ test "updates are on a page of their own, which can be picked in the narrowest w
 }
 
 test "Settings shows how things are set in lines that fit, and opens the one that is pressed" {
-    let s = clip.Settings { microphone: true, auto_record: true }
+    let s = clip.Settings { microphone: true, auto_record: true, left_out: [clip.LeftOut { program: "a", name: "A program with a name that is far too long to fit" }, clip.LeftOut { program: "b", name: "Another one that is just as long as the first" }] }
     s.profiles = [clip.Profile { program: "a", name: "A game with a name that is far too long to fit beside anything else", auto_record: .Some(true), auto_limit: .Some(10), seconds: .Some(600), height: .Some(0), fps: .Some(120), mbps: .Some(80), hevc: .Some(true) }]
     let page = ui.key("window").child("root").child("settings_page")
     for wide in [760.0f32, 1120.0] {
         for (tab, section, line, what) in [
-            (TAB_RECORDING, "recording", "video", Fold.Video), (TAB_AUDIO, "voice", "microphone", .Microphone), (TAB_ABOUT, "diagnostics", "details_line", .Details)
+            (TAB_RECORDING, "recording", "video", Fold.Video), (TAB_AUDIO, "voice", "microphone", .Microphone), (TAB_AUDIO, "sound", "programs", .Programs), (TAB_ABOUT, "diagnostics", "details_line", .Details)
         ] {
             let d = Drawn { s: State { host: 0, settings: s.clone(), page: .Settings, settings_tab: tab } }
             let w = drawn_at(d, [wide, 1000.0])
@@ -1375,6 +1375,51 @@ test "an open clip's tags sit in its header, shortened, without moving what is b
     s.open_tags(paths)
     assert s.tagging.is_none() && s.notice.contains("could not be read") && s.tags.len() == 0
 }
+
+test "each program that plays sound has a switch of its own, which fits and leaves only that one out" {
+    let box = ui.key("window").child("root").child("settings_page").child("settings_3").child("sound").child("box")
+    let long = "A program whose maker gave it a name that is far too long to fit beside a switch in the narrowest window there is"
+    for size in [[760.0f32, 1200.0], [1280.0, 900.0]] {
+        let d = Drawn { s: State { host: 0, settings: clip.Settings { hotkeys: [], left_out: [clip.LeftOut { program: "spotify", name: "Spotify" }] }, page: .Settings, settings_tab: TAB_AUDIO } }
+        d.s.meet_programs([win.Sounding { program: "discord", name: "Discord" }, win.Sounding { program: "long", name: long.clone() }])
+        let w = drawn_at(d, size)
+        // Shut, it says so in a line.
+        assert w.rect_of(box.child("each")).is_none()
+        let .Some(line) = w.rect_of(box.child("programs").child("hit")) else { assert false; return }
+        press_at(mut d, mut w, [line.x + 40.0, line.y + line.h / 2.0])
+        assert d.said.len() == 1 && d.said[0] is .Unfold { what: .Programs }
+        d.s.unfolded = [.Programs]
+        redraw(d, mut w)
+        for program in ["spotify", "discord", "long"] {
+            let .Some(hit) = w.rect_of(box.child("each").child(program).child("action")) else { assert false; return }
+            assert hit.x >= 0.0 && hit.x + hit.w <= size[0] - EDGE + 0.5
+            d.said.clear()
+            press_at(mut d, mut w, [hit.x + hit.w - 30.0, hit.y + hit.h / 2.0])
+            assert d.said.len() == 1
+            let .LeaveOut { program: got, .. } = d.said[0] else { assert false; return }
+            assert got == program
+        }
+        assert w.rect_of(box.child("each").child("notes").child("windows")).is_some()
+        d.s.settings.left_out = []
+        redraw(d, mut w)
+        assert w.rect_of(box.child("each").child("notes").child("windows")).is_none()
+        // With no sound at all there is nothing to choose.
+        d.s.settings.sound = false
+        redraw(d, mut w)
+        assert w.rect_of(box.child("programs")).is_none() && w.rect_of(box.child("each")).is_none()
+    }
+}
+
+test "programs stay where they are on the list as others come and go" {
+    let s = State { host: 0, settings: clip.Settings { left_out: [clip.LeftOut { program: "zoom", name: "Zoom" }] } }
+    s.meet_programs([win.Sounding { program: "spotify", name: "Spotify" }, win.Sounding { program: "doom", name: "DOOM" }, win.Sounding { program: "zoom", name: "Zoom" }])
+    assert listed_programs(s) == "doom spotify zoom"
+    s.meet_programs([win.Sounding { program: "chess", name: "Chess" }])
+    s.meet_programs([])
+    assert listed_programs(s) == "doom spotify zoom chess"
+}
+
+priv fn listed_programs(s: State) -> str { std.text.join([p.program.clone() for p in s.programs], " ") }
 
 test "push to talk sits under the microphone, and its rows fit with a key or without one" {
     let page = ui.key("window").child("root").child("settings_page")

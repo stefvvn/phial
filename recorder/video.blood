@@ -69,6 +69,7 @@ priv fn wait_for_game(s: Shared) needs { win.Os, std.Unsafe } {
     }
     s.control.with { mut c => c.resting = false }
     let _ = win.Api.set_event(s.sound_wake)
+    let _ = win.Api.set_event(s.programs_wake)
 }
 
 /// A source and the scaler that fits it.

@@ -109,6 +109,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         ring: std.sync.Mutex.new(clip.Ring {})
         wave: std.sync.Mutex.new(clip.WaveRing {})
         auto: std.sync.Mutex.new(AutoFeed {})
+        programs: std.sync.Mutex.new([])
         page
         wake: win.Api.create_event(0, 0, 0, 0)
         video_wake: win.Api.create_event(0, 0, 0, 0)
@@ -119,12 +120,13 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         tape_wake: win.Api.create_event(0, 0, 0, 0)
         sound_wake: win.Api.create_event(0, 0, 0, 0)
         auto_wake: win.Api.create_event(0, 0, 0, 0)
+        programs_wake: win.Api.create_event(0, 0, 0, 0)
         troubles: std.sync.Mutex.new([])
         trouble_wake: win.Api.create_event(0, 0, 0, 0)
     }
     let hwnd = create_window()
     if show_library { open_library("") }
-    scope(max_concurrency = 11) {
+    scope(max_concurrency = 12) {
         let video = fork { video_task(s) }
         let sound = fork { sound_task(s) }
         let save = fork { save_task(s) }
@@ -135,6 +137,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         let auto = fork { auto_task(s) }
         let tape = fork { tape_task(s) }
         let troubles = fork { trouble_task(s) }
+        let programs = fork { programs_task(s) }
         messages(s, hwnd)
         let _ = roll(s, 2)
         s.control.with { mut c => c.quit = true }
@@ -147,6 +150,7 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         let _ = win.Api.set_event(s.rocket_wake)
         let _ = win.Api.set_event(s.auto_wake)
         let _ = win.Api.set_event(s.trouble_wake)
+        let _ = win.Api.set_event(s.programs_wake)
         wake_marks(s)
         video.join_ok()
         sound.join_ok()
@@ -158,13 +162,15 @@ priv fn run(show_library: bool) -> u8 needs { win.Os, win.Opened, Proc, std.Unsa
         auto.join_ok()
         tape.join_ok()
         troubles.join_ok()
+        programs.join_ok()
         keep_troubles(s)
     }
-    let Shared { control, ring, wave, auto, troubles, .. } = move s
+    let Shared { control, ring, wave, auto, programs, troubles, .. } = move s
     let _ = control.into_inner()
     let _ = ring.into_inner()
     let _ = wave.into_inner()
     let _ = auto.into_inner()
+    let _ = programs.into_inner()
     let _ = troubles.into_inner()
     0
 }
@@ -238,6 +244,7 @@ priv fn messages(s: Shared, hwnd: u64) needs { win.Os, std.Unsafe, std.sys.Fs, s
                 if marks { wake_marks(s); let _ = win.Api.set_event(s.lol_wake); let _ = win.Api.set_event(s.wow_wake); let _ = win.Api.set_event(s.rocket_wake) }
                 let _ = win.Api.set_event(s.auto_wake)
                 let _ = win.Api.set_event(s.video_wake)
+                let _ = win.Api.set_event(s.programs_wake)
                 shown = tray.follow(s, shown)
             }
             win.ASK_KEYS => {

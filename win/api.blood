@@ -16,6 +16,9 @@ pub shareable extern service Api {
     fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
     fn process_image_name(process: u64, flags: u32, @ptr mut name: [u16], mut len: u32) -> i32 = "QueryFullProcessImageNameW";
     fn close(handle: u64) -> i32 = "CloseHandle";
+    fn version_size(@ptr path: [u16], zero: u64) -> u32 = "GetFileVersionInfoSizeW";
+    fn version_info(@ptr path: [u16], zero: u32, bytes: u32, into: u64) -> i32 = "GetFileVersionInfoW";
+    fn version_value(info: u64, @ptr key: [u16], mut at: u64, mut n: u32) -> i32 = "VerQueryValueW";
     fn create_mutex(sec: u64, owner: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
     fn release_mutex(handle: u64) -> i32 = "ReleaseMutex";
     fn last_error() -> u32 = "GetLastError";

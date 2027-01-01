@@ -1406,6 +1406,24 @@ priv fn size_row(s: State, mut v: ui.View<Msg>) needs { Skin } {
     }
 }
 
+/// Which programs are in what is heard, under its switch.
+priv fn programs(s: State, mut v: ui.View<Msg>) needs { Skin } {
+    let t = look()
+    let left = s.settings.left_out
+    fold_row(s, .Programs, "programs", "Programs", clip.left_out_said(left.view_of()), false, mut v)
+    if !s.is_open(.Programs) { return }
+    let note = v.style(text_style(12.0, ui.FACE_REGULAR, t.subtle))
+    v.col("each", ui.Box { pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+        for p in s.programs {
+            switch(mut v, p.program, fitted(mut v, p.name, 13.5, ui.FACE_REGULAR, rows_w(mut v) - 110.0), !clip.is_left_out(left.view_of(), p.program), .LeaveOut { program: p.program.clone(), name: p.name.clone() })
+        }
+        v.col("notes", ui.Box { pad: ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 0.0 }, gap: 2.0 }) { mut v =>
+            v.text("new", if s.programs.len() == 0 { "Programs appear here once they play something." } else { "Others appear here once they play something. They are recorded until you turn them off." }, note)
+            if left.len() > 0 { v.text("windows", "While one is off, the sounds of Windows itself are not recorded either.", note) }
+        }
+    }
+}
+
 /// Which microphone to record, under its switch.
 priv fn microphones(s: State, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
@@ -2207,6 +2225,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) needs { Skin } {
             } else if tab == TAB_AUDIO {
                 section(mut v, "sound", "What is recorded", "") { mut v =>
                     switch(mut v, "sound", "Record what you hear", c.sound, .Set(.Sound))
+                    if c.sound { programs(s, mut v) }
                     switch(mut v, "mic", "Record your microphone", c.microphone, .Set(.Microphone))
                 }
                 if clip.any_microphone(c) {

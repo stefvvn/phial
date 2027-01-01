@@ -44,6 +44,9 @@ priv fn Voices.check(mut v: Voices, s: Shared, now: i64, recorded: bool, device:
     v.checked = now
     v.mic.check(!recorded, device)
     let program = win.voice_app_pid()
+    // What the user keeps out of clips is not listened to for them either.
+    let left = s.control.with { mut c => c.settings.left_out.clone() }
+    if program != 0 && left.len() > 0 && clip.is_left_out(left.view_of(), clip.program(std.text.ascii_lower_str(win.process_path(program)))) { program = 0 }
     // Also when it failed, so it is tried again.
     if program == v.program && (program == 0 || s.auto.with({ mut f => f.chat.listener.is_some() })) { return }
     v.program = program
