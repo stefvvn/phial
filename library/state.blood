@@ -750,6 +750,10 @@ pub struct State {
     /// When they were last looked up.
     pub listed: i64 = 0
     pub updating: bool = false
+    /// Whether the user waits for a look for updates, and what came of it. Said beside the key that asks for it.
+    pub checking: bool = false
+    pub checked: str = ""
+    pub check_failed: bool = false
     /// Whether an update should be installed as soon as it is found.
     pub eager: bool = false
     /// Whether the voice model is there, or on its way.
@@ -1074,6 +1078,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Filter => s.filtering = !s.filtering
         .Show(what) => { s.settings.toggle_shown(what); s.save_settings() }
         .Go(page) => {
+            s.forget_check()
             if s.page == .Performance { s.leave_performance() }
             let last = if s.open is .Some(o) { o.item.path.clone() } else { "" }
             s.close_clip()
@@ -1151,7 +1156,7 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
         .Play | .Seek { .. } | .Scrub { .. } | .Jump { .. } | .Around { .. } | .Nudge { .. } | .Speed | .StepSpeed { .. } | .StepFrame { .. } | .ToggleLoop | .HoverTimeline { .. } | .Hold { .. } | .From { .. } | .To { .. } | .MarkFrom | .MarkTo | .Whole => if s.sample.is_some() { s.play_sample(msg) } else { s.playback(msg) }
         .Sample(touch) => s.touch_sample(touch)
         .StepMoment(forward) => s.step_moment(forward)
-        .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.unfolded = []; s.settings_tab = std.num.min(tab, TAB_ABOUT); s.keep_sample() }
+        .SettingsTab(tab) => { s.connect = false; s.adding_profile = false; s.unfolded = []; s.forget_check(); s.settings_tab = std.num.min(tab, TAB_ABOUT); s.keep_sample() }
         .Unfold { what } => s.toggle_fold(what)
         .Known { index } => s.known_open = if s.known_open == .Some(index) { .None } else { .Some(index) }
         .Trim => {
@@ -1437,8 +1442,8 @@ pub fn State.on(mut s: State, d: Desk, t: Tube, msg: Msg) needs { win.Os, win.Fr
             s.reload_troubles()
             s.say(if win.copy_text(diagnostic_summary(s)) { "Diagnostics copied" } else { "Could not copy diagnostics. Try again." })
         }
-        .Check => { d.add(.Check { asked: true }); s.waiting += 1; s.say("Checking for updates") }
-        .Update => if !s.updating { if s.release is .Some(r) { d.add(.Fetch { release: r.clone() }); s.updating = true; s.waiting += 1 } }
+        .Check => if !s.checking && !s.updating { d.add(.Check { asked: true }); s.waiting += 1; s.checking = true; s.tell_update("Checking for updates", false) }
+        .Update => if !s.updating { if s.release is .Some(r) { d.add(.Fetch { release: r.clone() }); s.updating = true; s.checked = ""; s.check_failed = false; s.waiting += 1 } }
         .FetchModel => s.want_model(d)
         .Search(change) => {
             let before = s.narrow.words.value.clone()
@@ -1965,6 +1970,20 @@ pub fn State.made_again(s: State) -> bool {
     s.builds.any({ b => b.pr == m.pr && newer(b.release.version, s.version) })
 }
 
+/// Whether the page is shown that has the key that looks for updates.
+pub fn State.shows_updates(s: State) -> bool { s.page == .Settings && !s.connect && s.settings_tab == TAB_ABOUT }
+
+/// Says how it goes with an update: beside its key when that is on show, and as a message on every other page.
+pub fn State.tell_update(mut s: State, text: str, failed: bool) {
+    s.checked = text.clone()
+    s.check_failed = failed
+    s.dirty = true
+    if !s.shows_updates() { s.say(text) }
+}
+
+/// An answer is old once the page was left. One that is still to come is not.
+pub fn State.forget_check(mut s: State) { if !s.checking { s.checked = ""; s.check_failed = false } }
+
 /// Installs the newest release if there is one, as the tray's menu asks for.
 pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
     // From a dev build there is more than one way to go.
@@ -1973,7 +1992,8 @@ pub fn State.update_now(mut s: State, d: Desk) needs { win.Os } {
     s.eager = true
     d.add(.Check { asked: true })
     s.waiting += 1
-    s.say("Checking for updates")
+    s.checking = true
+    s.tell_update("Checking for updates", false)
 }
 
 /// How long the window may sleep when nobody touches it, in milliseconds.
@@ -2288,7 +2308,7 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             }
         }
         .Checked { release, asked } => {
-            if asked { s.say(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Phial is up to date" }) }
+            if asked { s.checking = false; s.tell_update(if release.is_some() { "An update is ready" } else if s.version.len() == 0 { "This copy was not installed, so it cannot update itself" } else { "Phial is up to date" }, false) }
             // Not in the place of one that is being fetched.
             if !s.updating { s.release = release }
             if s.eager && s.release.is_some() { s.messages.push(.Update) }
@@ -2306,7 +2326,8 @@ priv fn State.take(mut s: State, d: Desk, move done: Done) needs { win.Os, win.N
             let _ = win.ask(win.ASK_RELOAD, 0, 0)
         }
         .ModelFailed(why) => { s.model_loading = false; s.say(why) }
-        .Failed(why) => { s.updating = false; s.eager = false; s.with_open({ mut o => { o.trimming = false; o.saving_highlights = false } }); s.say(why) }
+        .UpdateFailed(why) => { s.updating = false; s.eager = false; s.checking = false; s.tell_update(why, true) }
+        .Failed(why) => { s.with_open({ mut o => { o.trimming = false; o.saving_highlights = false } }); s.say(why) }
     }
 }
 

@@ -64,6 +64,7 @@ pub enum Done {
     Picture { path: str }
     PictureError { why: str }
     Checked { release: Option<Release>, asked: bool }
+    UpdateFailed { why: str }
     Fetched { package: str }
     ModelReady
     ModelFailed { why: str }
@@ -233,14 +234,14 @@ fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os,
         .Trim { path, from, to, keep_game, keep_voice, folder } => try { Done.Trimmed(trim_into(path, from, to, keep_game, keep_voice, folder)?) } catch { TrimError { why } => .Failed(why) }
         .SaveHighlights { path, ranges, keep_game, keep_voice } => try { Done.HighlightsSaved { path: save_ranges(path, ranges, keep_game, keep_voice)? } } catch { TrimError { why } => .Failed(why) }
         .Check(asked) => try { Done.Checked { release: check()?, asked } } catch {
-            win.Error { what, .. } => if asked { .Failed("Could not ${what}") } else { .Checked { release: .None, asked } }
+            win.Error { what, .. } => if asked { .UpdateFailed("Could not ${what}") } else { .Checked { release: .None, asked } }
         }
         .Builds => try { let (stable, found) = list_builds()?; Done.Builds { stable, found } } catch { win.Error { what, .. } => .NoBuilds("Could not ${what}") }
         .Fetch(release) => try {
             Done.Fetched(fetch(release, { n => note(d, n) })?)
         } catch {
-            win.Error { what, .. } => .Failed("Could not ${what}")
-            std.sys.IoError { .. } => .Failed("Could not save the update")
+            win.Error { what, .. } => .UpdateFailed("Could not ${what}")
+            std.sys.IoError { .. } => .UpdateFailed("Could not save the update")
         }
         .FetchModel => try {
             // It is small, so nobody watches it arrive.
