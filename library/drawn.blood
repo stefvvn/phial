@@ -3184,3 +3184,44 @@ test "Save a copy opens its rows beside the menu, in the window wherever the men
         assert d.said.len() == 3 && d.said[2] is .StartUpright
     } } }
 }
+
+test "selection header shows total file size beside the count and never crowds buttons" {
+    let a = some_clip("a.mp4", false)
+    a.bytes = 120_000_000
+    let b = some_clip("b.mp4", false)
+    b.bytes = 198_000_000
+    let c = some_clip("c.png", false)
+    c.video = false
+    c.bytes = 1_500_000
+    let header = ui.key("window").child("root").child("header")
+    let summary = header.child("summary")
+    for theme in 0u32..clip.THEMES {
+        let d = Drawn { s: State {
+            host: 0, scanned: true, items: [a.clone(), b.clone(), c.clone()], all_items: [a.clone(), b.clone(), c.clone()],
+            selected: [a.path.clone(), b.path.clone()], settings: clip.Settings {}
+        } }
+        d.s.settings.set_theme(theme)
+        let w = drawn_at(d, [1120.0, 760.0])
+        let .Some(cnt) = w.rect_of(summary.child("count")) else { assert false; return }
+        let .Some(sz) = w.rect_of(summary.child("size")) else { assert false; return }
+        let .Some(all_btn) = w.rect_of(header.child("all")) else { assert false; return }
+        assert sz.x > cnt.x + cnt.w && sz.x + sz.w < all_btn.x
+    }
+    // Narrow 760 px window with Remove star never overlaps the right buttons.
+    let starred: Vec<str> = [clip.star_key(a.path), clip.star_key(b.path)]
+    let narrow = Drawn { s: State {
+        host: 0, scanned: true, items: [a.clone(), b.clone(), c.clone()], all_items: [a.clone(), b.clone(), c.clone()],
+        selected: [a.path.clone(), b.path.clone()], stars: starred, settings: clip.Settings {}
+    } }
+    let wn = drawn_at(narrow, [760.0, 560.0])
+    let .Some(sum_n) = wn.rect_of(summary) else { assert false; return }
+    let .Some(cnt_n) = wn.rect_of(summary.child("count")) else { assert false; return }
+    let .Some(all_n) = wn.rect_of(header.child("all")) else { assert false; return }
+    assert sum_n.x + sum_n.w <= all_n.x && cnt_n.h < 25.0
+    // Zero-byte items omit the size.
+    let z = some_clip("z.mp4", false)
+    z.bytes = 0
+    let zero = Drawn { s: State { host: 0, scanned: true, items: [z.clone()], all_items: [z.clone()], selected: [z.path.clone()], settings: clip.Settings {} } }
+    let wz = drawn_at(zero, [1120.0, 760.0])
+    assert wz.rect_of(summary.child("count")).is_some() && wz.rect_of(summary.child("size")).is_none()
+}
