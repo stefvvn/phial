@@ -1,1 +1,1 @@
-Workspace { members: ["clip", "win", "recorder", "library", "streamdeck"] }
+Workspace { members: ["clip", "win", "recorder", "library", "streamdeck"], toolchain: "0.0.30" }

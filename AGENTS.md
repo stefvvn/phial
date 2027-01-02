@@ -382,7 +382,23 @@ the picture.
   `python tools/icon.py` cuts every icon (`assets/phial.ico`, tray, Stream Deck, and `recorder/icons.blood` + `library/icons.blood`), and `python tools/skin.py` makes the Astral energy and blood textures (`library/pictures.blood`). Regenerate the Astral timeline loop with `uv run --with numpy --with pillow python tools/mist.py` (writes `library/mist.blood`). Regenerate the loops, fills and icons of the themes after Astral and Vial with `uv run --with numpy --with pillow python tools/elixirs.py`; Séance, Flashpoint and Rimebound are painted in `tools/game_elixirs.py`, from the bottles, skyline and ice in `assets/render`. Liberty uses a scrolling street panorama and stencil bottle in `tools/liberty.py`, with no mist frames. Watchpoint has only a bottle, `tools/watchpoint.py`. Sounds: `python tools/sound.py`, which names its CC0 sources.
 - The site: `bash site/build.sh`, serve `site/public`, look, then `vercel deploy --prod` in `site`. `/?still` draws one moment
   without the words.
-- Built with Blood 0.0.21. It is before 1.0 and changes often; expect to fix things when moving to a newer one.
+- Built with Blood 0.0.30, pinned by `toolchain` in `workspace.blood`: an older `blood` on the PATH switches to it by itself once
+  it is installed. The site's room is no part of the workspace and takes the one on the PATH; it passes its check with both. Blood is
+  before 1.0 and changes often; expect to fix things when moving to a newer one. After changing the pin run `blood pkg update`.
+  `blood rewrite` does not run on Windows. What compiles can still behave differently, so for the next one:
+  - Read what the toolkit's `win/shell_win.c` now does with every message that `library/mouse.blood`, `full.blood`, `drag.blood`
+    and `top.blood` touch. `library/mouse_tests.blood` sends such messages to a window nobody sees, with a stand-in for the
+    toolkit behind it, so it cannot tell when the toolkit itself begins to do what Phial already does.
+  - The wheel, the right and the middle button and the leaving pointer are the toolkit's since 0.0.30. It moves 100 points a
+    notch at Windows' usual setting, and Phial must not make that more. Phial's own menu opens when the right button is let
+    go (`right_click`), so nothing may use the toolkit's `on_right_click`, and an `on_input` that takes `.Down` or `.Up` asks
+    for the button first.
+  - It asks Windows only once to tell when the pointer leaves, and puts out what is lit when it does. Going from the page to
+    the window's keys counts as leaving, so `top_proc` keeps that from it and asks at every move itself.
+  - It gives the window the program's icon again on a screen of another scale; `keeping_icons` puts back that of the look.
+  - `Scroll` and `List` keep `border_w` free at each side. None of Phial's has a border.
+  - `v.scroll` glides for a notch of the wheel. The lists that take the wheel themselves (clips, join, recap, moments) move in steps.
+  - A `for` over what a call returns only borrows: bind it with `let` and go through `move` to take its parts.
 
 ## Roadmap work
 
