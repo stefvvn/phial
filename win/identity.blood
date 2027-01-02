@@ -460,3 +460,6 @@ test "the game report token is made once and kept in hex" {
 
 /// Only local post-game totals, separate for dev installs.
 pub fn match_path(id: u64) -> str needs { Os, std.Unsafe } { "${folder_of(model_path())}\\matches\\${id}.json" }
+
+/// What was found in videos that were looked through (`clip/seen.blood`).
+pub fn seen_folder() -> str needs { Os, std.Unsafe } { "${folder_of(model_path())}\\seen" }

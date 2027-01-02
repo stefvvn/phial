@@ -47,6 +47,7 @@ pub fn game_name(path: str, title: str, listed: bool, fills: bool) -> Option<str
     // Their folders are called `dota 2 beta` and `rocketleague`.
     if is_dota(low) { return .Some("Dota 2") }
     if is_rocket(low) { return .Some("Rocket League") }
+    if is_overwatch(low) { return .Some("Overwatch") }
     if library_folder(path, low) is .Some(folder) {
         if std.text.ascii_lower_str(folder) == "riot client" { return .None }
         return .Some(folder)
@@ -74,7 +75,7 @@ priv fn library_folder(path: str, low: str) -> Option<str> {
 pub fn told_by(path: str) -> str {
     let low = std.text.ascii_lower_str(path)
     let exe = program(low)
-    if exe.len() == 0 || library_folder(path, low).is_some() || is_wow_install(low, exe) || is_dota(low) || is_rocket(low) { "" } else { "${exe}.exe" }
+    if exe.len() == 0 || library_folder(path, low).is_some() || is_wow_install(low, exe) || is_dota(low) || is_rocket(low) || is_overwatch(low) { "" } else { "${exe}.exe" }
 }
 
 /// Whether the user said that the program at `path`, or what goes by `name`, is no game.
@@ -83,7 +84,7 @@ pub fn is_refused(refused: [str], path: str, name: str) -> bool {
     let exe = told_by(path)
     let called = std.text.ascii_lower_str(file_name(name))
     // What it was called before Phial knew it.
-    let before = if is_dota(path) { "dota 2 beta" } else if is_rocket(path) { "rocketleague" } else { "" }
+    let before = if is_dota(path) { "dota 2 beta" } else if is_rocket(path) { "rocketleague" } else if is_overwatch(path) { "overwatch.exe" } else { "" }
     refused.any({ r => { let one = std.text.ascii_lower_str(r); one == called || exe.len() > 0 && one == exe || before.len() > 0 && one == before } })
 }
 
@@ -140,6 +141,8 @@ pub fn stamped_name(source: str, stamp: str, ending: str, n: u64) -> str {
 test "games are recognised by where they live" {
     assert game_name("S:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\bin\\win64\\cs2.exe", "Counter-Strike 2", false, false) == .Some("Counter-Strike Global Offensive")
     assert game_name("S:\\SteamLibrary\\steamapps\\common\\dota 2 beta\\game\\bin\\win64\\dota2.exe", "Dota 2", false, false) == .Some("Dota 2")
+    let over = "D:\\Overwatch\\_retail_\\Overwatch.exe"
+    assert game_name(over, "", false, false) == .Some("Overwatch") && is_refused(["overwatch.exe"], over, "Overwatch") && is_refused(["Overwatch"], over, "Overwatch") && !is_refused(["Dota 2"], over, "Overwatch")
     let rocket = "C:\\Program Files\\Epic Games\\rocketleague\\Binaries\\Win64\\RocketLeague.exe"
     assert game_name(rocket, "Rocket League (64-bit, DX11, Cooked)", false, false) == .Some("Rocket League")
     // Refused under the name it had before.

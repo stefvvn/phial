@@ -1,0 +1,80 @@
+/// Looks through finished Overwatch videos for what happened in them, as the game tells no program while it runs. Only the
+/// file is read, never the game: it starts once no game runs and nothing is being recorded by hand or on its own, and is
+/// stopped when a game starts. `PhialLibrary.exe look <file>` does it, a program of its own that ends after one video, so the
+/// recorder keeps none of its memory and no crash of a decoder reaches it.
+namespace recorder
+
+/// How often it is looked whether there is something new. A look asks one folder for its time.
+priv const LOOK_AGAIN: u32 = 30_000
+
+pub fn look_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let _ = win.Api.thread_priority(win.Api.current_thread(), -2)
+    // Those that could not be read. After the next start they are tried again.
+    let failed: Vec<str> = []
+    // When the folder last changed, once nothing in it was left to do.
+    let settled: i64 = 0
+    loop {
+        if quitting(s) { return }
+        if !wants_look(s) { settled = 0; let _ = win.Api.wait(s.look_wake, 0xffff_ffff); continue }
+        let dir = "${folder(s)}\\${clip.OVERWATCH}"
+        let changed = try { std.sys.Fs.stat(dir)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+        let next = if changed == 0 || changed == settled { Option<(str, str)>.None } else { unseen_in(dir, failed) }
+        let .Some((path, name)) = next else {
+            settled = changed
+            // Woken: a disk that does not tell when a folder changed is looked at all the same.
+            if win.Api.wait(s.look_wake, LOOK_AGAIN) == 0 { settled = 0 }
+            continue
+        }
+        if is_busy(s) { let _ = win.Api.wait(s.look_wake, LOOK_AGAIN); continue }
+        let .Some(h) = win.Helper.start("\"${win.folder_of(win.program_path())}\\PhialLibrary.exe\" look \"${path}\"") else { failed.push(name); continue }
+        s.page.set(.Looking, h.pid.to_u64())
+        let ended = Option<u32>.None
+        loop {
+            ended = h.wait(s.look_wake, 2000)
+            if ended.is_some() || quitting(s) || !wants_look(s) || is_playing(s) { break }
+        }
+        s.page.set(.Looking, 0)
+        h.close()
+        match ended {
+            .Some(0) => {
+                if is_there("${win.seen_folder()}\\${name}") { s.page.set(.Looked, s.page.get(.Looked) + 1) } else { failed.push(name) }
+            }
+            // It was stopped for another program that wants the file.
+            .Some(win.LOOK_STOPPED) => { let _ = win.Api.wait(s.look_wake, LOOK_AGAIN) }
+            .Some(_) => failed.push(name)
+            .None => {}
+        }
+    }
+}
+
+priv fn wants_look(s: Shared) -> bool { s.control.with { mut c => c.settings.overwatch && c.settings.marks } }
+
+/// The video to look through next, with the name of the file for what is found.
+priv fn unseen_in(dir: str, failed: [str]) -> Option<(str, str)> needs { win.Os, std.Unsafe, std.sys.Fs } {
+    let paths: Vec<str> = []
+    let films: Vec<clip.OnDisk> = []
+    for f in listed(dir) {
+        if !clip.is_film(f.name) { continue }
+        let path = "${dir}\\${f.name}"
+        let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
+        films.push(clip.OnDisk { bytes: stat.len, saved: stat.modified.ns })
+        paths.push(path)
+    }
+    let done = [f.name.clone() for f in listed(win.seen_folder())]
+    for f in failed { done.push(f.clone()) }
+    let .Some(i) = clip.next_unseen(films, done, win.unix_time()) else { return .None }
+    .Some((paths[i].clone(), clip.seen_name(films[i].bytes, films[i].saved)))
+}
+
+/// Whether a game runs. Overwatch counts from its first moment, before it has a window.
+priv fn is_playing(s: Shared) -> bool needs { win.Os, std.Unsafe } {
+    let (a, b) = s.control.with { mut c => (c.game, c.profile_pid) }
+    a != 0 && win.runs(a) || b != 0 && win.runs(b) || win.program_runs("overwatch")
+}
+
+/// Whether now is no time to begin: a game runs, or something is being recorded or saved.
+priv fn is_busy(s: Shared) -> bool needs { win.Os, std.Unsafe } {
+    s.control.with({ mut c => c.reels.len() > 0 || c.saving > 0 || c.requests.len() > 0 }) || is_playing(s)
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }

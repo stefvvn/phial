@@ -41,6 +41,7 @@ pub fn tape_task(s: Shared) needs { win.Os, std.Unsafe, std.sys.Fs } {
             running
         }
         if reel.session { tidy(s, 0) }
+        let _ = win.Api.set_event(s.look_wake)
         if why.len() > 0 {
             s.control.with { mut c =>
                 s.page.set_text(.Error, why.clone())

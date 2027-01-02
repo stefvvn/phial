@@ -881,19 +881,20 @@ priv fn listed(path: str, game: str, saved: i64, video: bool, taped: bool) -> It
 }
 
 test "what Phial knows of your games fits at 760 and 1120, and each row opens its lines" {
-    let keys = ["lol", "cs2", "dota2", "rocket", "wow", "other"]
+    let keys = ["lol", "cs2", "dota2", "rocket", "wow", "overwatch", "other"]
     for size in [[760.0f32, 1200.0], [1120.0, 1200.0]] {
         let d = Drawn { s: State {
             host: 0, settings: clip.Settings { hotkeys: [] }, page: .Settings, settings_tab: TAB_GAMES
             recorder: Recorder { running: true, heard_cs: .Some(0), heard_lol: .Some(1_800_000_000_000_000_000), heard_wow: .Some(0), heard_dota: .Some(0), heard_rocket: .Some(0) }
         } }
+        d.s.settings.overwatch = true
         let box_id = ui.key("window").child("root").child("settings_page").child("settings_2").child("known").child("box")
         let w = drawn_at(d, size)
         let .Some(box_) = w.rect_of(box_id) else { assert false; return }
         assert box_.x >= 0.0 && box_.x + box_.w <= size[0] + 0.5 && box_.y >= 0.0 && box_.y + box_.h <= size[1] + 0.5
         assert w.rect_of(ui.key("window").child("root").child("settings_page").child("settings_2").child("games").child("box").child("wow_hint")).is_none()
         // Every row is one line with its name, what is marked, its state and a hit to open it.
-        for i in 0..6 {
+        for i in 0..7 {
             let row = box_id.child(keys[i])
             let .Some(head) = w.rect_of(row.child("head")) else { assert false; return }
             assert head.x >= box_.x - 0.5 && head.x + head.w <= box_.x + box_.w + 0.5 && head.y >= box_.y - 0.5 && head.y + head.h <= size[1] + 0.5
@@ -905,21 +906,21 @@ test "what Phial knows of your games fits at 760 and 1120, and each row opens it
             let .Some(hit) = w.rect_of(row.child("head").child("hit")) else { assert false; return }
             press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
         }
-        assert d.said.len() == 6
-        for i in 0..6 {
+        assert d.said.len() == 7
+        for i in 0..7 {
             let .Known { index } = d.said[i] else { assert false; return }
             assert index == i
         }
         // Each row opens its own three or four lines and closes the others.
-        for i in 0..6 {
+        for i in 0..7 {
             d.s.known_open = .Some(i)
             let w = drawn_at(d, size)
-            for j in 0..6 {
+            for j in 0..7 {
                 let row = box_id.child(keys[j])
                 if j == i {
                     let .Some(open_box) = w.rect_of(row.child("open")) else { assert false; return }
                     assert open_box.x >= box_.x - 0.5 && open_box.x + open_box.w <= box_.x + box_.w + 0.5 && open_box.y + open_box.h <= size[1] + 0.5
-                    let count: u64 = if keys[i] == "other" { 3 } else { 4 }
+                    let count: u64 = if keys[i] == "other" || keys[i] == "overwatch" { 3 } else { 4 }
                     for line in 0..count {
                         let .Some(r) = w.rect_of(row.child("open").child("line_${line}")) else { assert false; return }
                         assert r.x >= 0.0 && r.x + r.w <= size[0] - EDGE + 0.5 && r.y >= open_box.y - 0.5 && r.y + r.h <= open_box.y + open_box.h + 0.5
@@ -927,6 +928,19 @@ test "what Phial knows of your games fits at 760 and 1120, and each row opens it
                     assert w.rect_of(row.child("open").child("line_${count}")).is_none()
                 } else { assert w.rect_of(row.child("open")).is_none() }
             }
+        }
+        // The row of Overwatch has its switch, and says while a recording is looked through.
+        for on in [true, false] {
+            d.s.settings.overwatch = on
+            d.s.recorder.looking = on
+            d.s.known_open = .Some(5)
+            d.said = []
+            let w = drawn_at(d, size)
+            let row = box_id.child("overwatch")
+            let .Some(hit) = w.rect_of(row.child("read").child("action")) else { assert false; return }
+            assert hit.y + hit.h <= size[1] && w.rect_of(row.child("open").child("line_3")).is_some() == on
+            press_at(mut d, mut w, [hit.x + hit.w / 2.0, hit.y + hit.h / 2.0])
+            assert d.said.len() == 1 && d.said[0] is .Set(.Overwatch)
         }
         // With no new recorder behind it, the last-heard line is left out.
         d.s.recorder = Recorder {}

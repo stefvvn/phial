@@ -4,7 +4,7 @@ namespace clip
 
 /// One game Phial knows, or every other game.
 @derive(Eq) pub struct Known {
-    /// The key of its row: `lol`, `cs2`, `dota2`, `rocket`, `wow` or `other`.
+    /// The key of its row: `lol`, `cs2`, `dota2`, `rocket`, `wow`, `overwatch` or `other`.
     pub key: str
     pub name: str
     /// One short phrase for the row.
@@ -28,7 +28,7 @@ priv fn kinds_of(list: [What]) -> u32 {
 }
 
 /// The games Phial understands, then all the others.
-pub fn known() -> [Known; 6] {
+pub fn known() -> [Known; 7] {
     [
         Known {
             key: "lol"
@@ -81,6 +81,16 @@ pub fn known() -> [Known; 6] {
             hears: true
         }
         Known {
+            key: "overwatch"
+            name: "Overwatch"
+            brief: "Eliminations, deaths, win or loss"
+            marked: "Once the game is closed, Phial looks through its finished recordings and marks eliminations, assists, deaths and the result."
+            follows: "Automatic recording follows it from its start until it closes. The result is only read in English."
+            needs: "Nothing is read while you play: only the finished video, on this computer. It is an experiment and can miss some."
+            kinds: kinds_of([.Kill, .Assist, .Death, .Victory, .Defeat])
+            hears: true
+        }
+        Known {
             key: "other"
             name: "Every other game"
             brief: "Marks you make, and reactions"
@@ -129,11 +139,11 @@ priv fn fixture_lol_payload(time: f64, events: str) -> str {
 
 test "the table holds every kind of mark the code can produce" {
     let table = known()
-    assert table.len() == 6
+    assert table.len() == 7
     assert table[0].name == "League of Legends" && table[1].name == "Counter-Strike 2"
     assert table[2].name == "Dota 2" && table[3].name == "Rocket League"
-    assert table[4].name == "World of Warcraft" && table[5].name == "Every other game"
-    for i in 0..6 { assert table[i].hears == (i < 5) }
+    assert table[4].name == "World of Warcraft" && table[5].name == "Overwatch" && table[6].name == "Every other game"
+    for i in 0..7 { assert table[i].hears == (i < 6) }
 
     // Every kind the file format knows is in the table.
     let all: u32 = 0
@@ -176,7 +186,7 @@ test "what the rows say, and what to do when World of Warcraft writes no log" {
     let lol = all[0].clone()
     let cs = all[1].clone()
     let wow = all[4].clone()
-    let other = all[5].clone()
+    let other = all[6].clone()
     assert known_state(lol, true, false) == "Marks on" && known_state(lol, false, false) == "Marks off"
     assert known_state(cs, true, false) == "Marks on" && known_state(cs, false, true) == "Marks off"
     assert known_state(wow, true, false) == "Marks on" && known_state(wow, true, true) == "Nothing heard"
@@ -190,4 +200,8 @@ test "what the rows say, and what to do when World of Warcraft writes no log" {
     assert known_lines(lol, .Some(""))[3] == "Nothing was heard from it since Phial started."
     assert known_lines(wow, .Some("Today, 8:41 PM"))[3] == "Last heard from: Today, 8:41 PM"
     assert wow.needs.contains("/combatlog")
+    // Overwatch's marks are the ones its reader makes.
+    let over: u32 = 0
+    for what in SIGN_OF { over |= 1u32 << what.number() }
+    assert over | 1u32 << What.Victory.number() | 1u32 << What.Defeat.number() == all[5].kinds
 }

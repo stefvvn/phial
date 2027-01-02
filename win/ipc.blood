@@ -66,6 +66,9 @@ pub fn ask(message: u32, id: u64, arg: u64) -> bool needs { Os } {
     Quiet
     /// Seqlock counters for the three text regions, kept after all older slots.
     SourceSeq, ErrorSeq, FileSeq
+    /// Counts the finished videos that were looked through for what happened in them, and the process that looks through
+    /// one now, or 0.
+    Looked, Looking
 }
 
 pub const WOW_LOG_MISSING: u64 = 1
@@ -94,7 +97,7 @@ priv const TEXT_UNITS: u64 = 512
 
 priv fn text_at(t: Text) -> u64 { TEXT_AT + TEXT_UNITS * 2 * match t { .Source => 0, .Error => 1, .File => 2 } }
 priv fn slot_at(s: Slot) -> u64 {
-    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13, .WowLog => 14, .WriterStarted => 448, .WriterBytes => 449, .WriterPhase => 450, .Repaired => 451, .Unfinished => 452, .VideoEpoch => 453, .VideoAt => 454, .Pictures => 455, .Repeats => 456, .Payload => 457, .ReplaySeconds => 458, .Asked => 459, .Troubles => 460, .HeardCs => 461, .HeardLol => 462, .HeardWow => 463, .HeardTimes => 464, .HeardDota => 465, .HeardRocket => 466, .Quiet => 467, .SourceSeq => 468, .ErrorSeq => 469, .FileSeq => 470 }
+    8 * match s { .State => 0, .Seconds => 1, .Bytes => 2, .Game => 3, .Request => 4, .Result => 5, .Saved => 6, .Width => 7, .Height => 8, .Frames => 9, .Version => 10, .Taken => 11, .Recording => 12, .Trouble => 13, .WowLog => 14, .WriterStarted => 448, .WriterBytes => 449, .WriterPhase => 450, .Repaired => 451, .Unfinished => 452, .VideoEpoch => 453, .VideoAt => 454, .Pictures => 455, .Repeats => 456, .Payload => 457, .ReplaySeconds => 458, .Asked => 459, .Troubles => 460, .HeardCs => 461, .HeardLol => 462, .HeardWow => 463, .HeardTimes => 464, .HeardDota => 465, .HeardRocket => 466, .Quiet => 467, .SourceSeq => 468, .ErrorSeq => 469, .FileSeq => 470, .Looked => 471, .Looking => 472 }
 }
 priv fn seq_slot(t: Text) -> Slot {
     match t { .Source => .SourceSeq, .Error => .ErrorSeq, .File => .FileSeq }
@@ -116,6 +119,24 @@ pub fn Page.open() -> Option<Page> needs { Os } {
     let _ = Api.close(map)
     if at == 0 { .None } else { .Some(Page { at }) }
 }
+
+/// Ends the look through a finished video, which has the file open, so that it can be renamed or deleted. The recorder
+/// starts another later.
+pub fn stop_looking() needs { Os, std.Unsafe } {
+    let .Some(page) = Page.open() else { return }
+    let pid = page.get(.Looking).to_u32()
+    page.close()
+    if pid == 0 { return }
+    // PROCESS_TERMINATE | SYNCHRONIZE. The recorder holds the process until it takes the number back, so it is the same one.
+    let process = Api.open_process(0x10_0001, 0, pid)
+    if process == 0 { return }
+    let _ = Api.end_process(process, LOOK_STOPPED)
+    let _ = Api.wait(process, 2000)
+    let _ = Api.close(process)
+}
+
+/// What a look ends with when it was told to stop.
+pub const LOOK_STOPPED: u32 = 3
 
 /// Gives an opened page back.
 pub fn Page.close(p: Page) needs { Os } { let _ = Api.unmap_view(p.at) }

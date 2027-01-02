@@ -126,6 +126,8 @@ pub struct Shared {
     pub rocket_wake: u64
     /// Set when a recording was started or stopped.
     pub tape_wake: u64
+    /// Set when there may be a finished video to look through, or the settings changed.
+    pub look_wake: u64
     /// Set just before Phial makes a sound.
     pub sound_wake: u64
     /// Set when something happened in the game, or the auto-clip task has to look at the settings again.

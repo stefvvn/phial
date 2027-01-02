@@ -1,0 +1,72 @@
+/// What was found by looking through a finished video of a game that tells no program what happens in it
+/// (`overwatch.blood`). It is kept in a small file of its own, so the video is never changed.
+namespace clip
+
+/// Goes up when the looking gets better, so that videos are looked through again.
+pub const SEEN_VERSION: u32 = 1
+/// Older videos are left alone: turning this on must not keep the computer busy for hours.
+pub const SEEN_DAYS: i64 = 7
+
+@derive(std.Json) priv struct Seen { version: u32 = 0, marks: Vec<Mark> = [] }
+
+/// The file's name for a video of this size and time. Both stay as they are when it is renamed or moved.
+pub fn seen_name(bytes: u64, saved: i64) -> str { "${saved}-${bytes}.json" }
+
+pub fn write_seen(marks: [Mark]) -> str { std.json.encode(Seen { version: SEEN_VERSION, marks: marks.to_vec() }) }
+
+/// None when it is damaged or from another version.
+pub fn read_seen(text: str) -> Option<Vec<Mark>> {
+    let s = try { std.json.decode<Seen>(text)? } catch { std.json.Bad { .. } => return .None }
+    if s.version == SEEN_VERSION { .Some(s.marks) } else { .None }
+}
+
+/// The marks of a video with those that were found in it. What was found before is replaced: the file itself
+/// has none of these kinds, as the game told nothing.
+pub fn with_seen(own: [Mark], seen: [Mark]) -> Vec<Mark> {
+    let out = [m for m in own if !(m.what is .Kill | .Assist | .Death | .Victory | .Defeat)]
+    for m in seen { out.push(m) }
+    out.sort_by_key({ m => m.at })
+    out
+}
+
+/// A video on the disk.
+@derive(Copy) pub struct OnDisk { pub bytes: u64, pub saved: i64 }
+
+/// Which of these to look through next: the newest that is not too old and has no file among `done`.
+pub fn next_unseen(films: [OnDisk], done: [str], now: i64) -> Option<u64> {
+    let there = Map.new<str, bool>()
+    for d in done { there.insert(d.clone(), true) }
+    let best = Option<u64>.None
+    for i in 0..films.len() {
+        let f = films[i]
+        if now - f.saved > SEEN_DAYS * 86_400_000_000_000 || there.lookup(seen_name(f.bytes, f.saved)) is .Some(_) { continue }
+        if best is .Some(b) { if films[b].saved >= f.saved { continue } }
+        best = .Some(i)
+    }
+    best
+}
+
+test "what was found in a video is added to what it says itself, and again changes nothing" {
+    let own = [Mark { at: 9, what: .Own }, Mark { at: 3, what: .Laugh }]
+    let found = [Mark { at: 5, what: .Kill }, Mark { at: 12, what: .Victory }]
+    let .Some(back) = read_seen(write_seen(found)) else { assert false; return }
+    assert back == found.to_vec()
+    let all = with_seen(own, back)
+    assert all == [Mark { at: 3, what: .Laugh }, found[0], own[0], found[1]].to_vec()
+    assert with_seen(all, back) == all
+    // A better look finds the same one a little earlier.
+    assert with_seen(all, [Mark { at: 4, what: .Kill }]).len() == 3
+    assert read_seen("").is_none() && read_seen("{\"version\":1,").is_none() && read_seen("{\"version\":999,\"marks\":[]}").is_none()
+    assert read_seen(write_seen([])) == .Some([])
+}
+
+test "the newest video is looked through first, each once, and old ones not at all" {
+    let day: i64 = 86_400_000_000_000
+    let now = 100 * day
+    let films = [OnDisk { bytes: 5, saved: now - 2 * day }, OnDisk { bytes: 6, saved: now - day }, OnDisk { bytes: 7, saved: now - 8 * day }]
+    assert next_unseen(films, [], now) == .Some(1)
+    assert next_unseen(films, [seen_name(6, now - day)], now) == .Some(0)
+    // One of the same size from another time is another one.
+    assert next_unseen(films, [seen_name(6, now - day), seen_name(5, now - day)], now) == .Some(0)
+    assert next_unseen(films, [seen_name(6, now - day), seen_name(5, now - 2 * day)], now).is_none()
+}
