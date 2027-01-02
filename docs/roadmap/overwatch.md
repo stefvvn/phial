@@ -43,7 +43,7 @@ Six published videos of late 2026 were studied, with different heroes, colours a
 - **Four looks must agree, not three.** Each video was read from four starts a little apart. With three looks, two of the four videos had a false elimination at some of the starts; with four there was none at any. The third row is what that costs.
 - It is few players' matches, and the number of looks was settled on these same videos. The owner's own recordings are the next test.
 
-An hour of 1080p at 60 pictures a second takes some seven minutes at idle priority, with about 180 MB in the program that does it, which then ends. Most of that is decoding.
+An hour of 1080p at 60 pictures a second takes some six minutes at idle priority, with about 180 MB in the program that does it, which then ends. Most of that is decoding.
 
 ## What it cannot do
 
