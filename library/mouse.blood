@@ -1,13 +1,13 @@
-/// What the toolkit lacks of the mouse and keyboard. It moves 24 points for a notch of the wheel where
-/// Windows programs move about 100, does not hear the right button, and knows only some keys. This
-/// sits in front of its window, hands it bigger turns, remembers where the right button was pressed,
-/// keeps the keys to itself while a hotkey is being chosen, and hands on what is about the window's top and
-/// about moving it or filling the screen.
+/// What the toolkit lacks of the mouse and keyboard. It does not say where in the window the right button was let go,
+/// where Phial's menu opens, and knows only some keys. This sits in front of its window, remembers that place, keeps the
+/// keys to itself while a hotkey is being chosen, and hands on what is about the window's top and about moving it or
+/// filling the screen. The wheel and the buttons go to the toolkit as they are: it moves by what Windows is set to, and
+/// hears the right and the middle button itself. Nothing of Phial's may answer those there too.
 namespace library
 
-priv const WHEEL: u32 = 0x20a
 priv const RIGHT_UP: u32 = 0x205
-priv const FASTER: i32 = 4
+/// The window went to a screen of another scale.
+priv const RESCALED: u32 = 0x2e0
 /// "PhialProc" and its NUL, for the window property that holds the toolkit's own procedure.
 priv const PROPERTY: [u16; 10] = [80, 104, 105, 97, 108, 80, 114, 111, 99, 0]
 /// "PhialMenu" and its NUL, for the window property that holds the last right click.
@@ -24,11 +24,7 @@ pub fn wheel_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 { provide { std.Un
 priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Os, std.Unsafe, ui.WindowHost } {
     let old = win.Api.get_prop(hwnd, PROPERTY)
     // The bit above the position tells a click in the corner from none.
-    if msg == RIGHT_UP {
-        let _ = win.Api.set_prop(hwnd, MENU, l & 0xffff_ffff | 1 << 32)
-        // The toolkit does not wake for this button, but for a pointer that moved.
-        let _ = win.Api.call_window_proc(old, hwnd, 0x200, 0, l)
-    }
+    if msg == RIGHT_UP { let _ = win.Api.set_prop(hwnd, MENU, l & 0xffff_ffff | 1 << 32) }
     let choosing = win.Api.get_prop(hwnd, CHOOSING)
     if choosing != 0 {
         // Another window was picked.
@@ -60,7 +56,17 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { win.Os, std.U
     if full_proc(old, hwnd, msg, w, l) is .Some(answer) { return answer }
     if drag_proc(hwnd, msg, w, l) { return 0 }
     if top_proc(old, hwnd, msg, w, l) is .Some(answer) { return answer }
-    win.Api.call_window_proc(old, hwnd, msg, if msg == WHEEL { faster(w) } else { w }, l)
+    if msg == RESCALED { return keeping_icons(old, hwnd, w, l) }
+    win.Api.call_window_proc(old, hwnd, msg, w, l)
+}
+
+/// The toolkit gives the window the program's own icon again when its scale changes. It keeps the one of its look.
+priv fn keeping_icons(old: u64, hwnd: u64, w: u64, l: u64) -> u64 needs { win.Os } {
+    // WM_GETICON
+    let (small, big) = (win.Api.send_message(hwnd, 0x7f, 0, 0), win.Api.send_message(hwnd, 0x7f, 1, 0))
+    let answer = win.Api.call_window_proc(old, hwnd, RESCALED, w, l)
+    win.set_window_icons(hwnd, big, small)
+    answer
 }
 
 priv fn held(key: i32, bit: u32) -> u32 needs { win.Api } { if win.Api.key_state(key) < 0 { bit } else { 0 } }
@@ -80,13 +86,6 @@ pub fn chosen_key(hwnd: u64) -> Choice needs { win.Os } {
     if v == 0 { .Waiting } else if v == GAVE_UP { .GaveUp } else { .Keys { key: (v & 0xffff).to_u32(), with: (v >> 16 & 0xffff).to_u32() } }
 }
 
-/// The turn is the signed 16 bits above the low 16, which hold the keys.
-priv fn faster(w: u64) -> u64 {
-    let raw = (w >> 16 & 0xffff).to_i32()
-    let turn = std.num.clamp((if raw >= 0x8000 { raw - 0x10000 } else { raw }) * FASTER, -32_760, 32_760)
-    w & 0xffff | (if turn < 0 { turn + 0x10000 } else { turn }).to_u64() << 16
-}
-
 pub shareable extern service Wheel {
     @c_symbol("phial_library_proc")
     fn address() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
@@ -98,16 +97,11 @@ pub fn watch_mouse(hwnd: u64) needs { win.Os, Wheel } {
     let _ = win.Api.set_window_long(hwnd, -4, Wheel.address().raw())
 }
 
-/// Where the right button was pressed since the last call, in the toolkit's points.
+/// Where the right button was let go since the last call, in the toolkit's points.
 pub fn right_click(hwnd: u64) -> Option<(f32, f32)> needs { win.Os } {
     if hwnd == 0 { return .None }
     let l = win.Api.remove_prop(hwnd, MENU)
     if l == 0 { return .None }
     let scale = std.num.max(win.Api.window_dpi(hwnd), 96).to_f32() / 96.0
     .Some(((l & 0xffff).to_f32() / scale, (l >> 16 & 0xffff).to_f32() / scale))
-}
-
-test "a turn of the wheel goes further and keeps its direction" {
-    assert faster(120 << 16 | 4) == 480 << 16 | 4
-    assert faster((0x10000 - 120) << 16) == (0x10000 - 480) << 16
 }

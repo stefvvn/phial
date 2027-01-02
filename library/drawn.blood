@@ -28,6 +28,56 @@ priv fn press_at(mut d: Drawn, mut scene: ui.Scene<Msg>, at: [f32; 2]) {
     scene.input_with(mut d, .Up { x: at[0], y: at[1] }, show_drawn, hear_drawn)
 }
 
+/// Presses another button of the mouse there and lets it go, 1 the right and 2 the middle one, as Windows tells the toolkit.
+priv fn other_button_at(mut d: Drawn, mut scene: ui.Scene<Msg>, button: u32, at: [f32; 2]) needs { ui.WindowHost } {
+    scene.input_with(mut d, .Move { x: at[0], y: at[1] }, show_drawn, hear_drawn)
+    redraw(d, mut scene)
+    let sh = ui.Window.headless(.Dark)
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let event = ui.engine.HostEvent { kind, mods: button << ui.engine.BUTTON_SHIFT, a: (at[0] * 16.0).to_i32(), b: (at[1] * 16.0).to_i32(), t_ns: 1_000_000 }
+        let (way, next) = ui.engine.RouteDriver.begin_step(mut sh, event, mut scene)
+        loop {
+            match move next {
+                .Done => break
+                .Draw => {
+                    show_drawn(d, mut scene.draft)
+                    let (on, then) = ui.engine.RouteDriver.after_step_draw(move way, mut sh, mut scene)
+                    way = move on
+                    next = move then
+                }
+                .On { msg } => { d.said.push(msg); next = way.after_on(mut scene) }
+            }
+        }
+    }
+}
+
+test "the right and the middle button press nothing, as Phial's menu opens on its own" {
+    provide { ui.WindowHost } {
+        let size = [1280.0f32, 800.0]
+        let items: Vec<Item> = [some_clip("C:\\clips\\a.mp4", true), some_clip("C:\\clips\\b.mp4", false)]
+        for menu in [false, true] {
+            let d = Drawn { s: State { host: 0, settings: clip.Settings {}, items: items.clone(), all_items: items.clone(), now: clip.SECOND } }
+            if menu { d.s.menu = .Some(Menu { index: 0, x: 200.0, y: 200.0 }) }
+            let w = drawn_at(d, size)
+            // Over the whole window: on clips, the menu, what is beside it, and the header.
+            for button in [1u32, 2] { for y in 0..20u32 { for x in 0..16u32 { other_button_at(mut d, mut w, button, [x.to_f32() * 80.0 + 20.0, y.to_f32() * 40.0 + 20.0]) } } }
+            for m in d.said { assert m is .Skim { .. } }
+            d.said = []
+            // The left one does press there.
+            press_at(mut d, mut w, [200.0, 200.0])
+            press_at(mut d, mut w, [900.0, 700.0])
+            assert d.said.any({ m => !(m is .Skim { .. }) })
+        }
+        // The open clip, its timeline and its keys.
+        for full in [false, true] {
+            let d = on_page(items[0], items.clone(), full)
+            let w = drawn_at(d, size)
+            for button in [1u32, 2] { for y in 0..20u32 { for x in 0..16u32 { other_button_at(mut d, mut w, button, [x.to_f32() * 80.0 + 20.0, y.to_f32() * 40.0 + 20.0]) } } }
+            for m in d.said { assert m is .HoverTimeline(_) }
+        }
+    }
+}
+
 priv fn some_clip(path: str, marked: bool) -> Item {
     let marks: Vec<clip.Mark> = []
     if marked { marks.push(clip.Mark { at: 5 * clip.SECOND, what: .Kill }) }

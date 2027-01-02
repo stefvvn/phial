@@ -1,0 +1,193 @@
+/// Tests of what stands in front of the toolkit's window: real messages to a window that is never shown, with a
+/// stand-in for the toolkit behind it.
+namespace library
+
+priv const HEARD: u64 = 0x5432
+priv const WHEEL: u32 = 0x20a
+priv const LEFT_INSIDE: u32 = 0x2a3
+
+/// Under this the window keeps what the stand-in heard last of a message, and how often in the upper half.
+priv fn heard_name(msg: u32) -> Vec<u16> { win.wide("PhialHeard${msg}") }
+
+@c_fn("phial_test_toolkit_proc")
+pub fn test_toolkit_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 {
+    provide { std.Unsafe } { provide { win.Api, win.Call } {
+        // The toolkit puts the program's own icon back.
+        if msg == RESCALED { win.set_window_icons(hwnd, win.Api.load_icon(0, 32513), win.Api.load_icon(0, 32513)); return HEARD }
+        if msg >= 0x200 && msg <= 0x20e || msg == LEFT_INSIDE {
+            let name = heard_name(msg)
+            let times = (win.Api.get_prop(hwnd, name.view_of()) >> 32) + 1
+            let _ = win.Api.set_prop(hwnd, name.view_of(), times << 32 | w & 0xffff_ffff)
+            return HEARD
+        }
+        win.Api.def_window_proc(hwnd, msg, w, l)
+    } }
+}
+
+priv shareable extern service Toolkit {
+    @c_symbol("phial_test_toolkit_proc")
+    fn address() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
+}
+
+/// How often the stand-in heard a message since the last call, and what came with it.
+priv fn heard(hwnd: u64, msg: u32) -> (u64, u64) needs { win.Os } {
+    let v = win.Api.remove_prop(hwnd, heard_name(msg).view_of())
+    (v >> 32, v & 0xffff_ffff)
+}
+
+/// A window as Phial's, 1000 points wide, that nobody sees.
+priv fn hidden_window() -> u64 needs { win.Os, std.Unsafe, Toolkit, Wheel } {
+    let class = win.wide("PhialMouseTest")
+    let name = win.zalloc(64)
+    win.put_wide(name, "PhialMouseTest", 32)
+    let instance = win.Api.module_handle(0)
+    let c = win.zalloc(win.SIZEOF_WNDCLASSEXW)
+    win.wr32(c, 0, win.SIZEOF_WNDCLASSEXW.to_u32())
+    win.wr64(c, win.WNDCLASSEXW_lpfnWndProc, Toolkit.address().raw())
+    win.wr64(c, win.WNDCLASSEXW_hInstance, instance)
+    win.wr64(c, win.WNDCLASSEXW_lpszClassName, name)
+    let _ = win.Api.register_class(c)
+    // WS_OVERLAPPEDWINDOW, not visible.
+    let hwnd = win.Api.create_window(0, class.view_of(), win.wide("Phial test").view_of(), 0xcf_0000, 0, 0, 1000, 600, 0, 0, instance, 0)
+    watch_mouse(hwnd)
+    take_top(hwnd)
+    hwnd
+}
+
+/// Whether a point inside the window, counted as the toolkit does, is on its keys or its handle.
+priv fn on_top(hwnd: u64, x: f32, y: f32) -> bool needs { win.Os } {
+    let scale = scale_of(hwnd)
+    let corner = [0i32, 0]
+    let _ = win.Api.to_client(hwnd, mut corner)
+    is_on_top(hwnd, [(x * scale).to_i32() - corner[0], (y * scale).to_i32() - corner[1]])
+}
+
+/// Puts the window so that the pointer is on its handle, or on the page below it, and says what Windows says when it
+/// leaves the inside. True when the toolkit hears that. The pointer is the user's and stays where it is, so it is
+/// tried again if it was moved, and with another part of the window when that came to a screen of another scale.
+priv fn leave_heard(hwnd: u64, handle: bool) -> bool needs { win.Os } {
+    for i in 0..400u64 {
+        let x = [100.0f32, 20.0, 560.0, 300.0][i % 4]
+        let y: f32 = if handle { 30.0 } else { 200.0 }
+        let (before, after) = ([0i32, 0], [0i32, 0])
+        let _ = win.Api.cursor_pos(mut before)
+        let inside = before
+        let _ = win.Api.to_client(hwnd, mut inside)
+        let r = [0i32, 0, 0, 0]
+        let _ = win.Api.window_rect(hwnd, mut r)
+        let scale = scale_of(hwnd)
+        // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+        let _ = win.Api.place_window(hwnd, 0, r[0] + inside[0] - (x * scale).to_i32(), r[1] + inside[1] - (y * scale).to_i32(), 0, 0, 0x15)
+        let _ = heard(hwnd, LEFT_INSIDE)
+        let answer = win.Api.send_message(hwnd, LEFT_INSIDE, 0, 0)
+        let (times, _) = heard(hwnd, LEFT_INSIDE)
+        let _ = win.Api.cursor_pos(mut after)
+        if before != after || scale != scale_of(hwnd) { win.Api.sleep(5); continue }
+        assert times <= 1 && answer == if times == 1 { HEARD } else { 0 }
+        return times == 1
+    }
+    assert false
+    false
+}
+
+test "the toolkit gets the wheel as Windows sends it" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, ui.WindowHost, Toolkit, Wheel } {
+        let hwnd = hidden_window()
+        assert hwnd != 0
+        // A notch each way, and a small step of a touchpad.
+        for w in [120u64 << 16 | 4, (0x10000 - 120) << 16, 15 << 16] {
+            assert win.Api.send_message(hwnd, WHEEL, w, 0) == HEARD
+            assert heard(hwnd, WHEEL) == (1, w)
+        }
+    } }
+}
+
+test "a pointer that goes to the window's keys or its handle has not left for the toolkit" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, ui.WindowHost, Toolkit, Wheel } {
+        let hwnd = hidden_window()
+        assert hwnd != 0
+        set_top(hwnd, [0.0, 200.0, 240.0, 600.0], true)
+        assert !leave_heard(hwnd, true) && leave_heard(hwnd, false)
+        let (w, _) = points(hwnd)
+        for key in [MINIMIZE, MAXIMIZE, CLOSE] { let (x, y) = middle(key, w); assert on_top(hwnd, x, y) }
+        assert on_top(hwnd, 100.0, 30.0)
+        // On a button in the header or on the page another window must have come between, and beside it all is left.
+        assert !on_top(hwnd, 220.0, 30.0) && !on_top(hwnd, 300.0, 200.0)
+        assert !on_top(hwnd, -50.0, 30.0) && !on_top(hwnd, 300.0, -50.0) && !on_top(hwnd, w + 50.0, 30.0)
+        // A clip that fills the screen has no header.
+        let _ = win.Api.set_prop(hwnd, FULL, 1)
+        for key in [MINIMIZE, CLOSE] { let (x, y) = middle(key, w); assert !on_top(hwnd, x, y) }
+        assert !on_top(hwnd, 100.0, 30.0) && leave_heard(hwnd, true)
+        let _ = win.Api.remove_prop(hwnd, FULL)
+        // The list without its frame still has the keys, and nothing to drag.
+        let _ = win.Api.set_window_long(hwnd, -16, 0x8000_0000)
+        let (x, y) = middle(CLOSE, points(hwnd).0)
+        assert is_bare(hwnd) && on_top(hwnd, x, y) && !on_top(hwnd, 100.0, 30.0)
+    } }
+}
+
+test "every move of the pointer asks Windows to tell when it leaves" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, ui.WindowHost, Toolkit, Wheel } {
+        let hwnd = hidden_window()
+        assert hwnd != 0
+        let msg = win.zalloc(48)
+        for _ in 0..3u32 {
+            let _ = win.Api.send_message(hwnd, MOVED, 0, joined(300, 300))
+            assert heard(hwnd, MOVED).0 == 1
+            // Over a window that is not shown the pointer never is, so the answer is there at once. Or the clock is.
+            let _ = win.Api.set_window_timer(hwnd, 7, 2000, 0)
+            while win.Api.get_message(msg, hwnd, 0, 0) > 0 && win.rd32(msg, 8) != LEFT_INSIDE && win.rd32(msg, 8) != 0x113 {}
+            assert win.rd32(msg, 8) == LEFT_INSIDE
+            let _ = win.Api.kill_window_timer(hwnd, 7)
+        }
+    } }
+}
+
+test "the right button goes to the toolkit once, and Phial knows where it was let go" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, ui.WindowHost, Toolkit, Wheel } {
+        let hwnd = hidden_window()
+        assert hwnd != 0 && right_click(hwnd).is_none()
+        let scale = scale_of(hwnd)
+        assert win.Api.send_message(hwnd, 0x204, 2, joined(90, 160)) == HEARD && right_click(hwnd).is_none()
+        assert win.Api.send_message(hwnd, RIGHT_UP, 0, joined(90, 160)) == HEARD
+        assert heard(hwnd, 0x204).0 == 1 && heard(hwnd, RIGHT_UP).0 == 1 && heard(hwnd, MOVED).0 == 0
+        let .Some(at) = right_click(hwnd) else { assert false; return }
+        assert std.f32.abs(at.0 * scale - 90.0) < 0.01 && std.f32.abs(at.1 * scale - 160.0) < 0.01
+        assert right_click(hwnd).is_none()
+        // In the very corner, where the place is nothing but zeros.
+        let _ = win.Api.send_message(hwnd, RIGHT_UP, 0, 0)
+        assert right_click(hwnd) == .Some((0.0, 0.0))
+    } }
+}
+
+test "the middle and side buttons are chosen for push to talk without the toolkit hearing them" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, ui.WindowHost, Toolkit, Wheel } {
+        let hwnd = hidden_window()
+        assert hwnd != 0
+        for (down, up, w, key) in [(0x207u32, 0x208u32, 0x10u64, 0x04u32), (0x20b, 0x20c, 1 << 16, 0x05), (0x20b, 0x20c, 2 << 16, 0x06)] {
+            choose_key(hwnd, true, true)
+            assert win.Api.send_message(hwnd, down, w, 0) == 0
+            assert chosen_key(hwnd) is .Keys { key: k, with } && k == key && with == 0
+            assert win.Api.send_message(hwnd, up, w & 0xffff_0000, 0) == 0
+            assert heard(hwnd, down).0 == 0 && heard(hwnd, up).0 == 0
+            // Afterwards, and for a hotkey, they are the toolkit's.
+            for hotkey in [false, true] {
+                choose_key(hwnd, hotkey, false)
+                assert win.Api.send_message(hwnd, down, w, 0) == HEARD && win.Api.send_message(hwnd, up, 0, 0) == HEARD
+                assert heard(hwnd, down).0 == 1 && heard(hwnd, up).0 == 1 && chosen_key(hwnd) is .Waiting
+            }
+            choose_key(hwnd, false, false)
+        }
+    } }
+}
+
+test "the window keeps the icon of its look on a screen of another scale" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, ui.WindowHost, Toolkit, Wheel } {
+        let hwnd = hidden_window()
+        assert hwnd != 0
+        let (big, small) = (win.Api.load_icon(0, 32514), win.Api.load_icon(0, 32516))
+        win.set_window_icons(hwnd, big, small)
+        assert win.Api.send_message(hwnd, RESCALED, 144 << 16 | 144, 0) == HEARD
+        assert win.Api.send_message(hwnd, 0x7f, 1, 0) == big && win.Api.send_message(hwnd, 0x7f, 0, 0) == small
+    } }
+}

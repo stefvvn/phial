@@ -271,7 +271,7 @@ pub fn band(s: State, o: Opened, m: clip.Summary, w: f32, mut v: ui.View<Msg>) n
     let size: f32 = if small || low { 15.0 } else { 19.0 }
     // Results that come later fade in.
     let seen: f32 = if o.fresh { 0.0 } else { 1.0 }
-    let soft = if o.fresh { ui.Transition.Snap } else { ui.Transition.Curve(ui.motion.SNAP.enter) }
+    let soft = if o.fresh { ui.Transition.Snap } else { ui.Transition.Curve(motion.SNAP.enter) }
     let slots = equipment(m)
     let gap = if small { 2.0 } else { std.num.min(w * 0.012, 26.0) }
     let picks = Picks { size: 13.0, how: .Words, need: 0.0 }

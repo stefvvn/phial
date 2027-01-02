@@ -842,7 +842,7 @@ priv const SWITCH_H: f32 = 22.0
 /// A line with a switch at its end, which fills when it is on.
 pub fn switch(mut v: ui.View<Msg>, key: str, label: str, on: bool, msg: Msg) needs { Skin } {
     // The fill and the bead keep step.
-    let step = ui.Transition.Curve(ui.motion.SNAP.enter)
+    let step = ui.Transition.Curve(motion.SNAP.enter)
     v.stack(key, ui.Box { h: .Fixed(42.0) }) { mut v =>
         let hit = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(look().text), bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 16.0, top: 12.0, right: SWITCH_W + 32.0, bottom: 12.0 } })
         v.button_box("action", label, .Fill, .Fill, hit, msg.clone())
