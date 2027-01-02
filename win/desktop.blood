@@ -42,6 +42,32 @@ pub fn runs(pid: u32) -> bool needs { Os } {
     !known || code == 259
 }
 
+/// Whether any process runs that is one of these programs, in small letters without `.exe`.
+pub fn any_runs(programs: [str]) -> bool needs { Os, std.Unsafe } {
+    // TH32CS_SNAPPROCESS
+    let snap = Api.snapshot(2, 0)
+    if snap == 0 || snap == 0xffff_ffff_ffff_ffffu64 { return false }
+    defer { let _ = Api.close(snap) }
+    // A PROCESSENTRY32W: its size, and its name at 44.
+    let entry = zalloc(568)
+    defer Api.mem_free(entry)
+    wr32(entry, 0, 568)
+    let more = Api.proc_first(snap, entry) != 0
+    while more {
+        let name = clip.program(std.text.ascii_lower_str(narrow_at(entry + 44)))
+        if programs.any({ p => p == name }) { return true }
+        wr32(entry, 0, 568)
+        more = Api.proc_next(snap, entry) != 0
+    }
+    false
+}
+
+test "a program that runs is found by its name" {
+    provide { std.Unsafe } { provide { Api, Call } {
+        assert any_runs(["no such program", clip.program(std.text.ascii_lower_str(program_path()))]) && !any_runs(["no such program"]) && !any_runs([])
+    } }
+}
+
 /// Puts a window above the others without taking the keyboard, which Windows gives to no program
 /// that asks for it from the background.
 pub fn raise(hwnd: u64) needs { Os } {

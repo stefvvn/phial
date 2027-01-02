@@ -78,7 +78,7 @@ Each section below is independently releasable unless a dependency is stated. Pr
 
 **Build** — Normalize each permitted integration into capability flags, health, session phase, stable event ID, source timestamp and optional summary. Reuse current CS, League and WoW adapters as initial fixtures. Handle delayed, duplicated and missing events. Keep credentials and player IDs out of logs. Preserve the game's clock mapping to video and existing lead-in and tail behavior.
 
-**Priorities** — Dota 2 and Rocket League are there. Overwatch tells nothing of itself; [the plan for it](overwatch.md) looks at the picture and waits for recordings. Assess Valorant and Fortnite next, then Apex, PUBG, Siege, Marvel Rivals and Path of Exile 2. These are candidates pending supported data access. Record source terms, events actually available, timing accuracy and maintenance burden before committing to any integration. Unsupported games retain manual replay and permitted reaction support.
+**Priorities** — Dota 2 and Rocket League are there. Overwatch tells nothing of itself, so its [finished recordings are looked through](overwatch.md), off at first; [other games that tell nothing](../looking-through.md#another-game) can follow the same way. Assess Valorant and Fortnite next, then Apex, PUBG, Siege, Marvel Rivals and Path of Exile 2. These are candidates pending supported data access. Record source terms, events actually available, timing accuracy and maintenance burden before committing to any integration. Unsupported games retain manual replay and permitted reaction support.
 
 **Gate** — Require replayable fixtures and a real session for every advertised event category. Verify feed loss, recovery, launcher exit and no invented outcomes.
 

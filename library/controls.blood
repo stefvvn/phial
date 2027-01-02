@@ -38,9 +38,12 @@ priv const MOMENTS: str = "\u{e762}"
 /// Whether the recording has moments to choose from, watched, or saved.
 pub fn can_choose_highlights(o: Opened) -> bool { o.item.taped && o.highlight_candidates.len() > 0 }
 
-priv fn tracks(o: Opened) -> Vec<Switch> {
+/// Whether it has moments, or may once it was looked through: their keys have their room before they are there.
+priv fn may_have_moments(o: Opened) -> bool { can_choose_highlights(o) || o.item.taped && o.item.sight().is_some() }
+
+priv fn tracks(o: Opened, moments: bool) -> Vec<Switch> {
     let out: Vec<Switch> = [Switch { key: "loop", label: "Loop", said: "Repeat what is between the grips", glyph: "\u{e8ee}", on: o.loop_trim, msg: .ToggleLoop }]
-    if can_choose_highlights(o) {
+    if moments {
         let said = if o.highlights.len() > 0 { "Play the highlights, ${clock(highlights_time(o))}" } else { "Choose moments to watch" }
         out.push(Switch { key: "highlights", label: "Highlights", said, glyph: "\u{e786}", on: o.highlighting, msg: .Highlights })
     }
@@ -61,10 +64,11 @@ priv fn widest(mut v: ui.View<Msg>, labels: [str]) -> f32 {
 priv fn speed_width(mut v: ui.View<Msg>) -> f32 { widest(mut v, [speed_label(25), speed_label(50), speed_label(100), speed_label(200)]) - 8.0 }
 
 priv fn playback_width(s: State, o: Opened, icons: bool, mut v: ui.View<Msg>) -> f32 {
-    let w = BUTTON_H * 2.0 + VOLUME_W + speed_width(mut v) + KEY_GAP * 4.0 + switches_width(mut v, tracks(o).view_of(), icons)
-    if o.item.marks.len() > 0 {
+    let w = BUTTON_H * 2.0 + VOLUME_W + speed_width(mut v) + KEY_GAP * 4.0 + switches_width(mut v, tracks(o, may_have_moments(o)).view_of(), icons)
+    if o.item.has_signs() {
         w += KEY_GAP + if icons { BUTTON_H } else { button_width(mut v, "Markers") }
-        let n = major_moments(o, s.settings).len()
+        // Marks that may still come have their room too.
+        let n = std.num.max(major_moments(o, s.settings).len(), if o.item.sight().is_some() { 99 } else { 0 })
         if n > 0 { w += KEY_GAP + stepper_width(mut v, n) }
     }
     w
@@ -104,7 +108,7 @@ priv fn file_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
 priv fn side_width(s: State, o: Opened, fit: Fit, mut v: ui.View<Msg>) -> f32 {
     let files = file_width(s, o, fit, mut v)
     let trim = trim_width(o, fit == .Wide || fit == .Long, mut v)
-    let choose = if can_choose_highlights(o) { (if fit == .Wide || fit == .Two { button_width(mut v, "Moments") } else { BUTTON_H }) + KEY_GAP } else { 0.0 }
+    let choose = if may_have_moments(o) { (if fit == .Wide || fit == .Two { button_width(mut v, "Moments") } else { BUTTON_H }) + KEY_GAP } else { 0.0 }
     choose + if fit == .Wide { files + KEY_GAP + trim } else { std.num.max(files, trim + KEY_GAP + discord_most(mut v, s.discord_limit(), true)) }
 }
 
@@ -131,7 +135,7 @@ pub fn playback_row(s: State, o: Opened, on: bool, room: f32, mut v: ui.View<Msg
 
 /// How much of an open clip's page is not its picture.
 pub fn under_stage(item: Item, fit: Fit) -> f32 {
-    let times = if !item.video { 0.0 } else { 14.0 + TUBE_H + if item.marks.len() > 0 { EVENT_H } else { PILL_H } }
+    let times = if !item.video { 0.0 } else { 14.0 + TUBE_H + if item.has_signs() { EVENT_H } else { PILL_H } }
     times + 14.0 + BUTTON_H + FOOT + if fit == .Two { EXTRA_ROW } else { 0.0 }
 }
 
@@ -152,7 +156,7 @@ priv fn playback_controls(s: State, o: Opened, icons: bool, mut v: ui.View<Msg>)
     let w = speed_width(mut v)
     wide_button(mut v, "speed", speed_label(o.speed), if o.speed != 100 { .Lit } else { .Glass }, w, .Speed)
     tell(mut v, "Playback speed", .Speed)
-    switches(mut v, tracks(o).view_of(), icons)
+    switches(mut v, tracks(o, can_choose_highlights(o)).view_of(), icons)
 }
 
 /// What plays the sample of a theme.
@@ -160,7 +164,7 @@ pub fn sample_playback(o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     if o.playing { icon_button(mut v, "play", "Pause", "pause.fill", .Play) } else { icon_button(mut v, "play", "Play", "play.fill", .Play) }
     let w = speed_width(mut v)
     wide_button(mut v, "speed", speed_label(o.speed), if o.speed != 100 { .Lit } else { .Glass }, w, .Speed)
-    switches(mut v, tracks(o).view_of(), false)
+    switches(mut v, tracks(o, can_choose_highlights(o)).view_of(), false)
     if o.from > 0.0 || o.to < o.item.seconds { button(mut v, "whole", "Undo trim", .Glass, .Whole) }
     v.space()
     time_readout(o, true, mut v)

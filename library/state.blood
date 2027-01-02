@@ -23,6 +23,8 @@ pub const TAB_ABOUT: u32 = 7
     /// A welcome quality: 0 Light, 1 Good, 2 Best.
     WelcomeQuality { v: u32 }
     Seconds { v: u32 }, Height { v: u32 }, Fps { v: u32 }, Mbps { v: u32 }, Hevc { v: bool }, Gpu { v: u64 }, FileFormat { v: u32 }, OnlyGames, Marks, OpenAfter
+    /// Whether videos of the game with this row in `clip.known` are looked through.
+    LookThrough { row: u64 }
     AutoRecord, RecordSpace { v: u32 }, AutoClip, AutoVoice, AutoEvents, AutoLimit { v: u32 }, AutoSensitivity { v: u32 }
     Sound, Microphone, MicrophoneVolume { v: u32 }, PushToTalk, SeparateAudio, ClipSound, ScreenshotSound, ClipVolume { v: u32 }, ScreenshotVolume { v: u32 }, Autostart, Builds, Theme { v: u32 }, MarkStyle { v: u32 }, DiscordLimit { v: u32 }, CrashNotice, CrashReports,
     /// A game's own value for one of its switches: 0 as everywhere, 1 on, 2 off. Field 0 record, 1 clips, 2 microphone.
@@ -525,6 +527,8 @@ pub const JOIN_LIST_H: f32 = 240.0
     pub heard_wow: Option<u64> = .None
     pub heard_dota: Option<u64> = .None
     pub heard_rocket: Option<u64> = .None
+    /// Whether it looks through a finished recording now.
+    pub looking: bool = false
     /// Which of these run and say nothing, as `win.QUIET_DOTA`.
     pub quiet: u64 = 0
 }
@@ -726,6 +730,8 @@ pub struct State {
     /// What the recording that is being made has taken so far. Not in `recorder`, which draws the window when it changes.
     pub growing: u64 = 0
     pub saved: u64 = 0
+    /// How many finished videos the recorder had looked through when the list was last read.
+    pub looked_through: u64 = 0
     /// How many recordings went wrong, once that is known.
     pub trouble: Option<u64> = .None
     /// How many failures were kept in `troubles.json`, to read it again when that changes.
@@ -1554,6 +1560,7 @@ priv fn State.change(mut s: State, d: Desk, change: Change) needs { win.Os, std.
             s.settings.use_welcome_quality(clip.welcome_quality_of(v))
         }
         .Marks => s.settings.marks = !s.settings.marks
+        .LookThrough(row) => s.settings.look_or_not(clip.known()[row].key)
         .OpenAfter => s.settings.open_after = !s.settings.open_after
         .OnlyGames => s.settings.only_games = !s.settings.only_games
         .AutoRecord => { s.settings.auto_record = !s.settings.auto_record; s.ask_disk(d) }
@@ -2136,10 +2143,13 @@ priv fn State.look_at_recorder(mut s: State, d: Desk) needs { win.Os, std.Unsafe
         r.heard_wow = wow
         r.quiet = if r.running { p.get(.Quiet) } else { 0 }
         if r.quiet & win.QUIET_KNOWN != 0 { r.heard_dota = .Some(p.get(.HeardDota)); r.heard_rocket = .Some(p.get(.HeardRocket)) }
+        r.looking = r.running && p.get(.Looking) != 0
+        let looked = p.get(.Looked)
         let saved = p.get(.Saved)
         p.close()
         if trouble_moved || failures_moved { s.reload_troubles(); s.dirty = true }
-        if saved != s.saved { s.saved = saved; s.rescan(d) }
+        // What was found in a recording comes into the list the same way.
+        if saved != s.saved || looked != s.looked_through { s.saved = saved; s.looked_through = looked; s.rescan(d) }
         if s.page == .Welcome && !s.welcome_heard && r.running {
             // A recorder that started again begins its counts at zero.
             if r.asked < s.welcome_asked || saved < s.welcome_saved {

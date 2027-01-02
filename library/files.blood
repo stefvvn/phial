@@ -34,6 +34,8 @@ namespace library
     pub program: str = ""
     /// Whether it is a video in another folder the user added, never changed or deleted by Phial on its own.
     pub other: bool = false
+    /// The file with what was found by looking through it, when that is in `marks` (`looked.blood`).
+    pub seen: str = ""
     /// The picture's size when the list could read it, or 0 by 0.
     pub w: u32 = 0
     pub h: u32 = 0

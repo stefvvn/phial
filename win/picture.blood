@@ -42,7 +42,7 @@ priv fn nv12_to_rgba(buf: [u8], stride: u64, rows: u64, w: u32, h: u32, matrix: 
 /// Copies the NV12 picture out of `buf` as `(bytes, stride, rows)`. Takes the whole buffer in one
 /// lock through `IMF2DBuffer2::Lock2DSize` when it is top-down and contiguous, else falls back to
 /// `IMFMediaBuffer::Lock`.
-priv fn frame_bytes(buf: u64, w: u64, h: u64, named: i32, scratch: u64) -> Option<(Vec<u8>, u64, u64)> needs { Os, std.Unsafe } {
+fn frame_bytes(buf: u64, w: u64, h: u64, named: i32, scratch: u64) -> Option<(Vec<u8>, u64, u64)> needs { Os, std.Unsafe } {
     let p2d2 = query(buf, IID_IMF2DBuffer2)
     if p2d2 != 0 {
         wr64(scratch, 120, 0)
@@ -84,21 +84,8 @@ priv fn frame_bytes(buf: u64, w: u64, h: u64, named: i32, scratch: u64) -> Optio
     .Some((raw, stride, rows))
 }
 
-/// The picture of `path` that is on show at `tick`, which is what `Player.shown` says: the last one that began by then.
-/// It is `w` by `h`, as RGBA. None when Windows cannot read the film.
-pub fn frame_at(path: str, tick: f64, w: u32, h: u32) -> Option<Vec<u8>> needs { Os, std.Unsafe } {
-    let attrs: u64 = 0
-    if Api.mf_create_attributes(mut attrs, 1) < 0 { return .None }
-    let _ = set_u32(attrs, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
-    let reader = try { open_film(path, attrs)? } catch { Error { .. } => 0 }
-    release(attrs)
-    if reader == 0 { return .None }
-    defer release(reader)
-    let scratch = zalloc(256)
-    defer Api.mem_free(scratch)
-
-    let (video, _) = film_streams(reader)
-    let .Some(v_idx) = video else { return .None }
+/// The matrix and the range of a film's colours as it says them, or 0. `scratch` is used from 112 to 120.
+fn film_colours(path: str, reader: u64, v_idx: u64, scratch: u64) -> (u32, u32) needs { Os, std.Unsafe } {
     let mat: u32 = 0
     let rng: u32 = 0
     let nat = stream_type(reader, v_idx)
@@ -115,6 +102,25 @@ pub fn frame_at(path: str, tick: f64, w: u32, h: u32) -> Option<Vec<u8>> needs {
             }
         }
     }
+    (mat, rng)
+}
+
+/// The picture of `path` that is on show at `tick`, which is what `Player.shown` says: the last one that began by then.
+/// It is `w` by `h`, as RGBA. None when Windows cannot read the film.
+pub fn frame_at(path: str, tick: f64, w: u32, h: u32) -> Option<Vec<u8>> needs { Os, std.Unsafe } {
+    let attrs: u64 = 0
+    if Api.mf_create_attributes(mut attrs, 1) < 0 { return .None }
+    let _ = set_u32(attrs, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
+    let reader = try { open_film(path, attrs)? } catch { Error { .. } => 0 }
+    release(attrs)
+    if reader == 0 { return .None }
+    defer release(reader)
+    let scratch = zalloc(256)
+    defer Api.mem_free(scratch)
+
+    let (video, _) = film_streams(reader)
+    let .Some(v_idx) = video else { return .None }
+    let (mat, rng) = film_colours(path, reader, v_idx, scratch)
     let _ = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, PICTURE_SR_ALL, 0)
     if Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, v_idx, 1) < 0 { return .None }
 

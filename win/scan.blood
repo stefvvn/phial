@@ -1,0 +1,146 @@
+/// A finished film's pictures, a few a second, for looking through it. The graphics card decodes them when it can.
+namespace win
+
+/// Gives `each` a picture of `path` every `gap`, in order, until it says no. False when the film cannot be read to its end.
+pub fn look_through(path: str, gap: i64, each: |clip.Decoded| -> bool) -> bool needs { Os, std.Unsafe } {
+    // Without a card that decodes it, the processor does it.
+    match through(path, gap, true, each) { .Some(done) => done, .None => through(path, gap, false, each) ?? false }
+}
+
+/// None when not a single picture came.
+priv fn through(path: str, gap: i64, on_card: bool, each: |clip.Decoded| -> bool) -> Option<bool> needs { Os, std.Unsafe } {
+    let _ = Api.mf_startup(MF_VERSION, 1)
+    let gpu = Option<Gpu>.None
+    let manager: u64 = 0
+    let attrs: u64 = 0
+    let reader: u64 = 0
+    let scratch = zalloc(256)
+    defer {
+        release_all([reader, attrs, manager])
+        if gpu is .Some(g) { g.close() }
+        Api.mem_free(scratch)
+    }
+    if on_card {
+        gpu = try { .Some(Gpu.open()?) } catch { Error { .. } => return .None }
+        let .Some(g) = gpu else { return .None }
+        // After everything else that wants the card.
+        let dxgi = query(g.device, IID_IDXGIDevice)
+        if dxgi != 0 { let _ = Call.i1(method(dxgi, IDXGIDevice_SetGPUThreadPriority), dxgi, 0xffff_ffff_ffff_fff9u64); release(dxgi) }
+        let token: u32 = 0
+        if Api.mf_create_dxgi_manager(mut token, mut manager) < 0 { return .None }
+        if Call.i2(method(manager, IMFDXGIDeviceManager_ResetDevice), manager, g.device, token.to_u64()) < 0 { return .None }
+        if Api.mf_create_attributes(mut attrs, 1) < 0 { return .None }
+        if set_unknown(attrs, MF_SOURCE_READER_D3D_MANAGER, manager) < 0 { return .None }
+    }
+    reader = try { open_film(path, attrs)? } catch { Error { .. } => return .None }
+    let (video, _) = film_streams(reader)
+    let .Some(v) = video else { return .None }
+    let (mat, rng) = film_colours(path, reader, v, scratch)
+    // The decoder's pictures may have rows below the last one that shows: 1088 of 1080. The file says how large it is.
+    let shown: u64 = 0
+    let native = stream_type(reader, v)
+    if native != 0 {
+        if Call.guid_out(method(native, IMFAttributes_GetUINT64), native, [MF_MT_FRAME_SIZE], mut shown) < 0 { shown = 0 }
+        release(native)
+    }
+    let _ = Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, PICTURE_SR_ALL, 0)
+    if Call.i2(method(reader, IMFSourceReader_SetStreamSelection), reader, v, 1) < 0 { return .None }
+    let t: u64 = 0
+    if Api.mf_create_media_type(mut t) < 0 { return .None }
+    let _ = set_guid(t, MF_MT_MAJOR_TYPE, MFMediaType_Video)
+    let _ = set_guid(t, MF_MT_SUBTYPE, MFVideoFormat_NV12)
+    let set = Call.i3(method(reader, IMFSourceReader_SetCurrentMediaType), reader, v, 0, t)
+    release(t)
+    if set < 0 { return .None }
+
+    let (w, h, named) = (0u64, 0u64, 0i32)
+    let due = Option<i64>.None
+    let any = false
+    loop {
+        wr32(scratch, 16, 0); wr32(scratch, 24, 0); wr64(scratch, 32, 0); wr64(scratch, 40, 0)
+        if Call.i6(method(reader, IMFSourceReader_ReadSample), reader, v, 0, scratch + 16, scratch + 24, scratch + 32, scratch + 40) < 0 { return if any { .Some(false) } else { .None } }
+        let flags = rd32(scratch, 24)
+        let sample = rd64(scratch, 40)
+        defer release(sample)
+        if sample != 0 {
+            let at = rd64(scratch, 32).to_i64()
+            let from = due ?? at
+            if at >= from {
+                // The size is only known for sure once there is a picture, and may change after it.
+                if !any || flags & 0x20 != 0 {
+                    let vt: u64 = 0
+                    if Call.out2(method(reader, IMFSourceReader_GetCurrentMediaType), reader, v, mut vt) < 0 || vt == 0 { return .None }
+                    let size: u64 = 0
+                    let _ = Call.guid_out(method(vt, IMFAttributes_GetUINT64), vt, [MF_MT_FRAME_SIZE], mut size)
+                    w = visible(size >> 32, shown >> 32)
+                    h = visible(size & 0xffff_ffff, shown & 0xffff_ffff)
+                    wr32(scratch, 112, 0)
+                    named = if Call.guid_1(method(vt, IMFAttributes_GetUINT32), vt, [MF_MT_DEFAULT_STRIDE], scratch + 112) >= 0 { rd32(scratch, 112).to_i32() } else { 0 }
+                    release(vt)
+                }
+                let buf: u64 = 0
+                if Call.out2(method(sample, IMFSample_GetBufferByIndex), sample, 0, mut buf) < 0 || buf == 0 { return if any { .Some(false) } else { .None } }
+                let there = frame_bytes(buf, w, h, named, scratch)
+                release(buf)
+                let .Some((nv12, stride, rows)) = move there else { return if any { .Some(false) } else { .None } }
+                any = true
+                if !each(clip.Decoded { nv12, stride, rows, w, h, at, old_matrix: mat == 2 || mat == 0 && h < 720, full: rng == 1 }) { return .Some(false) }
+                // On an even grid: a picture that comes late does not move those after it.
+                let next = from + gap
+                due = .Some(if next > at { next } else { at + gap })
+            }
+        }
+        if flags & PICTURE_SR_EOF != 0 { return if any { .Some(true) } else { .None } }
+        if flags & 1 != 0 { return if any { .Some(false) } else { .None } }
+    }
+}
+
+/// How much of a side shows that the decoder made `coded` long, when the file says `said`.
+priv fn visible(coded: u64, said: u64) -> u64 { if said > 0 && said < coded && coded - said < 32 { said } else { coded } }
+
+test "rows that the decoder added are left out" {
+    assert visible(1088, 1080) == 1080 && visible(1440, 1440) == 1440 && visible(1080, 0) == 1080 && visible(720, 1080) == 720 && visible(2160, 1080) == 2160
+}
+
+/// A helper program that was started, and runs only when nothing else wants the processor.
+@derive(Copy) pub struct Helper { process: u64 }
+
+pub fn Helper.start(line: str) -> Option<Helper> needs { Os, std.Unsafe } {
+    let words = wide(line)
+    // A STARTUPINFOW of 104 bytes, its size first, and a PROCESS_INFORMATION of 24.
+    let info = zalloc(128)
+    defer Api.mem_free(info)
+    wr32(info, 0, 104)
+    // IDLE_PRIORITY_CLASS | CREATE_NO_WINDOW
+    if Api.create_process(0, mut words.view_of_mut(), 0, 0, 0, 0x0800_0040, 0, 0, info, info + 104) == 0 { return .None }
+    let _ = Api.close(rd64(info, 112))
+    .Some(Helper { process: rd64(info, 104) })
+}
+
+/// Waits for its end or for `event`, at most `ms`. Gives what it ended with once it has.
+pub fn Helper.wait(h: Helper, event: u64, ms: u32) -> Option<u32> needs { Os } {
+    if Api.wait_many(2, [h.process, event], 0, ms) != 0 { return .None }
+    let code: u32 = 1
+    let _ = Api.exit_code(h.process, mut code)
+    .Some(code)
+}
+
+/// Gives it back, and ends it when it still runs.
+pub fn Helper.close(h: Helper) needs { Os } {
+    if Api.wait(h.process, 0) != 0 { let _ = Api.end_process(h.process, 1); let _ = Api.wait(h.process, 2000) }
+    let _ = Api.close(h.process)
+}
+
+test "a helper is waited for, and ended when it takes too long" {
+    provide { std.Unsafe } { provide { Api, Call } {
+        let never = Api.create_event(0, 0, 0, 0)
+        defer { let _ = Api.close(never) }
+        let .Some(quick) = Helper.start("cmd.exe /c exit 3") else { assert false; return }
+        assert quick.wait(never, 10_000) == .Some(3)
+        quick.close()
+        let .Some(slow) = Helper.start("ping.exe -n 30 127.0.0.1") else { assert false; return }
+        assert slow.wait(never, 50).is_none()
+        slow.close()
+        assert Helper.start("there is no such program").is_none()
+    } }
+}

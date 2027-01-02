@@ -219,6 +219,7 @@ fn run_job(d: Desk, mut known: Vec<Item>, move job: Job) -> Done needs { win.Os,
             known = scan(folder, known)
             save_kept(kept_path(false), this_build(), before, known)
             add_results(mut known)
+            add_seen(mut known, win.seen_folder())
             .Items(known.clone())
         }
         .Crashes => .Crashes(win.read_crashes(3))

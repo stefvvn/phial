@@ -56,6 +56,8 @@ pub shareable extern service Api {
     fn priority_class(process: u64, class: u32) -> i32 = "SetPriorityClass";
     fn process_information(process: u64, kind: u32, info: u64, bytes: u32) -> i32 = "SetProcessInformation";
     fn exit_process(code: u32) = "ExitProcess";
+    fn create_process(name: u64, @ptr mut line: [u16], sec: u64, thread_sec: u64, inherit: i32, flags: u32, env: u64, dir: u64, startup: u64, info: u64) -> i32 = "CreateProcessW";
+    fn end_process(process: u64, code: u32) -> i32 = "TerminateProcess";
     fn trim_working_set(process: u64, min: u64, max: u64) -> i32 = "SetProcessWorkingSetSize";
     fn process_times(process: u64, creation: u64, exit_: u64, kernel: u64, user: u64) -> i32 = "GetProcessTimes";
     fn process_memory(process: u64, counters: u64, bytes: u32) -> i32 = "K32GetProcessMemoryInfo";
