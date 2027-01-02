@@ -47,7 +47,7 @@ pub fn game_name(path: str, title: str, listed: bool, fills: bool) -> Option<str
     // Their folders are called `dota 2 beta` and `rocketleague`.
     if is_dota(low) { return .Some("Dota 2") }
     if is_rocket(low) { return .Some("Rocket League") }
-    if is_overwatch(low) { return .Some("Overwatch") }
+    if sight_at(low) is .Some(s) { return .Some(s.name.clone()) }
     if library_folder(path, low) is .Some(folder) {
         if std.text.ascii_lower_str(folder) == "riot client" { return .None }
         return .Some(folder)
@@ -75,7 +75,7 @@ priv fn library_folder(path: str, low: str) -> Option<str> {
 pub fn told_by(path: str) -> str {
     let low = std.text.ascii_lower_str(path)
     let exe = program(low)
-    if exe.len() == 0 || library_folder(path, low).is_some() || is_wow_install(low, exe) || is_dota(low) || is_rocket(low) || is_overwatch(low) { "" } else { "${exe}.exe" }
+    if exe.len() == 0 || library_folder(path, low).is_some() || is_wow_install(low, exe) || is_dota(low) || is_rocket(low) || sight_at(low).is_some() { "" } else { "${exe}.exe" }
 }
 
 /// Whether the user said that the program at `path`, or what goes by `name`, is no game.
@@ -84,7 +84,7 @@ pub fn is_refused(refused: [str], path: str, name: str) -> bool {
     let exe = told_by(path)
     let called = std.text.ascii_lower_str(file_name(name))
     // What it was called before Phial knew it.
-    let before = if is_dota(path) { "dota 2 beta" } else if is_rocket(path) { "rocketleague" } else if is_overwatch(path) { "overwatch.exe" } else { "" }
+    let before = if is_dota(path) { "dota 2 beta" } else if is_rocket(path) { "rocketleague" } else if sight_at(path) is .Some(s) { "${s.program}.exe" } else { "" }
     refused.any({ r => { let one = std.text.ascii_lower_str(r); one == called || exe.len() > 0 && one == exe || before.len() > 0 && one == before } })
 }
 

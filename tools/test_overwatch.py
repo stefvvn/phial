@@ -67,17 +67,17 @@ class Notices(unittest.TestCase):
             notice(crop, "kill", 150, 24, pill, ink, [(177, 220), (232, 245)], 1)
             self.assertEqual(self.show(blank(), 8) + self.show(crop, 12), [(1.0, "kill")])
 
-    def test_two_pictures_are_not_enough(self):
-        self.assertEqual(self.show(kill(blank(), 24, 1), 2) + self.show(blank(), 8), [])
+    def test_three_looks_are_not_enough(self):
+        self.assertEqual(self.show(kill(blank(), 24, 1), 3) + self.show(blank(), 8), [])
 
     def test_a_second_pushes_the_first_down(self):
-        self.assertEqual(self.show(kill(blank(), 24, 1), 3), [(0.0, "kill")])
+        self.assertEqual(self.show(kill(blank(), 24, 1), 4), [(0.0, "kill")])
         both = kill(kill(blank(), 24, 4), 48, 1)
-        self.assertEqual(self.show(both, 4), [(3 / o.FPS, "kill")])
+        self.assertEqual(self.show(both, 4), [(4 / o.FPS, "kill")])
         self.assertEqual(self.show(blank(), 2) + self.show(both, 4), [])
 
     def test_what_stays_where_it_is_counts_once(self):
-        self.assertEqual(len(self.show(kill(blank(), 24, 1), 3)), 1)
+        self.assertEqual(len(self.show(kill(blank(), 24, 1), 4)), 1)
         self.assertEqual(self.show(kill(blank(), 24, 4), 4), [])
         self.assertEqual(len(self.show(blank(), 16) + self.show(kill(blank(), 24, 1), 4)), 1)
 
@@ -89,8 +89,8 @@ class Notices(unittest.TestCase):
     def test_kinds(self):
         crop = blank()
         notice(crop, "assist", 130, 24, RED, 245, [(157, 205), (211, 265)], 3)
-        self.assertEqual(self.show(crop, 3), [(0.0, "assist")])
-        self.assertEqual(self.show(death(), 3), [(3 / o.FPS, "death")])
+        self.assertEqual(self.show(crop, 4), [(0.0, "assist")])
+        self.assertEqual(self.show(death(), 4), [(4 / o.FPS, "death")])
         mech = blank()
         notice(mech, "kill", 100, 24, RED, 245, [(127, 180), (186, 270), (282, 295)], 2)
         self.assertEqual(self.show(mech, 6), [])

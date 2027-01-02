@@ -1,44 +1,60 @@
-/// What is found in a finished Overwatch video. `PhialLibrary.exe look <file>` looks through one and keeps what it found in
-/// `win.seen_folder` (`clip/seen.blood`); the recorder starts it (`recorder/look.blood`). The list adds that to the marks.
+/// What is found in finished videos of games that tell no program what happens in them (`clip/sights.blood`).
+/// `PhialLibrary.exe look <game> <file>` looks through one and keeps what it found in `win.seen_folder` (`clip/seen.blood`);
+/// the recorder starts it (`recorder/look.blood`). The list adds that to the marks.
 namespace library
 
 /// Looks through one video and ends. The video is only read.
-pub fn look_into(path: str) -> u8 needs { win.Os, std.Unsafe, std.sys.Fs } {
+pub fn look_into(game: str, path: str) -> u8 needs { win.Os, std.Unsafe, std.sys.Fs } {
     let _ = win.Api.co_initialize(0, 0)
+    let .Some(sight) = clip.sight_of(game) else { return 1 }
     let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return 1 }
-    let .Some(marks) = find_marks(path) else { return 1 }
-    if win.write_whole("${win.seen_folder()}\\${clip.seen_name(stat.len, stat.modified.ns)}", clip.write_seen(marks)) { 0 } else { 1 }
+    let found = match sight.key {
+        "overwatch" => find_marks(path, sight.gap, clip.OverwatchEyes.new())
+        _ => Option<Vec<clip.Mark>>.None
+    }
+    let .Some(marks) = found else { return 1 }
+    if win.write_whole("${win.seen_folder()}\\${clip.seen_name(stat.len, stat.modified.ns, sight.version)}", clip.write_seen(marks)) { 0 } else { 1 }
 }
 
-/// What happened in a video of Overwatch, from where it starts. None when it cannot be read to its end.
-pub fn find_marks(path: str) -> Option<Vec<clip.Mark>> needs { win.Os, std.Unsafe, std.sys.Fs } {
+/// What happened in a video, from where it starts, looked at every `gap`. None when it cannot be read to its end.
+priv fn find_marks<E: clip.Eyes>(path: str, gap: i64, move reader: E) -> Option<Vec<clip.Mark>> needs { win.Os, std.Unsafe, std.sys.Fs } {
     let lead = (about(path).lead * clip.SECOND.to_f64()).to_i64()
-    let eyes = clip.OverwatchEyes.new()
+    let eyes = move reader
+    let cutter = clip.Cutter.new(eyes.pieces())
     let marks: Vec<clip.Mark> = []
-    let whole = win.look_through(path, clip.OVERWATCH_LOOK, { p =>
-        let px = clip.overwatch_pieces(p.nv12, p.stride, p.rows, p.w, p.h, p.old_matrix, p.full, eyes.wants_result())
-        for m in eyes.see(px, p.at - lead) { if m.at >= 0 { marks.push(m) } }
+    let whole = win.look_through(path, gap, { f =>
+        let pieces = cutter.cut(f, { i => eyes.wants(i) })
+        for m in eyes.see(pieces, f.at - lead) { if m.at >= 0 { marks.push(m) } }
         true
     })
     if whole { .Some(marks) } else { .None }
 }
 
-/// Whether nobody has told yet what happens in it, and a look through it may.
-pub fn Item.unseen(i: Item) -> bool { !i.seen && i.video && !i.other && i.source == clip.OVERWATCH }
+/// The game of a video that a look through it may tell what happens in. Nothing else does.
+pub fn Item.sight(i: Item) -> Option<clip.Sight> { if i.video && !i.other { clip.sight_named(i.source) } else { .None } }
+
+/// Whether its page has a place for marks. One that may be looked through has it from the start, so that the page does not
+/// move when they come.
+pub fn Item.has_signs(i: Item) -> bool { i.marks.len() > 0 || i.sight().is_some() }
 
 /// Adds what was found in videos that were looked through. Only what is there is opened.
 pub fn add_seen(mut items: Vec<Item>, folder: str) needs { std.sys.Fs } {
-    if !items.any({ i => i.unseen() }) { return }
-    let there = Map.new<str, u64>()
-    for f in entries(folder) { there.insert(f.name.clone(), 1) }
+    if !items.any({ i => i.sight().is_some() }) { return }
+    let there = Map.new<str, bool>()
+    for f in entries(folder) { there.insert(f.name.clone(), true) }
+    if there.len() == 0 { return }
+    let rows = clip.known()
     for k in 0..items.len() {
-        if !items[k].unseen() { continue }
-        let name = clip.seen_name(items[k].bytes, items[k].saved)
-        if there.get_cloned(name).is_none() { continue }
+        let .Some(sight) = items[k].sight() else { continue }
+        let .Some(name) = clip.seen_among(there, items[k].bytes, items[k].saved, sight.version) else { continue }
+        // What was read before is as good: the name is another one when there is something new.
+        if name == items[k].seen { continue }
         let text = try { std.sys.Fs.read_text("${folder}\\${name}")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
         let .Some(found) = clip.read_seen(text) else { continue }
-        items[k].marks = clip.with_seen(items[k].marks, found)
-        items[k].seen = true
+        let kinds: u32 = 0
+        for r in rows { if r.key == sight.key { kinds = r.kinds } }
+        items[k].marks = clip.with_seen(items[k].marks, found, kinds)
+        items[k].seen = name
     }
 }
 
@@ -47,7 +63,7 @@ test "what was found in a video is in the list, also after it was renamed, and o
         let td = try { std.r#test.TempDir.with_prefix("phial_seen")? } catch { std.sys.IoError { .. } => { assert false; return } }
         defer std.r#test.TempDir.close_quiet(move td)
         let kill = clip.Mark { at: 5 * clip.SECOND, what: .Kill }
-        std.sys.Fs.write("${td.path()}\\${clip.seen_name(7, 9)}", std.bytes.of_str(clip.write_seen([kill])).view_of().to_vec())?
+        std.sys.Fs.write("${td.path()}\\${clip.seen_name(7, 9, 1)}", std.bytes.of_str(clip.write_seen([kill])).view_of().to_vec())?
         let i = Item { path: "C:\\Clips\\Overwatch\\One.mp4", source: "Overwatch", video: true, bytes: 7, saved: 9, seconds: 20.0, marks: [clip.Mark { at: 1, what: .Own }], place: "", auto: "", focus: .None, taped: true }
         let other = i.clone()
         other.source = "DOOM"
@@ -60,10 +76,15 @@ test "what was found in a video is in the list, also after it was renamed, and o
         let all = [i, other, away, later, renamed].to_vec()
         for _ in 0..2u32 {
             add_seen(mut all, td.path())
-            for k in [0u64, 4] { assert all[k].seen && all[k].marks == [clip.Mark { at: 1, what: .Own }, kill].to_vec() && !all[k].unseen() }
-            for k in [1u64, 2, 3] { assert !all[k].seen && all[k].marks.len() == 1 }
+            for k in [0u64, 4] { assert all[k].seen.len() > 0 && all[k].marks == [clip.Mark { at: 1, what: .Own }, kill].to_vec() }
+            for k in [1u64, 2, 3] { assert all[k].seen.is_empty() && all[k].marks.len() == 1 }
         }
-        assert all[3].unseen() && !all[1].unseen() && !all[2].unseen()
+        // Its page has the place for them before they are there.
+        let bare = all[3].clone()
+        bare.marks = []
+        assert bare.has_signs() && all[1].has_signs() && all[3].sight().is_some() && all[1].sight().is_none() && all[2].sight().is_none()
+        bare.source = "DOOM"
+        assert !bare.has_signs()
         // Its moments follow from that.
         assert clip.candidates(all[0].marks, 20 * clip.SECOND).len() > 0
     }

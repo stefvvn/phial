@@ -4,22 +4,10 @@
 /// looked at, and nothing is kept of them. `tools/overwatch.py` does the same: keep the numbers in both alike.
 namespace clip
 
-/// The game's name, and so its folder among the clips.
-pub const OVERWATCH: str = "Overwatch"
-
-/// Whether `path` is Overwatch's program.
-pub fn is_overwatch(path: str) -> bool { program(std.text.ascii_lower_str(path)) == "overwatch" }
-
-/// A piece of the picture, which is `OVERWATCH_W` by `OVERWATCH_H` for this.
-@derive(Copy, Eq) pub struct Piece { pub x: u32, pub y: u32, pub w: u32, pub h: u32 }
-
-pub const OVERWATCH_W: u32 = 1280
-pub const OVERWATCH_H: u32 = 720
 /// How long from one look to the next. With four a second a notice that shows shortly was found or not by chance.
 pub const OVERWATCH_LOOK: i64 = SECOND / 8
 
 /// Where the notices are, where the result is said, and the bars of a kill cam: nearly black from side to side.
-/// They follow each other in what `OverwatchEyes.see` gets.
 pub const OVERWATCH_PIECES: [Piece; 4] = [
     Piece { x: 440, y: 480, w: 400, h: 130 }
     Piece { x: 400, y: 240, w: 480, h: 200 }
@@ -34,8 +22,6 @@ priv const SAYS_H: u64 = 50
 /// A row of the small result is this long, so that eight can be read at once at its end too.
 priv const SAYS_ROW: u64 = 136
 priv const SIGN: u64 = 21
-/// A row of a sign with what is read beside it.
-priv const SIGN_ROW: u64 = 24
 
 /// The signs in front of a notice, drawn by hand from plain shapes: how bright each place is, 0 to f.
 priv const SKULL: str = "000000000000000000000 000000000000000000000 000000000000000000000 000221000000000132000 001474333333333573100 00027acdddddddca61000 00003befffffffeb30000 00003cfffffffffc30000 00014dfffffffffd51000 00016deefffffeed61000 00017dc9cefec9cd71000 00015cd87dfd77cc51000 000027ddceeecdd820000 000015dffeceffd510000 000028cefecefec620000 0002787befefeb8851000 00277325cfffc52584100 002631016cdc720145100 000100001333100011000 000000000000000000000 000000000000000000000"
@@ -49,59 +35,14 @@ priv const SIGN_ALIKE: f32 = 0.8
 /// Above this are only the headings of several at once.
 priv const SIGN_TOP: u64 = 18
 
-/// A small picture to look for: what it has more or less than its middle, in rows as long as `across`, and which
-/// places count.
-priv struct Shape_ { w: u64, h: u64, across: u64, values: Vec<f32>, counts: Vec<f32>, strength: f32 }
-
-priv fn shape_of(px: [u8], w: u64, h: u64) -> Shape_ {
-    let across = (w + 7) / 8 * 8
-    let sum: f64 = 0.0
-    for v in px { sum += v.to_f64() }
-    let middle = sum / (w * h).to_f64()
-    let values = Vec.filled(across * h, 0.0f32)
-    let counts = Vec.filled(across * h, 0.0f32)
-    let strength: f64 = 0.0
-    for y in 0..h {
-        for x in 0..w {
-            let d = px[y * w + x].to_f64() - middle
-            values[y * across + x] = d.to_f32()
-            counts[y * across + x] = 1.0
-            strength += d * d
-        }
-    }
-    Shape_ { w, h, across, values, counts, strength: std.f32.sqrt(strength.to_f32()) }
-}
-
-/// How alike a shape and the place at `at` are, from -1 to 1. `px` has rows of `row`, less 128 each.
-priv fn Shape_.alike(s: Shape_, px: [f32], row: u64, at: u64) -> f32 {
-    let both = std.simd.f32x8.splat(0.0)
-    let sum = std.simd.f32x8.splat(0.0)
-    let squares = std.simd.f32x8.splat(0.0)
-    for y in 0..s.h {
-        let x: u64 = 0
-        while x < s.across {
-            let v = std.simd.f32x8.load_slice(px, at + y * row + x)
-            let counted = std.simd.f32x8.mul(v, std.simd.f32x8.load_slice(s.counts, y * s.across + x))
-            both = std.simd.f32x8.fma(v, std.simd.f32x8.load_slice(s.values, y * s.across + x), both)
-            sum = std.simd.f32x8.add(sum, counted)
-            squares = std.simd.f32x8.fma(counted, v, squares)
-            x += 8
-        }
-    }
-    let total = std.simd.f32x8.reduce_add(sum)
-    let spread = std.simd.f32x8.reduce_add(squares) - total * total / (s.w * s.h).to_f32()
-    if spread < 1.0 { return 0.0 }
-    std.simd.f32x8.reduce_add(both) / (s.strength * std.f32.sqrt(spread))
-}
-
-priv fn sign_of(text: str) -> Shape_ {
+priv fn sign_of(text: str) -> Pattern {
     let px: Vec<u8> = []
     for i in 0..text.len() {
         let c = text.byte(i)
         if c == ' ' { continue }
         px.push((if c >= 'a' { c - 'a' + 10 } else { c - '0' }) * 17)
     }
-    shape_of(px, SIGN, SIGN)
+    pattern_of(px, SIGN, SIGN)
 }
 
 // ---- The notices --------------------------------------------------------------------------------
@@ -114,7 +55,7 @@ priv fn gray_of(b: u8, g: u8, r: u8) -> i32 { (b.to_i32() * 3735 + g.to_i32() * 
 priv fn off_by(a: i32, b: i32) -> i32 { if a > b { a - b } else { b - a } }
 
 /// The notices in a piece of the picture, in BGRA.
-priv fn notices(signs: [Shape_], crop: [u8]) -> Vec<Notice> {
+priv fn notices(signs: [Pattern], crop: [u8]) -> Vec<Notice> {
     let gray: Vec<i32> = Vec.with_capacity(NOTICE_W * NOTICE_H)
     let px: Vec<f32> = Vec.with_capacity(NOTICE_W * NOTICE_H)
     for i in 0..NOTICE_W * NOTICE_H {
@@ -351,7 +292,7 @@ priv fn drawn_word(text: str, size: f32) -> (Vec<u8>, u64, u64) {
 }
 
 /// How the match ended, when the small picture of the result says so: 0 for a victory, 1 for a defeat.
-priv fn result_said(words: [Shape_], result: [u8]) -> Option<u64> {
+priv fn result_said(words: [Pattern], result: [u8]) -> Option<u64> {
     let px = Vec.filled(SAYS_ROW * SAYS_H, 0.0f32)
     for y in 0..SAYS_H { for x in 0..SAYS_W { px[y * SAYS_ROW + x] = result[y * SAYS_W + x].to_f32() - 128.0 } }
     let best = (WORD_SAID, Option<u64>.None)
@@ -371,21 +312,21 @@ priv fn result_said(words: [Shape_], result: [u8]) -> Option<u64> {
 // ---- From one picture to the next ---------------------------------------------------------------
 
 /// A notice that is being followed: when it was first and last seen, and in how many looks.
-priv struct Line_ { kind: u64, x: u64, y: u64, words: Vec<f32>, seen: i64, first: i64, times: u32 }
+priv struct Following { kind: u64, x: u64, y: u64, words: Vec<f32>, seen: i64, first: i64, times: u32 }
 
-/// In how many looks it counts. In two that follow each other the scenery can look like one by chance.
-priv const TIMES: u32 = 3
+/// In how many looks it counts. In two or three that follow each other the scenery can look like one by chance.
+priv const TIMES: u32 = 4
 
 priv const TAKEN: u64 = 9
 
 /// After the result come the Play of the Game and the endorsements.
 priv const OVERWATCH_AFTER: i64 = 45 * SECOND
 
-/// What was seen so far. A notice counts when three pictures have it, and once.
+/// What was seen so far. A notice counts when `TIMES` looks have it, and once.
 pub struct OverwatchEyes {
-    signs: Vec<Shape_>
-    words: Vec<Shape_>
-    lines: Vec<Line_> = []
+    signs: Vec<Pattern>
+    words: Vec<Pattern>
+    lines: Vec<Following> = []
     looks: u64 = 0
     word: Option<u64> = .None
     ended: Option<i64> = .None
@@ -395,8 +336,8 @@ pub struct OverwatchEyes {
 }
 
 pub fn OverwatchEyes.new() -> OverwatchEyes {
-    let words: Vec<Shape_> = []
-    for text in ["VICTORY!", "DEFEAT!"] { for size in WORD_SIZES { let (px, w, h) = drawn_word(text, size); words.push(shape_of(px, w, h)) } }
+    let words: Vec<Pattern> = []
+    for text in ["VICTORY!", "DEFEAT!"] { for size in WORD_SIZES { let (px, w, h) = drawn_word(text, size); words.push(pattern_of(px, w, h)) } }
     OverwatchEyes { signs: [sign_of(SKULL), sign_of(HALF_SKULL), sign_of(WARNING)], words }
 }
 
@@ -425,7 +366,7 @@ priv fn OverwatchEyes.known(e: OverwatchEyes, n: Notice) -> Option<u64> {
 /// cam, and when it was. What happened is from when it was first seen.
 pub fn OverwatchEyes.look(mut e: OverwatchEyes, notice: [u8], result: [u8], watching: bool, at: i64) -> Vec<Mark> {
     let marks: Vec<Mark> = []
-    let now: Vec<Line_> = []
+    let now: Vec<Following> = []
     let seen = if watching { [] } else { notices(e.signs, notice) }
     let olds: Vec<Option<u64>> = [e.known(n) for n in seen]
     for k in 0..seen.len() {
@@ -443,13 +384,13 @@ pub fn OverwatchEyes.look(mut e: OverwatchEyes, notice: [u8], result: [u8], watc
         // Two that look like the same one cannot both be it.
         let old = if olds[k] is .Some(i) { if e.lines[i].kind == TAKEN { Option<u64>.None } else { Option<u64>.Some(i) } } else { Option<u64>.None }
         let .Some(known) = old else {
-            now.push(Line_ { kind: n.kind, x: n.x, y: n.y, words: n.words.clone(), seen: at, first: at, times: 1 })
+            now.push(Following { kind: n.kind, x: n.x, y: n.y, words: n.words.clone(), seen: at, first: at, times: 1 })
             continue
         }
         let (first, times) = (e.lines[known].first, e.lines[known].times + 1)
         // Taken: no other notice is this one, and it is not kept below.
         e.lines[known].kind = TAKEN
-        now.push(Line_ { kind: n.kind, x: n.x, y: n.y, words: n.words.clone(), seen: at, first, times })
+        now.push(Following { kind: n.kind, x: n.x, y: n.y, words: n.words.clone(), seen: at, first, times })
         if times != TIMES { continue }
         if n.kind == 0 && n.number { e.numbers = true }
         if n.kind == 2 { e.died = .Some(first) } else if !e.own(n.kind, n.number, at) { continue }
@@ -473,107 +414,20 @@ pub fn OverwatchEyes.look(mut e: OverwatchEyes, notice: [u8], result: [u8], watc
     marks
 }
 
-/// Whether the next look reads the result; without that its piece may be anything.
-pub fn OverwatchEyes.wants_result(e: OverwatchEyes) -> bool { e.looks % 4 == 0 || e.word.is_some() }
+/// The result is read twice a second.
+priv fn OverwatchEyes.wants_result(e: OverwatchEyes) -> bool { e.looks % 4 == 0 || e.word.is_some() }
 
-/// The same from the pieces of `OVERWATCH_PIECES`, one behind the other in BGRA.
-pub fn OverwatchEyes.see(mut e: OverwatchEyes, px: [u8], at: i64) -> Vec<Mark> {
-    let ends: [u64; 5] = [0, 0, 0, 0, 0]
-    for i in 0..4u64 { ends[i + 1] = ends[i] + OVERWATCH_PIECES[i].w.to_u64() * OVERWATCH_PIECES[i].h.to_u64() * 4 }
-    if px.len() != ends[4] { return [] }
-    let small: Vec<u8> = if e.wants_result() { small_result(px[ends[1]..ends[2]]) } else { [] }
-    e.look(px[0..ends[1]], small, kill_cam(px[ends[2]..ends[3]], px[ends[3]..ends[4]]), at)
-}
+impl Eyes for OverwatchEyes {
+    fn pieces(e: Self) -> Vec<Piece> { OVERWATCH_PIECES.to_vec() }
 
-/// How much of each of the source's places from `from` on is in the next ones of `n`, each `scale` wide: where it begins,
-/// and up to `SPAN` shares that are 4096 together.
-priv const SPAN: u64 = 8
-priv fn spans(n: u64, from: f64, scale: f64, most: u64) -> Vec<u32> {
-    let out: Vec<u32> = Vec.with_capacity(n * (SPAN + 1))
-    for i in 0..n {
-        let (a, b) = (from + i.to_f64() * scale, from + (i + 1).to_f64() * scale)
-        let first = std.num.min(std.num.max(std.f64.floor(a), 0.0).to_u64(), most - 1)
-        out.push(first.to_u32())
-        let left: u32 = 4096
-        for k in 0..SPAN {
-            let (low, high) = ((first + k).to_f64(), (first + k + 1).to_f64())
-            let share = std.num.max(std.num.min(b, high) - std.num.max(a, low), 0.0) / scale
-            let part = if high >= b || k == SPAN - 1 || first + k + 1 >= most { left } else { std.num.min((share * 4096.0 + 0.5).to_u32(), left) }
-            out.push(part)
-            left -= part
-        }
+    fn wants(e: Self, i: u64) -> bool { i != 1 || e.wants_result() }
+
+    fn see(mut e: Self, pieces: [Vec<u8>], at: i64) -> Vec<Mark> {
+        // A picture that could not be cut.
+        if pieces.len() != 4 || pieces[0].is_empty() { return [] }
+        let result: Vec<u8> = if pieces[1].is_empty() { [] } else { small_result(pieces[1]) }
+        e.look(pieces[0], result, kill_cam(pieces[2], pieces[3]), at)
     }
-    out
-}
-
-/// The pieces of a decoded picture that `OverwatchEyes.see` wants. `nv12` has rows of `stride` bytes, `rows` of them before
-/// the colours. Of a picture that is not 16:9 the middle is taken. Empty when it is too small for that.
-/// Without `result` the piece that says how the match ended is left black, which saves most of the time.
-pub fn overwatch_pieces(nv12: [u8], stride: u64, rows: u64, w: u64, h: u64, old_matrix: bool, full: bool, result: bool) -> Vec<u8> {
-    let out: Vec<u8> = []
-    if w < 320 || h < 180 || stride < w || rows < h || nv12.len() < stride * rows + stride * (h / 2) { return out }
-    let wide = w * 9 > h * 16
-    let scale = if wide { h.to_f64() / OVERWATCH_H.to_f64() } else { w.to_f64() / OVERWATCH_W.to_f64() }
-    if scale > 6.0 { return out }
-    let left = (w.to_f64() - scale * OVERWATCH_W.to_f64()) / 2.0
-    let top = (h.to_f64() - scale * OVERWATCH_H.to_f64()) / 2.0
-    let (kr, kb): (f64, f64) = if old_matrix { (0.299, 0.114) } else { (0.2126, 0.0722) }
-    let kg = 1.0 - kr - kb
-    let (light, colour): (f64, f64) = if full { (1024.0, 1024.0) } else { (1024.0 * 255.0 / 219.0, 1024.0 * 255.0 / 224.0) }
-    let parts = [light, 2.0 * (1.0 - kb) * colour, 2.0 * kb * (1.0 - kb) / kg * colour, 2.0 * kr * (1.0 - kr) / kg * colour, 2.0 * (1.0 - kr) * colour]
-    let p: Vec<i32> = [(v + 0.5).to_i32() for v in parts]
-    let dark: i32 = if full { 0 } else { 16 }
-    for piece in OVERWATCH_PIECES {
-        let (pw, ph) = (piece.w.to_u64(), piece.h.to_u64())
-        if !result && piece == OVERWATCH_PIECES[1] { for _ in 0..pw * ph { out.push_u32_be(0) }; continue }
-        let (x0, y0) = (left + piece.x.to_f64() * scale, top + piece.y.to_f64() * scale)
-        let xs = spans(pw, x0, scale, w)
-        let ys = spans(ph, y0, scale, h)
-        let cx = spans(pw, x0 / 2.0, scale / 2.0, w / 2)
-        let cy = spans(ph, y0 / 2.0, scale / 2.0, h / 2)
-        for y in 0..ph {
-            let light_row = summed(nv12, stride, 0, ys[y * (SPAN + 1)..(y + 1) * (SPAN + 1)], xs, pw, 1, 0)
-            let chroma = cy[y * (SPAN + 1)..(y + 1) * (SPAN + 1)]
-            let us = summed(nv12, stride, stride * rows, chroma, cx, pw, 2, 0)
-            let vs = summed(nv12, stride, stride * rows, chroma, cx, pw, 2, 1)
-            for x in 0..pw {
-                let l = (light_row[x].to_i32() - dark * 16) * p[0]
-                let (u, v) = (us[x].to_i32() - 2048, vs[x].to_i32() - 2048)
-                out.push(eight(l + u * p[1]))
-                out.push(eight(l - u * p[2] - v * p[3]))
-                out.push(eight(l + v * p[4]))
-                out.push(255)
-            }
-        }
-    }
-    out
-}
-
-/// From 16 * 1024 parts to a byte.
-priv fn eight(v: i32) -> u8 { std.num.clamp((v + 8192) >> 14, 0, 255).to_u8() }
-
-/// One row of a piece, sixteen times as bright: the shares `ys` of the source's rows from `at` on, and of each the shares `xs`.
-priv fn summed(src: [u8], stride: u64, at: u64, ys: [u32], xs: [u32], n: u64, step: u64, which: u64) -> Vec<u32> {
-    let sum: Vec<u32> = Vec.with_capacity(n)
-    for _ in 0..n { sum.push(0) }
-    for k in 0..SPAN {
-        let share = ys[1 + k]
-        if share == 0 { continue }
-        let row = at + (ys[0].to_u64() + k) * stride + which
-        for x in 0..n {
-            let s = x * (SPAN + 1)
-            let first = xs[s].to_u64()
-            let v: u32 = 0
-            for j in 0..SPAN {
-                let part = xs[s + 1 + j]
-                if part == 0 { if v > 0 || j > 1 { break } else { continue } }
-                v += src[row + (first + j) * step].to_u32() * part
-            }
-            // At most 255 * 4096 here, and 255 * 16 once all rows are in.
-            sum[x] += ((v >> 4) * share + 32768) >> 16
-        }
-    }
-    sum
 }
 
 // ---- Tests: pictures drawn from nothing ---------------------------------------------------------
@@ -641,10 +495,10 @@ test "an elimination counts once, from when it was first seen, in every colour t
         assert shown(mut e, px, no_word(), false, mut at, 8).len() == 0
         draw_notice(mut px, 0, 150, 24, colour.0, colour.1, [(177, 220), (232, 245)], 1)
         assert shown(mut e, px, no_word(), false, mut at, 12) == [Mark { at: 101 * SECOND, what: .Kill }]
-        // Two pictures alone are not enough.
+        // Three looks alone are not enough.
         let once = blank()
         draw_notice(mut once, 0, 140, 24, colour.0, colour.1, [(167, 230), (242, 255)], 2)
-        assert shown(mut e, blank(), no_word(), false, mut at, 16).len() == 0 && shown(mut e, once, no_word(), false, mut at, 2).len() == 0
+        assert shown(mut e, blank(), no_word(), false, mut at, 16).len() == 0 && shown(mut e, once, no_word(), false, mut at, 3).len() == 0
         assert shown(mut e, blank(), no_word(), false, mut at, 16).len() == 0
     }
 }
@@ -654,12 +508,12 @@ test "a second elimination pushes the first down, and each counts once" {
     let at: i64 = 0
     let one = blank()
     kill_of(mut one, 24, 1, true)
-    assert shown(mut e, one, no_word(), false, mut at, 3).len() == 1
+    assert shown(mut e, one, no_word(), false, mut at, 4).len() == 1
     // Of a name just as long.
     let two = blank()
     kill_of(mut two, 24, 4, true)
     kill_of(mut two, 48, 1, true)
-    assert shown(mut e, two, no_word(), false, mut at, 4) == [Mark { at: 3 * OVERWATCH_LOOK, what: .Kill }]
+    assert shown(mut e, two, no_word(), false, mut at, 4) == [Mark { at: 4 * OVERWATCH_LOOK, what: .Kill }]
     // Covered for a moment.
     assert shown(mut e, blank(), no_word(), false, mut at, 2).len() == 0 && shown(mut e, two, no_word(), false, mut at, 4).len() == 0
 }
@@ -669,7 +523,7 @@ test "a notice that stays where it is counts once, whatever is behind its words"
     let at: i64 = 0
     let px = blank()
     kill_of(mut px, 24, 1, true)
-    assert shown(mut e, px, no_word(), false, mut at, 3).len() == 1
+    assert shown(mut e, px, no_word(), false, mut at, 4).len() == 1
     // As if something bright was behind it: its letters look like others.
     let odd = blank()
     kill_of(mut odd, 24, 4, true)
@@ -684,11 +538,11 @@ test "assists and the own death are told apart from eliminations, and destroyed 
     let px = blank()
     // "ASSISTED" and a name.
     draw_notice(mut px, 1, 130, 24, RED, 245, [(157, 205), (211, 265)], 3)
-    assert shown(mut e, px, no_word(), false, mut at, 3) == [Mark { at: 0, what: .Assist }]
+    assert shown(mut e, px, no_word(), false, mut at, 4) == [Mark { at: 0, what: .Assist }]
     let px = blank()
     draw_notice(mut px, 2, 80, 24, PAPER, 40, [(107, 130), (135, 160), (165, 250), (255, 315)], 3)
     let from = at
-    assert shown(mut e, px, no_word(), false, mut at, 3) == [Mark { at: from, what: .Death }]
+    assert shown(mut e, px, no_word(), false, mut at, 4) == [Mark { at: from, what: .Death }]
     // "ELIMINATED SOMEBODY'S MECH" is longer than any name.
     let px = blank()
     draw_notice(mut px, 0, 100, 24, RED, 245, [(127, 180), (186, 270), (282, 295)], 2)
@@ -758,47 +612,11 @@ test "the bars of a kill cam, and the result made small" {
     let small = small_result(crop)
     assert small.len() == SAYS_W * SAYS_H && small[0] == 10 && small[1] == 200 && small[2] == 10
     // All pieces together.
-    let all: Vec<u8> = []
     let px = blank()
     kill_of(mut px, 24, 1, true)
-    for part in [px.clone(), Vec.filled(480 * 200 * 4, 60u8), Vec.filled(940 * 5 * 4, 90u8), Vec.filled(1200 * 5 * 4, 90u8)] { for v in part { all.push(v) } }
+    let all = [px, Vec.filled(480 * 200 * 4, 60u8), Vec.filled(940 * 5 * 4, 90u8), Vec.filled(1200 * 5 * 4, 90u8)]
     let e = OverwatchEyes.new()
-    assert e.see(all, 1).len() == 0 && e.see(all, 2).len() == 0 && e.see(all, 3) == [Mark { at: 1, what: .Kill }] && e.see([], 4).len() == 0
-    assert is_overwatch("C:\\Program Files (x86)\\Overwatch\\_retail_\\Overwatch.exe") && !is_overwatch("C:\\x\\Overwatch Launcher.exe")
-}
-
-test "the pieces come from the same places of a picture of any size and shape" {
-    // One light place on gray, in the middle of the first piece: 640, 545 of 1280 by 720.
-    for size in [[1280u64, 720], [1920, 1080], [2560, 1440], [3840, 2160], [3440, 1440], [1920, 1200]] {
-        let (w, h) = (size[0], size[1])
-        let stride = w + 64
-        let px: Vec<u8> = Vec.zeroed_u8(stride * h * 3 / 2)
-        for i in 0..stride * h { px[i] = 60 }
-        for i in stride * h..px.len() { px[i] = 128 }
-        let scale = std.num.min(w.to_f64() / 1280.0, h.to_f64() / 720.0)
-        let (mx, my) = (w.to_f64() / 2.0, h.to_f64() / 2.0 + 185.0 * scale)
-        for y in (my - 8.0 * scale).to_u64()..(my + 8.0 * scale).to_u64() { for x in (mx - 8.0 * scale).to_u64()..(mx + 8.0 * scale).to_u64() { px[y * stride + x] = 235 } }
-        let out = overwatch_pieces(px, stride, h, w, h, false, false, true)
-        let want: u64 = 0
-        for p in OVERWATCH_PIECES { want += p.w.to_u64() * p.h.to_u64() * 4 }
-        assert out.len() == want
-        let less = overwatch_pieces(px, stride, h, w, h, false, false, false)
-        assert less.len() == want && less[0..NOTICE_W * NOTICE_H * 4] == out[0..NOTICE_W * NOTICE_H * 4] && less[want - 42_800..want] == out[want - 42_800..want]
-        for at in [(200u64, 65u64, 255u8), (194, 59, 255), (206, 71, 255), (188, 65, 51), (212, 65, 51), (200, 54, 51), (200, 76, 51)] {
-            let i = (at.1 * NOTICE_W + at.0) * 4
-            for c in 0..3u64 { assert out[i + c] == at.2 }
-        }
-    }
-    assert overwatch_pieces([], 1920, 1080, 1920, 1080, false, false, true).is_empty()
-}
-
-test "the colours are those of the film" {
-    // BT.709: red, and what was written as red with the older numbers.
-    for (y, u, v, old) in [(63u8, 102u8, 240u8, false), (81, 90, 240, true)] {
-        let px: Vec<u8> = Vec.zeroed_u8(1280 * 720 * 3 / 2)
-        for i in 0..1280 * 720u64 { px[i] = y }
-        for i in 0..1280 * 360u64 { px[1280 * 720 + i] = if i % 2 == 0 { u } else { v } }
-        let out = overwatch_pieces(px, 1280, 720, 1280, 720, old, false, false)
-        assert out[0] <= 3 && out[1] <= 3 && out[2] >= 252
-    }
+    assert e.see(all, 1).len() == 0 && !e.wants(1) && e.wants(0) && e.wants(3)
+    all[1] = []
+    assert e.see(all, 2).len() == 0 && e.see(all, 3).len() == 0 && e.see(all, 4) == [Mark { at: 1, what: .Kill }]
 }

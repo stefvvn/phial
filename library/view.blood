@@ -747,7 +747,7 @@ pub fn contain(w: u32, h: u32, room_w: f32, room_h: f32) -> (f32, f32) {
 priv fn opened(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let t = look()
     let room_w = v.width() - EDGE * 2.0
-    let marked = o.item.marks.len() > 0
+    let marked = o.item.has_signs()
     let fit = fit_of(s, o, room_w, mut v)
     let banded = has_band(o.item, v.width(), v.height())
     let room_h = std.num.max(v.height() - HEAD_H - under_stage(o.item, fit) - if banded { band_height(o) + 14.0 } else { 0.0 }, 120.0)
@@ -2097,8 +2097,9 @@ priv fn known_row(s: State, index: u64, k: clip.Known, inner: f32, mut v: ui.Vie
         "rocket" => s.recorder.quiet & win.QUIET_ROCKET != 0
         _ => false
     }
-    // Overwatch videos are only looked through once that is turned on.
-    let marked = s.settings.marks && (k.key != "overwatch" || s.settings.overwatch)
+    // Videos are only looked through once that is turned on.
+    let read = clip.sight_of(k.key).is_some()
+    let marked = if read { s.settings.looks(k.key) } else { s.settings.marks }
     let state = clip.known_state(k.clone(), marked, quiet)
     let heard = match k.key {
         "lol" => s.recorder.heard_lol
@@ -2135,13 +2136,13 @@ priv fn known_row(s: State, index: u64, k: clip.Known, inner: f32, mut v: ui.Vie
         if open {
             let at: Option<str> = if heard is .Some(ns) { .Some(if ns == 0 { "" } else { when(ns.to_i64(), s) }) } else { .None }
             let lines = clip.known_lines(k.clone(), at)
-            if k.key == "overwatch" && s.recorder.looking { lines.push("Looking through a recording now.") }
+            if marked && read && s.recorder.looking { lines.push("Looking through a recording now.") }
             v.col("open", ui.Box { gap: 2.0, style: v.style(ui.Style { pad: ui.Insets { left: ROW.left, top: 2.0, right: ROW.right, bottom: 8.0 } }) }) { mut v =>
                 for i in 0..lines.len() {
                     v.text("line_${i}", fitted(mut v, lines[i].clone(), 12.0, ui.FACE_REGULAR, inner), v.style(text_style(12.0, ui.FACE_REGULAR, t.muted)))
                 }
             }
-            if k.key == "overwatch" { switch(mut v, "read", "Look through finished recordings (experimental)", s.settings.overwatch, .Set(.Overwatch)) }
+            if read { switch(mut v, "read", "Look through finished recordings (experimental)", s.settings.look_through.any({ one => one == k.key }), .Set(.LookThrough { row: index })) }
         }
     }
 }

@@ -1,17 +1,14 @@
 /// A finished film's pictures, a few a second, for looking through it. The graphics card decodes them when it can.
 namespace win
 
-/// A decoded picture: NV12 in rows of `stride` bytes, `rows` of them before the colours, and when it is in the film.
-pub struct Decoded { pub nv12: Vec<u8>, pub stride: u64, pub rows: u64, pub w: u64, pub h: u64, pub at: i64, pub old_matrix: bool, pub full: bool }
-
 /// Gives `each` a picture of `path` every `gap`, in order, until it says no. False when the film cannot be read to its end.
-pub fn look_through(path: str, gap: i64, each: |Decoded| -> bool) -> bool needs { Os, std.Unsafe } {
+pub fn look_through(path: str, gap: i64, each: |clip.Decoded| -> bool) -> bool needs { Os, std.Unsafe } {
     // Without a card that decodes it, the processor does it.
     match through(path, gap, true, each) { .Some(done) => done, .None => through(path, gap, false, each) ?? false }
 }
 
 /// None when not a single picture came.
-priv fn through(path: str, gap: i64, on_card: bool, each: |Decoded| -> bool) -> Option<bool> needs { Os, std.Unsafe } {
+priv fn through(path: str, gap: i64, on_card: bool, each: |clip.Decoded| -> bool) -> Option<bool> needs { Os, std.Unsafe } {
     let _ = Api.mf_startup(MF_VERSION, 1)
     let gpu = Option<Gpu>.None
     let manager: u64 = 0
@@ -87,7 +84,7 @@ priv fn through(path: str, gap: i64, on_card: bool, each: |Decoded| -> bool) -> 
                 release(buf)
                 let .Some((nv12, stride, rows)) = move there else { return if any { .Some(false) } else { .None } }
                 any = true
-                if !each(Decoded { nv12, stride, rows, w, h, at, old_matrix: mat == 2 || mat == 0 && h < 720, full: rng == 1 }) { return .Some(false) }
+                if !each(clip.Decoded { nv12, stride, rows, w, h, at, old_matrix: mat == 2 || mat == 0 && h < 720, full: rng == 1 }) { return .Some(false) }
                 // On an even grid: a picture that comes late does not move those after it.
                 let next = from + gap
                 due = .Some(if next > at { next } else { at + gap })
@@ -106,7 +103,7 @@ test "rows that the decoder added are left out" {
 }
 
 /// A helper program that was started, and runs only when nothing else wants the processor.
-@derive(Copy) pub struct Helper { pub process: u64, pub pid: u32 }
+@derive(Copy) pub struct Helper { process: u64 }
 
 pub fn Helper.start(line: str) -> Option<Helper> needs { Os, std.Unsafe } {
     let words = wide(line)
@@ -117,7 +114,7 @@ pub fn Helper.start(line: str) -> Option<Helper> needs { Os, std.Unsafe } {
     // IDLE_PRIORITY_CLASS | CREATE_NO_WINDOW
     if Api.create_process(0, mut words.view_of_mut(), 0, 0, 0, 0x0800_0040, 0, 0, info, info + 104) == 0 { return .None }
     let _ = Api.close(rd64(info, 112))
-    .Some(Helper { process: rd64(info, 104), pid: rd32(info, 120) })
+    .Some(Helper { process: rd64(info, 104) })
 }
 
 /// Waits for its end or for `event`, at most `ms`. Gives what it ended with once it has.
@@ -130,7 +127,7 @@ pub fn Helper.wait(h: Helper, event: u64, ms: u32) -> Option<u32> needs { Os } {
 
 /// Gives it back, and ends it when it still runs.
 pub fn Helper.close(h: Helper) needs { Os } {
-    if Api.wait(h.process, 0) != 0 { let _ = Api.end_process(h.process, LOOK_STOPPED); let _ = Api.wait(h.process, 2000) }
+    if Api.wait(h.process, 0) != 0 { let _ = Api.end_process(h.process, 1); let _ = Api.wait(h.process, 2000) }
     let _ = Api.close(h.process)
 }
 
@@ -139,7 +136,7 @@ test "a helper is waited for, and ended when it takes too long" {
         let never = Api.create_event(0, 0, 0, 0)
         defer { let _ = Api.close(never) }
         let .Some(quick) = Helper.start("cmd.exe /c exit 3") else { assert false; return }
-        assert quick.pid != 0 && quick.wait(never, 10_000) == .Some(3)
+        assert quick.wait(never, 10_000) == .Some(3)
         quick.close()
         let .Some(slow) = Helper.start("ping.exe -n 30 127.0.0.1") else { assert false; return }
         assert slow.wait(never, 50).is_none()

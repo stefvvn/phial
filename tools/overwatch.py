@@ -63,8 +63,8 @@ SIGNS = {"kill": sign(SKULL), "assist": sign(HALF_SKULL), "death": sign(WARNING)
 SPAN = {"kill": (95, 186), "assist": (80, 175), "death": (55, 135)}
 ALIKE = 0.8
 TOP = 18
-# In how many looks a notice counts. In two that follow each other the scenery can look like one by chance.
-TIMES = 3
+# In how many looks a notice counts. In two or three that follow each other the scenery can look like one by chance.
+TIMES = 4
 
 
 def frames(path):
@@ -265,7 +265,7 @@ def said(gray):
 
 
 class Eyes:
-    """What was seen so far. A notice counts when three pictures have it, and once."""
+    """What was seen so far. A notice counts when `TIMES` looks have it, and once."""
 
     def __init__(self):
         self.tick = -1

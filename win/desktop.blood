@@ -42,8 +42,8 @@ pub fn runs(pid: u32) -> bool needs { Os } {
     !known || code == 259
 }
 
-/// Whether any process runs that has this program, in small letters without `.exe`.
-pub fn program_runs(program: str) -> bool needs { Os, std.Unsafe } {
+/// Whether any process runs that is one of these programs, in small letters without `.exe`.
+pub fn any_runs(programs: [str]) -> bool needs { Os, std.Unsafe } {
     // TH32CS_SNAPPROCESS
     let snap = Api.snapshot(2, 0)
     if snap == 0 || snap == 0xffff_ffff_ffff_ffffu64 { return false }
@@ -54,7 +54,8 @@ pub fn program_runs(program: str) -> bool needs { Os, std.Unsafe } {
     wr32(entry, 0, 568)
     let more = Api.proc_first(snap, entry) != 0
     while more {
-        if clip.program(std.text.ascii_lower_str(narrow_at(entry + 44))) == program { return true }
+        let name = clip.program(std.text.ascii_lower_str(narrow_at(entry + 44)))
+        if programs.any({ p => p == name }) { return true }
         wr32(entry, 0, 568)
         more = Api.proc_next(snap, entry) != 0
     }
@@ -63,7 +64,7 @@ pub fn program_runs(program: str) -> bool needs { Os, std.Unsafe } {
 
 test "a program that runs is found by its name" {
     provide { std.Unsafe } { provide { Api, Call } {
-        assert program_runs(clip.program(std.text.ascii_lower_str(program_path()))) && !program_runs("no such program")
+        assert any_runs(["no such program", clip.program(std.text.ascii_lower_str(program_path()))]) && !any_runs(["no such program"]) && !any_runs([])
     } }
 }
 

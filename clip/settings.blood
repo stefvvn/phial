@@ -51,8 +51,9 @@ pub struct Settings {
     /// Ask games that can tell when the player kills, helps or dies (Counter-Strike, League of Legends, Dota 2 and Rocket League),
     /// and mark it in clips.
     pub marks: bool = true
-    /// Look through finished recordings of Overwatch for what happened to the player, as the game tells nobody.
-    pub overwatch: bool = false
+    /// Games whose finished recordings are looked through for what happened to the player, by their key in `SIGHTS`. They
+    /// tell nobody themselves.
+    pub look_through: Vec<str> = []
     /// Save clips on Phial's own when people laugh or yell (`auto_voice`), and of big plays (`auto_events`).
     pub auto_clip: bool = false
     pub auto_voice: bool = true

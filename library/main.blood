@@ -11,7 +11,7 @@ pub fn main() -> u8 {
     provide { std.Unsafe } { provide { win.Api, win.Call, win.Freeing, win.Notify, win.HttpCb, Wheel, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let args = std.os.args()
         // Not the window: a look through one video, which the recorder starts.
-        if args.len() == 2 && args[0] == "look" { return look_into(args[1]) }
+        if args.len() == 3 && args[0] == "look" { return look_into(args[1], args[2]) }
         // One window. The mutex lasts until the process ends.
         let mutex = win.Api.create_mutex(0, 1, win.wide("Local\\PhialLibrary").view_of())
         let mutex_err = win.Api.last_error()
@@ -158,7 +158,7 @@ priv fn window(d: Desk, t: Tube, l: Lens, pulse: win.Pulse, update: bool, raise:
         s.seen = seen
         for m in std.mem.take(mut s.messages) {
             // These need the file for themselves.
-            if m is .DeleteNow | .Name { s.skimmed.over = ""; l.release(); win.stop_looking() }
+            if m is .DeleteNow | .Name { s.skimmed.over = ""; l.release() }
             // The list is drawn again when there is another picture.
             if !(m is .Skim { .. } || m is .Tell { .. }) { s.dirty = true }
             s.on(d, t, m)

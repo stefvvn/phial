@@ -1,0 +1,95 @@
+/// Games that tell no program what happens in them. Phial reads it from a finished video instead, once no game runs: what is
+/// known of each is here, and what reads its pictures is in a file of its own. Nothing else knows which games these are: not
+/// the recorder (`recorder/look.blood`), what goes through a video (`library/looked.blood`, `win/scan.blood`), what is kept
+/// of it (`seen.blood`), nor the window. A new one is a row in `SIGHTS`, a reader that is `Eyes`, and a row in `known.blood` with
+/// the same key.
+namespace clip
+
+pub struct Sight {
+    /// As in `known.blood`, and in the settings when it is on.
+    pub key: str
+    /// The game's name, and so its folder among the clips.
+    pub name: str
+    /// Its program, in small letters without `.exe`.
+    pub program: str
+    /// How long from one look to the next.
+    pub gap: i64
+    /// Goes up when the reader gets better, so that videos are looked through again.
+    pub version: u32
+}
+
+pub const SIGHTS: [Sight; 1] = [
+    Sight { key: "overwatch", name: "Overwatch", program: "overwatch", gap: OVERWATCH_LOOK, version: 1 }
+]
+
+/// The one whose videos are in the folder `name`.
+pub fn sight_named(name: str) -> Option<Sight> {
+    for s in SIGHTS { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+/// The one with this key.
+pub fn sight_of(key: str) -> Option<Sight> {
+    for s in SIGHTS { if s.key == key { return .Some(s.clone()) } }
+    .None
+}
+
+/// The one that is the program at `path`, in any letters.
+pub fn sight_at(path: str) -> Option<Sight> {
+    let exe = program(std.text.ascii_lower_str(path))
+    for s in SIGHTS { if s.program == exe { return .Some(s.clone()) } }
+    .None
+}
+
+/// What reads the pictures of one video of such a game, one after the other. `library/looked.blood` has which reader is for
+/// which game.
+pub trait Eyes {
+    /// Which pieces of each picture it reads.
+    fn pieces(e: Self) -> Vec<Piece>;
+    /// Whether it reads piece `i` of the next picture. One that it does not is empty.
+    fn wants(e: Self, i: u64) -> bool;
+    /// Looks at the pieces of the next picture, in BGRA, and gives what happened.
+    fn see(mut e: Self, pieces: [Vec<u8>], at: i64) -> Vec<Mark>;
+}
+
+/// Whether finished videos of the game with this key are looked through.
+pub fn Settings.looks(s: Settings, key: str) -> bool { s.marks && s.look_through.any({ k => k == key }) }
+
+/// Turns that on or off.
+pub fn Settings.look_or_not(mut s: Settings, key: str) {
+    let n = s.look_through.len()
+    s.look_through.retain({ k => k != key })
+    if s.look_through.len() == n { s.look_through.push(key.clone()) }
+}
+
+/// What every reader must keep to.
+priv fn keeps_to_it<E: Eyes>(move eyes: E) -> bool {
+    let e = move eyes
+    let pieces = e.pieces()
+    let none: Vec<Vec<u8>> = [[] for _ in pieces]
+    pieces.len() > 0 && pieces.all({ p => p.w > 0 && p.h > 0 && p.x + p.w <= PIECES_W && p.y + p.h <= PIECES_H }) && e.see(none, 1).is_empty()
+}
+
+test "every game that is looked through has a row and a name of its own" {
+    let rows = known()
+    for s in SIGHTS {
+        assert rows.any({ k => k.key == s.key && k.name == s.name && k.hears })
+        assert sight_named(s.name) is .Some(_) && sight_of(s.key) is .Some(_) && sight_at("C:\\Games\\${std.text.ascii_upper_str(s.program)}.EXE") is .Some(_)
+        // Its name is its own wherever it is installed.
+        assert game_name("D:\\Any\\${s.program}.exe", "", false, false) == .Some(s.name.clone()) && s.gap > 0
+    }
+    assert keeps_to_it(OverwatchEyes.new())
+    assert sight_named("DOOM") is .None && sight_of("lol") is .None && sight_at("C:\\x\\Overwatch Launcher.exe") is .None
+}
+
+test "a game is looked through only once it is turned on, and marks are" {
+    let s = Settings {}
+    assert !s.looks("overwatch")
+    s.look_or_not("overwatch")
+    assert s.looks("overwatch") && Settings.read(std.json.encode(s)).looks("overwatch") && !s.looks("other")
+    s.marks = false
+    assert !s.looks("overwatch")
+    s.marks = true
+    s.look_or_not("overwatch")
+    assert !s.looks("overwatch")
+}

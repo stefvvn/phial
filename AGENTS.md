@@ -147,15 +147,14 @@ that it knows its own line and takes back no other. Goals are counted from the p
 messages like those in the tests. Both games read their files when they start: one that says nothing for 90 s (`late_phase`
 in `recorder/marks.blood`) is recorded as a whole, and its row in Settings > Games says what to do (`Quiet` on the shared page).
 
-Overwatch tells nobody what happens in it, so Phial looks through a video of it once that is finished ([how, and what it cannot do](docs/roadmap/overwatch.md)), only
-with its switch in Settings > Games on (`overwatch`, off at first). **Nothing is read while the game runs**, neither the game nor its picture; that is the owner's
-decision. `recorder/look.blood` finds videos in the `Overwatch` folder of the last seven days that nobody looked through, newest first, and starts
-`PhialLibrary.exe look <file>` at idle priority for one at a time, only while no game runs and nothing is being recorded or saved, and ends it when a game starts. It is
-a process of its own, so the recorder keeps none of its memory. It decodes the file (`win/scan.blood`), cuts four small pieces out of eight pictures a second and reads
-them (`clip/overwatch.blood`). The video is never changed: what was found is in `%LOCALAPPDATA%\Phial\seen`, in a file named after the video's time and size
-(`clip/seen.blood`), which stay when it is renamed or moved, and `add_seen` in `library/looked.blood` puts it into the list's marks. Raise `SEEN_VERSION` when the reading gets better.
-The look has the video open, so whatever renames or deletes one calls `win.stop_looking` first. `tools/overwatch.py` does the same: keep the numbers in both alike, and compare them on real
-footage after any change. Keep recordings, labels, pictures and players' names out of this repository.
+Games that tell nobody what happens in them are looked through once they are recorded ([how, and how to add one](docs/looking-through.md)). Overwatch is the only one so far
+([what it finds and cannot do](docs/roadmap/overwatch.md)). It is off until switched on in the game's row in Settings > Games (`look_through` in the settings, by the keys in `clip/sights.blood`).
+**Nothing is read while a game runs**, neither the game nor its picture; that is the owner's decision. `recorder/look.blood` finds videos of the last seven days that nobody looked
+through, newest first, and starts `PhialLibrary.exe look <game> <file>` at idle priority for one at a time, only while no game runs and nothing is being recorded or saved, and ends it when a
+game starts. It is a process of its own, so the recorder keeps none of its memory. The video is never changed: what was found is in `%LOCALAPPDATA%\Phial\seen`, in a file named after the
+video's time and size (`clip/seen.blood`), which stay when it is renamed or moved, and `add_seen` in `library/looked.blood` puts it into the list's marks. Only the table in
+`clip/sights.blood`, a reader and its line in `look_into` know which games these are. Raise a game's `version` there when its reader gets better. `tools/overwatch.py` reads as
+`clip/overwatch.blood` does: keep the numbers in both alike, and compare them on real footage after any change. Keep recordings, labels, pictures and players' names out of this repository.
 
 All of this is in the MP4 itself, in `moov/udta/vial`, with the
 marks the user makes and the reactions heard, also those no clip was saved of.

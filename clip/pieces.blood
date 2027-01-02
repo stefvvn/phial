@@ -1,0 +1,235 @@
+/// What a reader of pictures needs, whatever the game (`sights.blood`): pieces cut out of a decoded picture at a size that is
+/// always the same, and a way to compare a place in them with a small pattern.
+namespace clip
+
+/// A decoded picture: NV12 in rows of `stride` bytes, `rows` of them before the colours, and when it is in the film.
+pub struct Decoded { pub nv12: Vec<u8>, pub stride: u64, pub rows: u64, pub w: u64, pub h: u64, pub at: i64, pub old_matrix: bool, pub full: bool }
+
+/// A piece of the picture, which is `PIECES_W` by `PIECES_H` for this, whatever it was recorded at.
+@derive(Copy, Eq) pub struct Piece { pub x: u32, pub y: u32, pub w: u32, pub h: u32 }
+
+pub const PIECES_W: u32 = 1280
+pub const PIECES_H: u32 = 720
+/// Larger pictures than this many times that are not looked at.
+priv const MOST_SCALE: f64 = 6.0
+
+/// Where the places of a piece come from along one side: place `i` is made of the `reach` places of the source from
+/// `first[i]` on, and `parts` has their shares, 4096 together.
+priv struct Way { first: Vec<u64>, parts: Vec<u32>, reach: u64 }
+
+priv fn way(n: u64, from: f64, scale: f64, most: u64) -> Way {
+    let even = scale == std.f64.floor(scale) && from == std.f64.floor(from)
+    let reach = std.f64.ceil(scale).to_u64() + if even { 0 } else { 1 }
+    let first: Vec<u64> = Vec.with_capacity(n)
+    let parts: Vec<u32> = Vec.with_capacity(n * reach)
+    for i in 0..n {
+        let (a, b) = (from + i.to_f64() * scale, from + (i + 1).to_f64() * scale)
+        // The last ones may reach past the edge: then all of them begin earlier.
+        let begin = std.num.min(std.num.max(std.f64.floor(a), 0.0).to_u64(), most - reach)
+        first.push(begin)
+        let left: u32 = 4096
+        for k in 0..reach {
+            let (low, high) = ((begin + k).to_f64(), (begin + k + 1).to_f64())
+            let share = std.num.max(std.num.min(b, high) - std.num.max(a, low), 0.0) / scale
+            let part = if k == reach - 1 { left } else { std.num.min((share * 4096.0 + 0.5).to_u32(), left) }
+            parts.push(part)
+            left -= part
+        }
+    }
+    Way { first, parts, reach }
+}
+
+/// A piece with the ways to its light and its colours, which have half the places.
+priv struct Cut { w: u64, h: u64, xs: Way, ys: Way, cx: Way, cy: Way }
+
+/// Cuts the same pieces out of every picture of a film. Where they come from is worked out only when the film's size changes.
+pub struct Cutter { pieces: Vec<Piece>, w: u64 = 0, h: u64 = 0, cuts: Vec<Cut> = [], sum: Vec<u32> = [] }
+
+pub fn Cutter.new(pieces: [Piece]) -> Cutter { Cutter { pieces: pieces.to_vec() } }
+
+/// Of a picture that is not 16:9 the middle is taken.
+priv fn Cutter.fit(mut c: Cutter, w: u64, h: u64) {
+    c.w = w
+    c.h = h
+    c.cuts = []
+    let scale = if w * 9 > h * 16 { h.to_f64() / PIECES_H.to_f64() } else { w.to_f64() / PIECES_W.to_f64() }
+    if w < 320 || h < 180 || scale > MOST_SCALE { return }
+    let left = (w.to_f64() - scale * PIECES_W.to_f64()) / 2.0
+    let top = (h.to_f64() - scale * PIECES_H.to_f64()) / 2.0
+    for p in c.pieces {
+        let (pw, ph) = (p.w.to_u64(), p.h.to_u64())
+        let (x, y) = (left + p.x.to_f64() * scale, top + p.y.to_f64() * scale)
+        c.cuts.push(Cut {
+            w: pw, h: ph, xs: way(pw, x, scale, w), ys: way(ph, y, scale, h)
+            cx: way(pw, x / 2.0, scale / 2.0, w / 2), cy: way(ph, y / 2.0, scale / 2.0, h / 2)
+        })
+    }
+    c.sum = Vec.filled(w, 0u32)
+}
+
+/// The pieces of `f` in BGRA. One that is not wanted is empty, and so are all of a picture that cannot be looked at.
+pub fn Cutter.cut(mut c: Cutter, f: Decoded, wants: |u64| -> bool) -> Vec<Vec<u8>> {
+    if c.w != f.w || c.h != f.h { c.fit(f.w, f.h) }
+    let out: Vec<Vec<u8>> = []
+    let fits = c.cuts.len() > 0 && f.stride >= f.w && f.rows >= f.h && f.nv12.len() >= f.stride * f.rows + f.stride * (f.h / 2)
+    let (kr, kb): (f64, f64) = if f.old_matrix { (0.299, 0.114) } else { (0.2126, 0.0722) }
+    let kg = 1.0 - kr - kb
+    let (light, colour): (f64, f64) = if f.full { (1024.0, 1024.0) } else { (1024.0 * 255.0 / 219.0, 1024.0 * 255.0 / 224.0) }
+    let parts = [light, 2.0 * (1.0 - kb) * colour, 2.0 * kb * (1.0 - kb) / kg * colour, 2.0 * kr * (1.0 - kr) / kg * colour, 2.0 * (1.0 - kr) * colour]
+    let p: Vec<i32> = [(v + 0.5).to_i32() for v in parts]
+    let dark: i32 = if f.full { 0 } else { 16 * 16 }
+    for i in 0..c.pieces.len() {
+        let px: Vec<u8> = []
+        if fits && wants(i) {
+            let t = c.cuts[i]
+            px = Vec.with_capacity(t.w * t.h * 4)
+            let (ls, us, vs) = (Vec.filled(t.w, 0i32), Vec.filled(t.w, 0i32), Vec.filled(t.w, 0i32))
+            for y in 0..t.h {
+                let low = add_rows(f.nv12, 0, f.stride, t.ys, y, t.xs, 1, mut c.sum)
+                add_places(c.sum, t.xs, low, 1, 0, mut ls)
+                let low = add_rows(f.nv12, f.stride * f.rows, f.stride, t.cy, y, t.cx, 2, mut c.sum)
+                add_places(c.sum, t.cx, low, 2, 0, mut us)
+                add_places(c.sum, t.cx, low, 2, 1, mut vs)
+                for x in 0..t.w {
+                    let l = (ls[x] - dark) * p[0]
+                    let (u, v) = (us[x] - 2048, vs[x] - 2048)
+                    px.push_u32_be(eight(l + u * p[1]) << 24 | eight(l - u * p[2] - v * p[3]) << 16 | eight(l + v * p[4]) << 8 | 255)
+                }
+            }
+        }
+        out.push(px)
+    }
+    out
+}
+
+/// From 16 * 1024 parts to a byte.
+priv fn eight(v: i32) -> u32 { std.num.clamp((v + 8192) >> 14, 0, 255).to_u32() }
+
+/// The source's rows that row `y` of a piece is made of, added up by their shares over what `xs` needs, `step` bytes a place.
+/// Gives the place the sum begins with.
+@overflow(wrap) priv fn add_rows(src: [u8], at: u64, stride: u64, ys: Way, y: u64, xs: Way, step: u64, mut sum: Vec<u32>) -> u64 {
+    let low = xs.first[0]
+    let n = (xs.first[xs.first.len() - 1] + xs.reach - low) * step
+    for i in 0..n { sum[i] = 0 }
+    for k in 0..ys.reach {
+        let share = ys.parts[y * ys.reach + k]
+        if share == 0 { continue }
+        let from = at + (ys.first[y] + k) * stride + low * step
+        let row = src[from..from + n]
+        for i in 0..n { sum[i] += row[i].to_u32() * share }
+    }
+    low
+}
+
+/// The places of a piece from such a sum, sixteen times as bright. At most 255 * 4096 * 4096, which fits.
+@overflow(wrap) priv fn add_places(sum: [u32], xs: Way, low: u64, step: u64, which: u64, mut out: Vec<i32>) {
+    for x in 0..out.len() {
+        let from = (xs.first[x] - low) * step + which
+        let v: u32 = 524_288
+        for k in 0..xs.reach { v += sum[from + k * step] * xs.parts[x * xs.reach + k] }
+        out[x] = (v >> 20).to_i32()
+    }
+}
+
+// ---- Patterns -----------------------------------------------------------------------------------
+
+/// A small picture to look for: what it has more or less than its middle, in rows as long as `across`, and which
+/// places count.
+struct Pattern { w: u64, h: u64, across: u64, values: Vec<f32>, counts: Vec<f32>, strength: f32 }
+
+fn pattern_of(px: [u8], w: u64, h: u64) -> Pattern {
+    let across = (w + 7) / 8 * 8
+    let sum: f64 = 0.0
+    for v in px { sum += v.to_f64() }
+    let middle = sum / (w * h).to_f64()
+    let values = Vec.filled(across * h, 0.0f32)
+    let counts = Vec.filled(across * h, 0.0f32)
+    let strength: f64 = 0.0
+    for y in 0..h {
+        for x in 0..w {
+            let d = px[y * w + x].to_f64() - middle
+            values[y * across + x] = d.to_f32()
+            counts[y * across + x] = 1.0
+            strength += d * d
+        }
+    }
+    Pattern { w, h, across, values, counts, strength: std.f32.sqrt(strength.to_f32()) }
+}
+
+/// How alike a pattern and the place at `at` are, from -1 to 1. `px` has rows of `row`, less 128 each, and `across` of them
+/// from every place that is asked for.
+fn Pattern.alike(s: Pattern, px: [f32], row: u64, at: u64) -> f32 {
+    let both = std.simd.f32x8.splat(0.0)
+    let sum = std.simd.f32x8.splat(0.0)
+    let squares = std.simd.f32x8.splat(0.0)
+    for y in 0..s.h {
+        let x: u64 = 0
+        while x < s.across {
+            let v = std.simd.f32x8.load_slice(px, at + y * row + x)
+            let counted = std.simd.f32x8.mul(v, std.simd.f32x8.load_slice(s.counts, y * s.across + x))
+            both = std.simd.f32x8.fma(v, std.simd.f32x8.load_slice(s.values, y * s.across + x), both)
+            sum = std.simd.f32x8.add(sum, counted)
+            squares = std.simd.f32x8.fma(counted, v, squares)
+            x += 8
+        }
+    }
+    let total = std.simd.f32x8.reduce_add(sum)
+    let spread = std.simd.f32x8.reduce_add(squares) - total * total / (s.w * s.h).to_f32()
+    if spread < 1.0 { return 0.0 }
+    std.simd.f32x8.reduce_add(both) / (s.strength * std.f32.sqrt(spread))
+}
+
+/// A picture of `w` by `h` whose light is `fill` and whose colours are `u` and `v`.
+priv fn gray_film(w: u64, h: u64, fill: u8, u: u8, v: u8, old_matrix: bool) -> Decoded {
+    // Rows are longer than the picture, and there are more of them, as decoders have it.
+    let (stride, rows) = (w + 64, h + 8)
+    let nv12: Vec<u8> = Vec.filled(stride * rows, fill)
+    for i in 0..stride * (rows / 2) { nv12.push(if i % 2 == 0 { u } else { v }) }
+    Decoded { nv12, stride, rows, w, h, at: 0, old_matrix, full: false }
+}
+
+test "the pieces come from the same places of a picture of any size and shape" {
+    // One light place on gray, in the middle of the first piece: 640, 545 of 1280 by 720.
+    let pieces = [Piece { x: 440, y: 480, w: 400, h: 130 }, Piece { x: 0, y: 715, w: 1280, h: 5 }]
+    for size in [[1280u64, 720], [1920, 1080], [2560, 1440], [3840, 2160], [3440, 1440], [1920, 1200]] {
+        let (w, h) = (size[0], size[1])
+        let f = gray_film(w, h, 60, 128, 128, false)
+        let scale = std.num.min(w.to_f64() / 1280.0, h.to_f64() / 720.0)
+        let (mx, my) = (w.to_f64() / 2.0, h.to_f64() / 2.0 + 185.0 * scale)
+        for y in (my - 8.0 * scale).to_u64()..(my + 8.0 * scale).to_u64() { for x in (mx - 8.0 * scale).to_u64()..(mx + 8.0 * scale).to_u64() { f.nv12[y * f.stride + x] = 235 } }
+        let c = Cutter.new(pieces)
+        let out = c.cut(f, { _ => true })
+        assert out.len() == 2 && out[0].len() == 400 * 130 * 4 && out[1].len() == 1280 * 5 * 4
+        for v in out[1] { assert v == 51 || v == 255 }
+        for at in [(200u64, 65u64, 255u8), (194, 59, 255), (206, 71, 255), (188, 65, 51), (212, 65, 51), (200, 54, 51), (200, 76, 51)] {
+            let i = (at.1 * 400 + at.0) * 4
+            for k in 0..3u64 { assert out[0][i + k] == at.2 }
+        }
+        // What is not wanted costs nothing, and the rest is the same.
+        let less = c.cut(f, { i => i == 0 })
+        assert less[0] == out[0] && less[1].is_empty()
+    }
+}
+
+test "the colours are those of the film, also when its size changes" {
+    // BT.709: red, and what was written as red with the older numbers.
+    let c = Cutter.new([Piece { x: 0, y: 0, w: 8, h: 4 }])
+    for (y, u, v, old, w) in [(63u8, 102u8, 240u8, false, 1280u64), (81, 90, 240, true, 2560)] {
+        let out = c.cut(gray_film(w, w * 9 / 16, y, u, v, old), { _ => true })
+        assert out[0].len() == 8 * 4 * 4 && out[0][0] <= 3 && out[0][1] <= 3 && out[0][2] >= 252
+    }
+    // Too small, and one that is not as long as it says.
+    let short = gray_film(1280, 720, 60, 128, 128, false)
+    short.nv12 = []
+    assert c.cut(gray_film(160, 90, 60, 128, 128, false), { _ => true })[0].is_empty() && c.cut(short, { _ => true })[0].is_empty()
+}
+
+test "a pattern is found where it is, and the other way round" {
+    let small = [if (i / 3 + i % 7) % 2 == 0 { 200u8 } else { 30 } for i in 0..70u64]
+    let p = pattern_of(small, 7, 10)
+    let px = Vec.filled(40 * 20, 0.0f32)
+    for y in 0..10u64 { for x in 0..7u64 { px[(y + 4) * 40 + x + 9] = small[y * 7 + x].to_f32() / 2.0 - 128.0 } }
+    assert p.alike(px, 40, 4 * 40 + 9) > 0.999 && p.alike(px, 40, 4 * 40 + 12) < 0.8 && p.alike(Vec.filled(800, 7.0f32), 40, 0) == 0.0
+    for v in 0..800u64 { px[v] = 0.0 - px[v] }
+    assert p.alike(px, 40, 4 * 40 + 9) < -0.999
+}

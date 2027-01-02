@@ -128,7 +128,7 @@ pub fn fill_button(on: bool, mut v: ui.View<Msg>) needs { Skin } {
 
 pub fn full(s: State, o: Opened, mut v: ui.View<Msg>) needs { Skin } {
     let (room_w, room_h) = (v.width(), v.height())
-    let marked = o.item.marks.len() > 0
+    let marked = o.item.has_signs()
     v.stack("full", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)) }) }) { mut v =>
         v.stack("stage", ui.Box { h: .Fill }) { mut v =>
             v.on_click(.Press)
