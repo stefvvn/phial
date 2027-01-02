@@ -214,10 +214,10 @@ test "a piece of the bar never has more facets than a canvas holds, wherever the
     for i in 0u64..400 {
         let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, PIECE, TUBE_H), 0)
         paint_wall(mut c, i.to_f32() * 13.0, PIECE, 1.0, i.to_f64() * 7.3, 1.0, 1.0, 0.7)
-        assert c.dropped == 0 && c.tri_n > 40 && c.tri_n < 100 && c.n < 120
+        assert c.dropped() == 0 && c.tri_len() > 40 && c.tri_len() < 100 && c.len() < 120
         let e = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, EMBER_REACH, TUBE_H), 0)
         paint_ember(mut e, i.to_f32(), EMBER_REACH + EMBER_STEP, EMBER_REACH, i.to_f64() * 0.37)
-        assert e.dropped == 0 && e.tri_n > 6
+        assert e.dropped() == 0 && e.tri_len() > 6
     }
 }
 

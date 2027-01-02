@@ -93,6 +93,13 @@ priv fn part_and_place(hwnd: u64, at: [i32; 2]) -> (u64, u64) needs { win.Api } 
     (part, joined((x * scale).to_i32(), (y * scale).to_i32()))
 }
 
+/// Whether a point of the screen is on one of the window's keys or where it is dragged.
+priv fn is_on_top(hwnd: u64, at: [i32; 2]) -> bool needs { win.Api } {
+    let inside = at
+    let _ = win.Api.to_client(hwnd, mut inside)
+    part_and_place(hwnd, inside).0 != INSIDE
+}
+
 /// Answers what Windows asks and says about the top of the window, or leaves it. `old` is the toolkit's own
 /// procedure, which gets what happens to the keys as if they were like all others.
 pub fn top_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> Option<u64> needs { win.Api } {
@@ -148,14 +155,24 @@ pub fn top_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> Option<u64> ne
         }
         // Once a key is pressed the pointer is held, and all of this counts as inside.
         MOVED | LET_GO => {
+            if msg == MOVED {
+                // TME_LEAVE. The toolkit asks only once until it hears of a leave, and some are kept from it below.
+                let watch = [24u64 | 0x2 << 32, hwnd, 0]
+                let _ = win.Api.track_mouse(mut watch)
+            }
             let (part, place) = part_and_place(hwnd, both(l))
             if is_key(part) { .Some(win.Api.call_window_proc(old, hwnd, msg, w, place)) } else { .None }
         }
         // It left the window, or only its inside.
         0x2a2 | 0x2a3 => {
             let at = [0i32, 0]
-            let r = [0i32, 0, 0, 0]
             let _ = win.Api.cursor_pos(mut at)
+            if msg == 0x2a3 {
+                // On a key or the handle it is still on something of ours. The toolkit would put that out, and ask
+                // Windows again at the next move, which says at once that it has left: the keys would never stay lit.
+                return if is_on_top(hwnd, at) { .Some(0) } else { .None }
+            }
+            let r = [0i32, 0, 0, 0]
             let _ = win.Api.window_rect(hwnd, mut r)
             if at[0] < r[0] || at[0] >= r[2] || at[1] < r[1] || at[1] >= r[3] { let _ = win.Api.call_window_proc(old, hwnd, MOVED, 0, joined(-1, -1)) }
             .None
